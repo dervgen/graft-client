@@ -95,12 +95,12 @@ func main() {
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
 			return
 		}
-		fmt.Println("PAIR_APPROVED device_id=agt_demo_local")
+		fmt.Println("PAIR_APPROVED device_id=agt_000000000001")
 		_ = json.NewEncoder(w).Encode(protocol.DeviceTokenResponse{
 			Token:     "gagt1_demo_local_token_not_for_production",
 			TokenType: "Bearer",
-			DeviceID:  "agt_demo_local",
-			UserID:    "usr_demo_local",
+			DeviceID:  "agt_000000000001",
+			UserID:    "usr_0000000000000001",
 			MaxMode:   "exec",
 		})
 	})
@@ -128,20 +128,20 @@ func main() {
 
 		demoCalls := []protocol.CallRequest{
 			{
-				CallID:        "call_demo_001",
+				CallID:        "call_0000000000000001",
 				SessionID:     "sess_demo_001",
-				UserID:        "usr_demo_local",
-				AgentID:       "agt_demo_local",
+				UserID:        "usr_0000000000000001",
+				AgentID:       "agt_000000000001",
 				Tool:          "list_workspaces",
 				CallerMaxMode: "read",
 				RiskTier:      "A",
 				Idempotent:    true,
 			},
 			{
-				CallID:        "call_demo_002",
+				CallID:        "call_0000000000000002",
 				SessionID:     "sess_demo_001",
-				UserID:        "usr_demo_local",
-				AgentID:       "agt_demo_local",
+				UserID:        "usr_0000000000000001",
+				AgentID:       "agt_000000000001",
 				Tool:          "list_files",
 				Arguments:     map[string]any{"workspace_id": "ws_demo_missing"},
 				CallerMaxMode: "read",

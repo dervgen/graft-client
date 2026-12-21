@@ -39,16 +39,14 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 
 ## 安装与从旧版升级 / Installation & Migration
 
-### 方式 A：从 Web Console 下载（推荐）
-1. 登录控制台 **Onboarding**，在 **Streamable HTTP MCP Endpoints** 卡片、`Chrome Extension` 标签页或清单第 **5** 步下载 `web-antigravity.zip`（直链：`<BasePath>/console/downloads/web-antigravity.zip`）；
-2. 解压到本地固定目录（得到 `web-antigravity/`）；
-3. 打开 Chrome 访问 `chrome://extensions` → 开启右上角 **开发者模式 / Developer mode** → **加载已解压的扩展程序 / Load unpacked**，选择解压后的 `web-antigravity/`。
+> **Post-M4 说明**：服务端 `graft-console` 不再内嵌旧版 `web-antigravity.zip` 下载；请直接从本仓库加载未打包扩展目录。
 
-### 方式 B：从仓库源码直接加载
-在 `chrome://extensions` 开发者模式下直接选择 `extensions/graft-web-plugin`。
+### 方式 A：从本仓库源码直接加载（推荐）
+1. 克隆或下载 [`dervgen/graft-client`](https://github.com/dervgen/graft-client)；
+2. 打开 Chrome 访问 `chrome://extensions` → 开启右上角 **开发者模式 / Developer mode** → **加载已解压的扩展程序 / Load unpacked**，选择 `extensions/graft-web-plugin`。
 
 ### 从旧版 `dervgen-graft-auto-allow` 升级
-旧版 `extensions/dervgen-graft-auto-allow` Popup 插件已在 PR #158 中由 `web-antigravity` 替代：请先在 `chrome://extensions` 中移除或禁用旧插件，再加载 `web-antigravity/` 并刷新所有已打开的 Gemini 标签页，以避免两个插件同时监听同一确认弹窗。
+旧版 `extensions/dervgen-graft-auto-allow` Popup 插件已在 PR #158 中由 `web-antigravity`（现 `graft-web-plugin`）替代：请先在 `chrome://extensions` 中移除或禁用旧插件，再加载 `extensions/graft-web-plugin` 并刷新所有已打开的 Gemini 标签页，以避免两个插件同时监听同一确认弹窗。
 
 > **重要**：安装或重载扩展前已打开的 Gemini 标签页需刷新一次以挂载 `page-bridge.js` 与 `content.js`；未挂载时 Side Panel 会显示提示徽标。
 
@@ -70,4 +68,4 @@ node extensions/graft-web-plugin/test/validate.mjs
 node extensions/graft-web-plugin/test/e2e-chrome.mjs
 ```
 
-`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `internal/toolspec/catalog.go`、`protocol/tools.json` 和 `protocol/contract.json` 的零漂移同步。
+`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `github.com/dervgen/graft-common/toolspec/catalog.go`、`protocol/tools.json` 和 `protocol/contract.json` 的零漂移同步。

@@ -6,7 +6,7 @@ This directory contains ready-to-use skills for **Antigravity** so users can ins
 
 | Skill | Path | Purpose |
 |---|---|---|
-| `graft-client-install` | [`graft-client-install/SKILL.md`](graft-client-install/SKILL.md) | Cross-platform install (`pwsh` / `bash`), CLI-only or Electron/Extension/Plugin setup, isolated `demo_mock_console.go` E2E verification, and `graft-server` pairing |
+| `graft-client-install` | [`graft-client-install/SKILL.md`](graft-client-install/SKILL.md) | Self-contained cross-platform install (`pwsh` / `bash`), CLI-only or Electron/Extension/Plugin setup, isolated `demo_mock_console.go` E2E verification, and `graft-server` pairing |
 
 ## How to Use in Antigravity
 

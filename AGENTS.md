@@ -27,10 +27,10 @@
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
 ### Shared Dependency
-- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.1.0+`): `atomicfile`, `envelope`, `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
+- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.1.1`): `atomicfile`, `envelope`, `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
 
 ### Current Runtime Truth (Verify Before Editing Docs)
-- **Host Bridges (`internal/agent/bridges.go` `DefaultWiredBridges`)**: All 7 runtime bridges (`HasForker`, `HasGitHub`, `HasInitEnv`, `HasRemoteRunner`, `HasFleetStore`, `HasFleetSync`, `HasReviews`) are wired. Never reintroduce fake stubs for unimplemented features.
+- **Host Bridges (`internal/agent/bridges.go` `DefaultWiredBridges`)**: All 7 runtime bridges (`HasForker`, `HasGitHub`, `HasInitEnv`, `HasRemoteRunner`, `HasFleetStore`, `HasFleetSync`, `HasReviews`) are wired. `graft-agent doctor` reports `wired_bridges=7/7` dynamically and degrades `HasForker`/`HasGitHub`/`HasFleetSync` when `git` is missing or `git-hosts.enc` fails to open. Never reintroduce fake stubs for unimplemented features.
 - **Honest Sandbox Tier (`internal/agent/executor.go` `DetectDefaultSandboxTier`)**: Reports `linux_bwrap` **only** on Linux when `bwrap` is available; macOS, Windows, and Linux without `bwrap` honestly report `unsandboxed_trusted` until native Seatbelt/JobObject runners are wired into execution (`sandbox_profiles.go` provides helper builders only).
 - **Local Audit Store**: Primary audit store is `<DataDir>/logs/agent.db` (SQLite WAL, `secure_delete(ON)`, `0600`), idempotently backfilling legacy `operations.jsonl` on startup; runtime logs live in `<DataDir>/logs/agent.log`.
 

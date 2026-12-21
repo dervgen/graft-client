@@ -9,14 +9,14 @@ Standalone optional MCP stdio plugin for `graft-agent`, keeping the core Go `gra
 - `interact` — `click` / `fill` / `select` / `press` (supports `credential_ref` env var injection so passwords stay out of LLM prompts)
 - `screenshot` — isolated page or selector capture capped at `max_image_bytes` (default `1.5 MiB`, hard ceiling `2 MiB`)
 - `console` — redacted console errors
-- `auth_open` — Tier C manual interactive login (credentials/cookies never sent to `graft-connector` or Gemini)
+- `auth_open` — Tier C manual interactive login (credentials/cookies never sent to `graft-agent`, `graft-console`, or Gemini)
 - `close` — tears down browser context and ephemeral profile
 
 ## Security Boundaries
 
 1. **Permanent blocklist**: `gemini.google.com`, `bard.google.com`, `oauth-redirect*.googleusercontent.com`, `169.254.169.254`, and `metadata.google.internal` are blocked even if added to `allowed_origins`.
 2. **Ephemeral profile**: never attaches to your daily Chrome profile.
-3. **Zero private test fixtures**: Apache-2.0 clean; test suites and red-team payloads live strictly in the private `graft-test` repository.
+3. **Zero private test fixtures**: Apache-2.0 clean; unit tests live in `plugins/playwright/test/*.test.mjs`, while private red-team payloads live strictly in the private `graft-test` repository.
 
 ## Setup
 
