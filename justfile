@@ -36,6 +36,9 @@ ext-check:
     node --test extensions/graft-web-plugin/test/*.test.mjs
     node extensions/graft-web-plugin/test/validate.mjs
 
+ext-e2e:
+    node extensions/graft-web-plugin/test/e2e-chrome.mjs
+
 playwright-test:
     node --test plugins/playwright/test/*.test.mjs
 

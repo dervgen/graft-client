@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 const toolsMod = require("../shared/tools.js");
 const modesMod = require("../shared/modes.js");
 
-const { cloneDefaults, normalizeSettings } = toolsMod;
+const { cloneDefaults, normalizeSettings, normalizeStats } = toolsMod;
 const {
   MAX_CONVERSATIONS,
   isValidConversationId,
@@ -163,4 +163,77 @@ test("resolveEffectivePolicy computes modes, keepalive, tab grouping, and C-tier
   assert.equal(Object.hasOwn(cleanedProto, "constructor"), false);
   assert.equal(Object.hasOwn(cleanedProto, "prototype"), false);
   assert.equal(Object.hasOwn(cleanedProto, "valid_conv_1"), true);
+});
+
+test("normalizeStats clamps invalid numbers and fills missing keys safely", () => {
+  assert.deepEqual(normalizeStats(null), {
+    approved: 0,
+    alwaysAllowed: 0,
+    singleAllowed: 0,
+    skipped: 0,
+    dryRunHits: 0,
+  });
+  assert.deepEqual(
+    normalizeStats({
+      approved: 12.9,
+      alwaysAllowed: -3,
+      singleAllowed: Number.NaN,
+      skipped: Number.POSITIVE_INFINITY,
+      dryRunHits: "5",
+      extraKey: 999,
+    }),
+    {
+      approved: 12,
+      alwaysAllowed: 0,
+      singleAllowed: 0,
+      skipped: 0,
+      dryRunHits: 0,
+    },
+  );
+});
+
+test("normalizeSettings and extractConversationInfo handle malformed inputs and multi-account entries", () => {
+  const def = normalizeSettings(null);
+  assert.equal(def.defaultMode, "auto");
+  assert.deepEqual(def.appNames, ["graft"]);
+
+  const clamped = normalizeSettings({
+    enabled: "yes",
+    dryRun: 1,
+    language: "fr",
+    defaultMode: "godmode",
+    clickMode: "invalid",
+    clickDelayMs: 99999,
+    appNames: ["", "  ", "graft", "graft", "custom-app"],
+    tabGroupTitle: "   " + "T".repeat(60),
+    tierOverrides: { A: true, B: "yes", Z: true },
+    toolOverrides: { read_file: false, nonexistent_tool: true, edit_file: "true" },
+  });
+  assert.equal(clamped.enabled, true);
+  assert.equal(clamped.dryRun, false);
+  assert.equal(clamped.language, "auto");
+  assert.equal(clamped.defaultMode, "auto");
+  assert.equal(clamped.clickMode, "prefer_always");
+  assert.equal(clamped.clickDelayMs, 2000);
+  assert.deepEqual(clamped.appNames, ["graft", "custom-app"]);
+  assert.equal(clamped.tabGroupTitle.length, 40);
+  assert.deepEqual(clamped.tierOverrides, { A: true });
+  assert.deepEqual(clamped.toolOverrides, { read_file: false });
+
+  assert.equal(extractConversationInfo(null), null);
+  assert.equal(extractConversationInfo("   "), null);
+  assert.equal(extractConversationInfo("/u/abc/app/badpath"), null);
+  assert.equal(extractConversationInfo("not a valid url with spaces"), null);
+  assert.equal(extractConversationInfo("https://gemini.google.com/u/3/app/__proto__"), null);
+  assert.equal(extractConversationInfo("/\\evil.example.com/app/abc12345"), null);
+
+  const normalized = normalizeConversations({
+    chat_acc: { mode: "ask", accountPrefix: "/u/4", url: "https://evil.example.com/app/chat_acc" },
+    chat_bad_prefix: { mode: "invalid", accountPrefix: "/u/nope" },
+    bad_cid: null,
+  });
+  assert.equal(normalized.chat_acc.url, "https://gemini.google.com/u/4/app/chat_acc");
+  assert.equal(normalized.chat_bad_prefix.mode, "inherit");
+  assert.equal(normalized.chat_bad_prefix.accountPrefix, "");
+  assert.equal(Object.hasOwn(normalized, "chat_bad_prefix"), true);
 });
