@@ -19,16 +19,12 @@ import {
   IconCheck,
   IconChevron,
   IconCopy,
-  IconEye,
-  IconEyeOff,
   IconFolder,
   IconInfo,
   IconKey,
-  IconLock,
   IconMonitor,
   IconMoon,
   IconOverview,
-  IconPlus,
   IconRefresh,
   IconSearch,
   IconShield,
@@ -45,6 +41,9 @@ import {
   PullRequestsPanel,
   SessionsPanel,
 } from "./components/AuditTables";
+import { DirectoriesTab } from "./components/DirectoriesTab";
+import { GitTab } from "./components/GitTab";
+import { ResourcesTab } from "./components/ResourcesTab";
 import {
   DEFAULT_LOGGING,
   PALETTE_OPTIONS,
@@ -83,16 +82,6 @@ const NAV_ITEMS: Array<{ id: Tab; label: string; icon: React.JSX.Element }> = [
   { id: "resources", label: "Resources & Logging", icon: <IconSliders /> },
   { id: "directories", label: "Directory Access", icon: <IconFolder /> },
   { id: "git", label: "GitHub / GitLab", icon: <IconKey /> },
-];
-
-const MODE_OPTIONS: Array<{
-  value: AgentConfig["max_mode"];
-  title: string;
-  desc: string;
-}> = [
-  { value: "read", title: "Read only", desc: "Browse and search files without edits or commands." },
-  { value: "write", title: "Read & Write", desc: "Allow scoped file edits inside mounted workspaces." },
-  { value: "exec", title: "Read, Write & Exec", desc: "Allow sandboxed commands up to local limits." },
 ];
 
 export function App(): React.JSX.Element {
@@ -1573,715 +1562,71 @@ export function App(): React.JSX.Element {
 
           {/* ── RESOURCES & LOGGING ───────────────────────────────── */}
           {!initialLoading && tab === "resources" && cfg ? (
-            <form
-              className="view-enter skeleton-stack"
-              noValidate
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveConfig(cfg, "Resource and logging settings saved locally.");
-              }}
-            >
-              <header className="page-header">
-                <div className="page-header-copy">
-                  <h1>Resources &amp; Logging</h1>
-                  <p className="page-desc">
-                    Hard limits enforced locally by graft-agent; graft-console can never escalate beyond these ceilings.
-                  </p>
-                </div>
-                <div className="page-actions">
-                  {isDirty ? (
-                    <button type="button" className="btn" onClick={discardChanges} disabled={saving}>
-                      Discard
-                    </button>
-                  ) : null}
-                  <button type="submit" className="btn btn-primary" disabled={saving}>
-                    {saving ? "Saving..." : "Save Settings"}
-                  </button>
-                </div>
-              </header>
-
-              <section className="card" aria-labelledby="res-ceiling-heading">
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="res-ceiling-heading">Permission Ceiling</h2>
-                    <p className="muted">Maximum capability allowed for any remote session on this device.</p>
-                  </div>
-                </div>
-                <div className="card-body">
-                  <fieldset className="fieldset">
-                    <legend className="visually-hidden">Local permission ceiling</legend>
-                    <div className="radio-grid">
-                      {MODE_OPTIONS.map((opt) => (
-                        <label className="radio-card" key={opt.value} htmlFor={`mode-${opt.value}`}>
-                          <input
-                            id={`mode-${opt.value}`}
-                            type="radio"
-                            name="max_mode"
-                            value={opt.value}
-                            checked={cfg.max_mode === opt.value}
-                            onChange={() => setCfg({ ...cfg, max_mode: opt.value })}
-                          />
-                          <span className="radio-card-copy">
-                            <span className="radio-card-title">{opt.title}</span>
-                            <span className="radio-card-desc">{opt.desc}</span>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </fieldset>
-                </div>
-              </section>
-
-              <section className="card" aria-labelledby="res-limits-heading">
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="res-limits-heading">Execution &amp; Sandbox Quotas</h2>
-                    <p className="muted">Bound memory, temporary storage, disk, concurrency, and command timeout.</p>
-                  </div>
-                </div>
-                <div className="card-body">
-                  <div className="grid-2">
-                    <div className="field">
-                      <label htmlFor="res-mem" className="field-label">Max Memory per Command</label>
-                      <div className="input-unit-wrap">
-                        <input
-                          id="res-mem"
-                          type="number"
-                          min={128}
-                          max={1048576}
-                          value={cfg.resources.max_memory_mb}
-                          aria-invalid={cfgErrors.max_memory_mb ? "true" : undefined}
-                          aria-describedby={cfgErrors.max_memory_mb ? "err-mem" : "hint-mem"}
-                          onChange={(e) => {
-                            clearCfgError("max_memory_mb");
-                            setCfg({ ...cfg, resources: { ...cfg.resources, max_memory_mb: Number(e.target.value) } });
-                          }}
-                        />
-                        <span className="input-unit" aria-hidden="true">MB</span>
-                      </div>
-                      {cfgErrors.max_memory_mb ? (
-                        <p id="err-mem" className="field-error">{cfgErrors.max_memory_mb}</p>
-                      ) : (
-                        <p id="hint-mem" className="field-hint">Range: 128–1,048,576 MB (default 2,048).</p>
-                      )}
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="res-tmpfs" className="field-label">Sandbox tmpfs Size</label>
-                      <div className="input-unit-wrap">
-                        <input
-                          id="res-tmpfs"
-                          type="number"
-                          min={0}
-                          max={65536}
-                          value={cfg.resources.tmpfs_mb}
-                          aria-invalid={cfgErrors.tmpfs_mb ? "true" : undefined}
-                          aria-describedby={cfgErrors.tmpfs_mb ? "err-tmpfs" : "hint-tmpfs"}
-                          onChange={(e) => {
-                            clearCfgError("tmpfs_mb");
-                            setCfg({ ...cfg, resources: { ...cfg.resources, tmpfs_mb: Number(e.target.value) } });
-                          }}
-                        />
-                        <span className="input-unit" aria-hidden="true">MB</span>
-                      </div>
-                      {cfgErrors.tmpfs_mb ? (
-                        <p id="err-tmpfs" className="field-error">{cfgErrors.tmpfs_mb}</p>
-                      ) : (
-                        <p id="hint-tmpfs" className="field-hint">Set 0 for auto sizing (max 65,536 MB).</p>
-                      )}
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="res-disk" className="field-label">Workspace Disk Quota</label>
-                      <div className="input-unit-wrap">
-                        <input
-                          id="res-disk"
-                          type="number"
-                          min={1}
-                          max={4096}
-                          value={cfg.resources.max_disk_gb}
-                          aria-invalid={cfgErrors.max_disk_gb ? "true" : undefined}
-                          aria-describedby={cfgErrors.max_disk_gb ? "err-disk" : "hint-disk"}
-                          onChange={(e) => {
-                            clearCfgError("max_disk_gb");
-                            setCfg({ ...cfg, resources: { ...cfg.resources, max_disk_gb: Number(e.target.value) } });
-                          }}
-                        />
-                        <span className="input-unit" aria-hidden="true">GB</span>
-                      </div>
-                      {cfgErrors.max_disk_gb ? (
-                        <p id="err-disk" className="field-error">{cfgErrors.max_disk_gb}</p>
-                      ) : (
-                        <p id="hint-disk" className="field-hint">Range: 1–4,096 GB (default 20).</p>
-                      )}
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="res-conc" className="field-label">Max Concurrent Commands</label>
-                      <input
-                        id="res-conc"
-                        type="number"
-                        min={1}
-                        max={32}
-                        value={cfg.max_exec_concurrency}
-                        aria-invalid={cfgErrors.max_exec_concurrency ? "true" : undefined}
-                        aria-describedby={cfgErrors.max_exec_concurrency ? "err-conc" : "hint-conc"}
-                        onChange={(e) => {
-                          clearCfgError("max_exec_concurrency");
-                          setCfg({ ...cfg, max_exec_concurrency: Number(e.target.value) });
-                        }}
-                      />
-                      {cfgErrors.max_exec_concurrency ? (
-                        <p id="err-conc" className="field-error">{cfgErrors.max_exec_concurrency}</p>
-                      ) : (
-                        <p id="hint-conc" className="field-hint">Range: 1–32 parallel slots (default 2).</p>
-                      )}
-                    </div>
-
-                    <div className="field grid-span-2">
-                      <label htmlFor="res-timeout" className="field-label">Command Timeout</label>
-                      <div className="input-unit-wrap">
-                        <input
-                          id="res-timeout"
-                          type="number"
-                          min={5}
-                          max={3600}
-                          value={cfg.resources.command_timeout_seconds}
-                          aria-invalid={cfgErrors.command_timeout_seconds ? "true" : undefined}
-                          aria-describedby={cfgErrors.command_timeout_seconds ? "err-timeout" : "hint-timeout"}
-                          onChange={(e) => {
-                            clearCfgError("command_timeout_seconds");
-                            setCfg({
-                              ...cfg,
-                              resources: { ...cfg.resources, command_timeout_seconds: Number(e.target.value) },
-                            });
-                          }}
-                        />
-                        <span className="input-unit" aria-hidden="true">sec</span>
-                      </div>
-                      {cfgErrors.command_timeout_seconds ? (
-                        <p id="err-timeout" className="field-error">{cfgErrors.command_timeout_seconds}</p>
-                      ) : (
-                        <p id="hint-timeout" className="field-hint">Range: 5–3,600 seconds (default 120).</p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              <section className="card" aria-labelledby="res-log-heading">
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="res-log-heading">Local Logging &amp; Retention</h2>
-                    <p className="muted">Controls rotation and redaction detail for operations.jsonl and agent.log.</p>
-                  </div>
-                </div>
-                <div className="card-body">
-                  <div className="grid-2">
-                    <div className="field">
-                      <label htmlFor="log-cfg-level" className="field-label">Log Level</label>
-                      <select
-                        id="log-cfg-level"
-                        value={logging.level}
-                        onChange={(e) =>
-                          setCfg({
-                            ...cfg,
-                            logging: { ...logging, level: e.target.value as NonNullable<AgentConfig["logging"]>["level"] },
-                          })
-                        }
-                      >
-                        <option value="debug">debug</option>
-                        <option value="info">info</option>
-                        <option value="warn">warn</option>
-                        <option value="error">error</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="log-cfg-payload" className="field-label">Operation Payload Mode</label>
-                      <select
-                        id="log-cfg-payload"
-                        value={logging.payload_mode}
-                        onChange={(e) =>
-                          setCfg({
-                            ...cfg,
-                            logging: {
-                              ...logging,
-                              payload_mode: e.target.value as NonNullable<AgentConfig["logging"]>["payload_mode"],
-                            },
-                          })
-                        }
-                      >
-                        <option value="metadata">metadata (no args/result body)</option>
-                        <option value="preview">preview (redacted 2 KiB)</option>
-                        <option value="full">full (redacted 16 KiB)</option>
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="log-cfg-retention" className="field-label">Retention Period</label>
-                      <div className="input-unit-wrap">
-                        <input
-                          id="log-cfg-retention"
-                          type="number"
-                          min={1}
-                          max={365}
-                          value={logging.retention_days}
-                          aria-invalid={cfgErrors.retention_days ? "true" : undefined}
-                          aria-describedby={cfgErrors.retention_days ? "err-retention" : "hint-retention"}
-                          onChange={(e) => {
-                            clearCfgError("retention_days");
-                            setCfg({ ...cfg, logging: { ...logging, retention_days: Number(e.target.value) } });
-                          }}
-                        />
-                        <span className="input-unit" aria-hidden="true">days</span>
-                      </div>
-                      {cfgErrors.retention_days ? (
-                        <p id="err-retention" className="field-error">{cfgErrors.retention_days}</p>
-                      ) : (
-                        <p id="hint-retention" className="field-hint">Range: 1–365 days.</p>
-                      )}
-                    </div>
-                    <div className="field">
-                      <label htmlFor="log-cfg-maxfile" className="field-label">Max Single Log File</label>
-                      <div className="input-unit-wrap">
-                        <input
-                          id="log-cfg-maxfile"
-                          type="number"
-                          min={1}
-                          max={100}
-                          value={logging.max_file_mb}
-                          aria-invalid={cfgErrors.max_file_mb ? "true" : undefined}
-                          aria-describedby={cfgErrors.max_file_mb ? "err-maxfile" : "hint-maxfile"}
-                          onChange={(e) => {
-                            clearCfgError("max_file_mb");
-                            setCfg({ ...cfg, logging: { ...logging, max_file_mb: Number(e.target.value) } });
-                          }}
-                        />
-                        <span className="input-unit" aria-hidden="true">MB</span>
-                      </div>
-                      {cfgErrors.max_file_mb ? (
-                        <p id="err-maxfile" className="field-error">{cfgErrors.max_file_mb}</p>
-                      ) : (
-                        <p id="hint-maxfile" className="field-hint">Range: 1–100 MB per rotated file.</p>
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <div className="card-footer">
-                  <span className="muted">Changes apply on save via local loopback API.</span>
-                  <button type="submit" className="btn btn-primary" disabled={saving}>
-                    {saving ? "Saving..." : "Save Resource & Logging Settings"}
-                  </button>
-                </div>
-              </section>
-            </form>
+            <ResourcesTab
+              cfg={cfg}
+              logging={logging}
+              cfgErrors={cfgErrors}
+              isDirty={isDirty}
+              saving={saving}
+              onChangeCfg={setCfg}
+              onClearError={clearCfgError}
+              onDiscard={discardChanges}
+              onSave={(next, message) => void saveConfig(next, message)}
+            />
           ) : null}
 
           {/* ── DIRECTORY ACCESS ──────────────────────────────────── */}
           {!initialLoading && tab === "directories" && cfg ? (
-            <div className="view-enter skeleton-stack">
-              <header className="page-header">
-                <div className="page-header-copy">
-                  <h1>Directory Access</h1>
-                  <p className="page-desc">
-                    Limit which local folders may be mounted and choose whether AI sessions edit an isolated clone or your live checkout.
-                  </p>
-                </div>
-                <div className="page-actions">
-                  {isDirty ? (
-                    <button type="button" className="btn" onClick={discardChanges} disabled={saving}>
-                      Discard
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={saving}
-                    onClick={() => void saveConfig(cfg, "Directory settings saved locally.")}
-                  >
-                    {saving ? "Saving..." : "Save Directories"}
-                  </button>
-                </div>
-              </header>
-
-              <section className="card" aria-labelledby="roots-heading">
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="roots-heading">Allowed Root Directories</h2>
-                    <p className="muted">When non-empty, mounting projects outside these root folders is blocked locally.</p>
-                  </div>
-                  <button type="button" className="btn btn-sm" onClick={() => void addAllowedRoot()}>
-                    <IconPlus className="icon-sm" />
-                    Add Root
-                  </button>
-                </div>
-                {(cfg.allowed_roots ?? []).length === 0 ? (
-                  <div className="empty-state">
-                    <span className="empty-icon"><IconShield className="icon-lg" /></span>
-                    <p className="empty-title">No root restriction configured</p>
-                    <p className="empty-desc">
-                      Add one or more parent directories (e.g. your workspace folder) to enforce a strict mount ceiling.
-                    </p>
-                  </div>
-                ) : (
-                  <ul className="flat-list">
-                    {(cfg.allowed_roots ?? []).map((root) => (
-                      <li className="flat-row" key={root}>
-                        <div className="flat-row-main">
-                          <code className="path-code">{root}</code>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger-ghost"
-                          aria-label={`Remove allowed root ${root}`}
-                          onClick={() =>
-                            setCfg({ ...cfg, allowed_roots: (cfg.allowed_roots ?? []).filter((r) => r !== root) })
-                          }
-                        >
-                          <IconTrash className="icon-sm" />
-                          Remove
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              <section className="card" aria-labelledby="projects-heading">
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="projects-heading">Mounted Projects</h2>
-                    <p className="muted">
-                      Default <code className="inline-code">clone</code> isolates AI edits from your live working directory.
-                    </p>
-                  </div>
-                  <button type="button" className="btn btn-sm" onClick={() => void addProject()}>
-                    <IconPlus className="icon-sm" />
-                    Mount Project
-                  </button>
-                </div>
-                {(cfg.projects ?? []).length === 0 ? (
-                  <div className="empty-state">
-                    <span className="empty-icon"><IconFolder className="icon-lg" /></span>
-                    <p className="empty-title">No projects mounted yet</p>
-                    <p className="empty-desc">
-                      Choose a local repository directory to expose it to remote sessions strictly by alias.
-                    </p>
-                  </div>
-                ) : (
-                  <ul className="flat-list">
-                    {(cfg.projects ?? []).map((proj, idx) => {
-                      const strategy = proj.checkout_strategy ?? "clone";
-                      return (
-                        <li className="flat-row" key={`${proj.alias}-${idx}`}>
-                          <div className="flat-row-main">
-                            <div className="row">
-                              <strong>{proj.alias}</strong>
-                              <span className={`badge ${strategy === "direct" ? "badge--warn" : "badge--ok"}`}>
-                                {strategy === "direct" ? <IconWarning className="icon-sm" /> : <IconShield className="icon-sm" />}
-                                {strategy}
-                              </span>
-                            </div>
-                            <code className="path-code">{proj.path}</code>
-                          </div>
-                          <div className="project-controls">
-                            <label htmlFor={`proj-mode-${idx}`} className="visually-hidden">
-                              Default mode for {proj.alias}
-                            </label>
-                            <select
-                              id={`proj-mode-${idx}`}
-                              className="project-select"
-                              value={proj.default_mode}
-                              onChange={(e) =>
-                                updateProject(idx, { default_mode: e.target.value as ProjectConfig["default_mode"] })
-                              }
-                            >
-                              <option value="read">read</option>
-                              <option value="write">write</option>
-                              <option value="exec">exec</option>
-                            </select>
-                            <label htmlFor={`proj-strat-${idx}`} className="visually-hidden">
-                              Checkout strategy for {proj.alias}
-                            </label>
-                            <select
-                              id={`proj-strat-${idx}`}
-                              className="project-select"
-                              value={strategy}
-                              onChange={(e) =>
-                                updateProject(idx, {
-                                  checkout_strategy: e.target.value as ProjectConfig["checkout_strategy"],
-                                })
-                              }
-                            >
-                              <option value="clone">clone (isolated)</option>
-                              <option value="direct">direct (live)</option>
-                            </select>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger-ghost"
-                              aria-label={`Remove project ${proj.alias}`}
-                              onClick={() =>
-                                setCfg({ ...cfg, projects: (cfg.projects ?? []).filter((_, i) => i !== idx) })
-                              }
-                            >
-                              <IconTrash className="icon-sm" />
-                              Remove
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </section>
-            </div>
+            <DirectoriesTab
+              cfg={cfg}
+              isDirty={isDirty}
+              saving={saving}
+              onChangeCfg={setCfg}
+              onDiscard={discardChanges}
+              onSave={(next, message) => void saveConfig(next, message)}
+              onAddAllowedRoot={() => void addAllowedRoot()}
+              onAddProject={() => void addProject()}
+              onUpdateProject={updateProject}
+            />
           ) : null}
 
           {/* ── GITHUB / GITLAB ───────────────────────────────────── */}
           {!initialLoading && tab === "git" ? (
-            <div className="view-enter skeleton-stack">
-              <header className="page-header">
-                <div className="page-header-copy">
-                  <h1>GitHub / GitLab Credentials</h1>
-                  <p className="page-desc">
-                    Tokens are encrypted locally with AES-256-GCM in <code className="inline-code">git-hosts.enc</code>{" "}
-                    and never sent to graft-server.
-                  </p>
-                </div>
-                <span className="badge badge--ok">
-                  <IconLock className="icon-sm" />
-                  Device-only vault
-                </span>
-              </header>
-
-              <form className="card" aria-labelledby="git-add-heading" noValidate onSubmit={(e) => void addGitAccount(e)}>
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="git-add-heading">Add Host Credential</h2>
-                    <p className="muted">Supports GitHub.com, GitHub Enterprise, GitLab.com, and self-hosted GitLab.</p>
-                  </div>
-                </div>
-                <div className="card-body">
-                  <div className="grid-2">
-                    <div className="field">
-                      <label htmlFor="git-provider" className="field-label">Provider</label>
-                      <select
-                        id="git-provider"
-                        value={newProvider}
-                        onChange={(e) => {
-                          const p = e.target.value as "github" | "gitlab";
-                          setNewProvider(p);
-                          setNewHost(p === "gitlab" ? "https://gitlab.com" : "https://github.com");
-                          setGitErrors((prev) => { const n = { ...prev }; delete n.host; return n; });
-                        }}
-                      >
-                        <option value="github">GitHub / Enterprise</option>
-                        <option value="gitlab">GitLab / Self-Hosted</option>
-                      </select>
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="git-host" className="field-label">Host URL</label>
-                      <input
-                        ref={hostInputRef}
-                        id="git-host"
-                        name="host"
-                        type="url"
-                        required
-                        autoCorrect="off"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        value={newHost}
-                        aria-invalid={gitErrors.host ? "true" : undefined}
-                        aria-describedby={gitErrors.host ? "err-git-host" : undefined}
-                        onChange={(e) => {
-                          setGitErrors((prev) => { const n = { ...prev }; delete n.host; return n; });
-                          setNewHost(e.target.value);
-                        }}
-                      />
-                      {gitErrors.host ? <p id="err-git-host" className="field-error">{gitErrors.host}</p> : null}
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="git-label" className="field-label">Label (optional)</label>
-                      <input
-                        id="git-label"
-                        name="label"
-                        type="text"
-                        placeholder={newProvider === "gitlab" ? "Work GitLab" : "Work GitHub"}
-                        value={newLabel}
-                        onChange={(e) => setNewLabel(e.target.value)}
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="git-token" className="field-label">
-                        Personal Access Token <span aria-hidden="true">*</span>
-                      </label>
-                      <div className="password-wrap">
-                        <input
-                          ref={tokenInputRef}
-                          id="git-token"
-                          name="token"
-                          type={showToken ? "text" : "password"}
-                          required
-                          autoComplete="new-password"
-                          autoCorrect="off"
-                          autoCapitalize="none"
-                          spellCheck={false}
-                          value={newToken}
-                          aria-invalid={gitErrors.token ? "true" : undefined}
-                          aria-describedby={gitErrors.token ? "err-git-token" : "hint-git-token"}
-                          onChange={(e) => {
-                            setGitErrors((prev) => { const n = { ...prev }; delete n.token; return n; });
-                            setNewToken(e.target.value);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="password-toggle"
-                          aria-pressed={showToken}
-                          aria-label={showToken ? "Hide token" : "Show token"}
-                          onClick={() => setShowToken((v) => !v)}
-                        >
-                          {showToken ? <IconEyeOff className="icon-sm" /> : <IconEye className="icon-sm" />}
-                        </button>
-                      </div>
-                      {gitErrors.token ? (
-                        <p id="err-git-token" className="field-error">{gitErrors.token}</p>
-                      ) : (
-                        <p id="hint-git-token" className="field-hint">Stored encrypted on disk; only a masked hint is shown afterward.</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label htmlFor="git-allowlist" className="field-label">Repository Allowlist (optional)</label>
-                    <input
-                      id="git-allowlist"
-                      name="allowlist"
-                      type="text"
-                      placeholder="org/repo, org/*"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      value={newAllowlist}
-                      aria-describedby="hint-git-allowlist"
-                      onChange={(e) => setNewAllowlist(e.target.value)}
-                    />
-                    <p id="hint-git-allowlist" className="field-hint">Comma-separated repository patterns restricting token scope.</p>
-                  </div>
-                </div>
-                <div className="card-footer">
-                  <span className="muted">Encrypted immediately before saving to disk.</span>
-                  <button type="submit" className="btn btn-primary" disabled={addingGit}>
-                    <IconLock className="icon-sm" />
-                    {addingGit ? "Encrypting..." : "Save Encrypted Token"}
-                  </button>
-                </div>
-              </form>
-
-              <section className="card" aria-labelledby="git-list-heading">
-                <div className="card-header">
-                  <div className="card-header-copy">
-                    <h2 id="git-list-heading">Configured Accounts ({accounts.length})</h2>
-                    <p className="muted">Verify tokens against the configured host or revoke them from the local vault.</p>
-                  </div>
-                </div>
-                {accounts.length === 0 ? (
-                  <div className="empty-state">
-                    <span className="empty-icon"><IconKey className="icon-lg" /></span>
-                    <p className="empty-title">No Git credentials stored yet</p>
-                    <p className="empty-desc">
-                      Add a GitHub or GitLab personal access token above to enable local cloning and PR operations.
-                    </p>
-                  </div>
-                ) : (
-                  <ul className="flat-list">
-                    {accounts.map((acc) => {
-                      const tone = statusTone(acc.status);
-                      const isBusy = busyGitId === acc.id;
-                      const confirming = confirmDeleteGitId === acc.id;
-                      return (
-                        <li className="flat-row" key={acc.id}>
-                          <div className="flat-row-main">
-                            <div className="op-head">
-                              <strong>{acc.label}</strong>
-                              <span className="badge">{acc.provider}</span>
-                              <span className={`badge badge--${tone}`}>
-                                {tone === "ok" ? <IconCheck className="icon-sm" /> : tone === "danger" ? <IconAlertCircle className="icon-sm" /> : <IconWarning className="icon-sm" />}
-                                {acc.status}
-                              </span>
-                              {acc.is_default ? <span className="badge">default</span> : null}
-                            </div>
-                            <div className="op-meta">
-                              <span>{acc.host}</span>
-                              <span>· {acc.masked_hint}</span>
-                              {acc.username ? <span>· @{acc.username}</span> : null}
-                            </div>
-                            {acc.repo_allowlist && acc.repo_allowlist.length > 0 ? (
-                              <div className="chip-list">
-                                {acc.repo_allowlist.map((pat) => (
-                                  <span key={pat} className="chip">{pat}</span>
-                                ))}
-                              </div>
-                            ) : null}
-                            {acc.last_error ? (
-                              <p className="field-error">Last error: {acc.last_error}</p>
-                            ) : null}
-                          </div>
-                          <div className="row">
-                            {confirming ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-danger-solid"
-                                  disabled={isBusy}
-                                  aria-label={`Confirm delete ${acc.label}`}
-                                  onClick={() => void handleDeleteGit(acc)}
-                                >
-                                  {isBusy ? "Deleting..." : "Confirm Delete"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDeleteGitId(null)}
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={isBusy}
-                                  aria-label={`Verify ${acc.label}`}
-                                  onClick={() => void handleVerifyGit(acc)}
-                                >
-                                  <IconRefresh className="icon-sm" />
-                                  {isBusy ? "Checking..." : "Verify"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm btn-danger-ghost"
-                                  disabled={isBusy}
-                                  aria-label={`Delete ${acc.label}`}
-                                  onClick={() => setConfirmDeleteGitId(acc.id)}
-                                >
-                                  <IconTrash className="icon-sm" />
-                                  Delete
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </section>
-            </div>
+            <GitTab
+              accounts={accounts}
+              newProvider={newProvider}
+              newHost={newHost}
+              newLabel={newLabel}
+              newToken={newToken}
+              newAllowlist={newAllowlist}
+              showToken={showToken}
+              gitErrors={gitErrors}
+              addingGit={addingGit}
+              busyGitId={busyGitId}
+              confirmDeleteGitId={confirmDeleteGitId}
+              hostInputRef={hostInputRef}
+              tokenInputRef={tokenInputRef}
+              onChangeProvider={(p) => {
+                setNewProvider(p);
+                setNewHost(p === "gitlab" ? "https://gitlab.com" : "https://github.com");
+                setGitErrors((prev) => { const n = { ...prev }; delete n.host; return n; });
+              }}
+              onChangeHost={(host) => {
+                setGitErrors((prev) => { const n = { ...prev }; delete n.host; return n; });
+                setNewHost(host);
+              }}
+              onChangeLabel={setNewLabel}
+              onChangeToken={(token) => {
+                setGitErrors((prev) => { const n = { ...prev }; delete n.token; return n; });
+                setNewToken(token);
+              }}
+              onChangeAllowlist={setNewAllowlist}
+              onToggleShowToken={() => setShowToken((v) => !v)}
+              onSubmitAdd={(e) => void addGitAccount(e)}
+              onVerify={(acc) => void handleVerifyGit(acc)}
+              onRequestDelete={setConfirmDeleteGitId}
+              onConfirmDelete={(acc) => void handleDeleteGit(acc)}
+            />
           ) : null}
         </div>
       </main>
