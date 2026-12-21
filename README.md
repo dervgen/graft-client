@@ -125,21 +125,18 @@ cd ..
 ## 验证命令
 
 ```bash
-# Go 协议与 Agent 测试（含本地操作记录、日志脱敏、轮转、ui-api 与 Runner 记录测试）
+# 统一质量门禁（fmt-check / vet / golangci-lint / test-race / build-all / hygiene）
+just check
+
+# 按模块执行（桌面端、Chrome 扩展、Playwright 插件）
+just desktop-check
+just ext-check
+just playwright-test
+
+# 或直接运行底层命令
 go test -count=1 ./protocol/... ./internal/agent/...
-
-# 跨平台零 CGO 构建
-GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/graft-agent
-GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/graft-agent
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/graft-agent
-
-# Electron 零 Tecton 与安全守门
 node desktop/test/check-no-tecton.mjs
-
-# Chrome 扩展测试（Node 22+）
 node --test extensions/graft-web-plugin/test/*.test.mjs
-
-# 开源卫生检查（无私有依赖、无内网 IP、无私钥）
 bash scripts/check-oss-hygiene.sh
 ```
 
