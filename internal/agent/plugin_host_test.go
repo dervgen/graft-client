@@ -174,4 +174,47 @@ func TestPluginHostEndToEndSubprocess(t *testing.T) {
 	if !asked.IsError || asked.ErrorCode != protocol.ErrCodeApprovalDenied {
 		t.Fatalf("expected E_APPROVAL_DENIED for unapproved EffectAsk, got %+v", asked)
 	}
+	// Verify telemetry envelope populated on allowed plugin call.
+	adapter.Permissions = nil
+	var gotChunk string
+	okCall := adapter.Execute(context.Background(), protocol.CallRequest{
+		Tool:          "ext_mock_echo",
+		CallerMaxMode: "exec",
+	}, func(stream, data string) {
+		if stream == "stdout" {
+			gotChunk = data
+		}
+	})
+	if okCall.IsError || okCall.Telemetry.Engine != "mcp_plugin" || okCall.Telemetry.Outcome != "ok" || okCall.Telemetry.ErrorCode != "E_OK" {
+		t.Fatalf("expected populated plugin telemetry, got %+v", okCall.Telemetry)
+	}
+	if strings.Contains(gotChunk, "ghp_1234567890") || gotChunk == "" {
+		t.Fatalf("expected redacted non-empty stdout chunk, got %q", gotChunk)
+	}
+}
+
+func TestValidateConfigChecksPluginBounds(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Plugins = map[string]PluginConfig{
+		"playwright": {Enabled: true, Command: "", MaxTier: "B"},
+	}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected error for enabled plugin with empty command")
+	}
+	cfg.Plugins["playwright"] = PluginConfig{Enabled: true, Command: "node", MaxTier: "Z"}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected error for invalid plugin max_tier")
+	}
+	cfg.Plugins["playwright"] = PluginConfig{Enabled: true, Command: "node", TimeoutSeconds: 2}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected error for out-of-range plugin timeout_seconds")
+	}
+	cfg.Plugins["playwright"] = PluginConfig{Enabled: true, Command: "node", Args: []string{"ok\x00bad"}}
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected error for NUL byte in plugin args")
+	}
+	cfg.Plugins["playwright"] = PluginConfig{Enabled: true, Command: "node", MaxTier: "B", TimeoutSeconds: 30}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("expected valid plugin config, got %v", err)
+	}
 }

@@ -206,6 +206,11 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	if cmdName == "" || strings.ContainsRune(cmdName, '\x00') {
 		return nil, fmt.Errorf("plugin_host: plugin %q command must not be empty", id)
 	}
+	for i, arg := range cfg.Args {
+		if strings.ContainsRune(arg, '\x00') {
+			return nil, fmt.Errorf("plugin_host: plugin %q args[%d] contains NUL byte", id, i)
+		}
+	}
 	if IsUnsafeWindowsShim(cmdName) {
 		return nil, fmt.Errorf("plugin_host: plugin %q command %q uses unsafe Windows script shim", id, cmdName)
 	}

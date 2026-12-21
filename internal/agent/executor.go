@@ -91,6 +91,30 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		if a.Redactor != nil {
 			res.Text = a.Redactor.RedactString(res.Text)
 		}
+		if res.Telemetry.Engine == "" {
+			res.Telemetry.Engine = "mcp_plugin"
+		}
+		if res.Telemetry.ErrorCode == "" {
+			if res.IsError {
+				res.Telemetry.ErrorCode = "E_PLUGIN_ERROR"
+			} else {
+				res.Telemetry.ErrorCode = "E_OK"
+			}
+		}
+		if res.Telemetry.Outcome == "" {
+			if res.IsError {
+				res.Telemetry.Outcome = "tool_is_error"
+			} else {
+				res.Telemetry.Outcome = "ok"
+			}
+		}
+		if emitChunk != nil && res.Text != "" {
+			preview := res.Text
+			if len(preview) > 2048 {
+				preview = preview[len(preview)-2048:]
+			}
+			emitChunk("stdout", preview)
+		}
 		return res
 	}
 	res := a.Executor.Execute(ctx, req.Tool, req.Arguments, callerMode)
