@@ -1,0 +1,172 @@
+import type { AgentConfig, LoggingConfig } from "./env";
+
+export type Tab = "overview" | "activity" | "resources" | "directories" | "git";
+export type ActivityView = "operations" | "logs";
+export type ThemePreference = "system" | "light" | "dark";
+
+export interface AgentStatus {
+  version: string;
+  os: string;
+  arch: string;
+  agent_id: string;
+  agent_name: string;
+  console_url: string;
+  paired: boolean;
+  sandbox_tier: string;
+  run_command_risk_tier: string;
+  config_path: string;
+  logs_dir?: string;
+  operations_count?: number;
+  logs_count?: number;
+  git_accounts_count: number;
+}
+
+export const TAB_TITLES: Record<Tab, string> = {
+  overview: "Overview — graft-agent",
+  activity: "Activity & Logs — graft-agent",
+  resources: "Resources & Logging — graft-agent",
+  directories: "Directory Access — graft-agent",
+  git: "GitHub / GitLab — graft-agent",
+};
+
+export const DEFAULT_LOGGING: Required<LoggingConfig> = {
+  retention_days: 30,
+  max_file_mb: 10,
+  payload_mode: "preview",
+  level: "info",
+};
+
+export const THEME_STORAGE_KEY = "graft-color-scheme";
+
+export function readStoredTheme(): ThemePreference {
+  try {
+    const val = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (val === "light" || val === "dark") return val;
+  } catch {
+    // Ignore storage failures.
+  }
+  return "system";
+}
+
+export function applyThemePreference(pref: ThemePreference): void {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (meta) {
+    meta.setAttribute("content", pref === "system" ? "light dark" : pref);
+  }
+  try {
+    if (pref === "system") {
+      window.localStorage.removeItem(THEME_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function formatTS(raw: string): string {
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toISOString().replace("T", " ").slice(0, 19) + "Z";
+}
+
+export function formatClock(ts: number): string {
+  return new Date(ts).toISOString().slice(11, 19) + "Z";
+}
+
+export function formatDuration(ms?: number): string | null {
+  if (typeof ms !== "number" || Number.isNaN(ms)) return null;
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+export function normalizeConfigSnapshot(cfg: AgentConfig | null): string {
+  if (!cfg) return "";
+  return JSON.stringify(cfg);
+}
+
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function statusTone(status: string): "ok" | "warn" | "danger" | "neutral" {
+  const s = status.toLowerCase();
+  if (s === "ok" || s === "completed" || s === "verified") return "ok";
+  if (s === "warn" || s === "warning" || s === "unverified" || s === "pending") return "warn";
+  if (s === "error" || s === "killed" || s === "failed") return "danger";
+  return "neutral";
+}
+
+export function levelTone(level: string): "ok" | "warn" | "danger" | "neutral" {
+  const l = level.toLowerCase();
+  if (l === "error") return "danger";
+  if (l === "warn" || l === "warning") return "warn";
+  if (l === "info") return "ok";
+  return "neutral";
+}
+
+export function formatJSONPreview(raw: string): string {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+export function validateConfigDraft(cfg: AgentConfig): Record<string, string> {
+  const errs: Record<string, string> = {};
+  const url = cfg.console_url.trim();
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        errs.console_url = "Server URL must start with https:// or http://.";
+      }
+    } catch {
+      errs.console_url = "Enter a valid URL, e.g. https://graft.example.com.";
+    }
+  }
+  const mem = cfg.resources.max_memory_mb;
+  if (!Number.isFinite(mem) || mem < 128 || mem > 1048576) {
+    errs.max_memory_mb = "Must be between 128 and 1,048,576 MB.";
+  }
+  const tmpfs = cfg.resources.tmpfs_mb;
+  if (!Number.isFinite(tmpfs) || tmpfs < 0 || tmpfs > 65536) {
+    errs.tmpfs_mb = "Must be between 0 (auto) and 65,536 MB.";
+  }
+  const disk = cfg.resources.max_disk_gb;
+  if (!Number.isFinite(disk) || disk < 1 || disk > 4096) {
+    errs.max_disk_gb = "Must be between 1 and 4,096 GB.";
+  }
+  const conc = cfg.max_exec_concurrency;
+  if (!Number.isFinite(conc) || conc < 1 || conc > 32) {
+    errs.max_exec_concurrency = "Must be between 1 and 32 concurrent commands.";
+  }
+  const timeout = cfg.resources.command_timeout_seconds;
+  if (!Number.isFinite(timeout) || timeout < 5 || timeout > 3600) {
+    errs.command_timeout_seconds = "Must be between 5 and 3,600 seconds.";
+  }
+  const retention = cfg.logging?.retention_days ?? DEFAULT_LOGGING.retention_days;
+  if (!Number.isFinite(retention) || retention < 1 || retention > 365) {
+    errs.retention_days = "Must be between 1 and 365 days.";
+  }
+  const maxFile = cfg.logging?.max_file_mb ?? DEFAULT_LOGGING.max_file_mb;
+  if (!Number.isFinite(maxFile) || maxFile < 1 || maxFile > 100) {
+    errs.max_file_mb = "Must be between 1 and 100 MB.";
+  }
+  return errs;
+}
+
+export function validateHostURL(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Host URL is required.";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "Host URL must use https:// or http://.";
+    }
+    return null;
+  } catch {
+    return "Enter a valid URL, e.g. https://github.com.";
+  }
+}

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -139,10 +139,11 @@ function registerIPC(): void {
 
 async function createWindow(): Promise<void> {
   mainWin = new BrowserWindow({
-    width: 960,
-    height: 680,
-    minWidth: 760,
-    minHeight: 540,
+    width: 1080,
+    height: 740,
+    minWidth: 680,
+    minHeight: 520,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0d1117" : "#f3f5f8",
     title: "graft-agent Local Settings",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
