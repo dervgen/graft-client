@@ -340,6 +340,7 @@ func cmdRun(args []string) error {
 		Fleets:             bridges.Fleets,
 		Reviews:            bridges.Reviews,
 		InitEnv:            bridges.InitEnv,
+		RemoteRunner:       bridges.RemoteRunner,
 		MaxMode:            maxMode,
 		DataDir:            cfg.DataDir,
 		MaxExecConcurrency: cfg.MaxExecConcurrency,
