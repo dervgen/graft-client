@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
-import type { AgentConfig, GitAccountSummary, LogEntry, OperationRecord, ProjectConfig } from "./env";
+import type {
+  AgentConfig,
+  CommandRunRecord,
+  FileAccessRecord,
+  GitAccountSummary,
+  LogEntry,
+  OperationRecord,
+  ProjectConfig,
+  PullRequestRecord,
+  SessionRecord,
+} from "./env";
 import {
   BrandMark,
   IconActivity,
@@ -106,6 +116,14 @@ export function App(): React.JSX.Element {
   const [operations, setOperations] = useState<OperationRecord[]>([]);
   const [opsTotal, setOpsTotal] = useState(0);
   const [opsPath, setOpsPath] = useState("");
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [sessionsTotal, setSessionsTotal] = useState(0);
+  const [commands, setCommands] = useState<CommandRunRecord[]>([]);
+  const [commandsTotal, setCommandsTotal] = useState(0);
+  const [fileAccesses, setFileAccesses] = useState<FileAccessRecord[]>([]);
+  const [filesTotal, setFilesTotal] = useState(0);
+  const [pullRequests, setPullRequests] = useState<PullRequestRecord[]>([]);
+  const [prsTotal, setPrsTotal] = useState(0);
   const [opsQuery, setOpsQuery] = useState("");
   const [opsStatus, setOpsStatus] = useState("");
   const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
@@ -219,12 +237,16 @@ export function App(): React.JSX.Element {
   const loadActivity = useCallback(async () => {
     setLoadingActivity(true);
     try {
-      const [opsRes, logsRes] = await Promise.all([
+      const [opsRes, sessRes, cmdRes, fileRes, prRes, logsRes] = await Promise.all([
         window.graftDesktop.listOperations({
           limit: 100,
           ...(opsStatus ? { status: opsStatus } : {}),
           ...(opsQuery.trim() ? { q: opsQuery.trim() } : {}),
         }),
+        window.graftDesktop.listSessions({ limit: 100 }),
+        window.graftDesktop.listCommands({ limit: 100 }),
+        window.graftDesktop.listFiles({ limit: 100 }),
+        window.graftDesktop.listPRs({ limit: 100 }),
         window.graftDesktop.listLogs({
           limit: 200,
           ...(logLevel ? { level: logLevel } : {}),
@@ -234,6 +256,14 @@ export function App(): React.JSX.Element {
       setOperations(opsRes.operations ?? []);
       setOpsTotal(opsRes.total ?? 0);
       setOpsPath(opsRes.path ?? "");
+      setSessions(sessRes.sessions ?? []);
+      setSessionsTotal(sessRes.total ?? 0);
+      setCommands(cmdRes.commands ?? []);
+      setCommandsTotal(cmdRes.total ?? 0);
+      setFileAccesses(fileRes.files ?? []);
+      setFilesTotal(fileRes.total ?? 0);
+      setPullRequests(prRes.pull_requests ?? []);
+      setPrsTotal(prRes.total ?? 0);
       setLogs(logsRes.logs ?? []);
       setLogsTotal(logsRes.total ?? 0);
       setLogsPath(logsRes.path ?? "");
@@ -471,7 +501,7 @@ export function App(): React.JSX.Element {
   };
 
   const handleActivityTabKeyDown = (ev: React.KeyboardEvent, idx: number) => {
-    const views: ActivityView[] = ["operations", "logs"];
+    const views: ActivityView[] = ["operations", "sessions", "commands", "files", "prs", "logs"];
     let nextIdx = -1;
     if (ev.key === "ArrowRight" || ev.key === "ArrowDown") nextIdx = (idx + 1) % views.length;
     else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") nextIdx = (idx - 1 + views.length) % views.length;
@@ -1044,6 +1074,62 @@ export function App(): React.JSX.Element {
                   </button>
                   <button
                     ref={(el) => { activityTabRefs.current[1] = el; }}
+                    id="act-tab-sessions"
+                    type="button"
+                    role="tab"
+                    className="tab-btn"
+                    aria-selected={activityView === "sessions"}
+                    tabIndex={activityView === "sessions" ? 0 : -1}
+                    onClick={() => setActivityView("sessions")}
+                    onKeyDown={(e) => handleActivityTabKeyDown(e, 1)}
+                  >
+                    <span>Sessions</span>
+                    <span className="nav-count">{sessionsTotal}</span>
+                  </button>
+                  <button
+                    ref={(el) => { activityTabRefs.current[2] = el; }}
+                    id="act-tab-commands"
+                    type="button"
+                    role="tab"
+                    className="tab-btn"
+                    aria-selected={activityView === "commands"}
+                    tabIndex={activityView === "commands" ? 0 : -1}
+                    onClick={() => setActivityView("commands")}
+                    onKeyDown={(e) => handleActivityTabKeyDown(e, 2)}
+                  >
+                    <span>Commands</span>
+                    <span className="nav-count">{commandsTotal}</span>
+                  </button>
+                  <button
+                    ref={(el) => { activityTabRefs.current[3] = el; }}
+                    id="act-tab-files"
+                    type="button"
+                    role="tab"
+                    className="tab-btn"
+                    aria-selected={activityView === "files"}
+                    tabIndex={activityView === "files" ? 0 : -1}
+                    onClick={() => setActivityView("files")}
+                    onKeyDown={(e) => handleActivityTabKeyDown(e, 3)}
+                  >
+                    <span>Files</span>
+                    <span className="nav-count">{filesTotal}</span>
+                  </button>
+                  <button
+                    ref={(el) => { activityTabRefs.current[4] = el; }}
+                    id="act-tab-prs"
+                    type="button"
+                    role="tab"
+                    className="tab-btn"
+                    aria-selected={activityView === "prs"}
+                    tabIndex={activityView === "prs" ? 0 : -1}
+                    onClick={() => setActivityView("prs")}
+                    onKeyDown={(e) => handleActivityTabKeyDown(e, 4)}
+                  >
+                    <span>PRs</span>
+                    <span className="nav-count">{prsTotal}</span>
+                  </button>
+                  <button
+                    ref={(el) => { activityTabRefs.current[5] = el; }}
                     id="act-tab-logs"
                     type="button"
                     role="tab"
@@ -1051,7 +1137,7 @@ export function App(): React.JSX.Element {
                     aria-selected={activityView === "logs"}
                     tabIndex={activityView === "logs" ? 0 : -1}
                     onClick={() => setActivityView("logs")}
-                    onKeyDown={(e) => handleActivityTabKeyDown(e, 1)}
+                    onKeyDown={(e) => handleActivityTabKeyDown(e, 5)}
                   >
                     <IconTerminal className="icon-sm" />
                     <span>Agent Logs</span>
@@ -1409,6 +1495,164 @@ export function App(): React.JSX.Element {
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Sessions Panel */}
+                <div
+                  role="tabpanel"
+                  aria-labelledby="act-tab-sessions"
+                  className="tab-panel"
+                  hidden={activityView !== "sessions"}
+                >
+                  {sessions.length === 0 ? (
+                    <div className="empty-state">
+                      <p>No SQLite session records yet.</p>
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Session</th>
+                            <th>Workspace</th>
+                            <th>Repo</th>
+                            <th>Status</th>
+                            <th>Counts</th>
+                            <th>Last Active</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sessions.map((s) => (
+                            <tr key={s.session_id}>
+                              <td className="mono">{s.session_id}</td>
+                              <td className="mono">{s.workspace_id || "—"}</td>
+                              <td>{s.repo || "—"}</td>
+                              <td><span className={`badge badge--${statusTone(s.status)}`}>{s.status}</span></td>
+                              <td className="mono">{s.op_count} ops / {s.cmd_count} cmd / {s.file_count} files / {s.pr_count} PRs</td>
+                              <td className="mono">{formatTS(s.last_active_at)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Commands Panel */}
+                <div
+                  role="tabpanel"
+                  aria-labelledby="act-tab-commands"
+                  className="tab-panel"
+                  hidden={activityView !== "commands"}
+                >
+                  {commands.length === 0 ? (
+                    <div className="empty-state">
+                      <p>No command runs recorded yet.</p>
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Finished</th>
+                            <th>Runner</th>
+                            <th>Workspace</th>
+                            <th>Command</th>
+                            <th>Status</th>
+                            <th>Exit</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {commands.map((c) => (
+                            <tr key={c.id}>
+                              <td className="mono">{formatTS(c.finished_at)}</td>
+                              <td>{c.runner || "local"}</td>
+                              <td className="mono">{c.workspace_id || "—"}</td>
+                              <td className="mono">{c.argv_preview || "—"}</td>
+                              <td><span className={`badge badge--${statusTone(c.status)}`}>{c.status}</span></td>
+                              <td className="mono">{c.exit_code ?? 0}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* File Accesses Panel */}
+                <div
+                  role="tabpanel"
+                  aria-labelledby="act-tab-files"
+                  className="tab-panel"
+                  hidden={activityView !== "files"}
+                >
+                  {fileAccesses.length === 0 ? (
+                    <div className="empty-state">
+                      <p>No file access records yet.</p>
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Time</th>
+                            <th>Kind</th>
+                            <th>Workspace</th>
+                            <th>Path</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {fileAccesses.map((f) => (
+                            <tr key={f.id}>
+                              <td className="mono">{formatTS(f.created_at)}</td>
+                              <td>{f.access_kind}</td>
+                              <td className="mono">{f.workspace_id || "—"}</td>
+                              <td className="mono">{f.path}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Pull Requests Panel */}
+                <div
+                  role="tabpanel"
+                  aria-labelledby="act-tab-prs"
+                  className="tab-panel"
+                  hidden={activityView !== "prs"}
+                >
+                  {pullRequests.length === 0 ? (
+                    <div className="empty-state">
+                      <p>No pull request records yet.</p>
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Updated</th>
+                            <th>Repo</th>
+                            <th>PR</th>
+                            <th>Title</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pullRequests.map((p) => (
+                            <tr key={p.id}>
+                              <td className="mono">{formatTS(p.updated_at)}</td>
+                              <td>{p.repo || "—"}</td>
+                              <td className="mono">{p.pr_number ? `#${p.pr_number}` : "—"}</td>
+                              <td>{p.title || "—"}</td>
+                              <td><span className={`badge badge--${statusTone(p.status)}`}>{p.status}</span></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   )}
                 </div>

@@ -1,7 +1,7 @@
 import type { AgentConfig, LoggingConfig } from "./env";
 
 export type Tab = "overview" | "activity" | "resources" | "directories" | "git";
-export type ActivityView = "operations" | "logs";
+export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
 export type ThemePreference = "system" | "light" | "dark";
 export type ColorPalette = "teal" | "white" | "paper" | "sky" | "sage" | "rose";
 

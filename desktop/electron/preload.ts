@@ -59,6 +59,70 @@ export interface OperationRecord {
   accessed_paths?: string[];
 }
 
+export interface SessionRecord {
+  session_id: string;
+  agent_id?: string;
+  workspace_id?: string;
+  repo?: string;
+  branch?: string;
+  mode?: string;
+  status: string;
+  started_at: string;
+  last_active_at: string;
+  ended_at?: string;
+  op_count: number;
+  cmd_count: number;
+  file_count: number;
+  pr_count: number;
+  last_error?: string;
+}
+
+export interface CommandRunRecord {
+  id: string;
+  operation_id: string;
+  session_id?: string;
+  workspace_id?: string;
+  repo?: string;
+  runner?: string;
+  argv_preview?: string;
+  exit_code?: number;
+  duration_ms?: number;
+  stdout_preview?: string;
+  sandbox_tier?: string;
+  status: string;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface FileAccessRecord {
+  id: number;
+  operation_id: string;
+  session_id?: string;
+  workspace_id?: string;
+  repo?: string;
+  path: string;
+  access_kind: string;
+  created_at: string;
+}
+
+export interface PullRequestRecord {
+  id: string;
+  operation_id?: string;
+  session_id?: string;
+  workspace_id?: string;
+  repo?: string;
+  provider: string;
+  branch?: string;
+  base_branch?: string;
+  pr_number?: number;
+  pr_url?: string;
+  title?: string;
+  head_sha?: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface LogEntry {
   time: string;
   level: string;
@@ -106,6 +170,37 @@ const api = {
   }): Promise<{ operations: OperationRecord[]; total: number; path: string }> =>
     ipcRenderer.invoke("graft:listOperations", params),
   clearOperations: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:clearOperations"),
+  listSessions: (params?: {
+    limit?: number;
+    workspace_id?: string;
+    repo?: string;
+    status?: string;
+  }): Promise<{ sessions: SessionRecord[]; total: number; db_path: string }> =>
+    ipcRenderer.invoke("graft:listSessions", params),
+  listCommands: (params?: {
+    limit?: number;
+    session_id?: string;
+    workspace_id?: string;
+    status?: string;
+    q?: string;
+  }): Promise<{ commands: CommandRunRecord[]; total: number; db_path: string }> =>
+    ipcRenderer.invoke("graft:listCommands", params),
+  listFiles: (params?: {
+    limit?: number;
+    session_id?: string;
+    workspace_id?: string;
+    path?: string;
+    kind?: string;
+  }): Promise<{ files: FileAccessRecord[]; total: number; db_path: string }> =>
+    ipcRenderer.invoke("graft:listFiles", params),
+  listPRs: (params?: {
+    limit?: number;
+    session_id?: string;
+    workspace_id?: string;
+    repo?: string;
+    status?: string;
+  }): Promise<{ pull_requests: PullRequestRecord[]; total: number; db_path: string }> =>
+    ipcRenderer.invoke("graft:listPRs", params),
   listLogs: (params?: {
     limit?: number;
     level?: string;
