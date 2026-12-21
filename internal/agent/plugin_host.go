@@ -236,7 +236,6 @@ type pluginProcess struct {
 	closed   atomic.Bool
 	waitDone chan struct{}
 	nextID   atomic.Int64
-	tools    []PluginToolDescriptor
 }
 
 type pluginSession struct {
