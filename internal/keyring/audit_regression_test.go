@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dervgen/graft-client/internal/envelope"
 )
 
 func TestKeyringHostAllowlistSSRFAndMasterKeyGating(t *testing.T) {
@@ -25,17 +27,17 @@ func TestKeyringHostAllowlistSSRFAndMasterKeyGating(t *testing.T) {
 		"10.0.0.1", "172.16.0.1", "192.168.1.1", "100.64.0.6",
 		"fd00:ec2::254", "64:ff9b::1.2.3.4", "198.18.0.1", "240.0.0.1", "255.255.255.255",
 	} {
-		if !isDisallowedDialIP(net.ParseIP(ipStr)) {
+		if !envelope.IsDisallowedDialIP(net.ParseIP(ipStr)) {
 			t.Fatalf("expected %s to be blocked by SSRF IP guard", ipStr)
 		}
 	}
-	if !IsMetadataOrSpecialIP(net.ParseIP("fd00:ec2::254")) {
+	if !envelope.IsMetadataOrSpecialIP(net.ParseIP("fd00:ec2::254")) {
 		t.Fatal("AWS IPv6 IMDS fd00:ec2::254 must be blocked by IsMetadataOrSpecialIP")
 	}
-	if IsMetadataOrSpecialIP(net.ParseIP("100.64.0.6")) {
+	if envelope.IsMetadataOrSpecialIP(net.ParseIP("100.64.0.6")) {
 		t.Fatal("Headscale mesh IP 100.64.0.6 must remain allowed in IsMetadataOrSpecialIP for SSH runners")
 	}
-	if isDisallowedDialIP(net.ParseIP("140.82.121.6")) {
+	if envelope.IsDisallowedDialIP(net.ParseIP("140.82.121.6")) {
 		t.Fatal("public GitHub IP should not be blocked")
 	}
 

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/dervgen/graft-client/internal/envelope"
 )
 
 func TestEnsureAutoMasterKey_ConcurrentNoOverwrite(t *testing.T) {
@@ -22,7 +24,7 @@ func TestEnsureAutoMasterKey_ConcurrentNoOverwrite(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			k, _, err := EnsureAutoMasterKey(keyPath, true)
+			k, _, err := envelope.EnsureAutoMasterKey(keyPath, true)
 			keys[idx] = k
 			errs[idx] = err
 		}(i)

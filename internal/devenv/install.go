@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/keyring"
+	"github.com/dervgen/graft-client/internal/envelope"
 	"github.com/dervgen/graft-client/internal/workspace"
 )
 
@@ -407,7 +407,7 @@ func (m *Manager) downloadFile(ctx context.Context, rawURL, destPath, expectedSH
 		if m.cfg.AllowLoopbackURL {
 			client = &http.Client{Timeout: 10 * time.Minute}
 		} else {
-			client = keyring.NewSafeHTTPClient(10 * time.Minute)
+			client = envelope.NewSafeHTTPClient(10 * time.Minute)
 		}
 	}
 	// Clone client with redirect validation so redirects cannot escape the host allowlist.

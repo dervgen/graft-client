@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/atomicfile"
+	"github.com/dervgen/graft-client/internal/envelope"
 )
 
 const (
@@ -38,11 +39,11 @@ const (
 	StatusError = "error"
 
 	// KeySourceEnv indicates encryption uses GRAFT_KEY_ENCRYPTION_KEY.
-	KeySourceEnv = "env"
+	KeySourceEnv = envelope.KeySourceEnv
 	// KeySourceLocalFile indicates encryption uses an auto-generated local master.key file.
-	KeySourceLocalFile = "local_file"
+	KeySourceLocalFile = envelope.KeySourceLocalFile
 	// KeySourceUnconfigured indicates non-loopback mode lacks GRAFT_KEY_ENCRYPTION_KEY.
-	KeySourceUnconfigured = "unconfigured"
+	KeySourceUnconfigured = envelope.KeySourceUnconfigured
 
 	envelopeVersion    = 1
 	hkdfInfo           = "graft-github-keys-v1"
@@ -53,9 +54,9 @@ const (
 
 var (
 	// ErrMasterKeyRequired is returned when non-loopback mode attempts writes without GRAFT_KEY_ENCRYPTION_KEY.
-	ErrMasterKeyRequired = errors.New("keyring: GRAFT_KEY_ENCRYPTION_KEY is required in non-loopback mode")
+	ErrMasterKeyRequired = envelope.ErrMasterKeyRequired
 	// ErrInvalidMasterKey is returned when the configured encryption key cannot decode to 32 bytes.
-	ErrInvalidMasterKey = errors.New("keyring: master key must decode to 32 bytes (64 hex chars or base64)")
+	ErrInvalidMasterKey = envelope.ErrInvalidMasterKey
 	// ErrNotFound is returned when a credential ID does not exist.
 	ErrNotFound = errors.New("keyring: key not found")
 	// ErrInvalidInput is returned when caller input violates field constraints.
@@ -215,7 +216,7 @@ func NewStore(cfg Config) (*Store, error) {
 	client := cfg.HTTPClient
 	if client == nil {
 		if cfg.APIBaseURLFunc == nil {
-			client = NewSafeHTTPClient(defaultHTTPTimeout)
+			client = envelope.NewSafeHTTPClient(defaultHTTPTimeout)
 		} else {
 			client = &http.Client{
 				Timeout: defaultHTTPTimeout,
@@ -247,14 +248,14 @@ func NewStore(cfg Config) (*Store, error) {
 		records:             make(map[string]storedRecord),
 	}
 
-	masterKey, keySource, err := ResolveMasterKey(cfg.MasterKey, keyFile, cfg.AllowAutoKeyFile)
+	masterKey, keySource, err := envelope.ResolveMasterKey(cfg.MasterKey, keyFile, cfg.AllowAutoKeyFile)
 	if err != nil {
 		return nil, err
 	}
 	s.masterKey = masterKey
 	s.keySource = keySource
 	if prevRaw := strings.TrimSpace(cfg.PrevMasterKey); prevRaw != "" {
-		prevKey, pErr := DecodeMasterKey(prevRaw)
+		prevKey, pErr := envelope.DecodeMasterKey(prevRaw)
 		if pErr != nil {
 			clear(s.masterKey)
 			return nil, fmt.Errorf("keyring: invalid prev master key: %w", pErr)
@@ -678,63 +679,12 @@ func (s *Store) ResolveTokenForRepo(keyID, repoURL string) (ResolvedCredential, 
 	return ResolvedCredential{}, fmt.Errorf("%w: multiple keys match %s/%s; specify key_id explicitly", ErrInvalidInput, owner, repo)
 }
 
-// NewSafeHTTPClient builds an HTTP client with DNS-rebinding-resistant SSRF dial filtering,
-// Proxy disabled (so env proxies cannot bypass IP filtering), and automatic redirects disabled.
-func NewSafeHTTPClient(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = defaultHTTPTimeout
-	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{
-		Proxy:                 nil,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, splitErr := net.SplitHostPort(addr)
-		if splitErr != nil {
-			return nil, splitErr
-		}
-		ips, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		for _, ipAddr := range ips {
-			if isDisallowedDialIP(ipAddr.IP) {
-				return nil, fmt.Errorf("refusing connection to restricted IP %s", ipAddr.IP.String())
-			}
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("no IP addresses resolved for %q", host)
-		}
-		var lastErr error
-		for _, ipAddr := range ips {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-			if dialErr == nil {
-				return conn, nil
-			}
-			lastErr = dialErr
-		}
-		return nil, lastErr
-	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
 // HTTPClient returns the store's configured outbound HTTP client (SSRF-hardened unless a test APIBaseURLFunc override is active).
 func (s *Store) HTTPClient() *http.Client {
 	if s != nil && s.httpClient != nil {
 		return s.httpClient
 	}
-	return NewSafeHTTPClient(defaultHTTPTimeout)
+	return envelope.NewSafeHTTPClient(defaultHTTPTimeout)
 }
 
 // APIBaseURLForHost returns the REST API base URL for host.
@@ -1056,7 +1006,7 @@ func (s *Store) ensureMasterKeyLocked() error {
 	if len(s.masterKey) == 32 {
 		return nil
 	}
-	raw, src, err := EnsureAutoMasterKey(s.masterKeyFilePath, s.allowAutoKeyFile)
+	raw, src, err := envelope.EnsureAutoMasterKey(s.masterKeyFilePath, s.allowAutoKeyFile)
 	if err != nil {
 		return err
 	}
@@ -1076,7 +1026,7 @@ func (s *Store) loadIfExists() error {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return atomicfile.ErrEmptyStateFile(s.statePath)
 	}
-	plain, usedPrev, err := OpenEnvelopeWithPrev(s.masterKey, s.prevMasterKey, hkdfInfo, raw)
+	plain, usedPrev, err := envelope.OpenEnvelopeWithPrev(s.masterKey, s.prevMasterKey, hkdfInfo, raw)
 	if err != nil {
 		return err
 	}
@@ -1093,7 +1043,7 @@ func (s *Store) loadIfExists() error {
 		s.records[rec.Summary.ID] = rec
 	}
 	if usedPrev {
-		s.prevKeyID = KeyID(s.prevMasterKey)
+		s.prevKeyID = envelope.KeyID(s.prevMasterKey)
 		if s.deferRotationCommit {
 			s.rotationPending = true
 		} else if err := s.saveLocked(); err != nil {
@@ -1120,7 +1070,7 @@ func (s *Store) RotationKeyIDs() (oldKeyID, newKeyID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.prevKeyID, KeyID(s.masterKey)
+	return s.prevKeyID, envelope.KeyID(s.masterKey)
 }
 
 // CommitKeyRotation re-encrypts the keyring vault with the active MasterKey.
@@ -1157,11 +1107,11 @@ func (s *Store) saveLocked() error {
 	}
 	defer clear(plain)
 
-	envBytes, err := SealEnvelope(s.masterKey, hkdfInfo, plain)
+	envBytes, err := envelope.SealEnvelope(s.masterKey, hkdfInfo, plain)
 	if err != nil {
 		return err
 	}
-	return WriteAtomic0600(s.statePath, envBytes)
+	return envelope.WriteAtomic0600(s.statePath, envBytes)
 }
 
 func (s *Store) isHostAllowedLocked(host string) bool {
@@ -1173,43 +1123,6 @@ func defaultAPIBaseURL(host string) string {
 		return "https://api.github.com"
 	}
 	return "https://" + host + "/api/v3"
-}
-
-var extraBlockedDialCIDRs = mustParseCIDRs([]string{
-	"100.64.0.0/10",      // CGNAT / Tailscale / Headscale mesh
-	"192.0.0.0/24",       // IETF protocol assignments
-	"198.18.0.0/15",      // benchmarking
-	"240.0.0.0/4",        // reserved
-	"255.255.255.255/32", // limited broadcast
-	"64:ff9b::/96",       // NAT64 well-known prefix
-	"64:ff9b:1::/48",     // NAT64 local-use prefix
-})
-
-func mustParseCIDRs(raws []string) []*net.IPNet {
-	out := make([]*net.IPNet, 0, len(raws))
-	for _, raw := range raws {
-		_, n, err := net.ParseCIDR(raw)
-		if err != nil {
-			panic("invalid CIDR " + raw + ": " + err.Error())
-		}
-		out = append(out, n)
-	}
-	return out
-}
-
-func isDisallowedDialIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || IsMetadataOrSpecialIP(ip) {
-		return true
-	}
-	for _, n := range extraBlockedDialCIDRs {
-		if n.Contains(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 func isStrictGitHost(host string) bool {
