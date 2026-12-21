@@ -174,29 +174,30 @@ type WorkspaceBrief struct {
 
 // AgentSummary is the public per-user summary of a connected or offline graft-agent.
 type AgentSummary struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	UserID          string            `json:"user_id"`
-	OS              string            `json:"os"`
-	Arch            string            `json:"arch"`
-	Version         string            `json:"version"`
-	Status          AgentStatus       `json:"status"`
-	SandboxTier     SandboxTier       `json:"sandbox_tier"`
-	MaxMode         string            `json:"max_mode"`
-	Capabilities    AgentCapabilities `json:"capabilities"`
-	AllowedCommands []string          `json:"allowed_commands,omitempty"`
-	CommandProfiles []string          `json:"command_profiles,omitempty"`
-	Plugins         []string          `json:"plugins,omitempty"`
-	Projects        []ProjectSummary  `json:"projects,omitempty"`
-	Workspaces      []WorkspaceBrief  `json:"workspaces,omitempty"`
-	Labels          []string          `json:"labels,omitempty"`
-	ActiveCalls     int               `json:"active_calls"`
-	RunningTasks    int               `json:"running_tasks"`
-	FreeDiskBytes   uint64            `json:"free_disk_bytes,omitempty"`
-	RTTMillis       int64             `json:"rtt_ms,omitempty"`
-	LastHeartbeatAt time.Time         `json:"last_heartbeat_at,omitzero"`
-	ConnectedSince  time.Time         `json:"connected_since,omitzero"`
-	CreatedAt       time.Time         `json:"created_at,omitzero"`
+	ID              string              `json:"id"`
+	Name            string              `json:"name"`
+	UserID          string              `json:"user_id"`
+	OS              string              `json:"os"`
+	Arch            string              `json:"arch"`
+	Version         string              `json:"version"`
+	Status          AgentStatus         `json:"status"`
+	SandboxTier     SandboxTier         `json:"sandbox_tier"`
+	MaxMode         string              `json:"max_mode"`
+	Capabilities    AgentCapabilities   `json:"capabilities"`
+	AllowedCommands []string            `json:"allowed_commands,omitempty"`
+	CommandProfiles []string            `json:"command_profiles,omitempty"`
+	Plugins         []string            `json:"plugins,omitempty"`
+	PluginTools     []PluginToolSummary `json:"plugin_tools,omitempty"`
+	Projects        []ProjectSummary    `json:"projects,omitempty"`
+	Workspaces      []WorkspaceBrief    `json:"workspaces,omitempty"`
+	Labels          []string            `json:"labels,omitempty"`
+	ActiveCalls     int                 `json:"active_calls"`
+	RunningTasks    int                 `json:"running_tasks"`
+	FreeDiskBytes   uint64              `json:"free_disk_bytes,omitempty"`
+	RTTMillis       int64               `json:"rtt_ms,omitempty"`
+	LastHeartbeatAt time.Time           `json:"last_heartbeat_at,omitzero"`
+	ConnectedSince  time.Time           `json:"connected_since,omitzero"`
+	CreatedAt       time.Time           `json:"created_at,omitzero"`
 }
 
 // DeviceCodeRequest initiates pairing for either graft-agent or graft-web-plugin.
@@ -239,19 +240,20 @@ type DeviceTokenResponse struct {
 
 // AgentHeartbeatRequest reports live state from graft-agent to graft-console.
 type AgentHeartbeatRequest struct {
-	Version         string            `json:"version,omitempty"`
-	SandboxTier     SandboxTier       `json:"sandbox_tier,omitempty"`
-	MaxMode         string            `json:"max_mode,omitempty"`
-	Capabilities    AgentCapabilities `json:"capabilities"`
-	AllowedCommands []string          `json:"allowed_commands,omitempty"`
-	CommandProfiles []string          `json:"command_profiles,omitempty"`
-	Plugins         []string          `json:"plugins,omitempty"`
-	Projects        []ProjectSummary  `json:"projects,omitempty"`
-	Workspaces      []WorkspaceBrief  `json:"workspaces,omitempty"`
-	InFlightCallIDs []string          `json:"in_flight_call_ids,omitempty"`
-	RunningTaskIDs  []string          `json:"running_task_ids,omitempty"`
-	FreeDiskBytes   uint64            `json:"free_disk_bytes,omitempty"`
-	RTTMillis       int64             `json:"rtt_ms,omitempty"`
+	Version         string              `json:"version,omitempty"`
+	SandboxTier     SandboxTier         `json:"sandbox_tier,omitempty"`
+	MaxMode         string              `json:"max_mode,omitempty"`
+	Capabilities    AgentCapabilities   `json:"capabilities"`
+	AllowedCommands []string            `json:"allowed_commands,omitempty"`
+	CommandProfiles []string            `json:"command_profiles,omitempty"`
+	Plugins         []string            `json:"plugins,omitempty"`
+	PluginTools     []PluginToolSummary `json:"plugin_tools,omitempty"`
+	Projects        []ProjectSummary    `json:"projects,omitempty"`
+	Workspaces      []WorkspaceBrief    `json:"workspaces,omitempty"`
+	InFlightCallIDs []string            `json:"in_flight_call_ids,omitempty"`
+	RunningTaskIDs  []string            `json:"running_task_ids,omitempty"`
+	FreeDiskBytes   uint64              `json:"free_disk_bytes,omitempty"`
+	RTTMillis       int64               `json:"rtt_ms,omitempty"`
 }
 
 // AgentHeartbeatResponse acknowledges a heartbeat and advertises current policy revision.

@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "presets": [
+    {
+      "id": "playwright",
+      "name": "Playwright Browser MCP",
+      "category": "browser",
+      "verified_level": "bundled",
+      "transport": "stdio",
+      "description": "Bundled isolated Playwright plugin with ARIA snapshots, <=2 MiB screenshots, credential_ref injection, and permanent Gemini/metadata blocklist.",
+      "upstream_url": "https://github.com/dervgen/graft-client/tree/main/plugins/playwright",
+      "license": "Apache-2.0",
+      "default_max_tier": "B",
+      "timeout_seconds": 60,
+      "max_tools": 16,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["plugins/playwright/server.mjs"],
+      "tool_tier_overrides": {
+        "auth_open": "C"
+      },
+      "install_hint": "cd plugins/playwright && npm install playwright && npx playwright install chromium"
+    },
+    {
+      "id": "chrome-devtools",
+      "name": "Chrome DevTools MCP",
+      "category": "browser",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Official Chrome DevTools Protocol MCP for network inspection, console errors, LCP/performance tracing, and live DOM debugging.",
+      "upstream_url": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "license": "Apache-2.0",
+      "default_max_tier": "B",
+      "timeout_seconds": 90,
+      "max_tools": 24,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-chrome-devtools-mcp>/build/src/index.js"],
+      "install_hint": "Install ChromeDevTools/chrome-devtools-mcp (or run with node.exe pointing at its JS entrypoint; on Windows avoid npx.cmd shim)."
+    },
+    {
+      "id": "blender",
+      "name": "Blender MCP (ahujasid/blender-mcp)",
+      "category": "dcc-3d",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Bridge to a running Blender instance over local TCP socket for scene inspection, modeling, materials, viewport capture, and bpy scripts.",
+      "upstream_url": "https://github.com/ahujasid/blender-mcp",
+      "license": "MIT",
+      "default_max_tier": "C",
+      "timeout_seconds": 180,
+      "max_tools": 24,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["blender-mcp"],
+      "bridge": {
+        "protocol": "tcp",
+        "host": "127.0.0.1",
+        "port": 9876
+      },
+      "allowed_env_keys": ["BLENDER_HOST", "BLENDER_PORT"],
+      "default_env": {
+        "BLENDER_HOST": "127.0.0.1",
+        "BLENDER_PORT": "9876"
+      },
+      "tool_tier_overrides": {
+        "execute_blender_code": "C",
+        "*_code": "C",
+        "delete_*": "C"
+      },
+      "install_hint": "Install addon.py in Blender, enable MCP server on 127.0.0.1:9876, and ensure uvx (uvx.exe on Windows, not a .cmd shim) is in PATH. Note: execute_blender_code is locked to Tier C."
+    },
+    {
+      "id": "unity",
+      "name": "Unity Editor MCP (CoplayDev/unity-mcp)",
+      "category": "game-engine",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Connect to Unity Editor to inspect scene hierarchies, place prefabs, manage assets, read console logs, and edit C# scripts.",
+      "upstream_url": "https://github.com/CoplayDev/unity-mcp",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 120,
+      "max_tools": 24,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["--from", "mcp-for-unity", "mcp-for-unity"],
+      "bridge": {
+        "protocol": "tcp",
+        "host": "127.0.0.1",
+        "port": 6400
+      },
+      "tool_tier_overrides": {
+        "execute_*": "C",
+        "run_*": "C",
+        "delete_*": "C",
+        "manage_script": "B"
+      },
+      "install_hint": "In Unity Package Manager add git URL https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main, start the bridge, and match --port if your setup wizard picks a port other than 6400."
+    },
+    {
+      "id": "unreal",
+      "name": "Unreal Engine MCP (chongdashu/unreal-mcp)",
+      "category": "game-engine",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Bridge to Unreal Engine Editor C++ plugin TCP socket for actor placement, level inspection, Blueprint automation, and Python tasks.",
+      "upstream_url": "https://github.com/chongdashu/unreal-mcp",
+      "license": "MIT",
+      "default_max_tier": "C",
+      "timeout_seconds": 120,
+      "max_tools": 24,
+      "command_candidates": ["python.exe", "python3", "python"],
+      "args_template": ["<path-to-unreal-mcp>/Python/unreal_mcp_server.py"],
+      "bridge": {
+        "protocol": "tcp",
+        "host": "127.0.0.1",
+        "port": 55557
+      },
+      "tool_tier_overrides": {
+        "*python*": "C",
+        "*execute*": "C",
+        "delete_*": "C"
+      },
+      "install_hint": "Enable the UnrealMCP plugin in your UE project (default TCP 127.0.0.1:55557) and pass the Python bridge script path via --arg."
+    },
+    {
+      "id": "godot",
+      "name": "Godot MCP (Coding-Solo/godot-mcp)",
+      "category": "game-engine",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Launch Godot editor, run projects, capture debug output, inspect scene trees, and create/edit nodes.",
+      "upstream_url": "https://github.com/Coding-Solo/godot-mcp",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 120,
+      "max_tools": 24,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-godot-mcp>/build/index.js"],
+      "allowed_env_keys": ["GODOT_PATH", "DEBUG"],
+      "tool_tier_overrides": {
+        "run_project": "B",
+        "*delete*": "C"
+      },
+      "install_hint": "Clone and build Coding-Solo/godot-mcp, pass build/index.js via --arg, and optionally set --env GODOT_PATH=<path-to-godot-binary>."
+    },
+    {
+      "id": "houdini",
+      "name": "SideFX Houdini MCP (healkeiser/fxhoudinimcp)",
+      "category": "dcc-3d",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Procedural node-graph bridge for SideFX Houdini (200+ upstream tools; filtered by recommended_include and max_tools to protect context window).",
+      "upstream_url": "https://github.com/healkeiser/fxhoudinimcp",
+      "license": "MIT",
+      "default_max_tier": "C",
+      "timeout_seconds": 180,
+      "max_tools": 24,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["fxhoudinimcp"],
+      "bridge": {
+        "protocol": "tcp",
+        "host": "127.0.0.1",
+        "port": 8089
+      },
+      "allowed_env_keys": ["HOUDINIMCP_HOST", "HOUDINIMCP_PORT"],
+      "default_env": {
+        "HOUDINIMCP_HOST": "127.0.0.1",
+        "HOUDINIMCP_PORT": "8089"
+      },
+      "recommended_include": ["get_*", "list_*", "inspect_*", "create_*", "set_*", "cook_*", "render_*"],
+      "tool_tier_overrides": {
+        "*python*": "C",
+        "*execute*": "C",
+        "delete_*": "C"
+      },
+      "install_hint": "Install fxhoudinimcp in Houdini (`python -m fxhoudinimcp install`), verify TCP port via --port / HOUDINIMCP_PORT, and keep include_tools scoped to stay within token budgets."
+    },
+    {
+      "id": "comfyui",
+      "name": "ComfyUI MCP (miller-joe/comfyui-mcp)",
+      "category": "aigc",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Connect to local ComfyUI HTTP API (127.0.0.1:8188) to inspect, modify, and queue generative image/video workflows.",
+      "upstream_url": "https://github.com/miller-joe/comfyui-mcp",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 300,
+      "max_tools": 24,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-comfyui-mcp>/dist/index.js", "--comfyui-url", "http://127.0.0.1:8188"],
+      "bridge": {
+        "protocol": "http",
+        "host": "127.0.0.1",
+        "port": 8188,
+        "path": "/system_stats"
+      },
+      "allowed_env_keys": ["COMFYUI_URL"],
+      "default_env": {
+        "COMFYUI_URL": "http://127.0.0.1:8188"
+      },
+      "tool_tier_overrides": {
+        "*install*": "C",
+        "*delete*": "C"
+      },
+      "install_hint": "Start ComfyUI on http://127.0.0.1:8188 and point node.exe at miller-joe/comfyui-mcp (alternative: official Comfy-Org/comfyui-mcp). On Windows avoid npx.cmd shim."
+    },
+    {
+      "id": "context7",
+      "name": "Context7 Docs MCP (@upstash/context7-mcp)",
+      "category": "docs",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Up-to-date, version-aware framework and library documentation lookup (read-only Tier A).",
+      "upstream_url": "https://github.com/upstash/context7",
+      "license": "MIT",
+      "default_max_tier": "A",
+      "timeout_seconds": 60,
+      "max_tools": 8,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-@upstash/context7-mcp>/dist/index.js"],
+      "secret_env": {
+        "CONTEXT7_API_KEY": "CONTEXT7_API_KEY"
+      },
+      "install_hint": "Install @upstash/context7-mcp locally and pass its JS entrypoint via --arg (or switch to transport=streamable_http with --url https://... if running a remote MCP endpoint)."
+    },
+    {
+      "id": "postgres",
+      "name": "PostgreSQL MCP (Read-Only Default)",
+      "category": "database",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Inspect schemas and run read-only SQL queries against PostgreSQL using a local host env secret DSN (never sent to control plane or LLM).",
+      "upstream_url": "https://pypi.org/project/postgres-mcp-server/",
+      "license": "MIT",
+      "default_max_tier": "A",
+      "timeout_seconds": 60,
+      "max_tools": 16,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["postgres-mcp-server"],
+      "secret_env": {
+        "POSTGRES_CONNECTION_STRING": "GRAFT_SECRET_PG_DSN"
+      },
+      "tool_tier_overrides": {
+        "execute_*": "C",
+        "write_*": "C",
+        "delete_*": "C",
+        "*drop*": "C",
+        "*alter*": "C"
+      },
+      "install_hint": "Always use a read-only PostgreSQL role. Export GRAFT_SECRET_PG_DSN on the agent host (never commit it into agent.json). Alternative: @microsoft/postgres-mcp via node.exe."
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite MCP (mcp-server-sqlite)",
+      "category": "database",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Inspect schemas and query local SQLite databases (read tools Tier A; write/create_table clamped to Tier B unless max_tier is raised).",
+      "upstream_url": "https://pypi.org/project/mcp-server-sqlite/",
+      "license": "MIT",
+      "default_max_tier": "A",
+      "timeout_seconds": 60,
+      "max_tools": 16,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["mcp-server-sqlite", "--db-path", "<path-to-db>"],
+      "tool_tier_overrides": {
+        "write_query": "B",
+        "create_table": "B",
+        "append_insight": "B"
+      },
+      "install_hint": "Pass --db-path <absolute-path-to-sqlite.db> when adding the preset (`graft-agent plugin add sqlite --db-path /path/to/app.db`)."
+    }
+  ]
+}

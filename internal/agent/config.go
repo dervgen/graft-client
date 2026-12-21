@@ -280,22 +280,8 @@ func ValidateConfig(cfg Config) error {
 		return err
 	}
 	for id, pcfg := range cfg.Plugins {
-		if err := ValidatePluginID(id); err != nil {
+		if err := ValidatePluginConfig(id, pcfg); err != nil {
 			return err
-		}
-		if tier := strings.ToUpper(strings.TrimSpace(pcfg.MaxTier)); tier != "" && tier != "A" && tier != "B" && tier != "C" {
-			return fmt.Errorf("agent: plugins[%q].max_tier %q must be A, B, or C", id, pcfg.MaxTier)
-		}
-		if pcfg.TimeoutSeconds != 0 && (pcfg.TimeoutSeconds < 5 || pcfg.TimeoutSeconds > 600) {
-			return fmt.Errorf("agent: plugins[%q].timeout_seconds must be between 5 and 600 (got %d)", id, pcfg.TimeoutSeconds)
-		}
-		if pcfg.Enabled && strings.TrimSpace(pcfg.Command) == "" {
-			return fmt.Errorf("agent: plugins[%q].command is required when enabled=true", id)
-		}
-		for i, arg := range pcfg.Args {
-			if strings.ContainsRune(arg, '\x00') {
-				return fmt.Errorf("agent: plugins[%q].args[%d] contains NUL byte", id, i)
-			}
 		}
 	}
 	seenAliases := make(map[string]bool, len(cfg.Projects))

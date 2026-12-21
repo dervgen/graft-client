@@ -313,11 +313,13 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	start := time.Now()
 	var activePlugins []string
+	var pluginTools []protocol.PluginToolSummary
 	r.mu.Lock()
 	ph := r.plugins
 	r.mu.Unlock()
 	if ph != nil {
 		activePlugins = ph.EnabledNames()
+		pluginTools = ph.ToolsSummary()
 	}
 	effectiveProfiles := r.cfg.CommandProfiles
 	if len(effectiveProfiles) == 0 {
@@ -331,6 +333,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		AllowedCommands: r.cfg.AllowedCommands,
 		CommandProfiles: effectiveProfiles,
 		Plugins:         activePlugins,
+		PluginTools:     pluginTools,
 		Projects:        projects,
 		Workspaces:      r.exec.Workspaces(),
 		InFlightCallIDs: inFlight,

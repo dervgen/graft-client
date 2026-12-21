@@ -1,0 +1,474 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/agent"
+)
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+func cmdPlugin(args []string) error {
+	if len(args) == 0 {
+		printPluginUsage()
+		return errors.New("missing plugin subcommand")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "catalog":
+		return cmdPluginCatalog(rest)
+	case "list":
+		return cmdPluginList(rest)
+	case "add":
+		return cmdPluginAdd(rest)
+	case "enable":
+		return cmdPluginToggle(rest, true)
+	case "disable":
+		return cmdPluginToggle(rest, false)
+	case "remove", "rm":
+		return cmdPluginRemove(rest)
+	case "doctor":
+		return cmdPluginDoctor(rest)
+	default:
+		printPluginUsage()
+		return fmt.Errorf("unknown plugin subcommand %q", sub)
+	}
+}
+
+func printPluginUsage() {
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent plugin <catalog|list|add|enable|disable|remove|doctor> [flags]")
+}
+
+func cmdPluginCatalog(args []string) error {
+	fs := flag.NewFlagSet("plugin catalog", flag.ContinueOnError)
+	category := fs.String("category", "", "Filter by category (browser, dcc-3d, game-engine, aigc, docs, database)")
+	asJSON := fs.Bool("json", false, "Emit JSON catalog")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	doc, err := agent.LoadPluginCatalog()
+	if err != nil {
+		return err
+	}
+	cat := strings.ToLower(strings.TrimSpace(*category))
+	var out []agent.PluginPreset
+	for _, p := range doc.Presets {
+		if cat != "" && strings.ToLower(p.Category) != cat {
+			continue
+		}
+		out = append(out, p)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"schema_version": doc.SchemaVersion, "presets": out})
+	}
+	for _, p := range out {
+		portInfo := ""
+		if p.Bridge != nil && p.Bridge.Port > 0 {
+			portInfo = fmt.Sprintf(" bridge=%s:%d", p.Bridge.Protocol, p.Bridge.Port)
+		}
+		fmt.Printf("%-16s %-12s %-8s %-15s tier=%-1s%s  %s\n",
+			p.ID, p.Category, p.VerifiedLevel, p.Transport, p.DefaultMaxTier, portInfo, p.Name)
+	}
+	return nil
+}
+
+func cmdPluginList(args []string) error {
+	fs := flag.NewFlagSet("plugin list", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	asJSON := fs.Bool("json", false, "Emit JSON list")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"plugins": cfg.Plugins})
+	}
+	if len(cfg.Plugins) == 0 {
+		fmt.Println("No plugins configured. Run `graft-agent plugin catalog` to browse presets.")
+		return nil
+	}
+	ids := make([]string, 0, len(cfg.Plugins))
+	for id := range cfg.Plugins {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		p := cfg.Plugins[id]
+		tr := p.Transport
+		if tr == "" {
+			tr = agent.TransportStdio
+		}
+		tier := p.MaxTier
+		if tier == "" {
+			tier = "B"
+		}
+		target := p.Command
+		if tr == agent.TransportStreamableHTTP {
+			target = p.URL
+		}
+		fmt.Printf("%-16s enabled=%-5v transport=%-15s max_tier=%-1s target=%s\n", id, p.Enabled, tr, tier, target)
+	}
+	return nil
+}
+
+func cmdPluginAdd(args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: graft-agent plugin add <preset-id|custom-id> [flags]")
+	}
+	presetOrID := strings.TrimSpace(args[0])
+	fs := flag.NewFlagSet("plugin add", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	alias := fs.String("id", "", "Custom plugin namespace id (default: preset id)")
+	enable := fs.Bool("enable", false, "Enable immediately after adding")
+	transport := fs.String("transport", "", "Override transport (stdio, app_bridge, streamable_http)")
+	cmdBin := fs.String("command", "", "Override executable command (avoid Windows .cmd/.bat/.ps1 shims)")
+	urlStr := fs.String("url", "", "Streamable HTTP endpoint URL")
+	maxTier := fs.String("max-tier", "", "Local risk tier ceiling (A, B, or C)")
+	timeoutSec := fs.Int("timeout", 0, "RPC timeout in seconds (5..600)")
+	maxTools := fs.Int("max-tools", 0, "Max tools exposed from this plugin (1..64)")
+	bridgePort := fs.Int("port", 0, "Override app_bridge loopback port")
+	dbPath := fs.String("db-path", "", "Convenience replacement for <path-to-db> (e.g. sqlite preset)")
+	var extraArgs, envFlags, secretEnvFlags, includeFlags, excludeFlags, headerEnvFlags, originFlags stringSliceFlag
+	fs.Var(&extraArgs, "arg", "Append/override command arg (repeatable; replaces preset args_template when specified)")
+	fs.Var(&envFlags, "env", "Non-secret child env override KEY=VALUE (repeatable)")
+	fs.Var(&secretEnvFlags, "secret-env", "Host secret env reference CHILD_KEY=HOST_ENV_NAME (repeatable)")
+	fs.Var(&headerEnvFlags, "secret-header-env", "HTTP secret header reference HEADER=HOST_ENV_NAME (repeatable)")
+	fs.Var(&originFlags, "allowed-origin", "Allowed origin for streamable_http (repeatable)")
+	fs.Var(&includeFlags, "include", "Include tool glob pattern (repeatable)")
+	fs.Var(&excludeFlags, "exclude", "Exclude tool glob pattern (repeatable)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+
+	id := strings.TrimSpace(*alias)
+	if id == "" {
+		id = presetOrID
+	}
+	if err := agent.ValidatePluginID(id); err != nil {
+		return err
+	}
+
+	var pcfg agent.PluginConfig
+	var hint string
+	preset, found, pErr := agent.FindPluginPreset(presetOrID)
+	if pErr != nil {
+		return pErr
+	}
+	if found {
+		pcfg = agent.BuildPluginConfigFromPreset(preset)
+		hint = preset.InstallHint
+	} else {
+		pcfg = agent.PluginConfig{
+			Transport:      agent.TransportStdio,
+			MaxTier:        "B",
+			TimeoutSeconds: 60,
+		}
+	}
+
+	if *transport != "" {
+		tr, err := agent.NormalizePluginTransport(*transport)
+		if err != nil {
+			return err
+		}
+		pcfg.Transport = tr
+	}
+	if *cmdBin != "" {
+		pcfg.Command = strings.TrimSpace(*cmdBin)
+	}
+	if *urlStr != "" {
+		pcfg.URL = strings.TrimSpace(*urlStr)
+	}
+	if len(extraArgs) > 0 {
+		pcfg.Args = slices.Clone(extraArgs)
+	}
+	if *dbPath != "" {
+		for i, a := range pcfg.Args {
+			if a == "<path-to-db>" {
+				pcfg.Args[i] = *dbPath
+			}
+		}
+	}
+	if *maxTier != "" {
+		pcfg.MaxTier = strings.ToUpper(strings.TrimSpace(*maxTier))
+	}
+	if *timeoutSec > 0 {
+		pcfg.TimeoutSeconds = *timeoutSec
+	}
+	if *maxTools > 0 {
+		pcfg.MaxTools = *maxTools
+	}
+	if *bridgePort > 0 {
+		if pcfg.Bridge == nil {
+			pcfg.Bridge = &agent.PluginBridgeConfig{Protocol: "tcp", Host: "127.0.0.1"}
+		}
+		pcfg.Bridge.Port = *bridgePort
+	}
+	if len(originFlags) > 0 {
+		pcfg.AllowedOrigins = slices.Clone(originFlags)
+	}
+	if len(includeFlags) > 0 {
+		pcfg.IncludeTools = slices.Clone(includeFlags)
+	}
+	if len(excludeFlags) > 0 {
+		pcfg.ExcludeTools = slices.Clone(excludeFlags)
+	}
+	if len(envFlags) > 0 {
+		if pcfg.Env == nil {
+			pcfg.Env = make(map[string]string)
+		}
+		for _, kv := range envFlags {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return fmt.Errorf("invalid --env %q (expected KEY=VALUE)", kv)
+			}
+			pcfg.Env[strings.TrimSpace(k)] = v
+		}
+	}
+	if len(secretEnvFlags) > 0 {
+		if pcfg.SecretEnv == nil {
+			pcfg.SecretEnv = make(map[string]string)
+		}
+		for _, kv := range secretEnvFlags {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return fmt.Errorf("invalid --secret-env %q (expected CHILD_KEY=HOST_ENV_NAME)", kv)
+			}
+			pcfg.SecretEnv[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	if len(headerEnvFlags) > 0 {
+		if pcfg.SecretHeaderEnv == nil {
+			pcfg.SecretHeaderEnv = make(map[string]string)
+		}
+		for _, kv := range headerEnvFlags {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return fmt.Errorf("invalid --secret-header-env %q (expected HEADER=HOST_ENV_NAME)", kv)
+			}
+			pcfg.SecretHeaderEnv[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	pcfg.Enabled = *enable
+
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Plugins == nil {
+		cfg.Plugins = make(map[string]agent.PluginConfig)
+	}
+	cfg.Plugins[id] = pcfg
+	if err := agent.ValidateConfig(cfg); err != nil {
+		return err
+	}
+	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("saved plugin %q (enabled=%v transport=%s max_tier=%s) to %s\n", id, pcfg.Enabled, pcfg.Transport, pcfg.MaxTier, *cfgPath)
+	if hint != "" {
+		fmt.Printf("setup hint: %s\n", hint)
+	}
+	return nil
+}
+
+func cmdPluginToggle(args []string, enable bool) error {
+	fs := flag.NewFlagSet("plugin toggle", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		verb := "disable"
+		if enable {
+			verb = "enable"
+		}
+		return fmt.Errorf("usage: graft-agent plugin %s <id> [--config path]", verb)
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	pcfg, ok := cfg.Plugins[id]
+	if !ok {
+		return fmt.Errorf("plugin %q not found in %s", id, *cfgPath)
+	}
+	pcfg.Enabled = enable
+	cfg.Plugins[id] = pcfg
+	if err := agent.ValidateConfig(cfg); err != nil {
+		return err
+	}
+	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("plugin %q enabled=%v\n", id, enable)
+	return nil
+}
+
+func cmdPluginRemove(args []string) error {
+	fs := flag.NewFlagSet("plugin remove", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: graft-agent plugin remove <id> [--config path]")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg.Plugins[id]; !ok {
+		return fmt.Errorf("plugin %q not found in %s", id, *cfgPath)
+	}
+	delete(cfg.Plugins, id)
+	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("removed plugin %q\n", id)
+	return nil
+}
+
+type pluginDoctorEntry struct {
+	ID        string   `json:"id"`
+	Enabled   bool     `json:"enabled"`
+	Transport string   `json:"transport"`
+	OK        bool     `json:"ok"`
+	Issues    []string `json:"issues,omitempty"`
+}
+
+func cmdPluginDoctor(args []string) error {
+	fs := flag.NewFlagSet("plugin doctor", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	asJSON := fs.Bool("json", false, "Emit JSON report")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	if fs.NArg() == 1 {
+		target := strings.TrimSpace(fs.Arg(0))
+		if _, ok := cfg.Plugins[target]; !ok {
+			return fmt.Errorf("plugin %q not found in %s", target, *cfgPath)
+		}
+		ids = []string{target}
+	} else {
+		for id := range cfg.Plugins {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+	}
+	reports := make([]pluginDoctorEntry, 0, len(ids))
+	for _, id := range ids {
+		reports = append(reports, diagnosePlugin(id, cfg.Plugins[id]))
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"plugins": reports})
+	}
+	if len(reports) == 0 {
+		fmt.Println("No plugins configured.")
+		return nil
+	}
+	for _, r := range reports {
+		status := "ok"
+		if !r.OK {
+			status = "issues"
+		}
+		fmt.Printf("%-16s enabled=%-5v transport=%-15s status=%s\n", r.ID, r.Enabled, r.Transport, status)
+		for _, issue := range r.Issues {
+			fmt.Printf("  - %s\n", issue)
+		}
+	}
+	return nil
+}
+
+func diagnosePlugin(id string, pcfg agent.PluginConfig) pluginDoctorEntry {
+	tr, err := agent.NormalizePluginTransport(pcfg.Transport)
+	entry := pluginDoctorEntry{ID: id, Enabled: pcfg.Enabled, Transport: tr, OK: true}
+	if err != nil {
+		entry.OK = false
+		entry.Issues = append(entry.Issues, err.Error())
+		return entry
+	}
+	if err := agent.ValidatePluginConfig(id, pcfg); err != nil {
+		entry.OK = false
+		entry.Issues = append(entry.Issues, err.Error())
+	}
+	if tr == agent.TransportStreamableHTTP {
+		if _, err := agent.ValidatePluginURL(pcfg.URL, pcfg.AllowedOrigins); err != nil {
+			entry.OK = false
+			entry.Issues = append(entry.Issues, err.Error())
+		}
+		for hdr, envKey := range pcfg.SecretHeaderEnv {
+			if val, ok := os.LookupEnv(strings.TrimSpace(envKey)); !ok || strings.TrimSpace(val) == "" {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("missing host env var %q for header %q", envKey, hdr))
+			}
+		}
+	} else {
+		cmdName := strings.TrimSpace(pcfg.Command)
+		if cmdName == "" {
+			entry.OK = false
+			entry.Issues = append(entry.Issues, "command is empty")
+		} else if agent.IsUnsafeWindowsShim(cmdName) {
+			entry.OK = false
+			entry.Issues = append(entry.Issues, fmt.Sprintf("command %q is an unsafe Windows shim; use a native .exe", cmdName))
+		} else if resolved, lErr := exec.LookPath(cmdName); lErr != nil {
+			entry.OK = false
+			entry.Issues = append(entry.Issues, fmt.Sprintf("command %q not found on PATH: %v", cmdName, lErr))
+		} else if agent.IsUnsafeWindowsShim(resolved) {
+			entry.OK = false
+			entry.Issues = append(entry.Issues, fmt.Sprintf("command %q resolved to unsafe Windows shim %q", cmdName, resolved))
+		}
+		for childKey, hostKey := range pcfg.SecretEnv {
+			if val, ok := os.LookupEnv(strings.TrimSpace(hostKey)); !ok || strings.TrimSpace(val) == "" {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("missing host env var %q for secret_env[%q]", hostKey, childKey))
+			}
+		}
+		for _, a := range pcfg.Args {
+			if strings.Contains(a, "<path-to-") {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("placeholder arg %q must be replaced with real path", a))
+			}
+		}
+	}
+	if pcfg.Bridge != nil && pcfg.Bridge.Port > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := agent.ProbePluginBridge(ctx, pcfg.Bridge); err != nil {
+			entry.OK = false
+			entry.Issues = append(entry.Issues, err.Error()+" (is the desktop app running with its MCP addon enabled?)")
+		}
+		cancel()
+	}
+	return entry
+}
