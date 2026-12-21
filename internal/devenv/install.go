@@ -494,6 +494,10 @@ func unpackToolchainArtifact(ctx context.Context, name, sourceURL, pkgPath, stag
 	}
 }
 
+func isAbsSymlinkTarget(target string) bool {
+	return filepath.IsAbs(target) || strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\")
+}
+
 func extractTarGzStripTop(archivePath, destDir string, placeTopBinsInBinDir bool) error {
 	return extractTarGzStripTopContext(context.Background(), archivePath, destDir, placeTopBinsInBinDir)
 }
@@ -622,7 +626,7 @@ func extractTarGzStripTopContext(ctx context.Context, archivePath, destDir strin
 			}
 		case tar.TypeSymlink:
 			linkTarget := filepath.Clean(hdr.Linkname)
-			if filepath.IsAbs(linkTarget) {
+			if isAbsSymlinkTarget(hdr.Linkname) || isAbsSymlinkTarget(linkTarget) {
 				return fmt.Errorf("absolute symlink in archive refused: %q -> %q", hdr.Name, hdr.Linkname)
 			}
 			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), linkTarget))
@@ -998,7 +1002,7 @@ func validateExtractedTree(destDir string) error {
 			if err != nil {
 				return err
 			}
-			if filepath.IsAbs(linkTarget) {
+			if isAbsSymlinkTarget(linkTarget) {
 				return fmt.Errorf("absolute symlink in archive refused: %q -> %q", rel, linkTarget)
 			}
 			lexResolved := filepath.Clean(filepath.Join(filepath.Dir(p), linkTarget))
@@ -1032,7 +1036,7 @@ func checkRelativeSymlinkChainWithinRoot(cleanDest, startPath string) error {
 	if err != nil {
 		return err
 	}
-	if filepath.IsAbs(target) {
+	if isAbsSymlinkTarget(target) {
 		rel, _ := filepath.Rel(cleanDest, startPath)
 		return fmt.Errorf("absolute symlink in chain refused: %q -> %q", rel, target)
 	}
@@ -1077,7 +1081,7 @@ func checkRelativeSymlinkChainWithinRoot(cleanDest, startPath string) error {
 			if rErr != nil {
 				return rErr
 			}
-			if filepath.IsAbs(linkTgt) {
+			if isAbsSymlinkTarget(linkTgt) {
 				rel, _ := filepath.Rel(cleanDest, startPath)
 				return fmt.Errorf("absolute symlink in chain refused: %q -> %q", rel, linkTgt)
 			}

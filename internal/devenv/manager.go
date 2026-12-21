@@ -653,9 +653,14 @@ func (m *Manager) HostPathEnv() string {
 func (m *Manager) LookupBinary(name string) (binaryPath, source string) {
 	_, managedBins := m.SandboxToolchainDirs()
 	for _, dir := range managedBins {
-		cand := filepath.Join(dir, name)
-		if info, err := os.Stat(cand); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
-			return cand, "managed"
+		cands := []string{filepath.Join(dir, name)}
+		if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+			cands = append(cands, filepath.Join(dir, name+".exe"))
+		}
+		for _, cand := range cands {
+			if info, err := os.Stat(cand); err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0) {
+				return cand, "managed"
+			}
 		}
 	}
 	if p, err := exec.LookPath(name); err == nil && strings.TrimSpace(p) != "" {

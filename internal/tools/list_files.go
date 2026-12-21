@@ -395,6 +395,7 @@ func precheckGitIgnoredChildrenWithLimit(ctx context.Context, wsRoot string, roo
 	if len(candidates) == 0 {
 		return
 	}
+	sort.Strings(candidates)
 
 	gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

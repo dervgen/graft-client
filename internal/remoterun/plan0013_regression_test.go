@@ -225,8 +225,12 @@ func TestPlan0013_ColabFailClosedUsageUnknownGPUAndUnreliableRelease(t *testing.
 }
 
 func TestPlan0013_BuildRemoteSyncCommandAtomicSwap(t *testing.T) {
-	baseDir := t.TempDir()
-	dstDir := filepath.Join(baseDir, "ws_1")
+	baseDir := "/tmp/graft-test-sync"
+	dstDir := "/tmp/graft-test-sync/ws_1"
+	if runtime.GOOS == "linux" {
+		baseDir = t.TempDir()
+		dstDir = filepath.Join(baseDir, "ws_1")
+	}
 	posixCmd, err := buildRemoteSyncCommand("linux", baseDir, dstDir)
 	if err != nil {
 		t.Fatalf("linux buildRemoteSyncCommand: %v", err)

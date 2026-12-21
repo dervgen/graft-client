@@ -1,0 +1,229 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dervgen/graft-client/internal/agent"
+)
+
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	fnErr := fn()
+	_ = w.Close()
+	os.Stdout = orig
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+	return buf.String(), fnErr
+}
+
+func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	allowedDir := filepath.Join(tmp, "projects")
+	if err := os.MkdirAll(allowedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// config set validates absolute root path and persists fields.
+	if err := cmdConfig([]string{"set", "--config", cfgPath, "--add-allowed-root", "relative/path"}); err == nil {
+		t.Fatal("expected relative --add-allowed-root to fail")
+	}
+	if err := cmdConfig([]string{"bogus"}); err == nil {
+		t.Fatal("expected unknown config subcommand to fail")
+	}
+
+	out, err := captureStdout(t, func() error {
+		return cmdConfig([]string{
+			"set",
+			"--config", cfgPath,
+			"--console", "https://graft.example.com",
+			"--name", "dev-box",
+			"--max-mode", "exec",
+			"--max-memory-mb", "2048",
+			"--tmpfs-mb", "512",
+			"--max-disk-gb", "10",
+			"--timeout-seconds", "120",
+			"--max-concurrency", "4",
+			"--log-level", "debug",
+			"--log-retention-days", "14",
+			"--log-max-file-mb", "10",
+			"--log-payload-mode", "preview",
+			"--add-allowed-root", allowedDir,
+		})
+	})
+	if err != nil || !strings.Contains(out, "Saved config") {
+		t.Fatalf("cmdConfig set = (%q, %v)", out, err)
+	}
+
+	// Duplicate allowed root stays idempotent.
+	if _, err := captureStdout(t, func() error {
+		return cmdConfig([]string{"set", "--config", cfgPath, "--add-allowed-root", allowedDir})
+	}); err != nil {
+		t.Fatalf("duplicate add-allowed-root failed: %v", err)
+	}
+
+	showOut, err := captureStdout(t, func() error {
+		return cmdConfig([]string{"show", "--config", cfgPath})
+	})
+	if err != nil {
+		t.Fatalf("cmdConfig show: %v", err)
+	}
+	var cfg agent.Config
+	if err := json.Unmarshal([]byte(showOut), &cfg); err != nil {
+		t.Fatalf("decode config show: %v\n%s", err, showOut)
+	}
+	if cfg.AgentName != "dev-box" || cfg.ConsoleURL != "https://graft.example.com" || cfg.MaxMode != "exec" ||
+		cfg.Resources.MaxMemoryMB != 2048 || cfg.Resources.TmpfsMB != 512 || cfg.Resources.MaxDiskGB != 10 ||
+		cfg.Resources.CommandTimeoutSeconds != 120 || cfg.MaxExecConcurrency != 4 ||
+		cfg.Logging.Level != "debug" || cfg.Logging.RetentionDays != 14 || cfg.Logging.MaxFileMB != 10 ||
+		cfg.Logging.PayloadMode != "preview" || len(cfg.AllowedRoots) != 1 {
+		t.Fatalf("unexpected persisted config: %+v", cfg)
+	}
+
+	// status (text and JSON).
+	stText, err := captureStdout(t, func() error {
+		return cmdStatus([]string{"--config", cfgPath})
+	})
+	if err != nil || !strings.Contains(stText, "name=dev-box") || !strings.Contains(stText, "paired=false") {
+		t.Fatalf("cmdStatus text = (%q, %v)", stText, err)
+	}
+	stJSON, err := captureStdout(t, func() error {
+		return cmdStatus([]string{"--config", cfgPath, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("cmdStatus json: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(stJSON), &parsed); err != nil {
+		t.Fatalf("decode status json: %v", err)
+	}
+	if parsed["cli_only_ready"] != true || parsed["paired"] != false {
+		t.Fatalf("unexpected status json: %+v", parsed)
+	}
+
+	// doctor outputs core diagnostics and standalone Electron fallback.
+	docOut, err := captureStdout(t, func() error {
+		return cmdDoctor([]string{"--config", cfgPath})
+	})
+	if err != nil || !strings.Contains(docOut, "sandbox_tier=") || !strings.Contains(docOut, "electron_ui=") {
+		t.Fatalf("cmdDoctor = (%q, %v)", docOut, err)
+	}
+}
+
+func TestHistoryLogsUIFallbackAndUIAPIGuards(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	cfg := agent.DefaultConfig()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.TokenFile = filepath.Join(tmp, "agent.token")
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	act, _, err := openActivity(cfg, "secret-token-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := act.RecordOperation(agent.OperationRecord{
+		Event:       "tool_call",
+		Tool:        "read_file",
+		Status:      "completed",
+		Action:      "main.go",
+		ArgvPreview: "read main.go",
+		DurationMS:  12,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slog.New(act.NewLogHandler(io.Discard)).Info("hello-log-entry")
+
+	histText, err := captureStdout(t, func() error {
+		return cmdHistory([]string{"--config", cfgPath, "--tool", "read_file"})
+	})
+	if err != nil || !strings.Contains(histText, "tool_call:read_file") {
+		t.Fatalf("cmdHistory text = (%q, %v)", histText, err)
+	}
+	histJSON, err := captureStdout(t, func() error {
+		return cmdHistory([]string{"--config", cfgPath, "--json"})
+	})
+	if err != nil || !strings.Contains(histJSON, `"total": 1`) {
+		t.Fatalf("cmdHistory json = (%q, %v)", histJSON, err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return cmdHistory([]string{"--config", cfgPath, "--clear"})
+	}); err != nil {
+		t.Fatalf("cmdHistory clear: %v", err)
+	}
+	emptyHist, err := captureStdout(t, func() error {
+		return cmdHistory([]string{"--config", cfgPath})
+	})
+	if err != nil || !strings.Contains(emptyHist, "No operation records found") {
+		t.Fatalf("empty cmdHistory = (%q, %v)", emptyHist, err)
+	}
+
+	logsText, err := captureStdout(t, func() error {
+		return cmdLogs([]string{"--config", cfgPath, "--lines", "10"})
+	})
+	if err != nil || !strings.Contains(logsText, "hello-log-entry") {
+		t.Fatalf("cmdLogs text = (%q, %v)", logsText, err)
+	}
+	logsJSON, err := captureStdout(t, func() error {
+		return cmdLogs([]string{"--config", cfgPath, "--json"})
+	})
+	if err != nil || !strings.Contains(logsJSON, `"total": 1`) {
+		t.Fatalf("cmdLogs json = (%q, %v)", logsJSON, err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return cmdLogs([]string{"--config", cfgPath, "--clear"})
+	}); err != nil {
+		t.Fatalf("cmdLogs clear: %v", err)
+	}
+	emptyLogs, err := captureStdout(t, func() error {
+		return cmdLogs([]string{"--config", cfgPath})
+	})
+	if err != nil || !strings.Contains(emptyLogs, "No log entries found") {
+		t.Fatalf("empty cmdLogs = (%q, %v)", emptyLogs, err)
+	}
+
+	// cmdUI with unbuilt desktop directory reports actionable error.
+	unbuilt := filepath.Join(tmp, "desktop-unbuilt")
+	if err := os.MkdirAll(unbuilt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unbuilt, "package.json"), []byte(`{"name":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_AGENT_DESKTOP_DIR", "")
+	if err := cmdUI([]string{"--config", cfgPath, "--desktop-dir", unbuilt}); err == nil || !strings.Contains(err.Error(), "not built yet") {
+		t.Fatalf("expected unbuilt desktop error, got %v", err)
+	}
+
+	// cmdUIAPI rejects non-loopback bind before opening a listener.
+	if err := cmdUIAPI([]string{"--config", cfgPath, "--listen", "0.0.0.0:9999"}); err == nil || !strings.Contains(err.Error(), "refusing non-loopback") {
+		t.Fatalf("expected non-loopback refusal, got %v", err)
+	}
+
+	// cmdRun fails loudly when unpaired.
+	if err := cmdRun([]string{"--config", cfgPath}); err == nil || !strings.Contains(err.Error(), "agent not paired") {
+		t.Fatalf("expected unpaired cmdRun error, got %v", err)
+	}
+	// cmdLogout succeeds cleanly even when token file does not exist.
+	if _, err := captureStdout(t, func() error {
+		return cmdLogout([]string{"--config", cfgPath})
+	}); err != nil {
+		t.Fatalf("cmdLogout without token failed: %v", err)
+	}
+}
