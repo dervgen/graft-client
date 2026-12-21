@@ -3,7 +3,7 @@ import type { AgentConfig, LoggingConfig } from "./env";
 export type Tab = "overview" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "logs";
 export type ThemePreference = "system" | "light" | "dark";
-export type ColorPalette = "teal" | "paper" | "sky" | "sage" | "rose";
+export type ColorPalette = "teal" | "white" | "paper" | "sky" | "sage" | "rose";
 
 export interface PaletteOption {
   id: ColorPalette;
@@ -13,6 +13,7 @@ export interface PaletteOption {
 
 export const PALETTE_OPTIONS: PaletteOption[] = [
   { id: "teal", name: "Slate Teal", desc: "Cool neutral" },
+  { id: "white", name: "Pure White", desc: "Minimal monochrome" },
   { id: "paper", name: "Warm Paper", desc: "Daylight alabaster" },
   { id: "sky", name: "Nordic Sky", desc: "Crisp frost blue" },
   { id: "sage", name: "Soft Sage", desc: "Botanical linen" },
@@ -54,7 +55,7 @@ export const DEFAULT_LOGGING: Required<LoggingConfig> = {
 export const THEME_STORAGE_KEY = "graft-color-scheme";
 export const PALETTE_STORAGE_KEY = "graft-color-palette";
 
-const VALID_PALETTES = new Set<ColorPalette>(["teal", "paper", "sky", "sage", "rose"]);
+const VALID_PALETTES = new Set<ColorPalette>(["teal", "white", "paper", "sky", "sage", "rose"]);
 
 export function readStoredPalette(): ColorPalette {
   try {
