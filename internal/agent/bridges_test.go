@@ -40,7 +40,7 @@ func TestEffectiveAndUnwiredCapabilities(t *testing.T) {
 		t.Fatalf("expected wired capabilities to stay enabled, got %+v", eff)
 	}
 	missing := UnwiredCapabilities(req, wired)
-	wantMissing := []string{"allow_fork", "allow_github", "allow_ssh", "allow_colab"}
+	wantMissing := []string{"allow_fork", "allow_github", "allow_ssh", "allow_colab", "fleet_sync"}
 	if !slices.Equal(missing, wantMissing) {
 		t.Fatalf("UnwiredCapabilities() = %v, want %v", missing, wantMissing)
 	}
