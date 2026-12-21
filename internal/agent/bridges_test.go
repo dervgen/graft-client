@@ -164,10 +164,10 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 
 	// ToolsExecutorAdapter.RunningTaskIDs delegates safely (empty when no task running).
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
-		Registry: reg,
-		Notes:    b1.Notes,
-		Fleets:   b1.Fleets,
-		Reviews:  b1.Reviews,
+		Registry:     reg,
+		Notes:        b1.Notes,
+		Fleets:       b1.Fleets,
+		Reviews:      b1.Reviews,
 		InitEnv:      b1.InitEnv,
 		RemoteRunner: b1.RemoteRunner,
 		MaxMode:      workspace.ModeExec,
