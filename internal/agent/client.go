@@ -121,7 +121,7 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		return nil, errors.New("agent: LocalExecutor is required")
 	}
 	if version == "" {
-		version = "0.7.1-dev"
+		version = "1.0.0-dev"
 	}
 	cfg.ConsoleURL = consoleURL
 	slots := cfg.MaxExecConcurrency
