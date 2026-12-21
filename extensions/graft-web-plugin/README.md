@@ -1,10 +1,10 @@
-# web-antigravity
+# graft-web-plugin
 
 零构建依赖的 **Manifest V3** Chrome 侧边栏（Side Panel）扩展（`minimum_chrome_version: 114`），面向 `https://gemini.google.com/*` 上的 `graft` MCP 工具确认弹窗，提供四档权限模式、按对话覆盖与监控、受控后台防节流保活、标签组防休眠，以及中英双语（`zh-CN` / `en`）审批时间线与诊断快照。
 
 Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version: 114`) for `graft` MCP confirmation dialogs on `https://gemini.google.com/*`, with 4-tier permission modes, per-conversation overrides and tracking, controlled background tab keepalive, tab group & Memory Saver protection, and a bilingual (`zh-CN` / `en`) approval timeline with diagnostics.
 
-> 设计文档 / Design Doc: [RFC-0010](../../docs/rfcs/RFC-0010-web-antigravity-chrome-extension.md) · 维护 Skill: [.agents/skills/web-antigravity-extension/SKILL.md](../../.agents/skills/web-antigravity-extension/SKILL.md) · 接入指南: [docs/gemini-web-install.md](../../docs/gemini-web-install.md#34-可选安装-web-antigravity-chrome-侧边栏权限插件)
+> 说明：本扩展位于 `graft-client/extensions/graft-web-plugin/`，服务端设计文档（RFC-0010）、维护 Skill 与安装指南位于私有/服务端仓库 `graft-server`。
 
 ## 安全与合规边界 / Security Guarantees
 
@@ -22,7 +22,7 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 | **Auto（自动，默认）** | 自动，优先「始终允许」 | 人工确认 | 人工确认 | 保活按开关；不强制归组 |
 | **Turbo（全速）** | 自动，优先「始终允许」 | 自动（可关） | **默认仍拦截**（需显式覆写） | 自动加入标签组 + 防休眠 + 保活 |
 
-### 29 个工具分档明细（镜像自 `internal/toolspec/catalog.go`）
+### 29 个工具分档明细（镜像自 `protocol/tools.json`）
 
 - **A 档（22）**：
   - 只读（13）：`list_workspaces`, `workspace_context`, `list_files`, `read_file`, `search_text`, `git_inspect`, `task_status`, `github_list_repos`, `github_pr_status`, `github_issue`, `ssh_list_targets`, `colab_list`, `fleet_inspect`
@@ -45,7 +45,7 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 3. 打开 Chrome 访问 `chrome://extensions` → 开启右上角 **开发者模式 / Developer mode** → **加载已解压的扩展程序 / Load unpacked**，选择解压后的 `web-antigravity/`。
 
 ### 方式 B：从仓库源码直接加载
-在 `chrome://extensions` 开发者模式下直接选择 `extensions/web-antigravity`。
+在 `chrome://extensions` 开发者模式下直接选择 `extensions/graft-web-plugin`。
 
 ### 从旧版 `dervgen-graft-auto-allow` 升级
 旧版 `extensions/dervgen-graft-auto-allow` Popup 插件已在 PR #158 中由 `web-antigravity` 替代：请先在 `chrome://extensions` 中移除或禁用旧插件，再加载 `web-antigravity/` 并刷新所有已打开的 Gemini 标签页，以避免两个插件同时监听同一确认弹窗。
@@ -62,18 +62,9 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 ## 开发、打包与校验 / Development & Validation
 
 ```bash
-# 运行 20 项单测与 MV3/CSP/i18n/零 RPC/catalog.go 漂移校验
-just ext-check
-# 等价原生 Node 命令（Windows 无需 bash/just 亦可运行）
-node --test extensions/web-antigravity/test/*.test.mjs
-node extensions/web-antigravity/test/validate.mjs
-
-# 确定性打包为 web/dist/downloads/web-antigravity.zip（自动排除 test/.git/node_modules）
-just package-extension
-# 或：node scripts/package-extension.mjs --out web/dist/downloads/web-antigravity.zip
-
-# 校验仓库级 SSOT 计数一致性
-bash scripts/check-ssot-sync.sh
+# 运行扩展单测与 MV3/CSP/i18n/零 RPC 校验（Node 22+）
+node --test extensions/graft-web-plugin/test/*.test.mjs
+node extensions/graft-web-plugin/test/validate.mjs
 ```
 
-`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `internal/toolspec/catalog.go` 全部 29 个工具名和 `Title` 零漂移。
+`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性。

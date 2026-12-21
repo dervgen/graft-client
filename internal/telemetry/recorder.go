@@ -1011,7 +1011,7 @@ func (r *Recorder) writeLoop() {
 		f, ok := openFiles[full]
 		if !ok {
 			var err error
-			f, err = os.OpenFile(full, os.O_CREATE|os.O_APPEND|os.O_WRONLY|flagNoFollow, 0o600)
+			f, err = openAppendNoFollow(full)
 			if err != nil {
 				r.maintainMu.RUnlock()
 				r.dropped.Add(1)
@@ -1461,23 +1461,6 @@ func streamLabel(stream writeStreamKind) string {
 	default:
 		return "interaction"
 	}
-}
-
-func openRegularNoFollow(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|flagNoFollow|flagNonBlock, 0)
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, fmt.Errorf("telemetry path is not a regular file: %s", path)
-	}
-	return f, nil
 }
 
 func gzipToTemp(srcPath string) (string, string, error) {

@@ -37,11 +37,12 @@ graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本
 
 控制面（`graft-console`）采用统一的 **Session（活跃会话槽位）** 策略，避免干扰 Gemini Web 的 MCP 连接池：
 
-| 套餐 | 最大并发 Session | 有效期 | 调用量限制 | 备注 |
-|---|---|---|---|---|
-| **Free** | **1 个 session** | **可用 7 天**（自首次激活/建号起算） | **不限量**（`0`） | 体验完整本地执行与日志留存 |
-| **Pro** | **5 个 session** | 按订阅周期续费 | **不限量**（`0`） | 适合多机协作（笔记本 / 台式机 / 云开发机） |
-| **Ultra** | **不限量**（`0`） | 按订阅周期续费 | **不限量**（`0`） | 团队/重度多机不限活跃会话 |
+| 套餐 | 最大并发 Session | 月费 | 有效期 | 调用量限制 | 备注 |
+|---|---|---|---|---|---|
+| **Free** | **1 个 session** | $0 | **可用 7 天**（自首次激活/建号起算） | **不限量**（`0`） | 体验完整本地执行与日志留存 |
+| **Starter** | **2 个 session** | $4.9 | 按订阅周期续费 | **不限量**（`0`） | 适合双机轻量协作 |
+| **Pro** | **5 个 session** | $9.9 | 按订阅周期续费 | **不限量**（`0`） | 适合多机协作（笔记本 / 台式机 / 云开发机） |
+| **Ultra**（隐藏） | **不限量**（`0`） | 按内部方案 | 按订阅周期续费 | **不限量**（`0`） | 团队/重度多机不限活跃会话（`hidden: true`） |
 
 > **注**：本地 `agent.db`（兼容旧 `operations.jsonl`）与 `agent.log` 始终留在开发者本机，不受云端套餐限制。
 
@@ -115,7 +116,7 @@ cd ..
 2. **核心安全数据 100% 本地化**：资源上限、`allowed_roots`、GitHub/GitLab PAT（`git-hosts.enc`）、SSH 私钥、源码、**操作记录（`agent.db`）与日志（`agent.log`）**均仅保存在本机。
 3. **落盘前双侧脱敏**：所有操作参数预览、argv、结果预览与结构化日志在写入磁盘及镜像 stdout 前均经过 `internal/telemetry.Redactor` 与敏感键名过滤。
 4. **加固零 Tecton Electron**：`desktop/` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP `connect-src 'none'`，禁止 `dangerouslySetInnerHTML`。
-5. **诚实沙箱档位**：如实上报 `linux_bwrap`、`windows_wsl2_bwrap`、`macos_seatbelt`、`windows_appcontainer_job`、`windows_job_restricted` 或 `unsandboxed_trusted`。
+5. **诚实沙箱档位与桥接能力**：当前实现仅在 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`，其余平台如实上报 `unsandboxed_trusted`（待原生 Seatbelt/JobObject runner 落地后再启用对应档位）。未接入宿主桥接的能力（当前为 `fork_workspace` / GitHub / SSH / Colab）会在心跳与 `doctor` 中如实屏蔽并告警。
 6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。
 7. **插件最小权限与 SSRF 护栏**：MCP 插件默认关闭，工具风险档位与 `tool_tier_overrides` 只允许单调收紧；`env` 禁止覆盖系统/加载器/`GRAFT_*`/云与 Git 令牌，`secret_env` / `secret_header_env` 仅引用宿主环境变量名并自动脱敏；`streamable_http` 远端强制 HTTPS、拦截元数据 IP 与 `gemini.google.com` 等域名且限制同源重定向。
 
