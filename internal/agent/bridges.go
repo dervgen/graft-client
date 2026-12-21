@@ -30,6 +30,8 @@ var _ tools.RemoteRunnerBridge = (*remoterun.Store)(nil)
 // so cmdDoctor and runtime construction share a single source of truth.
 func DefaultWiredBridges() WiredBridges {
 	return WiredBridges{
+		HasForker:       true,
+		HasGitHub:       true,
 		HasInitEnv:      true,
 		HasRemoteRunner: true,
 		HasFleetStore:   true,
@@ -118,6 +120,10 @@ type RuntimeBridges struct {
 	Notes         *workspace.NotesStore
 	Fleets        *workspace.FleetStore
 	Reviews       *workspace.ReviewStore
+	Forker        tools.WorkspaceForker
+	MirrorLister  func(ctx context.Context) []string
+	GitHub        tools.GitHubBridge
+	GitHosts      *GitHostStore
 	InitEnv       tools.InitEnvBridge
 	RemoteRunner  tools.RemoteRunnerBridge
 	Wired         WiredBridges
@@ -152,6 +158,23 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if reg != nil {
 		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
 	}
+	var forker *localWorkspaceForker
+	var mirrorLister func(ctx context.Context) []string
+	if reg != nil && cfg.DataDir != "" {
+		forker = newLocalWorkspaceForker(cfg.DataDir, reg)
+		mirrorLister = forker.listMirrors
+	}
+	var gitHosts *GitHostStore
+	var ghBridge tools.GitHubBridge
+	if stateDir != "" {
+		gitHosts, err = NewGitHostStore(stateDir)
+		if err != nil {
+			return RuntimeBridges{}, fmt.Errorf("agent: open git host store: %w", err)
+		}
+		if reg != nil && cfg.DataDir != "" {
+			ghBridge = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
+		}
+	}
 	var rrStore *remoterun.Store
 	if cfg.DataDir != "" {
 		rrStore, err = remoterun.NewStore(remoterun.StoreConfig{
@@ -164,14 +187,24 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		}
 	}
 	wired := DefaultWiredBridges()
+	wired.HasForker = forker != nil
+	wired.HasGitHub = ghBridge != nil
 	wired.HasInitEnv = initEnv != nil
 	wired.HasRemoteRunner = rrStore != nil
 	wired.HasFleetStore = fleets != nil
 	wired.HasReviews = reviews != nil
+	var forkerIface tools.WorkspaceForker
+	if forker != nil {
+		forkerIface = forker
+	}
 	return RuntimeBridges{
 		Notes:         notes,
 		Fleets:        fleets,
 		Reviews:       reviews,
+		Forker:        forkerIface,
+		MirrorLister:  mirrorLister,
+		GitHub:        ghBridge,
+		GitHosts:      gitHosts,
 		InitEnv:       initEnv,
 		RemoteRunner:  rrStore,
 		Wired:         wired,
