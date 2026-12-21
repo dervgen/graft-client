@@ -1065,6 +1065,15 @@ export function App(): React.JSX.Element {
                         const title = op.tool ? `${op.event}: ${op.tool}` : op.event;
                         const tone = op.is_error ? "danger" : statusTone(op.status);
                         const dur = formatDuration(op.duration_ms);
+                        const hasDetails = Boolean(
+                          op.argv_preview ||
+                            op.args_preview ||
+                            op.result_preview ||
+                            (op.accessed_paths && op.accessed_paths.length > 0) ||
+                            op.session_id ||
+                            op.action ||
+                            op.sandbox_tier,
+                        );
                         return (
                           <div className="op-row" key={op.id}>
                             <div className="op-summary">
@@ -1091,19 +1100,21 @@ export function App(): React.JSX.Element {
                                   {op.error_code ? <span>· {op.error_code}</span> : null}
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost"
-                                aria-expanded={expanded}
-                                aria-controls={detailId}
-                                aria-label={`${expanded ? "Hide" : "Show"} details for ${title}`}
-                                onClick={() => setExpandedOpId(expanded ? null : op.id)}
-                              >
-                                <IconChevron className={`icon-sm op-chevron ${expanded ? "op-chevron--open" : ""}`} />
-                                {expanded ? "Hide" : "Details"}
-                              </button>
+                              {hasDetails ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ghost"
+                                  aria-expanded={expanded}
+                                  aria-controls={detailId}
+                                  aria-label={`${expanded ? "Hide" : "Show"} details for ${title}`}
+                                  onClick={() => setExpandedOpId(expanded ? null : op.id)}
+                                >
+                                  <IconChevron className={`icon-sm op-chevron ${expanded ? "op-chevron--open" : ""}`} />
+                                  {expanded ? "Hide" : "Details"}
+                                </button>
+                              ) : null}
                             </div>
-                            {expanded ? (
+                            {hasDetails && expanded ? (
                               <div id={detailId} className="op-details">
                                 {op.argv_preview ? (
                                   <div>
@@ -1133,11 +1144,13 @@ export function App(): React.JSX.Element {
                                     </div>
                                   </div>
                                 ) : null}
-                                <div className="row">
-                                  {op.session_id ? <span className="muted">session: <code className="inline-code">{op.session_id}</code></span> : null}
-                                  {op.action ? <span className="muted">action: <code className="inline-code">{op.action}</code></span> : null}
-                                  {op.sandbox_tier ? <span className="muted">sandbox: <code className="inline-code">{op.sandbox_tier}</code></span> : null}
-                                </div>
+                                {op.session_id || op.action || op.sandbox_tier ? (
+                                  <div className="row">
+                                    {op.session_id ? <span className="muted">session: <code className="inline-code">{op.session_id}</code></span> : null}
+                                    {op.action ? <span className="muted">action: <code className="inline-code">{op.action}</code></span> : null}
+                                    {op.sandbox_tier ? <span className="muted">sandbox: <code className="inline-code">{op.sandbox_tier}</code></span> : null}
+                                  </div>
+                                ) : null}
                               </div>
                             ) : null}
                           </div>
