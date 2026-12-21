@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -91,6 +92,8 @@ type LogFilter struct {
 type ActivityStore struct {
 	mu       sync.Mutex
 	dir      string
+	dbPath   string
+	db       *sql.DB
 	opsPath  string
 	logPath  string
 	cfg      LoggingConfig
@@ -126,14 +129,23 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redacto
 	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
 		return nil, fmt.Errorf("agent: create logs dir %q: %w", cleanDir, err)
 	}
+	dbPath := filepath.Join(cleanDir, auditDBFileName)
+	db, err := openAuditSQLite(dbPath)
+	if err != nil {
+		return nil, err
+	}
 	st := &ActivityStore{
 		dir:      cleanDir,
+		dbPath:   dbPath,
+		db:       db,
 		opsPath:  filepath.Join(cleanDir, operationsFileName),
 		logPath:  filepath.Join(cleanDir, agentLogFileName),
 		cfg:      cfg,
 		redactor: redactor,
 		now:      func() time.Time { return time.Now().UTC() },
 	}
+	st.backfillLegacyOperations()
+	st.pruneExpiredSQLite()
 	st.pruneExpiredLocked(st.opsPath)
 	st.pruneExpiredLocked(st.logPath)
 	return st, nil
@@ -256,6 +268,16 @@ func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
 			rec.Status = "ok"
 		}
 	}
+	// Extract structured command/PR metadata before payload truncation or metadata-mode stripping.
+	rawArgvJSON, rawCwd := extractCommandArgs(rec.ArgsPreview)
+	prMeta := extractPullRequestMeta(rec.Tool, rec.Repo, rec.ResultPreview, rec.IsError)
+	if rawArgvJSON != "" && rawArgvJSON != "[]" && s.redactor != nil {
+		rawArgvJSON = s.sanitizeString(rawArgvJSON, maxPreviewBytes)
+	}
+	if rawCwd != "" {
+		rawCwd = s.sanitizeString(rawCwd, 512)
+	}
+
 	limit := s.payloadLimit()
 	rec.ArgvPreview = s.sanitizeString(rec.ArgvPreview, maxPreviewBytes)
 	if limit == 0 {
@@ -276,6 +298,11 @@ func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
 	rec.Action = s.sanitizeString(rec.Action, 128)
 	rec.ErrorCode = s.sanitizeString(rec.ErrorCode, 128)
 
+	if s.db != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.recordOperationSQLite(rec, rawArgvJSON, rawCwd, prMeta)
+	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -402,6 +429,9 @@ func (s *ActivityStore) QueryOperations(f OperationFilter) ([]OperationRecord, i
 	if s == nil {
 		return []OperationRecord{}, 0, nil
 	}
+	if s.db != nil {
+		return s.queryOperationsSQLite(f)
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = defaultOpsQueryLimit
@@ -464,6 +494,11 @@ func (s *ActivityStore) ClearOperations() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db != nil {
+		if err := s.clearSQLiteOperations(); err != nil {
+			return err
+		}
+	}
 	return removeWithBackups(s.opsPath)
 }
 
@@ -562,7 +597,11 @@ func (s *ActivityStore) Stats() (opsCount int, logsCount int) {
 	if s == nil {
 		return 0, 0
 	}
-	opsCount = countJSONLLines(s.opsPath)
+	if s.db != nil {
+		_ = s.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&opsCount)
+	} else {
+		opsCount = countJSONLLines(s.opsPath)
+	}
 	logsCount = countJSONLLines(s.logPath)
 	return opsCount, logsCount
 }

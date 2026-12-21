@@ -138,6 +138,7 @@ func TestHistoryLogsUIFallbackAndUIAPIGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = act.Close() }()
 	if err := act.RecordOperation(agent.OperationRecord{
 		Event:       "tool_call",
 		Tool:        "read_file",

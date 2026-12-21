@@ -32,6 +32,7 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
+	defer func() { _ = st.Close() }()
 
 	// Record operations including a secret value and sensitive arg key.
 	if err := st.RecordOperation(OperationRecord{
@@ -110,6 +111,7 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = metaStore.Close() }()
 	_ = metaStore.RecordOperation(OperationRecord{
 		Event:         "tool_call",
 		CallID:        "call_meta",
@@ -147,6 +149,7 @@ func TestLocalAPIOperationsLogsAndRunnerRecording(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = act.Close() }()
 	tok := "local-ephemeral-token-0123456789"
 	api, err := NewLocalAPIServer(cfgPath, tok, "0.7.1", true, gitStore)
 	if err != nil {
