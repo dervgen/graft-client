@@ -12,9 +12,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/atomicfile"
 )
 
 // ProjectConfig registers a local repository exposed to graft-console strictly by alias.

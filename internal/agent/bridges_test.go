@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func TestEffectiveAndUnwiredCapabilities(t *testing.T) {

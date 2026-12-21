@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/telemetry"
 )
 
 func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {

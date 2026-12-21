@@ -9,8 +9,8 @@ import (
 	"github.com/dervgen/graft-client/internal/devenv"
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 // WiredBridges summarizes which optional host-side bridges are actually wired in the runtime.

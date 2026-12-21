@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/telemetry"
 )
 
 // TestHelperMCPStdioServer acts as an in-process mock MCP stdio plugin subprocess.

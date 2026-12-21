@@ -19,8 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/telemetry"
 )
 
 const (

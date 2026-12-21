@@ -3,8 +3,8 @@ package tools
 import (
 	"testing"
 
-	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func TestCatalogMatchesProtocolToolsSSOT(t *testing.T) {
