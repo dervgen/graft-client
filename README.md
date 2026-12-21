@@ -27,7 +27,7 @@ graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本
 | `<ConfigDir>/agent.json` | 控制台 URL、资源上限、`allowed_roots`、日志轮转与保留策略 | `0600` 原子写入 |
 | `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌 | `0600` 原子写入 |
 | `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT | AES-256-GCM，`0600` |
-| `<DataDir>/logs/agent.db` | **本地 SQLite (WAL) 结构化审计库**（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；落盘前双侧脱敏，启动自动幂等回填旧 `operations.jsonl`） | `0600`，按 `retention_days` 自动级联清理 |
+| `<DataDir>/logs/agent.db` | **本地 SQLite (WAL) 结构化审计库**（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；落盘前双侧脱敏，启用 `secure_delete(ON)`，启动单事务幂等回填旧 `operations.jsonl`） | `0600`（含 `-wal`/`-shm`），按 `retention_days` 清理过期操作（级联 `command_runs`/`file_accesses`、`pull_requests.operation_id` 置空、重算并清理空过期 `sessions`） |
 | `<DataDir>/logs/operations.jsonl` | 兼容保留的旧版 JSONL 操作记录（自动导入至 `agent.db`） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
 | `<DataDir>/logs/agent.log` | **本地结构化运行日志**（JSONL；同时镜像可读文本至 stdout，落盘与输出双侧脱敏） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
 
@@ -43,7 +43,7 @@ graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本
 | **Pro** | **5 个 session** | 按订阅周期续费 | **不限量**（`0`） | 适合多机协作（笔记本 / 台式机 / 云开发机） |
 | **Ultra** | **不限量**（`0`） | 按订阅周期续费 | **不限量**（`0`） | 团队/重度多机不限活跃会话 |
 
-> **注**：本地 `operations.jsonl` 与 `agent.log` 始终留在开发者本机，不受云端套餐限制。
+> **注**：本地 `agent.db`（兼容旧 `operations.jsonl`）与 `agent.log` 始终留在开发者本机，不受云端套餐限制。
 
 ---
 
@@ -112,7 +112,7 @@ cd ..
 ## 安全保证
 
 1. **仅出站连接**：`graft-agent` 仅主动出站连接 HTTPS/443（回环地址允许 HTTP）。本地 `ui-api` 强制绑定 `127.0.0.1`/`localhost` 并校验 `>= 16` 字节一次性 Bearer 令牌。
-2. **核心安全数据 100% 本地化**：资源上限、`allowed_roots`、GitHub/GitLab PAT（`git-hosts.enc`）、SSH 私钥、源码、**操作记录（`operations.jsonl`）与日志（`agent.log`）**均仅保存在本机。
+2. **核心安全数据 100% 本地化**：资源上限、`allowed_roots`、GitHub/GitLab PAT（`git-hosts.enc`）、SSH 私钥、源码、**操作记录（`agent.db`）与日志（`agent.log`）**均仅保存在本机。
 3. **落盘前双侧脱敏**：所有操作参数预览、argv、结果预览与结构化日志在写入磁盘及镜像 stdout 前均经过 `internal/telemetry.Redactor` 与敏感键名过滤。
 4. **加固零 Tecton Electron**：`desktop/` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP `connect-src 'none'`，禁止 `dangerouslySetInnerHTML`。
 5. **诚实沙箱档位**：如实上报 `linux_bwrap`、`windows_wsl2_bwrap`、`macos_seatbelt`、`windows_appcontainer_job`、`windows_job_restricted` 或 `unsandboxed_trusted`。

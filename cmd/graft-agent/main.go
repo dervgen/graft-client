@@ -198,15 +198,19 @@ func cmdLogin(args []string) error {
 		}
 		return err
 	}
-	if act, _, aErr := openActivity(cfg, tok.Token); aErr == nil {
+	if act, _, aErr := openActivity(cfg, tok.Token); aErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
+	} else {
 		defer func() { _ = act.Close() }()
-		_ = act.RecordOperation(agent.OperationRecord{
+		if recErr := act.RecordOperation(agent.OperationRecord{
 			Event:       "pair",
 			AgentID:     cfg.AgentID,
 			SandboxTier: string(tier),
 			Action:      cfg.ConsoleURL,
 			Status:      "ok",
-		})
+		}); recErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to record pair audit event: %v\n", recErr)
+		}
 		slog.New(act.NewLogHandler(nil)).Info("paired graft-agent", "agent_id", cfg.AgentID, "console_url", cfg.ConsoleURL, "sandbox_tier", string(tier))
 	}
 	fmt.Printf("Paired agent %s (%s) with %s\n", cfg.AgentName, cfg.AgentID, cfg.ConsoleURL)
@@ -235,19 +239,23 @@ func cmdLogout(args []string) error {
 	if err := agent.DeleteToken(cfg.TokenFile); err != nil {
 		return err
 	}
-	if act, _, aErr := openActivity(cfg, tok); aErr == nil {
+	if act, _, aErr := openActivity(cfg, tok); aErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
+	} else {
 		defer func() { _ = act.Close() }()
 		status := "ok"
 		if revokeErr != nil {
 			status = "error"
 		}
-		_ = act.RecordOperation(agent.OperationRecord{
+		if recErr := act.RecordOperation(agent.OperationRecord{
 			Event:   "logout",
 			AgentID: cfg.AgentID,
 			Action:  cfg.ConsoleURL,
 			Status:  status,
 			IsError: revokeErr != nil,
-		})
+		}); recErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to record logout audit event: %v\n", recErr)
+		}
 		logger := slog.New(act.NewLogHandler(nil))
 		if revokeErr != nil {
 			logger.Warn("failed to revoke remote agent token during logout", "agent_id", cfg.AgentID, "error", revokeErr)
@@ -425,10 +433,14 @@ func cmdStatus(args []string) error {
 	paired := tokErr == nil
 	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBinary("bwrap"))
 	logsDir := agent.DefaultLogsDir(cfg)
+	auditDB := filepath.Join(logsDir, "agent.db")
 	opsCount, logsCount := 0, 0
-	if act, _, aErr := openActivity(cfg); aErr == nil {
+	if act, _, aErr := openActivity(cfg); aErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
+	} else {
 		opsCount, logsCount = act.Stats()
 		logsDir = act.Dir()
+		auditDB = act.DBPath()
 		_ = act.Close()
 	}
 	profiles := cfg.CommandProfiles
@@ -456,6 +468,7 @@ func cmdStatus(args []string) error {
 			"sandbox_tier":         tier,
 			"config_path":          *cfgPath,
 			"logs_dir":             logsDir,
+			"audit_db":             auditDB,
 			"operations_count":     opsCount,
 			"logs_count":           logsCount,
 			"command_profiles":     profiles,
@@ -500,6 +513,7 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("config=%s\n", *cfgPath)
 	fmt.Printf("data_dir=%s\n", cfg.DataDir)
 	fmt.Printf("logs_dir=%s\n", logsDir)
+	fmt.Printf("audit_db=%s\n", filepath.Join(logsDir, "agent.db"))
 	fmt.Printf("operations_file=%s\n", filepath.Join(logsDir, "operations.jsonl"))
 	fmt.Printf("log_file=%s\n", filepath.Join(logsDir, "agent.log"))
 	globalRulesStatus := "absent"
@@ -622,13 +636,17 @@ func cmdConfig(args []string) error {
 		if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
 			return err
 		}
-		if act, _, aErr := openActivity(cfg); aErr == nil {
-			_ = act.RecordOperation(agent.OperationRecord{
+		if act, _, aErr := openActivity(cfg); aErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
+		} else {
+			if recErr := act.RecordOperation(agent.OperationRecord{
 				Event:   "config_update",
 				AgentID: cfg.AgentID,
 				Action:  "cli",
 				Status:  "ok",
-			})
+			}); recErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: failed to record config_update audit event: %v\n", recErr)
+			}
 			_ = act.Close()
 		}
 		fmt.Printf("Saved config to %s\n", *cfgPath)
@@ -685,6 +703,10 @@ func cmdHistory(args []string) error {
 			enc.SetIndent("", "  ")
 			return enc.Encode(map[string]any{"sessions": items, "total": total, "db_path": act.DBPath()})
 		}
+		if len(items) == 0 {
+			fmt.Printf("No session records found (%s).\n", act.DBPath())
+			return nil
+		}
 		for _, s := range items {
 			fmt.Printf("%s  %-16s  %-16s  ops=%-3d cmd=%-3d files=%-3d prs=%-2d  %s\n",
 				s.LastActiveAt.UTC().Format(time.RFC3339), s.SessionID, s.Repo, s.OpCount, s.CmdCount, s.FileCount, s.PRCount, s.Branch)
@@ -702,6 +724,10 @@ func cmdHistory(args []string) error {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(map[string]any{"commands": items, "total": total, "db_path": act.DBPath()})
+		}
+		if len(items) == 0 {
+			fmt.Printf("No command records found (%s).\n", act.DBPath())
+			return nil
 		}
 		for _, c := range items {
 			fmt.Printf("%s  %-8s  exit=%-3d  %4dms  %-10s  %s\n",
@@ -721,6 +747,10 @@ func cmdHistory(args []string) error {
 			enc.SetIndent("", "  ")
 			return enc.Encode(map[string]any{"files": items, "total": total, "db_path": act.DBPath()})
 		}
+		if len(items) == 0 {
+			fmt.Printf("No file access records found (%s).\n", act.DBPath())
+			return nil
+		}
 		for _, f := range items {
 			fmt.Printf("%s  %-6s  %-16s  %s\n",
 				f.CreatedAt.UTC().Format(time.RFC3339), f.AccessKind, f.SessionID, f.Path)
@@ -738,6 +768,10 @@ func cmdHistory(args []string) error {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
 			return enc.Encode(map[string]any{"pull_requests": items, "total": total, "db_path": act.DBPath()})
+		}
+		if len(items) == 0 {
+			fmt.Printf("No pull request records found (%s).\n", act.DBPath())
+			return nil
 		}
 		for _, pr := range items {
 			fmt.Printf("%s  %-9s  #%-4d  %-20s  %s  %s\n",
@@ -770,7 +804,7 @@ func cmdHistory(args []string) error {
 		})
 	}
 	if len(items) == 0 {
-		fmt.Printf("No operation records found (%s).\n", act.OperationsPath())
+		fmt.Printf("No operation records found (%s).\n", act.DBPath())
 		return nil
 	}
 	for _, op := range items {
@@ -793,7 +827,7 @@ func cmdHistory(args []string) error {
 			strings.TrimSpace(detail),
 		)
 	}
-	fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.OperationsPath())
+	fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.DBPath())
 	return nil
 }
 
