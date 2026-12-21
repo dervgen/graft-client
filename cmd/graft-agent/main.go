@@ -192,9 +192,13 @@ func cmdLogin(args []string) error {
 	}
 	if err := agent.SaveToken(cfg.TokenFile, tok.Token); err != nil {
 		if prevCfgErr == nil {
-			_ = os.WriteFile(*cfgPath, prevCfgRaw, 0o600)
+			if rbErr := os.WriteFile(*cfgPath, prevCfgRaw, 0o600); rbErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: failed to restore previous config %s after token save error: %v\n", *cfgPath, rbErr)
+			}
 		} else if errors.Is(prevCfgErr, os.ErrNotExist) {
-			_ = os.Remove(*cfgPath)
+			if rbErr := os.Remove(*cfgPath); rbErr != nil && !errors.Is(rbErr, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "warning: failed to remove partial config %s after token save error: %v\n", *cfgPath, rbErr)
+			}
 		}
 		return err
 	}
