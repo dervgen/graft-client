@@ -12,6 +12,7 @@
     "build": "pnpm run build:renderer && pnpm run build:electron",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "check": "node test/check-no-tecton.mjs",
+    "test": "node --test test/*.test.mjs",
     "start": "electron ."
   },
   "dependencies": {

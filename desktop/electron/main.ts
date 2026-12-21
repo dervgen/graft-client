@@ -9,6 +9,7 @@ let agentProc: ChildProcessWithoutNullStreams | null = null;
 let localBaseURL = "";
 let localToken = "";
 let mainWin: BrowserWindow | null = null;
+let isQuitting = false;
 
 function resolveAgentBinary(): string {
   if (process.env.GRAFT_AGENT_BIN && process.env.GRAFT_AGENT_BIN.trim()) {
@@ -121,6 +122,57 @@ function registerIPC(): void {
     },
   );
   ipcMain.handle("graft:clearOperations", () => callLocalAPI("DELETE", "/local/v1/operations"));
+  ipcMain.handle(
+    "graft:listSessions",
+    (_ev, params?: { limit?: number; workspace_id?: string; repo?: string; status?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit) qs.set("limit", String(params.limit));
+      if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+      if (params?.repo) qs.set("repo", params.repo);
+      if (params?.status) qs.set("status", params.status);
+      const query = qs.toString();
+      return callLocalAPI("GET", `/local/v1/sessions${query ? `?${query}` : ""}`);
+    },
+  );
+  ipcMain.handle(
+    "graft:listCommands",
+    (_ev, params?: { limit?: number; session_id?: string; workspace_id?: string; status?: string; q?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit) qs.set("limit", String(params.limit));
+      if (params?.session_id) qs.set("session_id", params.session_id);
+      if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+      if (params?.status) qs.set("status", params.status);
+      if (params?.q) qs.set("q", params.q);
+      const query = qs.toString();
+      return callLocalAPI("GET", `/local/v1/commands${query ? `?${query}` : ""}`);
+    },
+  );
+  ipcMain.handle(
+    "graft:listFiles",
+    (_ev, params?: { limit?: number; session_id?: string; workspace_id?: string; path?: string; kind?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit) qs.set("limit", String(params.limit));
+      if (params?.session_id) qs.set("session_id", params.session_id);
+      if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+      if (params?.path) qs.set("path", params.path);
+      if (params?.kind) qs.set("kind", params.kind);
+      const query = qs.toString();
+      return callLocalAPI("GET", `/local/v1/files${query ? `?${query}` : ""}`);
+    },
+  );
+  ipcMain.handle(
+    "graft:listPRs",
+    (_ev, params?: { limit?: number; session_id?: string; workspace_id?: string; repo?: string; status?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit) qs.set("limit", String(params.limit));
+      if (params?.session_id) qs.set("session_id", params.session_id);
+      if (params?.workspace_id) qs.set("workspace_id", params.workspace_id);
+      if (params?.repo) qs.set("repo", params.repo);
+      if (params?.status) qs.set("status", params.status);
+      const query = qs.toString();
+      return callLocalAPI("GET", `/local/v1/prs${query ? `?${query}` : ""}`);
+    },
+  );
   ipcMain.handle("graft:listLogs", (_ev, params?: { limit?: number; level?: string; q?: string }) => {
     const qs = new URLSearchParams();
     if (params?.limit) qs.set("limit", String(params.limit));
@@ -182,10 +234,44 @@ app.whenReady().then(async () => {
   await createWindow();
 });
 
-app.on("before-quit", () => {
-  if (agentProc && !agentProc.killed) {
-    agentProc.kill("SIGTERM");
+async function shutdownLocalAPI(): Promise<void> {
+  const proc = agentProc;
+  if (!proc || proc.killed) {
     agentProc = null;
+    return;
+  }
+  const exited = new Promise<void>((resolve) => {
+    proc.once("exit", () => resolve());
+  });
+  if (localBaseURL && localToken) {
+    try {
+      await fetch(`${localBaseURL}/local/v1/shutdown`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${localToken}` },
+        signal: AbortSignal.timeout(1500),
+      });
+    } catch {
+      // Fall back to SIGTERM below if shutdown RPC fails or times out.
+    }
+    const timer = setTimeout(() => {
+      if (!proc.killed) proc.kill("SIGTERM");
+    }, 1500);
+    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 2000))]);
+    clearTimeout(timer);
+  }
+  if (!proc.killed && proc.exitCode === null) {
+    proc.kill("SIGTERM");
+  }
+  agentProc = null;
+}
+
+app.on("before-quit", (ev) => {
+  if (agentProc && !agentProc.killed && !isQuitting) {
+    ev.preventDefault();
+    isQuitting = true;
+    void shutdownLocalAPI().finally(() => {
+      app.quit();
+    });
   }
 });
 

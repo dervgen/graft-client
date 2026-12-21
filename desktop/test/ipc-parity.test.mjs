@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const desktopDir = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(desktopDir, "..");
+
+test("every IPC route in electron/main.ts matches a registered LocalAPIServer route", () => {
+  const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+  const goAPI = fs.readFileSync(path.join(repoRoot, "internal/agent/local_api.go"), "utf8");
+
+  const registered = new Set();
+  for (const m of goAPI.matchAll(/mux\.HandleFunc\("(GET|POST|PUT|DELETE)\s+(\/local\/v1\/[^"]+)"/g)) {
+    const normalized = m[2].replaceAll(/\{[^}]+\}/g, ":param");
+    registered.add(`${m[1]} ${normalized}`);
+  }
+  assert.ok(registered.has("POST /local/v1/shutdown"), "local_api.go must register POST /local/v1/shutdown");
+  assert.ok(registered.has("GET /local/v1/sessions"), "local_api.go must register GET /local/v1/sessions");
+  assert.ok(registered.has("GET /local/v1/commands"), "local_api.go must register GET /local/v1/commands");
+  assert.ok(registered.has("GET /local/v1/files"), "local_api.go must register GET /local/v1/files");
+  assert.ok(registered.has("GET /local/v1/prs"), "local_api.go must register GET /local/v1/prs");
+
+  const calls = [...mainTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
+  assert.ok(calls.length >= 15, `expected at least 15 local API calls in main.ts, found ${calls.length}`);
+  for (const c of calls) {
+    const method = c[1];
+    const rawRoute = c[2].replace(/\$\{query.*$/, "").split("?")[0].trim();
+    const normalized = rawRoute.replaceAll(/\$\{[^}]+\}/g, ":param");
+    assert.ok(registered.has(`${method} ${normalized}`), `IPC route ${method} ${normalized} missing from local_api.go`);
+  }
+
+  assert.ok(mainTS.includes("/local/v1/shutdown"), "before-quit must invoke POST /local/v1/shutdown for WAL flush");
+});
+
+test("preload.ts exposes every ipcMain.handle channel in main.ts", () => {
+  const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+  const preloadTS = fs.readFileSync(path.join(desktopDir, "electron/preload.ts"), "utf8");
+  const handled = [...mainTS.matchAll(/ipcMain\.handle\(\s*"(graft:[^"]+)"/g)].map((m) => m[1]);
+  assert.ok(handled.length >= 15, `expected >= 15 IPC handlers, found ${handled.length}`);
+  for (const ch of handled) {
+    assert.ok(preloadTS.includes(`"${ch}"`), `preload.ts must expose IPC channel ${ch}`);
+  }
+});
+
+test("electron security hardening flags remain enabled", () => {
+  const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+  assert.ok(mainTS.includes("contextIsolation: true"));
+  assert.ok(mainTS.includes("nodeIntegration: false"));
+  assert.ok(mainTS.includes("sandbox: true"));
+});

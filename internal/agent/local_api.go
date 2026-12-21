@@ -30,9 +30,18 @@ type LocalAPIServer struct {
 	hasBwrap   bool
 	gitStore   *GitHostStore
 
-	cfgMu    sync.Mutex
-	actMu    sync.RWMutex
-	activity *ActivityStore
+	cfgMu      sync.Mutex
+	actMu      sync.RWMutex
+	activity   *ActivityStore
+	onShutdown func()
+}
+
+// SetShutdownHandler registers an optional callback invoked asynchronously after
+// POST /local/v1/shutdown succeeds so Electron can trigger graceful SQLite WAL checkpointing.
+func (s *LocalAPIServer) SetShutdownHandler(fn func()) {
+	s.actMu.Lock()
+	s.onShutdown = fn
+	s.actMu.Unlock()
 }
 
 // SetActivityStore attaches the local ActivityStore backing /local/v1/operations and /local/v1/logs.
@@ -100,6 +109,7 @@ func (s *LocalAPIServer) Handler() http.Handler {
 	mux.HandleFunc("GET /local/v1/prs", s.withAuth(s.handleListPullRequests))
 	mux.HandleFunc("GET /local/v1/logs", s.withAuth(s.handleListLogs))
 	mux.HandleFunc("DELETE /local/v1/logs", s.withAuth(s.handleClearLogs))
+	mux.HandleFunc("POST /local/v1/shutdown", s.withAuth(s.handleShutdown))
 	return mux
 }
 
@@ -591,4 +601,17 @@ func (s *LocalAPIServer) handleClearLogs(w http.ResponseWriter, _ *http.Request)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *LocalAPIServer) handleShutdown(w http.ResponseWriter, _ *http.Request) {
+	s.actMu.RLock()
+	fn := s.onShutdown
+	s.actMu.RUnlock()
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	if fn != nil {
+		go fn()
+	}
 }
