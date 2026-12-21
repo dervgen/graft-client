@@ -1,4 +1,4 @@
-package tools
+package toolspec
 
 import "github.com/dervgen/graft-client/internal/workspace"
 

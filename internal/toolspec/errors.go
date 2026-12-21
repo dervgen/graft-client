@@ -1,8 +1,7 @@
-package tools
+package toolspec
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 
@@ -87,30 +86,8 @@ type CallTelemetry struct {
 	VerifiedTreeHash   string
 }
 
-func errorResultWithCode(code ErrorCode, format string, args ...any) CallResult {
-	return CallResult{
-		Text:    fmt.Sprintf(format, args...),
-		IsError: true,
-		Telemetry: CallTelemetry{
-			ErrorCode: code,
-			Outcome:   outcomeForErrorCode(code),
-		},
-	}
-}
-
-func jsonResultWithTelemetry(v any, meta CallTelemetry) CallResult {
-	res := jsonResult(v)
-	if meta.ErrorCode == "" {
-		meta.ErrorCode = ErrCodeOK
-	}
-	if meta.Outcome == "" {
-		meta.Outcome = "ok"
-	}
-	res.Telemetry = meta
-	return res
-}
-
-func classifyWorkspaceOrPathError(err error) ErrorCode {
+// ClassifyWorkspaceOrPathError maps workspace and filesystem errors to structured ErrorCode values.
+func ClassifyWorkspaceOrPathError(err error) ErrorCode {
 	switch {
 	case err == nil:
 		return ErrCodeOK
@@ -141,7 +118,8 @@ func classifyWorkspaceOrPathError(err error) ErrorCode {
 	}
 }
 
-func outcomeForErrorCode(code ErrorCode) string {
+// OutcomeForErrorCode maps an ErrorCode to a low-cardinality telemetry outcome label.
+func OutcomeForErrorCode(code ErrorCode) string {
 	switch code {
 	case "", ErrCodeOK:
 		return "ok"

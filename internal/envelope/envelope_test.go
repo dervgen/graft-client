@@ -79,7 +79,9 @@ func TestSafeHTTPAndIPGuards(t *testing.T) {
 		t.Fatal("public IP must remain allowed")
 	}
 	client := NewSafeHTTPClient(0)
-	if _, err := client.Get("http://127.0.0.1:1/test"); err == nil {
+	resp, err := client.Get("http://127.0.0.1:1/test")
+	if err == nil {
+		_ = resp.Body.Close()
 		t.Fatal("expected NewSafeHTTPClient to refuse loopback dial")
 	}
 }
