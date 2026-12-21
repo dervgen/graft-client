@@ -29,35 +29,7 @@ function Svg({
 export function BrandMark(): React.JSX.Element {
   return (
     <span className="brand-mark" aria-hidden="true">
-      <svg viewBox="0 0 28 28" width="20" height="20" fill="none">
-        <path
-          d="M8.5 6.5v15"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-        />
-        <path
-          d="M8.5 14c3.4 0 8.5-.2 8.5-4.1V6.8"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-        />
-        <path
-          d="M14.3 9.2 17 6.5l2.7 2.7"
-          stroke="currentColor"
-          strokeWidth="2.1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M8.5 16.5c3.4 0 8.5-.3 8.5 3.3"
-          stroke="currentColor"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          opacity="0.72"
-        />
-        <circle cx="17" cy="20.6" r="2.3" fill="currentColor" />
-      </svg>
+      <img src="./graft-icon.png" alt="" width="32" height="32" className="brand-mark-img" />
     </span>
   );
 }

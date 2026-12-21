@@ -599,10 +599,18 @@ pre,
   justify-content: center;
   inline-size: 2rem;
   block-size: 2rem;
+  overflow: hidden;
   border-radius: var(--radius-md);
-  background: var(--accent-tint);
-  color: var(--accent-ink);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface);
   flex-shrink: 0;
+}
+
+.brand-mark-img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
 }
 
 .brand-copy {
