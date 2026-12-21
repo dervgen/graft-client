@@ -671,8 +671,8 @@ func readCompleteLineBounded(r *bufio.Reader, limit int) (line []byte, complete 
 		frag, rErr := r.ReadSlice('\n')
 		if len(buf)+len(frag) > limit {
 			// Drain remainder of oversized line so caller can skip cleanly.
-			if rErr == bufio.ErrBufferFull {
-				for rErr == bufio.ErrBufferFull {
+			if errors.Is(rErr, bufio.ErrBufferFull) {
+				for errors.Is(rErr, bufio.ErrBufferFull) {
 					_, rErr = r.ReadSlice('\n')
 				}
 			}
