@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/graft-client/protocol"
 )
 

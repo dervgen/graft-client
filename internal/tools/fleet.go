@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 // ErrFleetNotFound indicates the requested fleet definition does not exist on the host.

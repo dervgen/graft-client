@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/dervgen/graft-client/internal/atomicfile"
+	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
 )

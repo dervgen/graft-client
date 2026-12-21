@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-client/protocol"
 )
 

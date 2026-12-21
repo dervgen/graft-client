@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 var githubSHARe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)

@@ -3,8 +3,8 @@ package tools
 import (
 	"fmt"
 
-	"github.com/dervgen/graft-client/internal/toolspec"
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 // Thin compatibility re-exports for internal/toolspec while internal/mcp and

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 const (
