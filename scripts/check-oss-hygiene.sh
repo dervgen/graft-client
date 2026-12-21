@@ -14,7 +14,7 @@ check_absent() {
     --exclude-dir=dist \
     --exclude-dir=dist-electron \
     "${pattern}" \
-    cmd internal protocol extensions plugins desktop scripts README.md PLAYBOOK.md go.mod .gitattributes .gitignore 2>/dev/null \
+    cmd internal protocol extensions plugins desktop scripts skills README.md PLAYBOOK.md AGENTS.md CLAUDE.md go.mod .gitattributes .gitignore 2>/dev/null \
     | grep -v "check-oss-hygiene.sh" \
     | grep -v "100\\.64\\.0\\.0/10" \
     | grep -v "demo_local_token_not_for_production"; then
