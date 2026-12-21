@@ -46,6 +46,7 @@
     statusPill: document.getElementById("status-pill"),
     langToggleBtn: document.getElementById("btn-lang-toggle"),
     enabled: document.getElementById("opt-enabled"),
+    tabBar: document.getElementById("tab-bar"),
     tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
     tabPanels: TAB_IDS.reduce((acc, id) => {
       acc[id] = document.getElementById(`tab-${id}`);
@@ -96,6 +97,7 @@
   let saveQueue = Promise.resolve();
   let clearArmedTimer = null;
   let resetArmedTimer = null;
+  let refreshSeq = 0;
 
   function disarmConfirm(btn, labelKey, timerRefName) {
     btn.dataset.confirmArmed = "0";
@@ -178,10 +180,20 @@
     return p;
   }
 
+  async function sendRuntimeMessage(payload) {
+    try {
+      return await chrome.runtime.sendMessage(payload);
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  }
+
   async function refreshActiveTabInfo() {
+    const seq = ++refreshSeq;
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
       const tab = tabs && tabs[0];
+      if (seq !== refreshSeq) return;
       if (!tab || typeof tab.id !== "number") {
         state.activeTabInfo = null;
         return;
@@ -202,6 +214,7 @@
       } catch (_err) {
         attached = false;
       }
+      if (seq !== refreshSeq) return;
       state.activeTabInfo = {
         tabId: tab.id,
         cid: info.cid,
@@ -210,7 +223,9 @@
         attached,
       };
     } catch (_err) {
-      state.activeTabInfo = null;
+      if (seq === refreshSeq) {
+        state.activeTabInfo = null;
+      }
     }
   }
 
@@ -221,6 +236,10 @@
       const key = el.getAttribute("data-i18n");
       if (key) el.textContent = tr(key);
     }
+    if (els.tabBar) els.tabBar.setAttribute("aria-label", tr("navPanelsLabel"));
+    els.filterScope.setAttribute("aria-label", tr("filterScopeLabel"));
+    els.filterAction.setAttribute("aria-label", tr("filterActionLabel"));
+    els.filterTier.setAttribute("aria-label", tr("filterTierLabel"));
     els.langToggleBtn.textContent = tr("langToggleShort");
     els.langToggleBtn.title = tr("langToggleTitle");
     els.manualInput.placeholder = tr("manualInputPlaceholder");
@@ -317,9 +336,10 @@
       btn.type = "button";
       const isSelected = policy.mode === mode;
       btn.className = createModeButtonClass(mode, isSelected, "seg-btn");
+      btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
       btn.textContent = modeShortLabel(mode);
       btn.addEventListener("click", async () => {
-        const res = await chrome.runtime.sendMessage({
+        const res = await sendRuntimeMessage({
           type: "SET_CONVERSATION_MODE",
           cid: active.cid,
           url: active.url,
@@ -343,16 +363,23 @@
     watchLabel.className = "check-row";
     const watchCb = document.createElement("input");
     watchCb.type = "checkbox";
-    watchCb.checked = Boolean(stored && stored.watched);
+    const isAutoWatchedByTurbo = policy.mode === "turbo";
+    watchCb.checked = policy.watched;
+    watchCb.disabled = isAutoWatchedByTurbo;
     watchCb.addEventListener("change", async () => {
-      await chrome.runtime.sendMessage({
+      const wantWatched = watchCb.checked;
+      const res = await sendRuntimeMessage({
         type: "SET_CONVERSATION_MODE",
         cid: active.cid,
         url: active.url,
         title: active.title || (stored && stored.title) || "",
         mode: stored ? stored.mode : "inherit",
-        watched: watchCb.checked,
+        watched: wantWatched,
       });
+      if (!res || !res.ok) {
+        watchCb.checked = !wantWatched;
+        setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
+      }
     });
     const watchText = document.createElement("span");
     watchText.textContent = tr("watchToggle");
@@ -363,7 +390,7 @@
     groupBtn.className = "small-btn";
     groupBtn.textContent = tr("groupNowBtn");
     groupBtn.addEventListener("click", async () => {
-      const res = await chrome.runtime.sendMessage({ type: "GROUP_TAB_NOW", tabId: active.tabId });
+      const res = await sendRuntimeMessage({ type: "GROUP_TAB_NOW", tabId: active.tabId });
       if (res && res.ok) {
         setFeedback(tr("tabGroupedOk", { title: res.title || state.settings.tabGroupTitle }));
       } else {
@@ -406,7 +433,12 @@
       titleSpan.title = `${entry.title || entry.cid}\n${entry.url}`;
 
       const badge = document.createElement("span");
-      badge.className = policy.mode === "turbo" ? "badge-turbo" : "badge-mode";
+      badge.className =
+        policy.mode === "turbo"
+          ? "badge-turbo"
+          : policy.mode === "review"
+            ? "badge-review"
+            : "badge-mode";
       badge.textContent = modeShortLabel(policy.mode);
       top.append(titleSpan, badge);
 
@@ -414,6 +446,7 @@
       controls.className = "conv-item-controls";
 
       const modeSelect = document.createElement("select");
+      modeSelect.setAttribute("aria-label", `${entry.title || entry.cid.slice(0, 8)} — ${tr("convModeLabel")}`);
       for (const m of CONV_MODES) {
         const opt = document.createElement("option");
         opt.value = m;
@@ -423,7 +456,7 @@
       }
       modeSelect.addEventListener("change", async () => {
         const nextMode = modeSelect.value;
-        const res = await chrome.runtime.sendMessage({
+        const res = await sendRuntimeMessage({
           type: "SET_CONVERSATION_MODE",
           cid: entry.cid,
           url: entry.url,
@@ -433,6 +466,9 @@
         });
         if (res && res.ok) {
           setFeedback(tr("convModeSaved", { cid: entry.cid.slice(0, 8), mode: modeShortLabel(nextMode) }));
+        } else {
+          modeSelect.value = entry.mode;
+          setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
         }
       });
 
@@ -441,13 +477,15 @@
       openBtn.className = "small-btn";
       openBtn.textContent = tr("openTabBtn");
       openBtn.addEventListener("click", async () => {
-        const res = await chrome.runtime.sendMessage({
+        const res = await sendRuntimeMessage({
           type: "FOCUS_OR_OPEN_CONVERSATION",
           cid: entry.cid,
           url: entry.url,
         });
         if (res && res.ok) {
           setFeedback(tr("tabOpenedOk", { cid: entry.cid.slice(0, 8) }));
+        } else {
+          setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
         }
       });
 
@@ -456,13 +494,15 @@
       rmBtn.className = "small-btn danger-link";
       rmBtn.textContent = tr("unwatchBtn");
       rmBtn.addEventListener("click", async () => {
-        const res = await chrome.runtime.sendMessage({
+        const res = await sendRuntimeMessage({
           type: "REMOVE_CONVERSATION",
           cid: entry.cid,
           ungroup: true,
         });
         if (res && res.ok) {
           setFeedback(tr("convRemoved", { cid: entry.cid.slice(0, 8) }));
+        } else {
+          setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
         }
       });
 
@@ -477,7 +517,9 @@
     for (const mode of VALID_MODES) {
       const card = document.createElement("button");
       card.type = "button";
-      card.className = createModeButtonClass(mode, state.settings.defaultMode === mode, "mode-card");
+      const isSelected = state.settings.defaultMode === mode;
+      card.className = createModeButtonClass(mode, isSelected, "mode-card");
+      card.setAttribute("aria-pressed", isSelected ? "true" : "false");
       const strong = document.createElement("strong");
       strong.textContent = modeLongLabel(mode);
       const desc = document.createElement("span");
@@ -586,6 +628,13 @@
       countBadge.className = "tier-count";
       countBadge.textContent = String(allTierTools.length);
       titleRow.append(title, countBadge);
+      if (Object.hasOwn(state.settings.tierOverrides, tier)) {
+        const overrideBadge = document.createElement("span");
+        overrideBadge.className = "tool-override";
+        overrideBadge.textContent = tr("tierOverrideTag");
+        overrideBadge.title = tr("tierOverrideHint");
+        titleRow.append(overrideBadge);
+      }
       const desc = document.createElement("span");
       desc.className = "tier-desc";
       desc.textContent = meta.desc;
@@ -689,7 +738,12 @@
     }
 
     if (focusedKey) {
-      const target = els.tiersContainer.querySelector(`[data-focus-key="${focusedKey}"]`);
+      const target =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? els.tiersContainer.querySelector(`[data-focus-key="${CSS.escape(focusedKey)}"]`)
+          : Array.from(els.tiersContainer.querySelectorAll("[data-focus-key]")).find(
+              (el) => el.dataset && el.dataset.focusKey === focusedKey,
+            );
       if (target && typeof target.focus === "function") target.focus();
     }
   }
@@ -759,9 +813,13 @@
           : tr("unknownToolName");
       const tierText = entry.riskTier ? `[${entry.riskTier}] ` : "";
       const reasonKey = `reason_${entry.reason || "skipped"}`;
+      const hasReasonText =
+        Object.hasOwn(i18nMod.MESSAGES[locale()] || {}, reasonKey) ||
+        Object.hasOwn(i18nMod.MESSAGES.en, reasonKey);
+      const reasonText = hasReasonText ? tr(reasonKey) : entry.reason || tr("reason_skipped");
       const extra =
         entry.action === "skip"
-          ? ` — ${tr(reasonKey)}${entry.blockedTool ? ` (${entry.blockedTool})` : ""}`
+          ? ` — ${reasonText}${entry.blockedTool ? ` (${entry.blockedTool})` : ""}`
           : entry.buttonText
             ? ` — ${tr("buttonPrefix", { label: entry.buttonText })}`
             : "";
@@ -841,7 +899,7 @@
         return;
       }
       const mode = els.manualMode.value;
-      const res = await chrome.runtime.sendMessage({
+      const res = await sendRuntimeMessage({
         type: "SET_CONVERSATION_MODE",
         cid: info.cid,
         url: info.url,
@@ -919,7 +977,7 @@
           return;
         }
         const res = await chrome.tabs.sendMessage(tab.id, { type: "RESCAN_NOW" });
-        if (res && res.ok) {
+        if (res && res.ok && res.summary) {
           setFeedback(tr("rescanOk", { scanned: res.summary.scanned, matched: res.summary.matched }));
         } else {
           setFeedback(tr("rescanNoTab"));
@@ -989,7 +1047,9 @@
       }
     });
     els.groupTitle.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, tabGroupTitle: els.groupTitle.value }))) {
+      const ok = await updateSettings((cur) => ({ ...cur, tabGroupTitle: els.groupTitle.value }));
+      if (ok) {
+        els.groupTitle.value = state.settings.tabGroupTitle;
         setFeedback(tr("settingsSaved"));
       }
     });
@@ -1037,24 +1097,58 @@
 
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
+      let settingsChanged = false;
+      let convsChanged = false;
+      let historyChanged = false;
       if (changes[STORAGE_KEYS.settings]) {
         state.settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
+        settingsChanged = true;
       }
       if (changes[STORAGE_KEYS.conversations]) {
         state.conversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
+        convsChanged = true;
       }
       if (changes[STORAGE_KEYS.stats]) {
         state.stats = normalizeStats(changes[STORAGE_KEYS.stats].newValue);
+        historyChanged = true;
       }
       if (changes[STORAGE_KEYS.logs]) {
         const nextLogs = changes[STORAGE_KEYS.logs].newValue;
         state.logs = Array.isArray(nextLogs) ? nextLogs : [];
+        historyChanged = true;
       }
       if (changes[STORAGE_KEYS.lastDiagnostic]) {
         state.lastDiagnostic = changes[STORAGE_KEYS.lastDiagnostic].newValue || null;
       }
-      render();
+      if (settingsChanged) {
+        applyStaticI18n();
+        renderHeader();
+        renderActiveConversation();
+        renderConversationsList();
+        renderPolicy();
+        renderHistory();
+        renderSettings();
+      } else {
+        if (convsChanged) {
+          renderActiveConversation();
+          renderConversationsList();
+        }
+        if (historyChanged) {
+          renderHistory();
+        }
+      }
     });
+
+    if (chrome.windows && chrome.windows.onFocusChanged) {
+      chrome.windows.onFocusChanged.addListener((windowId) => {
+        if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+        void (async () => {
+          await refreshActiveTabInfo();
+          renderActiveConversation();
+          renderHistory();
+        })();
+      });
+    }
 
     if (chrome.tabs) {
       chrome.tabs.onActivated.addListener(() => {

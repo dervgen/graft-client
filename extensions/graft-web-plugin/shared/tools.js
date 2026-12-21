@@ -55,6 +55,8 @@
   const VALID_MODES = Object.freeze(["review", "ask", "auto", "turbo"]);
   const VALID_LANGUAGES = Object.freeze(["auto", "zh-CN", "en"]);
   const MAX_LOGS = 200;
+  const MAX_APP_NAMES = 20;
+  const MAX_APP_NAME_LENGTH = 64;
 
   const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
@@ -134,9 +136,9 @@
     if (Array.isArray(raw.appNames)) {
       const cleaned = raw.appNames
         .filter((s) => typeof s === "string")
-        .map((s) => s.trim())
+        .map((s) => s.trim().slice(0, MAX_APP_NAME_LENGTH))
         .filter(Boolean);
-      base.appNames = cleaned.length > 0 ? [...new Set(cleaned)] : ["graft"];
+      base.appNames = cleaned.length > 0 ? [...new Set(cleaned)].slice(0, MAX_APP_NAMES) : ["graft"];
     }
     if (typeof raw.backgroundKeepalive === "boolean") {
       base.backgroundKeepalive = raw.backgroundKeepalive;

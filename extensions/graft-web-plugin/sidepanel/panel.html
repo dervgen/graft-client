@@ -23,7 +23,7 @@
     </div>
   </header>
 
-  <nav class="tab-bar" role="tablist" aria-label="Panels">
+  <nav class="tab-bar" role="tablist" id="tab-bar" aria-label="Panels">
     <button type="button" class="tab-btn active" role="tab" id="tab-btn-tasks" data-tab="tasks" aria-selected="true" aria-controls="tab-tasks" data-i18n="tabTasks">Tasks</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-policy" data-tab="policy" aria-selected="false" aria-controls="tab-policy" tabindex="-1" data-i18n="tabPolicy">Policy</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-history" data-tab="history" aria-selected="false" aria-controls="tab-history" tabindex="-1" data-i18n="tabHistory">History</button>
@@ -139,22 +139,22 @@
           <span id="dryrun-count" class="muted"></span>
         </div>
         <div class="filter-bar">
-          <select id="filter-scope">
+          <select id="filter-scope" aria-label="Filter by conversation">
             <option value="all" data-i18n="filterScopeAll">All chats</option>
             <option value="current" data-i18n="filterScopeCurrent">Active chat</option>
           </select>
-          <select id="filter-action">
+          <select id="filter-action" aria-label="Filter by action">
             <option value="all" data-i18n="filterActionAll">All actions</option>
             <option value="approve" data-i18n="filterActionApprove">Approved</option>
             <option value="skip" data-i18n="filterActionSkip">Skipped</option>
             <option value="dry_run" data-i18n="filterActionDryRun">Dry-Run</option>
           </select>
-          <select id="filter-tier">
+          <select id="filter-tier" aria-label="Filter by tier">
             <option value="all" data-i18n="filterTierAll">All tiers</option>
-            <option value="A">Tier A</option>
-            <option value="B">Tier B</option>
-            <option value="C">Tier C</option>
-            <option value="unknown">Unknown</option>
+            <option value="A" data-i18n="filterTierA">Tier A</option>
+            <option value="B" data-i18n="filterTierB">Tier B</option>
+            <option value="C" data-i18n="filterTierC">Tier C</option>
+            <option value="unknown" data-i18n="filterTierUnknown">Unknown</option>
           </select>
         </div>
         <ul id="logs-list" class="logs-list"></ul>
@@ -193,7 +193,7 @@
         </label>
         <div class="field">
           <label for="opt-group-title" data-i18n="tabGroupTitleLabel">Tab group title</label>
-          <input id="opt-group-title" type="text" maxlength="40" placeholder="graft">
+          <input id="opt-group-title" type="text" maxlength="40" placeholder="Web Antigravity">
         </div>
         <label class="check-row" for="opt-prevent-discard">
           <input id="opt-prevent-discard" type="checkbox">

@@ -25,14 +25,24 @@
     '[role="dialog"], [role="alertdialog"], mat-dialog-container, dialog[open]';
   const BUTTON_SELECTOR =
     'button, [role="button"], input[type="button"], input[type="submit"]';
-  const EXCLUDED_SELECTOR = 'pre, code, textarea, input[type="text"], [contenteditable="true"]';
-  const MAX_SHADOW_DEPTH = 6;
-  const MAX_CARD_ANCESTOR_STEPS = 6;
+  const EXCLUDED_SELECTOR =
+    'pre, code, textarea, input[type="text"], [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]';
+  const MAX_SHADOW_DEPTH = 8;
+  const MAX_COMPOSED_DEPTH = 64;
+  const MAX_CARD_ANCESTOR_STEPS = 8;
   const SCAN_THROTTLE_MS = 200;
+  const BLOCK_TAGS = new Set([
+    "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "BUTTON", "DD", "DETAILS",
+    "DIALOG", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER",
+    "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HGROUP", "HR", "LI",
+    "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "SUMMARY", "TABLE", "TBODY", "TD",
+    "TFOOT", "TH", "THEAD", "TR", "UL",
+  ]);
 
   const OBSERVE_OPTIONS = {
     childList: true,
     subtree: true,
+    characterData: true,
     attributes: true,
     attributeFilter: ["open", "hidden", "inert", "disabled", "aria-disabled", "aria-hidden", "style", "class"],
   };
@@ -44,13 +54,17 @@
   let currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations);
   let policyEpoch = 0;
   let lastReportedMeta = "";
+  let settingsLoadedFromEvent = false;
+  let conversationsLoadedFromEvent = false;
 
   const observedRoots = new WeakSet();
   const activeShadowRoots = new Set();
   const actedButtons = new WeakSet();
   const pendingButtons = new WeakSet();
   const dryRunSeenButtons = new WeakMap(); // button -> policyEpoch
-  const skipSeenContainers = new WeakMap(); // container -> `${policyEpoch}:${reason}:${tools}`
+  const skipSeenContainers = new WeakMap(); // container -> `${policyEpoch}:${reason}:${blockedTool}:${tools}`
+  const knownInlineCards = new WeakSet();
+  let activeStyleCache = null;
   let scanScheduled = false;
   let lastDiagnostic = null;
 
@@ -118,17 +132,28 @@
     return null;
   }
 
-  function isHiddenInComposedTree(el) {
+  function getStyleCached(el, cache) {
+    if (!el || !globalThis.getComputedStyle) return null;
+    if (!cache) return globalThis.getComputedStyle(el) || null;
+    let st = cache.get(el);
+    if (st === undefined) {
+      st = globalThis.getComputedStyle(el) || null;
+      cache.set(el, st);
+    }
+    return st;
+  }
+
+  function isHiddenInComposedTree(el, styleCache) {
     let cur = el;
-    for (let i = 0; i < 32 && cur; i += 1) {
+    for (let i = 0; i < MAX_COMPOSED_DEPTH && cur; i += 1) {
       if (cur.hasAttribute && (cur.hasAttribute("inert") || cur.hasAttribute("hidden"))) {
         return true;
       }
       if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") {
         return true;
       }
-      if (cur.nodeType === 1 && globalThis.getComputedStyle) {
-        const st = globalThis.getComputedStyle(cur);
+      if (cur.nodeType === 1) {
+        const st = getStyleCached(cur, styleCache);
         if (st) {
           if (st.display === "none" || st.visibility === "hidden") return true;
           if (Number.parseFloat(st.opacity || "1") === 0) return true;
@@ -139,13 +164,13 @@
     return false;
   }
 
-  function isElementVisible(el) {
+  function isElementVisible(el, styleCache = activeStyleCache) {
     if (!el || !el.isConnected) return false;
     if (el.disabled === true) return false;
     if (el.getAttribute && el.getAttribute("aria-disabled") === "true") return false;
-    if (isHiddenInComposedTree(el)) return false;
+    if (isHiddenInComposedTree(el, styleCache)) return false;
 
-    const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+    const style = getStyleCached(el, styleCache);
     if (style) {
       if (style.display === "none" || style.visibility === "hidden") return false;
       if (style.pointerEvents === "none") return false;
@@ -159,17 +184,29 @@
   }
 
   function isExcludedElement(el) {
-    if (!el || !el.closest) return false;
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    if (!el.closest) return false;
     return Boolean(el.closest(EXCLUDED_SELECTOR));
   }
 
   function isInExplicitDialog(el) {
     let cur = el;
-    for (let i = 0; i < 12 && cur; i += 1) {
+    for (let i = 0; i < MAX_COMPOSED_DEPTH && cur; i += 1) {
       if (cur.matches && cur.matches(DIALOG_SELECTOR)) return cur;
       cur = composedParent(cur);
     }
     return null;
+  }
+
+  function isInTrackedPrompt(el) {
+    let cur = el;
+    for (let i = 0; i < MAX_COMPOSED_DEPTH && cur; i += 1) {
+      if (cur.matches && cur.matches(DIALOG_SELECTOR)) return true;
+      if (knownInlineCards.has(cur)) return true;
+      cur = composedParent(cur);
+    }
+    return false;
   }
 
   function getButtonLabel(el) {
@@ -186,52 +223,70 @@
     if (!container) return "";
     const excludeEditableAndCode = Boolean(options.excludeEditableAndCode);
     const hiddenSelector = excludeEditableAndCode
-      ? 'pre, code, textarea, [contenteditable="true"], script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]'
+      ? 'pre, code, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]'
       : 'pre, script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]';
-    if (excludeEditableAndCode && container.closest && container.closest('code, textarea, [contenteditable="true"]')) {
+    if (
+      excludeEditableAndCode &&
+      (container.isContentEditable ||
+        (container.closest &&
+          container.closest('code, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')))
+    ) {
       return "";
     }
-    // Walk visible elements only so display:none, visibility:hidden, opacity:0, inert,
-    // aria-hidden, script/style, or <pre> text never leaks. App-name matching also skips
-    // code, textarea, and contenteditable while tool matching still inspects inline <code>
-    // so higher-tier tool mentions cannot be hidden.
-    if (document.createTreeWalker && globalThis.NodeFilter) {
-      const styleCache = new Map();
-      const isHiddenElement = (el) => {
-        if (!el || el.nodeType !== 1) return false;
-        if (el.matches && el.matches(hiddenSelector)) {
-          return true;
-        }
-        if (globalThis.getComputedStyle) {
-          let st = styleCache.get(el);
-          if (st === undefined) {
-            st = globalThis.getComputedStyle(el) || null;
-            styleCache.set(el, st);
-          }
-          if (st && (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0)) {
-            return true;
-          }
-        }
-        return false;
-      };
-      if (isHiddenElement(container)) return "";
-      const chunks = [];
-      const walker = document.createTreeWalker(
-        container,
-        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-        {
-          acceptNode(node) {
-            if (node.nodeType === 1) {
-              return isHiddenElement(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
-            }
-            return NodeFilter.FILTER_ACCEPT;
-          },
-        },
-      );
-      while (walker.nextNode()) {
-        if (walker.currentNode.nodeValue) chunks.push(walker.currentNode.nodeValue);
+    // Walk visible composed DOM (including open shadow roots and <slot> assigned nodes)
+    // while joining inline spans without extra spaces so split tokens like
+    // <span>github_</span><span>merge_pr</span> cannot bypass higher-tier detection.
+    const styleCache = options.styleCache || activeStyleCache || new Map();
+    const isHiddenElement = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (excludeEditableAndCode && el.isContentEditable) return true;
+      if (el.matches && el.matches(hiddenSelector)) {
+        return true;
       }
-      return chunks.join(" ").replace(/\s+/g, " ").trim();
+      const st = getStyleCached(el, styleCache);
+      if (st && (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0)) {
+        return true;
+      }
+      return false;
+    };
+    if (isHiddenElement(container)) return "";
+    if (container.childNodes) {
+      const chunks = [];
+      const pushSpace = () => {
+        if (chunks.length > 0 && chunks[chunks.length - 1] !== " ") {
+          chunks.push(" ");
+        }
+      };
+      const walk = (node, depth) => {
+        if (!node || depth > MAX_COMPOSED_DEPTH) return;
+        if (node.nodeType === 3) {
+          if (node.nodeValue) chunks.push(node.nodeValue);
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (isHiddenElement(node)) return;
+        const tag = node.tagName ? node.tagName.toUpperCase() : "";
+        const isBlock = BLOCK_TAGS.has(tag);
+        if (isBlock) pushSpace();
+        if (tag === "SLOT" && typeof node.assignedNodes === "function") {
+          const assigned = node.assignedNodes({ flatten: true });
+          const children = assigned.length > 0 ? assigned : node.childNodes;
+          for (const child of children) {
+            walk(child, depth + 1);
+          }
+        } else if (node.shadowRoot && node.shadowRoot.childNodes) {
+          for (const child of node.shadowRoot.childNodes) {
+            walk(child, depth + 1);
+          }
+        } else {
+          for (const child of node.childNodes) {
+            walk(child, depth + 1);
+          }
+        }
+        if (isBlock) pushSpace();
+      };
+      walk(container, 0);
+      return chunks.join("").replace(/\s+/g, " ").trim();
     }
     return (container.innerText || container.textContent || "").replace(/\s+/g, " ").trim();
   }
@@ -278,7 +333,7 @@
 
   function nodeContainsContainer(container, node) {
     let cur = node;
-    for (let i = 0; i < 16 && cur; i += 1) {
+    for (let i = 0; i < MAX_COMPOSED_DEPTH && cur; i += 1) {
       if (cur === container) return true;
       cur = composedParent(cur);
     }
@@ -380,6 +435,7 @@
 
       const card = findInlineCardContainer(btn);
       if (!card || seenContainers.has(card.container)) continue;
+      knownInlineCards.add(card.container);
       seenContainers.add(card.container);
       candidates.push(card);
     }
@@ -406,6 +462,7 @@
       riskTier: decision.riskTier || null,
       matchedTools: decision.matchedTools || [],
       matchedApps: decision.matchedApps || [],
+      blockedTool: decision.blockedTool || null,
     };
   }
 
@@ -461,54 +518,62 @@
 
     globalThis.setTimeout(() => {
       pendingButtons.delete(targetBtn);
+      // Re-sync SPA route before checking policyEpoch so pushState navigation to a Review chat cancels pending clicks.
+      syncConversationContext(false);
       if (scheduledEpoch !== policyEpoch) return;
       if (!currentSettings.enabled || currentSettings.dryRun || currentPolicy.reviewMode) return;
       if (!candidate.container.isConnected || !targetBtn.isConnected) return;
-      if (!isElementVisible(targetBtn) || actedButtons.has(targetBtn)) return;
-
-      const freshCandidate = {
-        container: candidate.container,
-        text: getContainerText(candidate.container),
-        appText: getContainerText(candidate.container, { excludeEditableAndCode: true }),
-        buttons: collectButtons(candidate.container),
-        isExplicitDialog: candidate.isExplicitDialog,
-      };
-      const freshDecision = evaluatePrompt({
-        text: freshCandidate.text,
-        appText: freshCandidate.appText,
-        buttons: freshCandidate.buttons,
-        isExplicitDialog: freshCandidate.isExplicitDialog,
-        settings: currentPolicy.effectiveSettings,
-        mode: currentPolicy.mode,
-      });
-      if (freshDecision.action !== "approve" || freshDecision.dryRun) return;
-
-      const freshBtn = freshDecision.button.ref;
-      if (!freshBtn || freshBtn !== targetBtn || actedButtons.has(freshBtn) || !isElementVisible(freshBtn)) return;
-
-      actedButtons.add(freshBtn);
-      const diagnostic = buildDiagnostic(freshCandidate, freshDecision);
+      const prevCache = activeStyleCache;
+      activeStyleCache = new Map();
       try {
-        freshBtn.click();
-        void recordOutcome(
-          "approved",
-          {
-            ts: diagnostic.ts,
-            cid: currentCid || "",
-            convTitle: currentTitle || "",
-            mode: freshDecision.mode || currentPolicy.mode,
-            action: "approve",
-            buttonKind: freshDecision.buttonKind,
-            buttonText: freshDecision.button.label.slice(0, 40),
-            tools: freshDecision.matchedTools,
-            riskTier: freshDecision.riskTier,
-            reason: null,
-          },
-          diagnostic,
-        );
-      } catch (err) {
-        actedButtons.delete(freshBtn);
-        console.warn("[web-antigravity] click failed:", err);
+        if (!isElementVisible(targetBtn) || actedButtons.has(targetBtn)) return;
+
+        const freshCandidate = {
+          container: candidate.container,
+          text: getContainerText(candidate.container),
+          appText: getContainerText(candidate.container, { excludeEditableAndCode: true }),
+          buttons: collectButtons(candidate.container),
+          isExplicitDialog: candidate.isExplicitDialog,
+        };
+        const freshDecision = evaluatePrompt({
+          text: freshCandidate.text,
+          appText: freshCandidate.appText,
+          buttons: freshCandidate.buttons,
+          isExplicitDialog: freshCandidate.isExplicitDialog,
+          settings: currentPolicy.effectiveSettings,
+          mode: currentPolicy.mode,
+        });
+        if (freshDecision.action !== "approve" || freshDecision.dryRun) return;
+
+        const freshBtn = freshDecision.button.ref;
+        if (!freshBtn || freshBtn !== targetBtn || actedButtons.has(freshBtn) || !isElementVisible(freshBtn)) return;
+
+        actedButtons.add(freshBtn);
+        const diagnostic = buildDiagnostic(freshCandidate, freshDecision);
+        try {
+          freshBtn.click();
+          void recordOutcome(
+            "approved",
+            {
+              ts: diagnostic.ts,
+              cid: currentCid || "",
+              convTitle: currentTitle || "",
+              mode: freshDecision.mode || currentPolicy.mode,
+              action: "approve",
+              buttonKind: freshDecision.buttonKind,
+              buttonText: freshDecision.button.label.slice(0, 40),
+              tools: freshDecision.matchedTools,
+              riskTier: freshDecision.riskTier,
+              reason: null,
+            },
+            diagnostic,
+          );
+        } catch (err) {
+          actedButtons.delete(freshBtn);
+          console.warn("[web-antigravity] click failed:", err);
+        }
+      } finally {
+        activeStyleCache = prevCache;
       }
     }, delay);
   }
@@ -516,53 +581,59 @@
   function scanOnce() {
     syncConversationContext(false);
     if (!currentSettings.enabled) return { scanned: 0, matched: 0 };
-    const candidates = collectCandidates();
-    let matched = 0;
+    const prevCache = activeStyleCache;
+    activeStyleCache = new Map();
+    try {
+      const candidates = collectCandidates();
+      let matched = 0;
 
-    for (const candidate of candidates) {
-      const decision = evaluatePrompt({
-        text: candidate.text,
-        appText: candidate.appText,
-        buttons: candidate.buttons,
-        isExplicitDialog: candidate.isExplicitDialog,
-        settings: currentPolicy.effectiveSettings,
-        mode: currentPolicy.mode,
-      });
+      for (const candidate of candidates) {
+        const decision = evaluatePrompt({
+          text: candidate.text,
+          appText: candidate.appText,
+          buttons: candidate.buttons,
+          isExplicitDialog: candidate.isExplicitDialog,
+          settings: currentPolicy.effectiveSettings,
+          mode: currentPolicy.mode,
+        });
 
-      if (decision.action === "ignore") continue;
-      matched += 1;
+        if (decision.action === "ignore") continue;
+        matched += 1;
 
-      if (decision.action === "approve") {
-        scheduleApprove(candidate, decision);
-        continue;
+        if (decision.action === "approve") {
+          scheduleApprove(candidate, decision);
+          continue;
+        }
+
+        if (decision.action === "skip") {
+          const sig = `${policyEpoch}:${decision.reason}:${decision.blockedTool || ""}:${(decision.matchedTools || []).join(",")}`;
+          if (skipSeenContainers.get(candidate.container) === sig) continue;
+          skipSeenContainers.set(candidate.container, sig);
+
+          const diagnostic = buildDiagnostic(candidate, decision);
+          void recordOutcome(
+            "skipped",
+            {
+              ts: diagnostic.ts,
+              cid: currentCid || "",
+              convTitle: currentTitle || "",
+              mode: decision.mode || currentPolicy.mode,
+              action: "skip",
+              buttonKind: null,
+              buttonText: null,
+              tools: decision.matchedTools || [],
+              riskTier: decision.riskTier || null,
+              reason: decision.reason || "skipped",
+              blockedTool: decision.blockedTool || null,
+            },
+            diagnostic,
+          );
+        }
       }
-
-      if (decision.action === "skip") {
-        const sig = `${policyEpoch}:${decision.reason}:${(decision.matchedTools || []).join(",")}`;
-        if (skipSeenContainers.get(candidate.container) === sig) continue;
-        skipSeenContainers.set(candidate.container, sig);
-
-        const diagnostic = buildDiagnostic(candidate, decision);
-        void recordOutcome(
-          "skipped",
-          {
-            ts: diagnostic.ts,
-            cid: currentCid || "",
-            convTitle: currentTitle || "",
-            mode: decision.mode || currentPolicy.mode,
-            action: "skip",
-            buttonKind: null,
-            buttonText: null,
-            tools: decision.matchedTools || [],
-            riskTier: decision.riskTier || null,
-            reason: decision.reason || "skipped",
-            blockedTool: decision.blockedTool || null,
-          },
-          diagnostic,
-        );
-      }
+      return { scanned: candidates.length, matched };
+    } finally {
+      activeStyleCache = prevCache;
     }
-    return { scanned: candidates.length, matched };
   }
 
   function nodeIsRelevantForScan(node) {
@@ -604,7 +675,17 @@
         }
         continue;
       }
+      if (rec.type === "characterData") {
+        const hostEl = rec.target && rec.target.parentElement ? rec.target.parentElement : rec.target;
+        if (!shouldScan && hostEl && isInTrackedPrompt(hostEl)) {
+          shouldScan = true;
+        }
+        continue;
+      }
       if (rec.type === "childList") {
+        if (!shouldScan && rec.target && isInTrackedPrompt(rec.target)) {
+          shouldScan = true;
+        }
         for (const added of rec.addedNodes) {
           if (added.nodeType !== 1) continue;
           discoverShadowRootsInSubtree(added, 0);
@@ -630,20 +711,23 @@
   });
 
   async function bootstrap() {
-    const startEpoch = policyEpoch;
     try {
       const stored = await chrome.storage.local.get([
         STORAGE_KEYS.settings,
         STORAGE_KEYS.conversations,
       ]);
-      if (policyEpoch === startEpoch) {
+      if (!settingsLoadedFromEvent) {
         currentSettings = normalizeSettings(stored[STORAGE_KEYS.settings]);
+      }
+      if (!conversationsLoadedFromEvent) {
         currentConversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
       }
     } catch (err) {
       console.warn("[web-antigravity] failed to load settings:", err);
-      if (policyEpoch === startEpoch) {
+      if (!settingsLoadedFromEvent) {
         currentSettings = normalizeSettings(null);
+      }
+      if (!conversationsLoadedFromEvent) {
         currentConversations = {};
       }
     }
@@ -678,10 +762,12 @@
     if (areaName !== "local") return;
     let changed = false;
     if (changes[STORAGE_KEYS.settings]) {
+      settingsLoadedFromEvent = true;
       currentSettings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
       changed = true;
     }
     if (changes[STORAGE_KEYS.conversations]) {
+      conversationsLoadedFromEvent = true;
       currentConversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
       changed = true;
     }
@@ -732,17 +818,24 @@
         try {
           syncConversationContext(false);
           discoverShadowRootsInSubtree(document.documentElement || document, 0);
-          const candidates = collectCandidates().map((c) => {
-            const decision = evaluatePrompt({
-              text: c.text,
-              appText: c.appText,
-              buttons: c.buttons,
-              isExplicitDialog: c.isExplicitDialog,
-              settings: currentPolicy.effectiveSettings,
-              mode: currentPolicy.mode,
+          const prevCache = activeStyleCache;
+          activeStyleCache = new Map();
+          let candidates;
+          try {
+            candidates = collectCandidates().map((c) => {
+              const decision = evaluatePrompt({
+                text: c.text,
+                appText: c.appText,
+                buttons: c.buttons,
+                isExplicitDialog: c.isExplicitDialog,
+                settings: currentPolicy.effectiveSettings,
+                mode: currentPolicy.mode,
+              });
+              return buildDiagnostic(c, decision);
             });
-            return buildDiagnostic(c, decision);
-          });
+          } finally {
+            activeStyleCache = prevCache;
+          }
           sendResponse({
             ok: true,
             url: location.origin + location.pathname,

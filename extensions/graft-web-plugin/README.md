@@ -9,8 +9,8 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 ## 安全与合规边界 / Security Guarantees
 
 - **零 RPC 拦截 / Zero RPC interception**：不 patch `window.fetch` / `XMLHttpRequest.prototype`，不访问 Cookie、CDP、GraphQL 或 `BardChatUi` / WebChannel。
-- **最小权限 / Minimal permissions**：仅声明 `permissions: ["storage", "sidePanel", "alarms", "tabGroups"]` 与 `host_permissions: ["https://gemini.google.com/*"]`；零外部联网、零遥测上报、零 `eval()` / `new Function()` / `.innerHTML` / 内联脚本。
-- **严格作用域防误点 / Strict dialog scoping**：强制匹配显式 `appNames`（默认 `["graft"]`）、清洗不可见/bidi Unicode 字符、跳过 `pre`/`code`/`textarea`/`contenteditable` 与隐藏 DOM、校验否定兄弟按钮、拦截宽泛「始终允许」后缀、多工具按最高风险档裁决，并在延迟点击前二次重算（`policyEpoch` + fresh DOM evaluation）。
+- **最小权限 / Minimal permissions**：仅声明 `permissions: ["storage", "sidePanel", "alarms", "tabGroups"]` 与 `host_permissions: ["https://gemini.google.com/*"]`（`tab.url` / `tab.title` 仅对 Gemini 域名可见，无需 `tabs` 全局权限）；`optional_host_permissions: ["https://*/*", "http://127.0.0.1/*", "http://localhost/*"]` 仅为未来按需配对控制台预留，`background/console-client.js` 默认**未接入** `service-worker.js`。当前运行时零外部联网、零遥测上报、零 `eval()` / `new Function()` / `.innerHTML` / 内联脚本。
+- **严格作用域防误点 / Strict dialog scoping**：强制匹配显式 `appNames`（默认 `["graft"]`）、清洗不可见/bidi Unicode 字符、遍历开放 Shadow DOM 与 `<slot>` 并按行内无空格/块级空格拼接（防止拆分 `<span>` 或隐藏 Shadow DOM 绕过风险检测）、跳过 `pre`/`code`/`textarea`/`contenteditable` 与隐藏 DOM、忽略「不再提示 / Don't ask again」伪否定兄弟按钮、拦截宽泛「始终允许」后缀、未知工具强制降级为单次允许、多工具按最高风险档裁决，并在延迟点击前二次同步 SPA 路由与 DOM 重算（`policyEpoch` + fresh DOM evaluation）。
 - **不替代服务端门禁 / Server gates intact**：客户端自动确认仅减少重复点击，不会绕过服务端 `bwrap` 沙箱、`os.OpenRoot`、`E_BASELINE_IMMUTABLE`、`E_PROTECTED_BRANCH`、`confirm=true`（`github_merge_pr` / 高价 Colab GPU）与 `head_sha` 乐观锁。
 
 ## 四档模式 ↔ `graft` 29 个工具 A/B/C 映射
@@ -67,4 +67,4 @@ node --test extensions/graft-web-plugin/test/*.test.mjs
 node extensions/graft-web-plugin/test/validate.mjs
 ```
 
-`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性。
+`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `internal/toolspec/catalog.go`、`protocol/tools.json` 和 `protocol/contract.json` 的零漂移同步。

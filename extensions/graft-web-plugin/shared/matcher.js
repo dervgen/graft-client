@@ -32,8 +32,11 @@
   const NEGATIVE_BUTTON_RE =
     /^(?:deny|decline|don['’]t\s+allow|do\s+not\s+allow|disallow|reject|cancel|not\s+now|block|refuse|no\s+thanks|拒绝|不允许|不予允许|取消|暂不|阻止|不同意|拒绝一次)$/i;
 
+  const NON_DENY_DISMISS_RE =
+    /\b(?:don['’]t|do\s+not|never)\s+(?:ask|show|remind)\b|不再提示|不再询问|不要再提示|不要再询问/iu;
+
   const ALWAYS_ALLOW_BUTTON_RE =
-    /^(?:(?:always\s+allow|allow\s+always|always\s+approve)(?:\s+[\p{L}\p{N}_.:/-]+){0,6}|(?:始终允许|总是允许|永久允许|一直允许|始终同意|始终批准)(?:\s*[\p{L}\p{N}_.:/-]{1,24})?)$/iu;
+    /^(?:(?:always\s+allow|allow\s+always|always\s+approve)(?:\s+[\p{L}\p{N}_.:/-]+){0,6}|(?:始终允许|总是允许|永久允许|一直允许|始终同意|始终批准)(?:\s*[\p{L}\p{N}_.:/-]+){0,6})$/iu;
 
   const INVISIBLE_CHARS_RE = /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0\ufe00-\ufe0f\u2800]/gu;
 
@@ -60,9 +63,28 @@
       .trim();
   }
 
+  const APP_NAME_RE_CACHE = new Map();
+  const MAX_APP_NAME_CACHE = 64;
+
+  function getAppNameRegex(name) {
+    let re = APP_NAME_RE_CACHE.get(name);
+    if (!re) {
+      if (APP_NAME_RE_CACHE.size >= MAX_APP_NAME_CACHE) {
+        APP_NAME_RE_CACHE.clear();
+      }
+      re = new RegExp(`(?<![a-z0-9_./\\\\-])${escapeRegExp(name)}(?![a-z0-9_./\\\\-])`, "i");
+      APP_NAME_RE_CACHE.set(name, re);
+    }
+    return re;
+  }
+
   function classifyButtonLabel(raw) {
     const label = normalizeLabel(raw);
     if (!label || label.length > 64) {
+      return "none";
+    }
+    // Avoid treating tip-dismiss labels ("Don't ask again") as either a deny sibling or an allow button.
+    if (NON_DENY_DISMISS_RE.test(label)) {
       return "none";
     }
     if (NEGATIVE_BUTTON_RE.test(label) || NEGATIVE_WORDS_RE.test(label)) {
@@ -85,8 +107,7 @@
       if (!name) continue;
       const isAscii = /^[\x20-\x7e]+$/.test(name);
       if (isAscii) {
-        const re = new RegExp(`(?<![a-z0-9_./\\\\-])${escapeRegExp(name)}(?![a-z0-9_./\\\\-])`, "i");
-        if (re.test(text)) matched.push(name);
+        if (getAppNameRegex(name).test(text)) matched.push(name);
       } else if (text.includes(name)) {
         matched.push(name);
       }
@@ -180,8 +201,9 @@
       const cleanApp = typeof appName === "string" ? appName.trim() : "";
       if (!cleanApp) continue;
       if (/^[\x20-\x7e]+$/.test(cleanApp)) {
+        // Allow "app/tool" separator while still blocking "app-dev", "app.go", or "my_app".
         remainder = remainder.replace(
-          new RegExp(`(?<![a-z0-9_])${escapeRegExp(cleanApp)}(?![a-z0-9_])`, "ig"),
+          new RegExp(`(?<![a-z0-9_.-])${escapeRegExp(cleanApp)}(?![a-z0-9_.-])`, "ig"),
           " ",
         );
       } else {
@@ -302,6 +324,7 @@
 
     const forceSingle =
       effective.clickMode === "allow_only" ||
+      riskTier === "unknown" ||
       (effective.singleAllowForNonA && riskTier !== "A");
 
     let targetButton = null;

@@ -20,6 +20,23 @@ const VALID_RISK_TIERS = new Set(["A", "B", "C", "unknown"]);
 const CONTENT_SCRIPT_ALLOWED_TYPES = new Set(["RECORD_OUTCOME", "SYNC_TAB_META"]);
 const GEMINI_URL_PATTERNS = ["https://gemini.google.com/*"];
 let storageQueue = Promise.resolve();
+let protectionQueue = Promise.resolve();
+
+function enqueueProtectionTask(fn) {
+  const run = async (prev) => {
+    try {
+      await prev;
+    } catch (_err) {
+      // Prior protection task already handled its error.
+    }
+    return fn();
+  };
+  const next = run(protectionQueue);
+  protectionQueue = next.catch((err) => {
+    console.warn("[web-antigravity] protection queue task failed:", err);
+  });
+  return next;
+}
 
 function capStringArray(raw, maxItems, maxLen) {
   if (!Array.isArray(raw)) return [];
@@ -82,6 +99,7 @@ function sanitizeDiagnostic(raw) {
         : null,
     matchedTools: capStringArray(raw.matchedTools, 30, 64),
     matchedApps: capStringArray(raw.matchedApps, 20, 64),
+    blockedTool: typeof raw.blockedTool === "string" ? raw.blockedTool.slice(0, 64) : null,
   };
 }
 
@@ -184,7 +202,10 @@ async function groupTab(tab, title) {
       }
       return { ok: true, groupId: existingGroupId };
     }
-    const newGroupId = await chrome.tabs.group({ tabIds: [tab.id] });
+    const newGroupId = await chrome.tabs.group({
+      tabIds: [tab.id],
+      createProperties: { windowId: tab.windowId },
+    });
     if (chrome.tabGroups && typeof chrome.tabGroups.update === "function") {
       await chrome.tabGroups.update(newGroupId, { title, color: "cyan" });
     }
@@ -194,52 +215,54 @@ async function groupTab(tab, title) {
   }
 }
 
-async function syncProtectionAndAlarm() {
-  try {
-    const stored = await chrome.storage.local.get([
-      STORAGE_KEYS.settings,
-      STORAGE_KEYS.conversations,
-    ]);
-    const settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
-    const conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
-    const tabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
+function syncProtectionAndAlarm() {
+  return enqueueProtectionTask(async () => {
+    try {
+      const stored = await chrome.storage.local.get([
+        STORAGE_KEYS.settings,
+        STORAGE_KEYS.conversations,
+      ]);
+      const settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
+      const conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
+      const tabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
 
-    let anyNeedsKeepalive = false;
-    for (const tab of tabs) {
-      if (typeof tab.id !== "number") continue;
-      const info = extractConversationInfo(tab.url || "");
-      const policy = resolveEffectivePolicy(settings, info ? info.cid : "", conversations);
-      if (policy.shouldKeepalive) {
-        anyNeedsKeepalive = true;
-      }
-      if (typeof tab.autoDiscardable === "boolean") {
-        const wantAutoDiscardable = !policy.shouldPreventDiscard;
-        if (tab.autoDiscardable !== wantAutoDiscardable) {
-          try {
-            await chrome.tabs.update(tab.id, { autoDiscardable: wantAutoDiscardable });
-          } catch (_err) {
-            // Tab may have closed between query and update.
+      let anyNeedsKeepalive = false;
+      for (const tab of tabs) {
+        if (typeof tab.id !== "number") continue;
+        const info = extractConversationInfo(tab.url || "");
+        const policy = resolveEffectivePolicy(settings, info ? info.cid : "", conversations);
+        if (policy.shouldKeepalive) {
+          anyNeedsKeepalive = true;
+        }
+        if (typeof tab.autoDiscardable === "boolean") {
+          const wantAutoDiscardable = !policy.shouldPreventDiscard;
+          if (tab.autoDiscardable !== wantAutoDiscardable) {
+            try {
+              await chrome.tabs.update(tab.id, { autoDiscardable: wantAutoDiscardable });
+            } catch (_err) {
+              // Tab may have closed between query and update.
+            }
           }
         }
-      }
-      if (policy.shouldGroup && info) {
-        await groupTab(tab, settings.tabGroupTitle);
-      }
-    }
-
-    if (chrome.alarms) {
-      if (anyNeedsKeepalive) {
-        const existing = await chrome.alarms.get(KEEPALIVE_ALARM);
-        if (!existing) {
-          await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+        if (policy.shouldGroup && info) {
+          await groupTab(tab, settings.tabGroupTitle);
         }
-      } else {
-        await chrome.alarms.clear(KEEPALIVE_ALARM);
       }
+
+      if (chrome.alarms) {
+        if (anyNeedsKeepalive) {
+          const existing = await chrome.alarms.get(KEEPALIVE_ALARM);
+          if (!existing) {
+            await chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+          }
+        } else {
+          await chrome.alarms.clear(KEEPALIVE_ALARM);
+        }
+      }
+    } catch (err) {
+      console.warn("[web-antigravity] syncProtectionAndAlarm failed:", err);
     }
-  } catch (err) {
-    console.warn("[web-antigravity] syncProtectionAndAlarm failed:", err);
-  }
+  });
 }
 
 async function wakeKeepaliveTabs() {
@@ -285,12 +308,19 @@ async function recordOutcome(message) {
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get([STORAGE_KEYS.stats, STORAGE_KEYS.logs]);
     const stats = normalizeStats(stored[STORAGE_KEYS.stats]);
-    if (VALID_STAT_FIELDS.has(statField)) {
+    // Derive stat increments from validated logEntry.action when present to prevent skewed counts.
+    if (logEntry) {
+      if (logEntry.action === "approve") {
+        stats.approved += 1;
+        if (logEntry.buttonKind === "always") stats.alwaysAllowed += 1;
+        else if (logEntry.buttonKind === "single") stats.singleAllowed += 1;
+      } else if (logEntry.action === "skip") {
+        stats.skipped += 1;
+      } else if (logEntry.action === "dry_run") {
+        stats.dryRunHits += 1;
+      }
+    } else if (VALID_STAT_FIELDS.has(statField)) {
       stats[statField] += 1;
-    }
-    if (logEntry && logEntry.action === "approve") {
-      if (logEntry.buttonKind === "always") stats.alwaysAllowed += 1;
-      else if (logEntry.buttonKind === "single") stats.singleAllowed += 1;
     }
     const logs = Array.isArray(stored[STORAGE_KEYS.logs]) ? stored[STORAGE_KEYS.logs] : [];
     if (logEntry) {
@@ -312,25 +342,33 @@ async function recordOutcome(message) {
 
 async function syncTabMeta(message) {
   const info = extractConversationInfo(message.url || message.cid || "");
-  if (!info) return;
+  if (!info) return false;
   const cleanTitle = sanitizeConversationTitle(message.title || "");
+  let wrote = false;
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get(STORAGE_KEYS.conversations);
     const conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
     const prev = Object.hasOwn(conversations, info.cid) ? conversations[info.cid] : null;
+    const nextTitle = cleanTitle || (prev ? prev.title : "");
+    const nextPrefix = info.accountPrefix || (prev ? prev.accountPrefix : "");
+    if (prev && prev.title === nextTitle && prev.accountPrefix === nextPrefix && prev.url === info.url) {
+      return;
+    }
     conversations[info.cid] = {
       cid: info.cid,
-      title: cleanTitle || (prev ? prev.title : ""),
+      title: nextTitle,
       mode: prev ? prev.mode : "inherit",
       watched: prev ? prev.watched : false,
-      accountPrefix: info.accountPrefix || (prev ? prev.accountPrefix : ""),
+      accountPrefix: nextPrefix,
       url: info.url,
       updatedAt: new Date().toISOString(),
     };
     await chrome.storage.local.set({
       [STORAGE_KEYS.conversations]: normalizeConversations(conversations),
     });
+    wrote = true;
   });
+  return wrote;
 }
 
 async function setConversationMode(message) {
@@ -387,6 +425,8 @@ async function removeConversation(message) {
   });
 
   if (message.ungroup) {
+    const storedSettings = await chrome.storage.local.get(STORAGE_KEYS.settings);
+    const settings = normalizeSettings(storedSettings[STORAGE_KEYS.settings]);
     const tabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
     for (const tab of tabs) {
       if (typeof tab.id !== "number") continue;
@@ -394,7 +434,10 @@ async function removeConversation(message) {
       if (!tabInfo || tabInfo.cid !== info.cid) continue;
       try {
         if (typeof tab.groupId === "number" && tab.groupId >= 0) {
-          await chrome.tabs.ungroup(tab.id);
+          const managedGroupId = await findOrCreateGroup(tab.windowId, settings.tabGroupTitle);
+          if (managedGroupId !== null && tab.groupId === managedGroupId) {
+            await chrome.tabs.ungroup(tab.id);
+          }
         }
         await chrome.tabs.update(tab.id, { autoDiscardable: true });
       } catch (_err) {
@@ -432,14 +475,16 @@ async function groupTabNow(message) {
   if (typeof tabId !== "number") {
     return { ok: false, error: "invalid_tab_id" };
   }
-  const stored = await chrome.storage.local.get(STORAGE_KEYS.settings);
-  const settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
-  const tab = await chrome.tabs.get(tabId);
-  if (!tab || typeof tab.url !== "string" || !tab.url.startsWith("https://gemini.google.com/")) {
-    return { ok: false, error: "unsupported_tab_origin" };
-  }
-  const res = await groupTab(tab, settings.tabGroupTitle);
-  return { ...res, title: settings.tabGroupTitle };
+  return enqueueProtectionTask(async () => {
+    const stored = await chrome.storage.local.get(STORAGE_KEYS.settings);
+    const settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || typeof tab.url !== "string" || !tab.url.startsWith("https://gemini.google.com/")) {
+      return { ok: false, error: "unsupported_tab_origin" };
+    }
+    const res = await groupTab(tab, settings.tabGroupTitle);
+    return { ...res, title: settings.tabGroupTitle };
+  });
 }
 
 async function clearHistory() {
@@ -505,8 +550,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return { ok: true };
     },
     SYNC_TAB_META: async () => {
-      await syncTabMeta(message);
-      await syncProtectionAndAlarm();
+      const wrote = await syncTabMeta(message);
+      if (!wrote) {
+        await syncProtectionAndAlarm();
+      }
       return { ok: true };
     },
     SET_CONVERSATION_MODE: async () => setConversationMode(message),

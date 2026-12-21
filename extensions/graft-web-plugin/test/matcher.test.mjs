@@ -385,6 +385,7 @@ test("strips invisible/bidi chars and blocks overbroad always-allow suffixes", (
     "Always allow read_file from graft",
     "Always allow graft/read_file",
     "始终允许graft的read_file",
+    "始终允许 graft 的 read_file",
   ]) {
     const res = evaluatePrompt({
       text: "Allow graft to call read_file?",
@@ -398,4 +399,79 @@ test("strips invisible/bidi chars and blocks overbroad always-allow suffixes", (
     assert.equal(res.action, "approve", `expected scoped label approved: ${label}`);
     assert.equal(res.buttonKind, "always");
   }
+});
+
+test("dismiss labels do not spoof negative siblings and unknown tools never click Always allow", () => {
+  for (const label of ["Don't ask again", "Never show again", "Do not remind me", "不再提示", "不再询问"]) {
+    assert.equal(classifyButtonLabel(label), "none", `expected none for dismiss label: ${label}`);
+  }
+
+  const spoofedInline = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [
+      { label: "Don't ask again", ref: "dismiss" },
+      { label: "Allow once", ref: "once" },
+    ],
+    isExplicitDialog: false,
+    settings: cloneDefaults(),
+  });
+  assert.equal(spoofedInline.action, "ignore");
+  assert.equal(spoofedInline.reason, "no_negative_sibling");
+
+  const allowUnknown = normalizeSettings({ allowUnknownTools: true });
+  const unknownBoth = evaluatePrompt({
+    text: "Allow graft to invoke future_tool?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Allow once", ref: "once" },
+      { label: "Always allow", ref: "always" },
+    ],
+    isExplicitDialog: true,
+    settings: allowUnknown,
+  });
+  assert.equal(unknownBoth.action, "approve");
+  assert.equal(unknownBoth.buttonKind, "single");
+  assert.equal(unknownBoth.button.ref, "once");
+
+  const unknownOnlyAlways = evaluatePrompt({
+    text: "Allow graft to invoke future_tool?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Always allow", ref: "always" },
+    ],
+    isExplicitDialog: true,
+    settings: allowUnknown,
+  });
+  assert.equal(unknownOnlyAlways.action, "skip");
+  assert.equal(unknownOnlyAlways.reason, "allow_only_no_single_button");
+
+  const broadDashApp = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Always allow read_file from graft-dev", ref: "broad" },
+    ],
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(broadDashApp.action, "skip");
+  assert.equal(broadDashApp.reason, "always_allow_scope_too_broad");
+
+  const broadZh = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [
+      { label: "拒绝", ref: "deny" },
+      { label: "始终允许 graft 和 github_merge_pr", ref: "broad" },
+    ],
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(broadZh.action, "skip");
+  assert.equal(broadZh.reason, "always_allow_scope_too_broad");
+
+  const capped = normalizeSettings({
+    appNames: Array.from({ length: 30 }, (_, i) => `app_${i}_${"x".repeat(80)}`),
+  });
+  assert.equal(capped.appNames.length, 20);
+  assert.ok(capped.appNames.every((n) => n.length === 64));
 });
