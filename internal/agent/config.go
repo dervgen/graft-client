@@ -24,6 +24,14 @@ type ProjectConfig struct {
 	CheckoutStrategy string `json:"checkout_strategy,omitempty"` // "clone" (default) | "direct"
 }
 
+// ResourceConfig bounds memory, disk, and execution limits for local sandboxes.
+type ResourceConfig struct {
+	MaxMemoryMB           int `json:"max_memory_mb"`
+	TmpfsMB               int `json:"tmpfs_mb"`
+	MaxDiskGB             int `json:"max_disk_gb"`
+	CommandTimeoutSeconds int `json:"command_timeout_seconds"`
+}
+
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.
 type Config struct {
@@ -34,6 +42,8 @@ type Config struct {
 	MaxMode            string                     `json:"max_mode"`
 	AllowUnsandboxed   bool                       `json:"allow_unsandboxed_exec,omitempty"`
 	MaxExecConcurrency int                        `json:"max_exec_concurrency,omitempty"`
+	Resources          ResourceConfig             `json:"resources"`
+	AllowedRoots       []string                   `json:"allowed_roots,omitempty"`
 	Capabilities       protocol.AgentCapabilities `json:"capabilities"`
 	AllowedCommands    []string                   `json:"allowed_commands,omitempty"`
 	Projects           []ProjectConfig            `json:"projects,omitempty"`
@@ -85,6 +95,12 @@ func DefaultConfig() Config {
 		DataDir:            DefaultDataDir(),
 		MaxMode:            "exec",
 		MaxExecConcurrency: 2,
+		Resources: ResourceConfig{
+			MaxMemoryMB:           2048,
+			TmpfsMB:               512,
+			MaxDiskGB:             20,
+			CommandTimeoutSeconds: 120,
+		},
 		Capabilities: protocol.AgentCapabilities{
 			AllowFork:        true,
 			AllowGitHub:      true,
@@ -124,7 +140,94 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.MaxMode == "" {
 		cfg.MaxMode = "exec"
 	}
+	if cfg.Resources.MaxMemoryMB <= 0 {
+		cfg.Resources.MaxMemoryMB = 2048
+	}
+	if cfg.Resources.CommandTimeoutSeconds <= 0 {
+		cfg.Resources.CommandTimeoutSeconds = 120
+	}
+	if cfg.Resources.MaxDiskGB <= 0 {
+		cfg.Resources.MaxDiskGB = 20
+	}
 	return cfg, nil
+}
+
+// ValidateConfig checks resource bounds, permission mode, and AllowedRoots directory containment.
+func ValidateConfig(cfg Config) error {
+	switch strings.ToLower(strings.TrimSpace(cfg.MaxMode)) {
+	case "read", "write", "exec":
+	default:
+		return fmt.Errorf("agent: invalid max_mode %q (expected read, write, or exec)", cfg.MaxMode)
+	}
+	if strings.TrimSpace(cfg.ConsoleURL) != "" {
+		if _, err := protocol.ValidateConsoleURL(cfg.ConsoleURL); err != nil {
+			return err
+		}
+	}
+	if cfg.MaxExecConcurrency < 1 || cfg.MaxExecConcurrency > 32 {
+		return fmt.Errorf("agent: max_exec_concurrency must be between 1 and 32 (got %d)", cfg.MaxExecConcurrency)
+	}
+	if cfg.Resources.MaxMemoryMB < 128 || cfg.Resources.MaxMemoryMB > 1048576 {
+		return fmt.Errorf("agent: resources.max_memory_mb must be between 128 and 1048576 (got %d)", cfg.Resources.MaxMemoryMB)
+	}
+	if cfg.Resources.TmpfsMB < 0 || cfg.Resources.TmpfsMB > 65536 {
+		return fmt.Errorf("agent: resources.tmpfs_mb must be between 0 and 65536 (got %d)", cfg.Resources.TmpfsMB)
+	}
+	if cfg.Resources.MaxDiskGB < 1 || cfg.Resources.MaxDiskGB > 4096 {
+		return fmt.Errorf("agent: resources.max_disk_gb must be between 1 and 4096 (got %d)", cfg.Resources.MaxDiskGB)
+	}
+	if cfg.Resources.CommandTimeoutSeconds < 5 || cfg.Resources.CommandTimeoutSeconds > 3600 {
+		return fmt.Errorf("agent: resources.command_timeout_seconds must be between 5 and 3600 (got %d)", cfg.Resources.CommandTimeoutSeconds)
+	}
+	seenAliases := make(map[string]bool, len(cfg.Projects))
+	for _, proj := range cfg.Projects {
+		alias := strings.TrimSpace(proj.Alias)
+		if alias == "" {
+			return errors.New("agent: project alias is required")
+		}
+		if seenAliases[alias] {
+			return fmt.Errorf("agent: duplicate project alias %q", alias)
+		}
+		seenAliases[alias] = true
+		switch proj.DefaultMode {
+		case "read", "write", "exec":
+		default:
+			return fmt.Errorf("agent: project %q invalid default_mode %q", alias, proj.DefaultMode)
+		}
+		if proj.CheckoutStrategy != "" && proj.CheckoutStrategy != "clone" && proj.CheckoutStrategy != "direct" {
+			return fmt.Errorf("agent: project %q invalid checkout_strategy %q", alias, proj.CheckoutStrategy)
+		}
+		if err := ValidatePathWithinAllowedRoots(proj.Path, cfg.AllowedRoots); err != nil {
+			return fmt.Errorf("agent: project %q: %w", alias, err)
+		}
+	}
+	return nil
+}
+
+// ValidatePathWithinAllowedRoots enforces that path is absolute and lies within at least
+// one entry in allowedRoots (when allowedRoots is non-empty).
+func ValidatePathWithinAllowedRoots(targetPath string, allowedRoots []string) error {
+	cleanTarget := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleanTarget == "" || cleanTarget == "." || !filepath.IsAbs(cleanTarget) {
+		return fmt.Errorf("path %q must be an absolute directory path", targetPath)
+	}
+	if len(allowedRoots) == 0 {
+		return nil
+	}
+	for _, rawRoot := range allowedRoots {
+		root := filepath.Clean(strings.TrimSpace(rawRoot))
+		if root == "" || !filepath.IsAbs(root) {
+			continue
+		}
+		rel, err := filepath.Rel(root, cleanTarget)
+		if err != nil {
+			continue
+		}
+		if rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..") {
+			return nil
+		}
+	}
+	return fmt.Errorf("path %q is outside configured allowed_roots", targetPath)
 }
 
 // SaveConfig atomically writes agent.json with 0600 permissions.

@@ -5,16 +5,21 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -49,6 +54,8 @@ func main() {
 		err = cmdStatus(args)
 	case "doctor":
 		err = cmdDoctor(args)
+	case "ui-api":
+		err = cmdUIAPI(args)
 	case "version", "--version":
 		fmt.Printf("graft-agent %s (%s) %s/%s\n", version, commit, runtime.GOOS, runtime.GOARCH)
 	default:
@@ -62,7 +69,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|ui-api|version> [flags]")
 }
 
 func hasBinary(name string) bool {
@@ -272,5 +279,60 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("bwrap=%v\n", hasBwrap)
 	fmt.Printf("sandbox_tier=%s (default run_command plugin tier: %s)\n", tier, tier.DefaultRunCommandTier())
 	fmt.Printf("config=%s\n", *cfgPath)
+	return nil
+}
+
+func cmdUIAPI(args []string) error {
+	fs := flag.NewFlagSet("ui-api", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	listen := fs.String("listen", "127.0.0.1:0", "Loopback-only HTTP listen address")
+	tokenStdin := fs.Bool("token-stdin", false, "Read ephemeral bearer token from stdin (used by Electron desktop)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !agent.IsLoopbackBind(*listen) {
+		return fmt.Errorf("refusing non-loopback bind %q for ui-api", *listen)
+	}
+	token := strings.TrimSpace(os.Getenv("GRAFT_AGENT_UI_TOKEN"))
+	if *tokenStdin {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && strings.TrimSpace(line) == "" {
+			return fmt.Errorf("failed to read token from stdin: %w", err)
+		}
+		token = strings.TrimSpace(line)
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	gitStore, err := agent.NewGitHostStore(filepath.Join(cfg.DataDir, "state"))
+	if err != nil {
+		return err
+	}
+	api, err := agent.NewLocalAPIServer(*cfgPath, token, version, hasBinary("bwrap"), gitStore)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"addr": ln.Addr().String()})
+
+	srv := &http.Server{
+		Handler:           api.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
 	return nil
 }

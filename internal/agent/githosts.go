@@ -1,0 +1,390 @@
+package agent
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/atomicfile"
+)
+
+// GitProvider identifies a supported Git hosting platform.
+type GitProvider string
+
+const (
+	ProviderGitHub GitProvider = "github"
+	ProviderGitLab GitProvider = "gitlab"
+)
+
+// GitAccountSummary exposes non-secret metadata for UI and JSON responses.
+type GitAccountSummary struct {
+	ID            string      `json:"id"`
+	Provider      GitProvider `json:"provider"`
+	Host          string      `json:"host"` // e.g. https://github.com or https://gitlab.example.com
+	Label         string      `json:"label"`
+	MaskedHint    string      `json:"masked_hint"`
+	Username      string      `json:"username,omitempty"`
+	RepoAllowlist []string    `json:"repo_allowlist,omitempty"`
+	IsDefault     bool        `json:"is_default,omitempty"`
+	Status        string      `json:"status"` // "unverified" | "verified" | "error"
+	LastError     string      `json:"last_error,omitempty"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+}
+
+// AddGitAccountInput creates a new local encrypted GitHub or GitLab credential entry.
+type AddGitAccountInput struct {
+	Provider      GitProvider `json:"provider"`
+	Host          string      `json:"host"`
+	Label         string      `json:"label"`
+	Token         string      `json:"token"`
+	RepoAllowlist []string    `json:"repo_allowlist,omitempty"`
+	IsDefault     bool        `json:"is_default,omitempty"`
+}
+
+type gitAccountRecord struct {
+	Summary GitAccountSummary `json:"summary"`
+	Token   string            `json:"token"`
+}
+
+type gitVaultPayload struct {
+	Version  int                `json:"version"`
+	Accounts []gitAccountRecord `json:"accounts"`
+}
+
+// GitHostStore stores GitHub and GitLab PATs strictly on the local machine encrypted with AES-256-GCM.
+type GitHostStore struct {
+	mu      sync.RWMutex
+	path    string
+	key     []byte
+	httpCli *http.Client
+	now     func() time.Time
+	items   map[string]gitAccountRecord
+}
+
+func loadOrCreateLocalKey(keyPath string) ([]byte, error) {
+	if raw, err := atomicfile.ReadFileNoFollow(keyPath, 4096); err == nil {
+		if k, dErr := hex.DecodeString(strings.TrimSpace(string(raw))); dErr == nil && len(k) == 32 {
+			return k, nil
+		}
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := atomicfile.WriteFile0600(keyPath, []byte(hex.EncodeToString(key)+"\n")); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+// NewGitHostStore opens or initializes git-hosts.enc under stateDir.
+func NewGitHostStore(stateDir string) (*GitHostStore, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil, errors.New("agent: stateDir is required for GitHostStore")
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	key, err := loadOrCreateLocalKey(filepath.Join(stateDir, "git-hosts.key"))
+	if err != nil {
+		return nil, err
+	}
+	st := &GitHostStore{
+		path:    filepath.Join(stateDir, "git-hosts.enc"),
+		key:     key,
+		httpCli: &http.Client{Timeout: 15 * time.Second},
+		now:     func() time.Time { return time.Now().UTC() },
+		items:   make(map[string]gitAccountRecord),
+	}
+	if err := st.load(); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func deriveVaultKey(master []byte) []byte {
+	sum := sha256.Sum256(append([]byte("graft-agent-githosts-v1:"), master...))
+	return sum[:]
+}
+
+func (s *GitHostStore) load() error {
+	raw, err := atomicfile.ReadFileNoFollow(s.path, 4<<20)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	sealed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return fmt.Errorf("agent: decode git vault: %w", err)
+	}
+	blk, err := aes.NewCipher(deriveVaultKey(s.key))
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return err
+	}
+	if len(sealed) < gcm.NonceSize() {
+		return errors.New("agent: corrupted git vault")
+	}
+	nonce, ct := sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():]
+	pt, err := gcm.Open(nil, nonce, ct, []byte("graft-git-vault-v1"))
+	if err != nil {
+		return fmt.Errorf("agent: decrypt git vault: %w", err)
+	}
+	var payload gitVaultPayload
+	if err := json.Unmarshal(pt, &payload); err != nil {
+		return err
+	}
+	for _, rec := range payload.Accounts {
+		if rec.Summary.ID != "" {
+			s.items[rec.Summary.ID] = rec
+		}
+	}
+	return nil
+}
+
+func (s *GitHostStore) saveLocked() error {
+	list := make([]gitAccountRecord, 0, len(s.items))
+	for _, rec := range s.items {
+		list = append(list, rec)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Summary.ID < list[j].Summary.ID })
+	pt, err := json.Marshal(gitVaultPayload{Version: 1, Accounts: list})
+	if err != nil {
+		return err
+	}
+	blk, err := aes.NewCipher(deriveVaultKey(s.key))
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	sealed := gcm.Seal(nonce, nonce, pt, []byte("graft-git-vault-v1"))
+	return atomicfile.WriteFile0600(s.path, []byte(base64.StdEncoding.EncodeToString(sealed)+"\n"))
+}
+
+func normalizeGitHostURL(provider GitProvider, raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		if provider == ProviderGitLab {
+			return "https://gitlab.com", nil
+		}
+		return "https://github.com", nil
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("agent: invalid git host URL %q", raw)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("agent: git host URL must not contain credentials, query, or fragment")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+	case "http":
+		h := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+		ip := net.ParseIP(h)
+		if h != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", errors.New("agent: git host URL must use https:// (http:// allowed on loopback only)")
+		}
+	default:
+		return "", fmt.Errorf("agent: unsupported git host scheme %q", u.Scheme)
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+func maskToken(tok string) string {
+	t := strings.TrimSpace(tok)
+	if len(t) <= 8 {
+		return "****"
+	}
+	return t[:4] + "****" + t[len(t)-4:]
+}
+
+// List returns masked GitHub/GitLab account summaries.
+func (s *GitHostStore) List() []GitAccountSummary {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]GitAccountSummary, 0, len(s.items))
+	for _, rec := range s.items {
+		out = append(out, rec.Summary)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Add encrypts and persists a new GitHub or GitLab credential.
+func (s *GitHostStore) Add(in AddGitAccountInput) (GitAccountSummary, error) {
+	prov := GitProvider(strings.ToLower(strings.TrimSpace(string(in.Provider))))
+	if prov != ProviderGitHub && prov != ProviderGitLab {
+		return GitAccountSummary{}, fmt.Errorf("agent: unsupported provider %q (expected github or gitlab)", in.Provider)
+	}
+	host, err := normalizeGitHostURL(prov, in.Host)
+	if err != nil {
+		return GitAccountSummary{}, err
+	}
+	tok := strings.TrimSpace(in.Token)
+	if len(tok) < 8 {
+		return GitAccountSummary{}, errors.New("agent: token must be at least 8 characters")
+	}
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return GitAccountSummary{}, err
+	}
+	id := "git_" + hex.EncodeToString(b)
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = fmt.Sprintf("%s (%s)", prov, host)
+	}
+	now := s.now()
+	rec := gitAccountRecord{
+		Summary: GitAccountSummary{
+			ID:            id,
+			Provider:      prov,
+			Host:          host,
+			Label:         label,
+			MaskedHint:    maskToken(tok),
+			RepoAllowlist: in.RepoAllowlist,
+			IsDefault:     in.IsDefault,
+			Status:        "unverified",
+			UpdatedAt:     now,
+		},
+		Token: tok,
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if in.IsDefault {
+		for k, existing := range s.items {
+			if existing.Summary.Provider == prov && existing.Summary.Host == host {
+				existing.Summary.IsDefault = false
+				s.items[k] = existing
+			}
+		}
+	}
+	s.items[id] = rec
+	if err := s.saveLocked(); err != nil {
+		delete(s.items, id)
+		return GitAccountSummary{}, err
+	}
+	return rec.Summary, nil
+}
+
+// Delete removes a stored GitHub/GitLab account by ID.
+func (s *GitHostStore) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, ok := s.items[id]
+	if !ok {
+		return errors.New("agent: git account not found")
+	}
+	delete(s.items, id)
+	if err := s.saveLocked(); err != nil {
+		s.items[id] = prev
+		return err
+	}
+	return nil
+}
+
+// Verify checks credentials against GitHub (/user) or GitLab (/api/v4/user).
+func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary, error) {
+	s.mu.RLock()
+	rec, ok := s.items[id]
+	s.mu.RUnlock()
+	if !ok {
+		return GitAccountSummary{}, errors.New("agent: git account not found")
+	}
+
+	var endpoint string
+	if rec.Summary.Provider == ProviderGitLab {
+		endpoint = rec.Summary.Host + "/api/v4/user"
+	} else {
+		if strings.EqualFold(rec.Summary.Host, "https://github.com") {
+			endpoint = "https://api.github.com/user"
+		} else {
+			endpoint = rec.Summary.Host + "/api/v3/user"
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return GitAccountSummary{}, err
+	}
+	if rec.Summary.Provider == ProviderGitLab {
+		req.Header.Set("PRIVATE-TOKEN", rec.Token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+rec.Token)
+		req.Header.Set("Accept", "application/vnd.github+json")
+	}
+
+	resp, err := s.httpCli.Do(req)
+	status := "verified"
+	username := ""
+	lastErr := ""
+	if err != nil {
+		status = "error"
+		lastErr = err.Error()
+	} else {
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			status = "error"
+			lastErr = fmt.Sprintf("HTTP %d from %s", resp.StatusCode, endpoint)
+		} else {
+			var info struct {
+				Login    string `json:"login"`
+				Username string `json:"username"`
+			}
+			_ = json.Unmarshal(body, &info)
+			if rec.Summary.Provider == ProviderGitLab {
+				username = info.Username
+			} else {
+				username = info.Login
+			}
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.items[id]
+	if !ok {
+		return GitAccountSummary{}, errors.New("agent: git account not found")
+	}
+	cur.Summary.Status = status
+	cur.Summary.LastError = lastErr
+	if username != "" {
+		cur.Summary.Username = username
+	}
+	cur.Summary.UpdatedAt = s.now()
+	s.items[id] = cur
+	_ = s.saveLocked()
+	return cur.Summary, nil
+}
