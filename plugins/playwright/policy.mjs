@@ -78,6 +78,9 @@ export function validateTargetURL(rawUrl, policy = {}) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, reason: `disallowed scheme ${parsed.protocol}` };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "embedded URL credentials are forbidden" };
+  }
   if (isForbiddenHost(parsed.hostname)) {
     return { ok: false, reason: `host ${normalizeHost(parsed.hostname)} is permanently blocked by plugin policy` };
   }
@@ -118,4 +121,22 @@ export function checkImageBudget(byteLength, configuredMax = DEFAULT_MAX_IMAGE_B
     return { ok: false, reason: `image size ${byteLength} exceeds max_image_bytes ${cap}`, cap };
   }
   return { ok: true, cap };
+}
+
+const VALID_CREDENTIAL_REF_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const BLOCKED_CREDENTIAL_ENV_VARS = new Set([
+  "PATH", "PATHEXT", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
+  "SYSTEMROOT", "WINDIR", "COMSPEC", "LOCALAPPDATA", "APPDATA",
+  "GRAFT_PLUGIN_CONFIG", "GRAFT_PLUGIN_ID",
+]);
+
+export function validateCredentialRef(name) {
+  const ref = String(name || "").trim();
+  if (!VALID_CREDENTIAL_REF_RE.test(ref)) {
+    return { ok: false, reason: "credential_ref must match ^[A-Z][A-Z0-9_]{1,63}$" };
+  }
+  if (BLOCKED_CREDENTIAL_ENV_VARS.has(ref)) {
+    return { ok: false, reason: `credential_ref ${ref} is a reserved environment variable` };
+  }
+  return { ok: true, ref };
 }

@@ -9,7 +9,7 @@ fail=0
 check_absent() {
   local pattern="$1"
   local label="$2"
-  if grep -rnE "${pattern}" cmd internal protocol extensions README.md go.mod 2>/dev/null \
+  if grep -rnE "${pattern}" cmd internal protocol extensions plugins README.md PLAYBOOK.md go.mod 2>/dev/null \
     | grep -v "check-oss-hygiene.sh" \
     | grep -v "100\\.64\\.0\\.0/10"; then
     echo "OSS hygiene violation (${label}): matched ${pattern}" >&2

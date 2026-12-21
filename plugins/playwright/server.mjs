@@ -7,6 +7,7 @@ import {
   DEFAULT_MAX_IMAGE_BYTES,
   checkImageBudget,
   redactSensitiveText,
+  validateCredentialRef,
   validateTargetURL,
 } from "./policy.mjs";
 
@@ -163,8 +164,10 @@ async function handleToolCall(name, args = {}) {
       else if (args.action === "fill") {
         let val = String(args.value || "");
         if (args.credential_ref) {
-          val = process.env[String(args.credential_ref)] || "";
-          if (!val) return errText(`credential_ref env var ${args.credential_ref} is not set`);
+          const refCheck = validateCredentialRef(args.credential_ref);
+          if (!refCheck.ok) return errText(`invalid credential_ref: ${refCheck.reason}`);
+          val = process.env[refCheck.ref] || "";
+          if (!val) return errText(`credential_ref env var ${refCheck.ref} is not set`);
           injectedSecrets.add(val);
         }
         await loc.fill(val);

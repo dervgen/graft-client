@@ -5,7 +5,8 @@
 - **`cmd/graft-agent/`（CLI，必需，可独立运行）** — 跨平台仅出站本地执行器（`linux` / `darwin` / `windows` × `amd64` / `arm64`，零 CGO、零第三方 Go 运行时依赖）。**无需安装 Electron，仅凭 CLI 即可完整完成配对、运行、配置管理、操作记录与日志查看。**
 - **`desktop/`（Electron 桌面端，可选）** — 独立零 Tecton 的 Electron 本地管理与日志查看界面（**零 `@dervgen/tecton-*` 依赖**，强制 `contextIsolation` + `sandbox` + 严格 CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理资源上限、日志保留策略、目录白名单、GitHub/GitLab 加密凭证，并实时查看/检索/清理本地操作记录与日志。
 - **`extensions/graft-web-plugin/`（Chrome MV3 Side Panel，可选）** — 零构建伴生扩展，用于 Gemini Web 确认弹窗与风险策略（零 RPC/`fetch`/`XHR` 拦截）。
-- **`protocol/`** — 开放线协议规范（`contract.json`）与 Go DTO / SSE 辅助库（`X-Graft-Protocol: 2026-12-21`）。
+- **`plugins/playwright/`（可选本地 MCP stdio 插件）** — 独立 Node/Playwright 可选插件（ARIA 快照、≤ 2 MiB 截图、`credential_ref` 注入、永久硬拦截 `gemini.google.com` 与云元数据地址），与零 CGO 主二进制解耦。
+- **`protocol/`** — 开放线协议规范（`contract.json`、`tools.json`）与 Go DTO / SSE 辅助库（`X-Graft-Protocol: 2026-12-21`）。
 - **`scripts/demo_mock_console.go`** — 零外部依赖的回环模拟 `graft-console`，供开发者与 **Antigravity** 本地一键完成端到端安装与演示。
 
 > **完整安装与 Antigravity 一键演示手册**：请参阅 [PLAYBOOK.md](PLAYBOOK.md)。

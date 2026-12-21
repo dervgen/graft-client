@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -312,6 +313,11 @@ func cmdRun(args []string) error {
 
 	pluginHost := agent.NewPluginHost(redactor)
 	defer pluginHost.Close()
+	if gr, grErr := agent.LoadGlobalRulesSummary(cfg); grErr != nil {
+		logger.Warn("failed to load user global AGENTS.md", "error", grErr)
+	} else if gr != nil {
+		logger.Info("loaded user global AGENTS.md", "path", gr.Path, "bytes", gr.Bytes, "truncated", gr.Truncated)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for id, pcfg := range cfg.Plugins {
@@ -391,23 +397,42 @@ func cmdStatus(args []string) error {
 		opsCount, logsCount = act.Stats()
 		logsDir = act.Dir()
 	}
+	profiles := cfg.CommandProfiles
+	if len(profiles) == 0 {
+		profiles = tools.DefaultEnabledProfileIDs()
+	}
+	var enabledPlugins []string
+	for id, pcfg := range cfg.Plugins {
+		if pcfg.Enabled {
+			enabledPlugins = append(enabledPlugins, id)
+		}
+	}
+	slices.Sort(enabledPlugins)
+	globalRulesPresent := false
+	if gr, grErr := agent.LoadGlobalRulesSummary(cfg); grErr == nil && gr != nil {
+		globalRulesPresent = true
+	}
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"name":             cfg.AgentName,
-			"agent_id":         cfg.AgentID,
-			"console_url":      cfg.ConsoleURL,
-			"paired":           paired,
-			"max_mode":         cfg.MaxMode,
-			"sandbox_tier":     tier,
-			"config_path":      *cfgPath,
-			"logs_dir":         logsDir,
-			"operations_count": opsCount,
-			"logs_count":       logsCount,
-			"cli_only_ready":   true,
+			"name":                 cfg.AgentName,
+			"agent_id":             cfg.AgentID,
+			"console_url":          cfg.ConsoleURL,
+			"paired":               paired,
+			"max_mode":             cfg.MaxMode,
+			"sandbox_tier":         tier,
+			"config_path":          *cfgPath,
+			"logs_dir":             logsDir,
+			"operations_count":     opsCount,
+			"logs_count":           logsCount,
+			"command_profiles":     profiles,
+			"enabled_plugins":      enabledPlugins,
+			"permissions_count":    len(cfg.Permissions),
+			"global_rules_present": globalRulesPresent,
+			"cli_only_ready":       true,
 		})
 	}
-	fmt.Printf("name=%s agent_id=%s console=%s paired=%v max_mode=%s sandbox_tier=%s operations=%d logs=%d logs_dir=%s\n",
-		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, cfg.MaxMode, tier, opsCount, logsCount, logsDir)
+	fmt.Printf("name=%s agent_id=%s console=%s paired=%v max_mode=%s sandbox_tier=%s profiles=%d plugins=%d permissions=%d global_rules=%v operations=%d logs=%d logs_dir=%s\n",
+		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, cfg.MaxMode, tier, len(profiles), len(enabledPlugins), len(cfg.Permissions), globalRulesPresent, opsCount, logsCount, logsDir)
 	return nil
 }
 
@@ -443,6 +468,19 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("logs_dir=%s\n", logsDir)
 	fmt.Printf("operations_file=%s\n", filepath.Join(logsDir, "operations.jsonl"))
 	fmt.Printf("log_file=%s\n", filepath.Join(logsDir, "agent.log"))
+	globalRulesStatus := "absent"
+	if gr, grErr := agent.LoadGlobalRulesSummary(cfg); grErr != nil {
+		globalRulesStatus = fmt.Sprintf("error (%v)", grErr)
+	} else if gr != nil {
+		globalRulesStatus = fmt.Sprintf("loaded (%d bytes, truncated=%v)", gr.Bytes, gr.Truncated)
+	}
+	profiles := cfg.CommandProfiles
+	if len(profiles) == 0 {
+		profiles = tools.DefaultEnabledProfileIDs()
+	}
+	fmt.Printf("command_profiles=%s\n", strings.Join(profiles, ","))
+	fmt.Printf("permissions_rules=%d\n", len(cfg.Permissions))
+	fmt.Printf("global_rules=%s (%s)\n", agent.DefaultGlobalRulesPath(cfg), globalRulesStatus)
 	fmt.Printf("electron_ui=%s\n", electronStatus)
 	return nil
 }

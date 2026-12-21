@@ -5,6 +5,7 @@ import {
   checkImageBudget,
   isForbiddenHost,
   redactSensitiveText,
+  validateCredentialRef,
   validateTargetURL,
 } from "../policy.mjs";
 
@@ -60,4 +61,12 @@ test("enforces screenshot image size budget under 2 MiB wire limit", () => {
   assert.equal(checkImageBudget(DEFAULT_MAX_IMAGE_BYTES + 1).ok, false);
   assert.equal(checkImageBudget(3 * 1024 * 1024, 5 * 1024 * 1024).ok, false);
   assert.equal(checkImageBudget(0).ok, false);
+});
+
+test("rejects embedded URL credentials and unsafe credential_ref names", () => {
+  assert.equal(validateTargetURL("http://user:pass@127.0.0.1:3000/").ok, false);
+  assert.equal(validateCredentialRef("GRAFT_TEST_DEMO_PASS").ok, true);
+  assert.equal(validateCredentialRef("PATH").ok, false);
+  assert.equal(validateCredentialRef("GRAFT_PLUGIN_CONFIG").ok, false);
+  assert.equal(validateCredentialRef("lowercase_var").ok, false);
 });
