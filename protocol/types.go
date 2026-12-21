@@ -184,6 +184,8 @@ type AgentSummary struct {
 	MaxMode         string            `json:"max_mode"`
 	Capabilities    AgentCapabilities `json:"capabilities"`
 	AllowedCommands []string          `json:"allowed_commands,omitempty"`
+	CommandProfiles []string          `json:"command_profiles,omitempty"`
+	Plugins         []string          `json:"plugins,omitempty"`
 	Projects        []ProjectSummary  `json:"projects,omitempty"`
 	Workspaces      []WorkspaceBrief  `json:"workspaces,omitempty"`
 	Labels          []string          `json:"labels,omitempty"`
@@ -241,6 +243,8 @@ type AgentHeartbeatRequest struct {
 	MaxMode         string            `json:"max_mode,omitempty"`
 	Capabilities    AgentCapabilities `json:"capabilities"`
 	AllowedCommands []string          `json:"allowed_commands,omitempty"`
+	CommandProfiles []string          `json:"command_profiles,omitempty"`
+	Plugins         []string          `json:"plugins,omitempty"`
 	Projects        []ProjectSummary  `json:"projects,omitempty"`
 	Workspaces      []WorkspaceBrief  `json:"workspaces,omitempty"`
 	InFlightCallIDs []string          `json:"in_flight_call_ids,omitempty"`
