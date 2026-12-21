@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -88,6 +89,22 @@ func IsLoopbackBind(addr string) bool {
 	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
+}
+
+// IsLoopbackURL reports whether rawURL parses cleanly and targets localhost / loopback.
+func IsLoopbackURL(rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	if !strings.Contains(trimmed, "://") {
+		return IsLoopbackBind(trimmed)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return IsLoopbackBind(u.Hostname())
 }
 
 // Handler returns the authenticated HTTP router for /local/v1/*.

@@ -86,6 +86,9 @@ func UnwiredCapabilities(requested protocol.AgentCapabilities, wired WiredBridge
 	if requested.AllowFleet && !wired.HasFleetStore && !wired.HasReviews {
 		missing = append(missing, "allow_fleet")
 	}
+	if requested.AllowFleet && requested.AllowGitHub && !wired.HasFleetSync {
+		missing = append(missing, "fleet_sync")
+	}
 	return missing
 }
 
@@ -191,6 +194,9 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if fleets != nil && reg != nil {
 		fleetBridge = newLocalFleetSyncBridge(cfg.DataDir, fleets, reg, ghBridge, ghLocal)
 	}
+	if forker != nil && ghLocal != nil {
+		forker.fetchFn = ghLocal.fetchBaseline
+	}
 	var rrStore *remoterun.Store
 	if cfg.DataDir != "" {
 		rrStore, err = remoterun.NewStore(remoterun.StoreConfig{
@@ -208,17 +214,26 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	wired.HasInitEnv = initEnv != nil
 	wired.HasRemoteRunner = rrStore != nil
 	wired.HasFleetStore = fleets != nil
-	wired.HasFleetSync = fleetBridge != nil
+	wired.HasFleetSync = fleetBridge != nil && ghBridge != nil
 	wired.HasReviews = reviews != nil
 	var forkerIface tools.WorkspaceForker
 	if forker != nil {
 		forkerIface = forker
 	}
 	var fleetIface tools.FleetBridge
-	var closeFn func()
 	if fleetBridge != nil {
 		fleetIface = fleetBridge
-		closeFn = fleetBridge.Close
+	}
+	var closeFn func()
+	if fleetBridge != nil || rrStore != nil {
+		closeFn = func() {
+			if fleetBridge != nil {
+				fleetBridge.Close()
+			}
+			if rrStore != nil {
+				rrStore.Close()
+			}
+		}
 	}
 	return RuntimeBridges{
 		Notes:         notes,

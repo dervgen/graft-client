@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	maxFleetSyncJobs    = 64
-	defaultFleetSyncTTL = 24 * time.Hour
-	fleetSyncTimeout    = 10 * time.Minute
+	maxFleetSyncJobs     = 64
+	defaultFleetSyncTTL  = 24 * time.Hour
+	fleetSyncTimeout     = 10 * time.Minute
+	fleetSyncMinInterval = 5 * time.Second
+	fleetCloseWait       = 15 * time.Second
 )
 
 var _ tools.FleetBridge = (*localFleetSyncBridge)(nil)
@@ -47,6 +49,7 @@ type localFleetSyncBridge struct {
 	jobOrder       []string
 	latestByFleet  map[string]string
 	runningByFleet map[string]bool
+	lastSyncAt     map[string]time.Time
 }
 
 func newLocalFleetSyncBridge(
@@ -69,6 +72,7 @@ func newLocalFleetSyncBridge(
 		jobs:           make(map[string]*fleetSyncJob),
 		latestByFleet:  make(map[string]string),
 		runningByFleet: make(map[string]bool),
+		lastSyncAt:     make(map[string]time.Time),
 	}
 }
 
@@ -81,7 +85,17 @@ func (b *localFleetSyncBridge) Close() {
 		b.closed = true
 		b.mu.Unlock()
 		b.cancelAll()
-		b.wg.Wait()
+		done := make(chan struct{})
+		go func() {
+			b.wg.Wait()
+			close(done)
+		}()
+		timer := time.NewTimer(fleetCloseWait)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+		}
 	})
 }
 
@@ -120,12 +134,23 @@ func (b *localFleetSyncBridge) StartSync(ctx context.Context, req tools.FleetSyn
 	if b == nil || b.fleets == nil || b.registry == nil {
 		return tools.FleetSyncResult{}, tools.ErrGitHubUnavailable
 	}
+	if err := ctx.Err(); err != nil {
+		return tools.FleetSyncResult{}, err
+	}
 	if req.CallerMax != "" && !req.CallerMax.Allows(workspace.ModeWrite) {
 		return tools.FleetSyncResult{}, fmt.Errorf("%w: fleet sync requires write mode (ceiling %q)", tools.ErrGitHubForbidden, req.CallerMax)
 	}
 	refOverride := strings.TrimSpace(req.RefOverride)
 	if refOverride != "" && !gitx.IsSafeRef(refOverride) {
 		return tools.FleetSyncResult{}, fmt.Errorf("%w: unsafe ref %q", tools.ErrGitHubInvalid, refOverride)
+	}
+	ttl := defaultFleetSyncTTL
+	if strings.TrimSpace(req.TTL) != "" {
+		parsed, parseErr := parseCloneTTL(req.TTL)
+		if parseErr != nil {
+			return tools.FleetSyncResult{}, parseErr
+		}
+		ttl = parsed
 	}
 	fleetID := strings.TrimSpace(req.FleetID)
 	fleet, err := b.fleets.Get(fleetID)
@@ -135,8 +160,39 @@ func (b *localFleetSyncBridge) StartSync(ctx context.Context, req tools.FleetSyn
 		}
 		return tools.FleetSyncResult{}, err
 	}
+	if req.RefreshOrg && fleet.SourceOrg != "" && b.github == nil {
+		return tools.FleetSyncResult{}, tools.ErrGitHubUnavailable
+	}
 
-	if req.RefreshOrg && fleet.SourceOrg != "" && b.github != nil {
+	now := b.now()
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return tools.FleetSyncResult{}, tools.ErrGitHubUnavailable
+	}
+	if b.runningByFleet[fleet.ID] {
+		b.mu.Unlock()
+		return tools.FleetSyncResult{}, fmt.Errorf("%w: fleet %q sync already running", tools.ErrGitHubBusy, fleet.ID)
+	}
+	if req.EnforceRate {
+		if last, ok := b.lastSyncAt[fleet.ID]; ok && now.Sub(last) < fleetSyncMinInterval {
+			b.mu.Unlock()
+			return tools.FleetSyncResult{}, fmt.Errorf("%w: fleet %q sync rate limited", tools.ErrGitHubQuota, fleet.ID)
+		}
+	}
+	b.runningByFleet[fleet.ID] = true
+	b.mu.Unlock()
+
+	launched := false
+	defer func() {
+		if !launched {
+			b.mu.Lock()
+			delete(b.runningByFleet, fleet.ID)
+			b.mu.Unlock()
+		}
+	}()
+
+	if req.RefreshOrg && fleet.SourceOrg != "" {
 		fleet, err = b.refreshFleetFromOrg(ctx, fleet, req.KeyID)
 		if err != nil {
 			return tools.FleetSyncResult{}, err
@@ -144,21 +200,11 @@ func (b *localFleetSyncBridge) StartSync(ctx context.Context, req tools.FleetSyn
 	}
 
 	targets := filterFleetRepos(fleet.Repos, req.ReposFilter)
-	ttl := defaultFleetSyncTTL
-	if rawTTL := strings.TrimSpace(req.TTL); rawTTL != "" {
-		parsed, parseErr := time.ParseDuration(rawTTL)
-		if parseErr != nil || parsed <= 0 {
-			return tools.FleetSyncResult{}, fmt.Errorf("%w: invalid ttl %q", tools.ErrGitHubInvalid, rawTTL)
-		}
-		ttl = parsed
-	}
-
 	rawID := make([]byte, 6)
 	if _, err := rand.Read(rawID); err != nil {
 		return tools.FleetSyncResult{}, err
 	}
 	syncID := "sync_" + hex.EncodeToString(rawID)
-	now := b.now()
 
 	initialRepos := make([]tools.FleetSyncRepoResult, len(targets))
 	for i, r := range targets {
@@ -190,19 +236,16 @@ func (b *localFleetSyncBridge) StartSync(ctx context.Context, req tools.FleetSyn
 		b.mu.Unlock()
 		return tools.FleetSyncResult{}, tools.ErrGitHubUnavailable
 	}
-	if b.runningByFleet[fleet.ID] {
-		b.mu.Unlock()
-		return tools.FleetSyncResult{}, fmt.Errorf("%w: fleet %q sync already running", tools.ErrGitHubBusy, fleet.ID)
-	}
-	b.runningByFleet[fleet.ID] = true
+	b.lastSyncAt[fleet.ID] = now
 	b.evictFinishedLocked()
 	b.jobs[syncID] = job
 	b.jobOrder = append(b.jobOrder, syncID)
 	b.latestByFleet[fleet.ID] = syncID
-	b.mu.Unlock()
-
 	syncCtx, cancel := context.WithTimeout(b.baseCtx, fleetSyncTimeout)
 	b.wg.Add(1)
+	launched = true
+	b.mu.Unlock()
+
 	go func() {
 		defer b.wg.Done()
 		defer cancel()
@@ -232,6 +275,11 @@ func (b *localFleetSyncBridge) StartSync(ctx context.Context, req tools.FleetSyn
 	return snap, nil
 }
 
+func normalizeRepoURLKey(raw string) string {
+	s := strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+	return strings.TrimSuffix(s, ".git")
+}
+
 func (b *localFleetSyncBridge) refreshFleetFromOrg(ctx context.Context, fleet workspace.Fleet, keyID string) (workspace.Fleet, error) {
 	discovered, err := b.github.ListRepos(ctx, tools.GitHubListReposRequest{
 		KeyID:           keyID,
@@ -243,22 +291,25 @@ func (b *localFleetSyncBridge) refreshFleetFromOrg(ctx context.Context, fleet wo
 	if err != nil {
 		return fleet, err
 	}
-	excluded := make(map[string]bool, len(fleet.ExcludeRepos))
-	for _, ex := range fleet.ExcludeRepos {
-		excluded[strings.ToLower(strings.TrimSpace(ex))] = true
-	}
 	return b.fleets.Mutate(fleet.ID, func(existing workspace.Fleet, existed bool) (workspace.Fleet, error) {
 		if !existed {
 			return workspace.Fleet{}, workspace.ErrFleetNotFound
 		}
+		excluded := make(map[string]bool, len(existing.ExcludeRepos))
+		for _, ex := range existing.ExcludeRepos {
+			excluded[strings.ToLower(strings.TrimSpace(ex))] = true
+		}
 		seen := make(map[string]bool, len(existing.Repos))
 		for _, r := range existing.Repos {
-			seen[strings.ToLower(r.Repo)] = true
+			seen[normalizeRepoURLKey(r.RepoURL)] = true
 		}
 		for _, dr := range discovered {
+			if len(existing.Repos) >= workspace.MaxReposPerFleet {
+				break
+			}
 			full := strings.ToLower(strings.TrimSpace(dr.FullName))
 			name := strings.ToLower(strings.TrimSpace(dr.Name))
-			if full == "" || excluded[full] || (name != "" && excluded[name]) || seen[full] {
+			if full == "" || excluded[full] || (name != "" && excluded[name]) {
 				continue
 			}
 			host := strings.TrimRight(strings.TrimSpace(dr.Host), "/")
@@ -268,15 +319,17 @@ func (b *localFleetSyncBridge) refreshFleetFromOrg(ctx context.Context, fleet wo
 			if !strings.HasPrefix(strings.ToLower(host), "https://") {
 				continue
 			}
-			seen[full] = true
+			repoURL := host + "/" + dr.FullName
+			key := normalizeRepoURLKey(repoURL)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			existing.Repos = append(existing.Repos, workspace.FleetRepo{
 				Repo:    dr.FullName,
-				RepoURL: host + "/" + dr.FullName,
+				RepoURL: repoURL,
 				Ref:     dr.DefaultBranch,
 			})
-			if len(existing.Repos) >= workspace.MaxReposPerFleet {
-				break
-			}
 		}
 		return existing, nil
 	})
@@ -298,9 +351,11 @@ func (b *localFleetSyncBridge) runSync(
 		close(job.done)
 	}()
 
-	updates := make(map[string]tools.FleetSyncRepoResult, len(targets))
+	var persistErr error
+	var cancelErr error
 	for i, target := range targets {
 		if err := ctx.Err(); err != nil {
+			cancelErr = err
 			res := tools.FleetSyncRepoResult{
 				Repo:        target.Repo,
 				RepoURL:     target.RepoURL,
@@ -320,39 +375,45 @@ func (b *localFleetSyncBridge) runSync(
 			ref = strings.TrimSpace(fleet.DefaultRef)
 		}
 		res := b.syncOneRepo(ctx, fleet.ID, target, ref, req, ttl)
-		updates[strings.ToLower(target.RepoURL)] = res
 		b.recordRepoResult(job, i, res)
-	}
 
-	if len(updates) > 0 {
-		_, _ = b.fleets.Mutate(fleet.ID, func(existing workspace.Fleet, existed bool) (workspace.Fleet, error) {
+		if _, mErr := b.fleets.Mutate(fleet.ID, func(existing workspace.Fleet, existed bool) (workspace.Fleet, error) {
 			if !existed {
 				return workspace.Fleet{}, workspace.ErrFleetNotFound
 			}
-			for i := range existing.Repos {
-				upd, ok := updates[strings.ToLower(existing.Repos[i].RepoURL)]
-				if !ok {
+			wantKey := normalizeRepoURLKey(target.RepoURL)
+			for j := range existing.Repos {
+				if normalizeRepoURLKey(existing.Repos[j].RepoURL) != wantKey {
 					continue
 				}
-				existing.Repos[i].Status = upd.Status
-				if upd.WorkspaceID != "" {
-					existing.Repos[i].WorkspaceID = upd.WorkspaceID
+				existing.Repos[j].Status = res.Status
+				if res.WorkspaceID != "" {
+					existing.Repos[j].WorkspaceID = res.WorkspaceID
 				}
 			}
 			return existing, nil
-		})
+		}); mErr != nil && persistErr == nil {
+			persistErr = mErr
+		}
 	}
 
 	finished := b.now()
 	b.mu.Lock()
 	job.result.FinishedAt = finished
 	switch {
-	case job.result.Failed == 0:
+	case job.result.Failed == 0 && job.result.Skipped == 0 && persistErr == nil:
 		job.result.Status = "completed"
 	case job.result.Succeeded > 0 || job.result.Unchanged > 0:
 		job.result.Status = "partial"
+	case job.result.Skipped > 0 && job.result.Failed == 0:
+		job.result.Status = "canceled"
 	default:
 		job.result.Status = "failed"
+	}
+	if cancelErr != nil {
+		job.result.Error = cancelErr.Error()
+	} else if persistErr != nil {
+		job.result.Error = "persist fleet state: " + persistErr.Error()
 	}
 	b.mu.Unlock()
 }
@@ -378,7 +439,7 @@ func (b *localFleetSyncBridge) syncOneRepo(
 	existing, found := b.findBaseline(wsID, target)
 	if found && b.ghLocal != nil {
 		res.WorkspaceID = existing.ID
-		prevSHA, newSHA, err := b.ghLocal.fetchBaseline(ctx, existing, ref, req.KeyID)
+		prevSHA, newSHA, _, err := b.ghLocal.fetchBaseline(ctx, existing.ID, ref, req.KeyID, ttl)
 		res.PrevSHA = prevSHA
 		if err != nil {
 			res.Status = "failed"
@@ -386,18 +447,6 @@ func (b *localFleetSyncBridge) syncOneRepo(
 			return res
 		}
 		res.BaseSHA = newSHA
-		now := b.now()
-		existing.BaseSHA = newSHA
-		if ref != "" {
-			existing.Branch = ref
-		}
-		existing.LastUsedAt = now
-		existing.ExpiresAt = now.Add(ttl)
-		if err := b.registry.Register(existing); err != nil {
-			res.Status = "failed"
-			res.Error = err.Error()
-			return res
-		}
 		if prevSHA != "" && prevSHA == newSHA {
 			res.Status = "unchanged"
 			return res
@@ -435,15 +484,27 @@ func (b *localFleetSyncBridge) syncOneRepo(
 	return res
 }
 
+func baselineMatchesTarget(ws workspace.Workspace, target workspace.FleetRepo) bool {
+	if ws.Kind != workspace.KindBaseline {
+		return false
+	}
+	wsURL := normalizeRepoURLKey(ws.RepoURL)
+	targetURL := normalizeRepoURLKey(target.RepoURL)
+	if wsURL != "" && targetURL != "" {
+		return wsURL == targetURL
+	}
+	return strings.EqualFold(strings.TrimSpace(ws.Repo), strings.TrimSpace(target.Repo))
+}
+
 func (b *localFleetSyncBridge) findBaseline(wsID string, target workspace.FleetRepo) (workspace.Workspace, bool) {
 	if wsID != "" {
-		if ws, err := b.registry.Get(wsID); err == nil && ws.Kind == workspace.KindBaseline {
+		if ws, err := b.registry.Get(wsID); err == nil && baselineMatchesTarget(ws, target) {
 			return ws, true
 		}
 	}
 	baselines, _ := b.registry.ListBaselines()
 	for _, ws := range baselines {
-		if strings.EqualFold(ws.RepoURL, target.RepoURL) || strings.EqualFold(ws.Repo, target.Repo) {
+		if baselineMatchesTarget(ws, target) {
 			return ws, true
 		}
 	}
@@ -469,16 +530,30 @@ func (b *localFleetSyncBridge) recordRepoResult(job *fleetSyncJob, idx int, res 
 func (b *localFleetSyncBridge) evictFinishedLocked() {
 	for len(b.jobOrder) >= maxFleetSyncJobs {
 		evictIdx := -1
+		fallbackIdx := -1
 		for i, id := range b.jobOrder {
-			if j, ok := b.jobs[id]; ok && j.result.Status != "running" {
+			j, ok := b.jobs[id]
+			if !ok || j.result.Status == "running" {
+				continue
+			}
+			if b.latestByFleet[j.result.FleetID] != id {
 				evictIdx = i
 				break
 			}
+			if fallbackIdx < 0 {
+				fallbackIdx = i
+			}
+		}
+		if evictIdx < 0 {
+			evictIdx = fallbackIdx
 		}
 		if evictIdx < 0 {
 			return
 		}
 		id := b.jobOrder[evictIdx]
+		if j, ok := b.jobs[id]; ok && b.latestByFleet[j.result.FleetID] == id {
+			delete(b.latestByFleet, j.result.FleetID)
+		}
 		b.jobOrder = append(b.jobOrder[:evictIdx], b.jobOrder[evictIdx+1:]...)
 		delete(b.jobs, id)
 	}
