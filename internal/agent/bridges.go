@@ -1,0 +1,154 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+
+	"github.com/dervgen/graft-client/internal/devenv"
+	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-client/protocol"
+)
+
+// WiredBridges summarizes which optional host-side bridges are actually wired in the runtime.
+type WiredBridges struct {
+	HasForker       bool
+	HasGitHub       bool
+	HasInitEnv      bool
+	HasRemoteRunner bool
+	HasFleetStore   bool
+	HasFleetSync    bool
+	HasReviews      bool
+}
+
+// EffectiveCapabilities intersects requested AgentCapabilities with actually wired bridges
+// so graft-agent never falsely advertises unavailable tools to graft-console.
+func EffectiveCapabilities(requested protocol.AgentCapabilities, wired WiredBridges) protocol.AgentCapabilities {
+	eff := requested
+	if !wired.HasForker {
+		eff.AllowFork = false
+	}
+	if !wired.HasGitHub {
+		eff.AllowGitHub = false
+		eff.AllowGitHubRead = false
+		eff.AllowGitHubWrite = false
+	}
+	if !wired.HasInitEnv {
+		eff.AllowInitEnv = false
+	}
+	if !wired.HasRemoteRunner {
+		eff.AllowSSH = false
+		eff.AllowColab = false
+	}
+	if !wired.HasFleetStore && !wired.HasReviews {
+		eff.AllowFleet = false
+	}
+	return eff
+}
+
+// UnwiredCapabilities lists capability keys enabled in config that lack runtime bridges.
+func UnwiredCapabilities(requested protocol.AgentCapabilities, wired WiredBridges) []string {
+	var missing []string
+	if requested.AllowFork && !wired.HasForker {
+		missing = append(missing, "allow_fork")
+	}
+	if (requested.AllowGitHub || requested.AllowGitHubRead || requested.AllowGitHubWrite) && !wired.HasGitHub {
+		missing = append(missing, "allow_github")
+	}
+	if requested.AllowInitEnv && !wired.HasInitEnv {
+		missing = append(missing, "allow_initenv")
+	}
+	if requested.AllowSSH && !wired.HasRemoteRunner {
+		missing = append(missing, "allow_ssh")
+	}
+	if requested.AllowColab && !wired.HasRemoteRunner {
+		missing = append(missing, "allow_colab")
+	}
+	if requested.AllowFleet && !wired.HasFleetStore && !wired.HasReviews {
+		missing = append(missing, "allow_fleet")
+	}
+	return missing
+}
+
+type devenvInitEnvAdapter struct {
+	mgr      *devenv.Manager
+	registry *workspace.Registry
+}
+
+func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.InitEnvRequest) (devenv.InitWorkspaceResult, error) {
+	if a == nil || a.mgr == nil || a.registry == nil {
+		return devenv.InitWorkspaceResult{}, tools.ErrInitEnvUnavailable
+	}
+	ws, err := a.registry.Get(req.WorkspaceID)
+	if err != nil {
+		return devenv.InitWorkspaceResult{}, err
+	}
+	if ws.Immutable {
+		return devenv.InitWorkspaceResult{}, tools.ErrInitEnvBaselineImmutable
+	}
+	return a.mgr.InitWorkspaceEnv(ctx, devenv.InitWorkspaceRequest{
+		WorkspaceID:              ws.ID,
+		WorkspaceRoot:            ws.Root,
+		Profiles:                 req.Profiles,
+		BazelVersion:             req.BazelVersion,
+		ConfigureBazelRC:         req.ConfigureBazelRC,
+		Prewarm:                  req.Prewarm,
+		InstallMissingToolchains: req.InstallMissingToolchains,
+	})
+}
+
+// RuntimeBridges holds persistent local stores and adapters wired into tools.Executor.
+type RuntimeBridges struct {
+	Notes         *workspace.NotesStore
+	Fleets        *workspace.FleetStore
+	Reviews       *workspace.ReviewStore
+	InitEnv       tools.InitEnvBridge
+	Wired         WiredBridges
+	EffectiveCaps protocol.AgentCapabilities
+	UnwiredCaps   []string
+}
+
+// BuildRuntimeBridges constructs all persistent local stores and ready-to-use adapters
+// for graft-agent without fabricating stubs for unimplemented external bridges.
+func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, logger *slog.Logger) (RuntimeBridges, error) {
+	notes, err := workspace.NewNotesStore(filepath.Join(stateDir, "notes"))
+	if err != nil {
+		return RuntimeBridges{}, fmt.Errorf("agent: open notes store: %w", err)
+	}
+	fleets, err := workspace.NewFleetStore(filepath.Join(stateDir, "fleets"))
+	if err != nil {
+		return RuntimeBridges{}, fmt.Errorf("agent: open fleet store: %w", err)
+	}
+	reviews, err := workspace.NewReviewStore(filepath.Join(stateDir, "reviews"))
+	if err != nil {
+		return RuntimeBridges{}, fmt.Errorf("agent: open review store: %w", err)
+	}
+	devMgr, err := devenv.NewManager(devenv.Config{
+		DataDir:           cfg.DataDir,
+		UseHostCachePaths: cfg.AllowUnsandboxed,
+		Logger:            logger,
+	})
+	if err != nil {
+		return RuntimeBridges{}, fmt.Errorf("agent: init devenv manager: %w", err)
+	}
+	var initEnv tools.InitEnvBridge
+	if reg != nil {
+		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
+	}
+	wired := WiredBridges{
+		HasInitEnv:    initEnv != nil,
+		HasFleetStore: fleets != nil,
+		HasReviews:    reviews != nil,
+	}
+	return RuntimeBridges{
+		Notes:         notes,
+		Fleets:        fleets,
+		Reviews:       reviews,
+		InitEnv:       initEnv,
+		Wired:         wired,
+		EffectiveCaps: EffectiveCapabilities(cfg.Capabilities, wired),
+		UnwiredCaps:   UnwiredCapabilities(cfg.Capabilities, wired),
+	}, nil
+}

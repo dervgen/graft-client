@@ -1,0 +1,170 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-client/protocol"
+)
+
+func TestEffectiveAndUnwiredCapabilities(t *testing.T) {
+	req := protocol.AgentCapabilities{
+		AllowFork:        true,
+		AllowGitHub:      true,
+		AllowGitHubRead:  true,
+		AllowGitHubWrite: true,
+		AllowInitEnv:     true,
+		AllowSSH:         true,
+		AllowColab:       true,
+		AllowFleet:       true,
+	}
+	wired := WiredBridges{
+		HasInitEnv:    true,
+		HasFleetStore: true,
+		HasReviews:    true,
+	}
+	eff := EffectiveCapabilities(req, wired)
+	if eff.AllowFork || eff.AllowGitHub || eff.AllowGitHubRead || eff.AllowGitHubWrite || eff.AllowSSH || eff.AllowColab {
+		t.Fatalf("expected unwired capabilities to be masked off, got %+v", eff)
+	}
+	if !eff.AllowInitEnv || !eff.AllowFleet {
+		t.Fatalf("expected wired capabilities to stay enabled, got %+v", eff)
+	}
+	missing := UnwiredCapabilities(req, wired)
+	wantMissing := []string{"allow_fork", "allow_github", "allow_ssh", "allow_colab"}
+	if !slices.Equal(missing, wantMissing) {
+		t.Fatalf("UnwiredCapabilities() = %v, want %v", missing, wantMissing)
+	}
+}
+
+func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
+	dataDir := t.TempDir()
+	stateDir := filepath.Join(dataDir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseRoot := t.TempDir()
+	sessRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sessRoot, "go.mod"), []byte("module example.com/demo\n\ngo 1.27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	for _, ws := range []workspace.Workspace{
+		{ID: "ws_base", Repo: "demo", Branch: "main", Root: baseRoot, Mode: workspace.ModeExec, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: "ws_sess", Repo: "demo", Branch: "feat", Root: sessRoot, Mode: workspace.ModeExec, Kind: workspace.KindSession, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if err := reg.Register(ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := DefaultConfig()
+	cfg.DataDir = dataDir
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	b1, err := BuildRuntimeBridges(cfg, stateDir, reg, logger)
+	if err != nil {
+		t.Fatalf("BuildRuntimeBridges: %v", err)
+	}
+	if !b1.Wired.HasInitEnv || !b1.Wired.HasFleetStore || !b1.Wired.HasReviews {
+		t.Fatalf("unexpected wired flags: %+v", b1.Wired)
+	}
+	if b1.Wired.HasForker || b1.Wired.HasGitHub || b1.Wired.HasRemoteRunner || b1.Wired.HasFleetSync {
+		t.Fatalf("unimplemented bridges must remain false: %+v", b1.Wired)
+	}
+
+	// Verify directory layout uses plain store directory names, not *.json directories.
+	for _, name := range []string{"notes", "fleets", "reviews"} {
+		info, statErr := os.Stat(filepath.Join(stateDir, name))
+		if statErr != nil || !info.IsDir() {
+			t.Fatalf("expected directory %s, got info=%v err=%v", name, info, statErr)
+		}
+	}
+
+	// Notes / Fleet / Review persistence across re-open.
+	goal := "ship bridges"
+	if _, err := b1.Notes.Set("ws_sess", workspace.NotesUpdate{Goal: &goal}); err != nil {
+		t.Fatalf("notes set: %v", err)
+	}
+	if _, err := b1.Fleets.Upsert(workspace.Fleet{
+		ID:    "flt_core",
+		Name:  "Core",
+		Repos: []workspace.FleetRepo{{Repo: "dervgen/graft-client"}},
+	}); err != nil {
+		t.Fatalf("fleet upsert: %v", err)
+	}
+	if _, err := b1.Reviews.Create(workspace.ReviewCampaign{
+		ID:    "rev_audit",
+		Title: "Audit",
+		Repos: []workspace.ReviewRepoEntry{{Repo: "dervgen/graft-client"}},
+	}); err != nil {
+		t.Fatalf("review create: %v", err)
+	}
+
+	b2, err := BuildRuntimeBridges(cfg, stateDir, reg, logger)
+	if err != nil {
+		t.Fatalf("reopen BuildRuntimeBridges: %v", err)
+	}
+	gotNote, ok, err := b2.Notes.Get("ws_sess")
+	if err != nil || !ok || gotNote.Goal != goal {
+		t.Fatalf("reopened note = (%+v, %v, %v)", gotNote, ok, err)
+	}
+	gotFleet, err := b2.Fleets.Get("flt_core")
+	if err != nil || gotFleet.Name != "Core" {
+		t.Fatalf("reopened fleet = (%+v, %v)", gotFleet, err)
+	}
+	gotRev, err := b2.Reviews.Get("rev_audit")
+	if err != nil || gotRev.Title != "Audit" {
+		t.Fatalf("reopened review = (%+v, %v)", gotRev, err)
+	}
+
+	// InitEnv adapter rejects immutable baseline and missing workspace.
+	if _, err := b1.InitEnv.InitWorkspaceEnv(context.Background(), tools.InitEnvRequest{WorkspaceID: "ws_base"}); !errors.Is(err, tools.ErrInitEnvBaselineImmutable) {
+		t.Fatalf("expected ErrInitEnvBaselineImmutable for ws_base, got %v", err)
+	}
+	if _, err := b1.InitEnv.InitWorkspaceEnv(context.Background(), tools.InitEnvRequest{WorkspaceID: "ws_missing"}); err == nil {
+		t.Fatal("expected error for missing workspace")
+	}
+
+	// InitEnv adapter delegates to devenv.Manager for writable session workspace (no prewarm/install).
+	cfgFalse := false
+	res, err := b1.InitEnv.InitWorkspaceEnv(context.Background(), tools.InitEnvRequest{
+		WorkspaceID:      "ws_sess",
+		Profiles:         []string{"go"},
+		ConfigureBazelRC: &cfgFalse,
+	})
+	if err != nil {
+		t.Fatalf("InitWorkspaceEnv(ws_sess): %v", err)
+	}
+	if res.WorkspaceID != "ws_sess" || !slices.Contains(res.Profiles, "go") {
+		t.Fatalf("unexpected initenv result: %+v", res)
+	}
+
+	// ToolsExecutorAdapter.RunningTaskIDs delegates safely (empty when no task running).
+	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
+		Registry: reg,
+		Notes:    b1.Notes,
+		Fleets:   b1.Fleets,
+		Reviews:  b1.Reviews,
+		InitEnv:  b1.InitEnv,
+		MaxMode:  workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execSvc.Close()
+	adapter := &ToolsExecutorAdapter{Executor: execSvc, Registry: reg}
+	if ids := adapter.RunningTaskIDs(); len(ids) != 0 {
+		t.Fatalf("expected empty running task IDs, got %v", ids)
+	}
+}

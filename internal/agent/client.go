@@ -41,12 +41,15 @@ type Runner struct {
 	activity *ActivityStore
 	plugins  *PluginHost
 
-	mu        sync.Mutex
-	inFlight  map[string]context.CancelFunc
-	callSem   chan struct{}
-	rejectSem chan struct{}
-	callWG    sync.WaitGroup
-	lastID    string
+	mu             sync.Mutex
+	inFlight       map[string]context.CancelFunc
+	callSem        chan struct{}
+	rejectSem      chan struct{}
+	callWG         sync.WaitGroup
+	lastID         string
+	lastPolicy     *protocol.PolicyDocument
+	policyRevision int64
+	onPolicySync   func(protocol.PolicyDocument)
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -99,6 +102,30 @@ func (r *Runner) SetPluginHost(host *PluginHost) {
 	r.mu.Lock()
 	r.plugins = host
 	r.mu.Unlock()
+}
+
+// SetPolicySyncHandler registers a callback invoked whenever a newer policy_sync event arrives.
+func (r *Runner) SetPolicySyncHandler(fn func(protocol.PolicyDocument)) {
+	r.mu.Lock()
+	r.onPolicySync = fn
+	r.mu.Unlock()
+}
+
+// PolicyRevision returns the highest policy revision received from graft-console.
+func (r *Runner) PolicyRevision() int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.policyRevision
+}
+
+// LastPolicy returns a copy of the latest synced PolicyDocument, if any.
+func (r *Runner) LastPolicy() (protocol.PolicyDocument, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastPolicy == nil {
+		return protocol.PolicyDocument{}, false
+	}
+	return *r.lastPolicy, true
 }
 
 func (r *Runner) getActivity() *ActivityStore {
@@ -346,6 +373,14 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		}
 		return
 	}
+	if resp.PolicyRevision > 0 {
+		r.mu.Lock()
+		localRev := r.policyRevision
+		r.mu.Unlock()
+		if resp.PolicyRevision > localRev && r.logger != nil {
+			r.logger.InfoContext(ctx, "console reports newer policy revision", "local_revision", localRev, "server_revision", resp.PolicyRevision)
+		}
+	}
 	_ = time.Since(start)
 }
 
@@ -444,7 +479,46 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 				continue
 			}
 			r.cancelCall(cancelEv.CallID)
+		case protocol.EventPolicySync:
+			var doc protocol.PolicyDocument
+			if err := json.Unmarshal([]byte(ev.Data), &doc); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed policy_sync payload", "error", err)
+				}
+				continue
+			}
+			r.applyPolicySync(ctx, doc)
 		}
+	}
+}
+
+func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocument) {
+	r.mu.Lock()
+	if r.lastPolicy != nil && doc.Revision < r.policyRevision {
+		r.mu.Unlock()
+		return
+	}
+	cp := doc
+	r.lastPolicy = &cp
+	r.policyRevision = doc.Revision
+	fn := r.onPolicySync
+	r.mu.Unlock()
+
+	if act := r.getActivity(); act != nil {
+		if recErr := act.RecordOperation(OperationRecord{
+			Event:   "policy_sync",
+			AgentID: r.cfg.AgentID,
+			Action:  fmt.Sprintf("revision=%d mode=%s", doc.Revision, doc.DefaultMode),
+			Status:  "ok",
+		}); recErr != nil && r.logger != nil {
+			r.logger.WarnContext(ctx, "failed to record policy_sync audit event", "revision", doc.Revision, "error", recErr)
+		}
+	}
+	if r.logger != nil {
+		r.logger.InfoContext(ctx, "synced policy document from console", "revision", doc.Revision, "default_mode", doc.DefaultMode)
+	}
+	if fn != nil {
+		fn(cp)
 	}
 }
 

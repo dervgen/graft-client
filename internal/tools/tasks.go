@@ -133,6 +133,28 @@ func (m *taskManager) RunningForWorkspace(wsID string) string {
 	return id
 }
 
+func (m *taskManager) RunningIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.activeByWS) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(m.activeByWS))
+	out := make([]string, 0, len(m.activeByWS))
+	for _, id := range m.activeByWS {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (m *taskManager) LookupRunningForWorkspace(wsID string) (string, *commandTask) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
