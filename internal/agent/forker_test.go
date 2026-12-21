@@ -39,6 +39,8 @@ func initFixtureGitRepo(t *testing.T, dir, content string) string {
 		return strings.TrimSpace(string(out))
 	}
 	run("init", "-b", "main")
+	run("config", "user.name", "test")
+	run("config", "user.email", "test@example.com")
 	run("add", "README.md")
 	run("commit", "-m", "init")
 	return run("rev-parse", "HEAD")
