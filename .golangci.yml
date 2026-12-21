@@ -1,0 +1,18 @@
+version: "2"
+
+linters:
+  enable:
+    - asciicheck
+    - bidichk
+    - bodyclose
+    - copyloopvar
+    - durationcheck
+    - errorlint
+    - fatcontext
+    - makezero
+    - mirror
+    - misspell
+    - nolintlint
+    - nosprintfhostport
+    - reassign
+    - unconvert

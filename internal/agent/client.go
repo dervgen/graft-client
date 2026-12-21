@@ -360,7 +360,6 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 			DirectMount: p.CheckoutStrategy == "direct",
 		})
 	}
-	start := time.Now()
 	var activePlugins []string
 	var pluginTools []protocol.PluginToolSummary
 	r.mu.Lock()
@@ -403,7 +402,6 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 			r.logger.InfoContext(ctx, "console reports newer policy revision", "local_revision", localRev, "server_revision", resp.PolicyRevision)
 		}
 	}
-	_ = time.Since(start)
 }
 
 func (r *Runner) runStreamOnce(ctx context.Context) error {
