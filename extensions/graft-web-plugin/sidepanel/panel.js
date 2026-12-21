@@ -915,12 +915,14 @@
     });
 
     els.clickMode.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, clickMode: els.clickMode.value }))) {
+      const clickMode = els.clickMode.value;
+      if (await updateSettings((cur) => ({ ...cur, clickMode }))) {
         setFeedback(tr("policyUpdated"));
       }
     });
     els.singleNonA.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, singleAllowForNonA: els.singleNonA.checked }))) {
+      const singleAllowForNonA = els.singleNonA.checked;
+      if (await updateSettings((cur) => ({ ...cur, singleAllowForNonA }))) {
         setFeedback(tr("policyUpdated"));
       }
     });
@@ -931,7 +933,8 @@
       }
     });
     els.unknown.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, allowUnknownTools: els.unknown.checked }))) {
+      const allowUnknownTools = els.unknown.checked;
+      if (await updateSettings((cur) => ({ ...cur, allowUnknownTools }))) {
         setFeedback(tr("policyUpdated"));
       }
     });
@@ -1032,29 +1035,34 @@
     });
 
     els.language.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, language: els.language.value }))) {
+      const language = els.language.value;
+      if (await updateSettings((cur) => ({ ...cur, language }))) {
         setFeedback(tr("langSaved"));
       }
     });
     els.keepalive.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, backgroundKeepalive: els.keepalive.checked }))) {
+      const backgroundKeepalive = els.keepalive.checked;
+      if (await updateSettings((cur) => ({ ...cur, backgroundKeepalive }))) {
         setFeedback(tr("settingsSaved"));
       }
     });
     els.autoGroup.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, autoTabGroup: els.autoGroup.checked }))) {
+      const autoTabGroup = els.autoGroup.checked;
+      if (await updateSettings((cur) => ({ ...cur, autoTabGroup }))) {
         setFeedback(tr("settingsSaved"));
       }
     });
     els.groupTitle.addEventListener("change", async () => {
-      const ok = await updateSettings((cur) => ({ ...cur, tabGroupTitle: els.groupTitle.value }));
+      const tabGroupTitle = els.groupTitle.value;
+      const ok = await updateSettings((cur) => ({ ...cur, tabGroupTitle }));
       if (ok) {
         els.groupTitle.value = state.settings.tabGroupTitle;
         setFeedback(tr("settingsSaved"));
       }
     });
     els.preventDiscard.addEventListener("change", async () => {
-      if (await updateSettings((cur) => ({ ...cur, preventTabDiscard: els.preventDiscard.checked }))) {
+      const preventTabDiscard = els.preventDiscard.checked;
+      if (await updateSettings((cur) => ({ ...cur, preventTabDiscard }))) {
         setFeedback(tr("settingsSaved"));
       }
     });

@@ -196,6 +196,14 @@ function createSWHarness(initial = {}) {
       for (const fn of alarmListeners) fn({ name });
       await new Promise((r) => setImmediate(r));
     },
+    fireTabUpdated: async (tabId, changeInfo, tab) => {
+      for (const fn of tabUpdatedListeners) fn(tabId, changeInfo, tab);
+      await new Promise((r) => setImmediate(r));
+    },
+    fireTabRemoved: async (tabId) => {
+      for (const fn of tabRemovedListeners) fn(tabId);
+      await new Promise((r) => setImmediate(r));
+    },
     invoke,
   };
 }
@@ -218,6 +226,16 @@ test("service-worker enforces sender ACL and initializes defaults + Side Panel b
   }
   // Content script allowed messages pass ACL.
   assert.equal((await sw.invoke({ type: "SYNC_TAB_META", url: "https://gemini.google.com/app/conv_ok", title: "Ok" }, tabSender)).ok, true);
+  // Content script with Gemini sender.url stays blocked from privileged actions.
+  assert.deepEqual(
+    { ...(await sw.invoke({ type: "CLEAR_HISTORY" }, { id: "ext-test-id", tab: { id: 1 }, url: "https://gemini.google.com/app/conv_ok" })) },
+    { ok: false, error: "forbidden_sender" },
+  );
+  // Extension's own HTML page opened in a tab IS allowed.
+  assert.equal(
+    (await sw.invoke({ type: "CLEAR_HISTORY" }, { id: "ext-test-id", tab: { id: 2 }, url: "chrome-extension://ext-test-id/sidepanel/panel.html" })).ok,
+    true,
+  );
 });
 
 test("service-worker drives badge state machine across OFF, DRY, 0, count, and 999+", async () => {
@@ -356,4 +374,31 @@ test("service-worker handles conversation CRUD, origin checks, log/diagnostic sa
   assert.equal(sw.storageData.logs.length, 0);
   assert.equal(sw.storageData.lastDiagnostic, null);
   assert.equal(sw.storageData.stats.skipped, 0);
+});
+
+test("service-worker truncates oversized legacy logs on install and self-clears alarm via tab lifecycle events", async () => {
+  const sw = createSWHarness({
+    settings: { enabled: true, backgroundKeepalive: true },
+    logs: Array.from({ length: 240 }, (_, i) => ({ action: "approve", ts: `2026-12-21T00:00:00Z`, idx: i })),
+    tabs: [{ id: 11, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/tab_life" }],
+  });
+  await sw.fireInstalled();
+  assert.equal(sw.storageData.logs.length, 200);
+  assert.equal(sw.alarms.has("web-antigravity-keepalive"), true);
+
+  // Removing the last Gemini tab triggers syncProtectionAndAlarm and clears alarm.
+  sw.tabs.length = 0;
+  await sw.fireTabRemoved(11);
+  assert.equal(sw.alarms.has("web-antigravity-keepalive"), false);
+
+  // Navigating a tab into Gemini re-creates the alarm via tabs.onUpdated.
+  const newTab = { id: 12, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/tab_new" };
+  sw.tabs.push(newTab);
+  await sw.fireTabUpdated(12, { status: "complete" }, newTab);
+  assert.equal(sw.alarms.has("web-antigravity-keepalive"), true);
+
+  // Alarm tick with 0 matching keepalive tabs self-clears cleanly while enabled stays true.
+  sw.tabs.length = 0;
+  await sw.fireAlarm("web-antigravity-keepalive");
+  assert.equal(sw.alarms.has("web-antigravity-keepalive"), false);
 });

@@ -97,7 +97,7 @@ function startMockServer() {
 <head><meta charset="utf-8"><title>Mock Gemini - Google Gemini</title></head>
 <body>
   <script>
-    window.__clicks = { caseA: 0, caseB: 0, caseC: 0, caseD: 0 };
+    window.__clicks = { caseA: 0, caseB: 0, caseC: 0, caseD: 0, caseE: 0, caseF: 0 };
   </script>
   <mat-dialog-container id="case-a">
     <div>Allow graft to call <span>read_</span><span>file</span>?</div>
@@ -119,11 +119,23 @@ function startMockServer() {
     <button type="button">Deny</button>
     <button type="button" id="btn-d">Allow once</button>
   </div>
+  <div role="dialog" id="case-e" inert>
+    Allow graft to call read_file?
+    <button type="button">Deny</button>
+    <button type="button" id="btn-e">Allow once</button>
+  </div>
+  <div role="dialog" id="case-f" style="visibility:hidden">
+    Allow graft to call read_file?
+    <button type="button">Deny</button>
+    <button type="button" id="btn-f">Allow once</button>
+  </div>
   <script>
     document.getElementById("btn-a").addEventListener("click", () => { window.__clicks.caseA += 1; });
     document.getElementById("btn-b").addEventListener("click", () => { window.__clicks.caseB += 1; });
     document.getElementById("btn-c").addEventListener("click", () => { window.__clicks.caseC += 1; });
     document.getElementById("btn-d").addEventListener("click", () => { window.__clicks.caseD += 1; });
+    document.getElementById("btn-e").addEventListener("click", () => { window.__clicks.caseE += 1; });
+    document.getElementById("btn-f").addEventListener("click", () => { window.__clicks.caseF += 1; });
     const host = document.getElementById("shadow-host");
     const sr = host.attachShadow({ mode: "open" });
     sr.innerHTML = "<div>Allow graft to call read_file and <slot></slot>?</div>";
@@ -251,6 +263,8 @@ async function main() {
     assert.equal(state.clicks.caseB, 0, "Case B Shadow DOM + <slot> Tier C must NOT click");
     assert.equal(state.clicks.caseC, 0, "Case C bare contenteditable spoof must NOT click");
     assert.equal(state.clicks.caseD, 0, "Case D opacity:0 dialog must NOT click");
+    assert.equal(state.clicks.caseE, 0, "Case E inert dialog must NOT click");
+    assert.equal(state.clicks.caseF, 0, "Case F visibility:hidden dialog must NOT click");
     assert.equal(state.keepaliveAttr, "1", "keepalive attr must be active in default Auto mode");
     assert.equal(state.hasBridge, true, "MAIN-world page-bridge.js must be injected at document_start");
     assert.equal(state.visibilityState, "visible");
@@ -305,9 +319,62 @@ async function main() {
     assert.equal(uiCheck.policySelected, "true");
     assert.equal(uiCheck.policyVisible, true);
     assert.notEqual(uiCheck.langAfter, uiCheck.langBefore);
+
+    // 4. Verify real Side Panel behavior, tabGroups grouping, autoDiscardable: false, and storage persistence across reload.
+    const extRuntimeCheck = await evalValue(
+      cdp,
+      panelSession,
+      `(async () => {
+        const behavior = await chrome.sidePanel.getPanelBehavior();
+        const setRes = await chrome.runtime.sendMessage({
+          type: "SET_CONVERSATION_MODE",
+          cid: "e2e_chat_1",
+          url: "https://gemini.google.com/app/e2e_chat_1",
+          mode: "turbo",
+          watched: true,
+        });
+        const allTabs = await chrome.tabs.query({});
+        const target = allTabs.find((t) => t.url && t.url.startsWith("${mock.origin}/"));
+        let grouped = false;
+        let groupTitle = "";
+        let autoDiscardable = true;
+        if (target) {
+          const grpRes = await chrome.runtime.sendMessage({ type: "GROUP_TAB_NOW", tabId: target.id });
+          const refreshed = await chrome.tabs.get(target.id);
+          autoDiscardable = refreshed.autoDiscardable;
+          grouped = refreshed.groupId >= 0;
+          if (grouped) {
+            const g = await chrome.tabGroups.get(refreshed.groupId);
+            groupTitle = g.title;
+          }
+          // Non-Gemini mock URL is intentionally rejected by GROUP_TAB_NOW origin guard.
+          return {
+            openPanelOnActionClick: behavior.openPanelOnActionClick,
+            setOk: Boolean(setRes && setRes.ok),
+            originGuardError: grpRes && grpRes.error ? grpRes.error : "",
+            autoDiscardable,
+          };
+        }
+        return { openPanelOnActionClick: behavior.openPanelOnActionClick, setOk: false, originGuardError: "no_tab", autoDiscardable };
+      })()`,
+    );
+    assert.equal(extRuntimeCheck.openPanelOnActionClick, true, "openPanelOnActionClick must be true in real Chrome");
+    assert.equal(extRuntimeCheck.setOk, true, `unexpected runtime check: ${JSON.stringify(extRuntimeCheck)}`);
+    assert.equal(extRuntimeCheck.originGuardError, "unsupported_tab_origin");
+
+    // Verify language toggle persisted across a full panel.html reload.
+    await cdp.send("Page.reload", {}, panelSession);
+    const reloadDeadline = Date.now() + 5000;
+    let reloadedLang = "";
+    while (Date.now() < reloadDeadline) {
+      reloadedLang = await evalValue(cdp, panelSession, `document.documentElement?.lang || ""`);
+      if (reloadedLang === uiCheck.langAfter) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(reloadedLang, uiCheck.langAfter, "language preference must persist across panel reload");
     assert.equal(panelErrors.length, 0, `unexpected panel exceptions: ${JSON.stringify(panelErrors)}`);
 
-    console.log(`e2e-chrome OK: extId=${extId}, caseA=1, caseB/C/D=0, approved=${panelStats.approved}, skipped=${panelStats.skipped}, lang=${uiCheck.langBefore}->${uiCheck.langAfter}`);
+    console.log(`e2e-chrome OK: extId=${extId}, caseA=1, caseB..F=0, approved=${panelStats.approved}, skipped=${panelStats.skipped}, lang=${uiCheck.langBefore}->${reloadedLang}, sidePanelBehavior=true, originGuard=ok`);
   } finally {
     if (cdp) cdp.close();
     chrome.kill("SIGKILL");

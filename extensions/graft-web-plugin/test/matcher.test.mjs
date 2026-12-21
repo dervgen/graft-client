@@ -658,3 +658,65 @@ test("golden regression corpus for Gemini confirmation dialogs and false-positiv
     if (tc.expectReason) assert.equal(res.reason, tc.expectReason, tc.name);
   }
 });
+
+test("matcher handles pre-resolved effectiveSettings, cache eviction, and defensive guards", () => {
+  const { matchAppNames, isToolAllowed } = matcherMod;
+  assert.deepEqual(matchAppNames("", ["graft"]), []);
+  assert.deepEqual(matchAppNames("graft", null), []);
+  assert.deepEqual(matchTools(""), []);
+  assert.equal(isToolAllowed(null, {}), false);
+  assert.equal(isToolAllowed({ name: "read_file", tier: "A" }, null), false);
+
+  // Trigger APP_NAME_RE_CACHE clear (> 64 distinct ASCII app names).
+  for (let i = 0; i < 70; i += 1) {
+    assert.deepEqual(matchAppNames(`Allow cache_app_${i} read_file`, [`cache_app_${i}`]), [`cache_app_${i}`]);
+  }
+
+  // Pre-resolved effectiveSettings path (tiers + reviewMode boolean).
+  const preResolved = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [{ label: "Deny", ref: "d" }, { label: "Allow once", ref: "o" }],
+    isExplicitDialog: true,
+    settings: {
+      enabled: true,
+      dryRun: false,
+      appNames: ["graft"],
+      tiers: { A: true, B: false, C: false },
+      reviewMode: false,
+      clickMode: "allow_only",
+      singleAllowForNonA: false,
+      allowUnknownTools: false,
+      toolOverrides: {},
+    },
+  });
+  assert.equal(preResolved.action, "approve");
+  assert.equal(preResolved.buttonKind, "single");
+  assert.equal(preResolved.mode, "auto");
+
+  // Extra edge branches: non-string text/appText, null buttons, empty tool tier rank, non-ASCII scoped always-allow.
+  const emptyInput = evaluatePrompt(null);
+  assert.equal(emptyInput.reason, "invalid_container_text");
+  assert.equal(matcherMod.highestRiskTier([{ name: "x", tier: "Z" }]), null);
+  assert.equal(matcherMod.classifyButtons(null).singleAllow.length, 0);
+  const nonAsciiApp = evaluatePrompt({
+    text: "允许 工具箱 调用 read_file",
+    buttons: [
+      { label: "拒绝", ref: "d" },
+      { label: "始终允许工具箱/read_file", ref: "a" },
+    ],
+    isExplicitDialog: false,
+    settings: normalizeSettings({ appNames: ["工具箱"] }),
+  });
+  assert.equal(nonAsciiApp.action, "approve");
+  assert.equal(nonAsciiApp.buttonKind, "always");
+  const overbroadMulti = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [
+      { label: "Deny", ref: "d" },
+      { label: "Always allow read_file extra", ref: "a" },
+    ],
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(overbroadMulti.reason, "always_allow_scope_too_broad");
+});

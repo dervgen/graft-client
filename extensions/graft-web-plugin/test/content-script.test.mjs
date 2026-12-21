@@ -513,3 +513,33 @@ test("diagnostics cap at 8 with blockedTool, skip dedupe tracks blockedTool, wak
   await h.sendMessage({ type: "KEEPALIVE_WAKEUP" });
   assert.equal(h.dispatchedEvents.length, 0);
 });
+
+test("inline card aborts above 2500 chars and filters aria-hidden, inert, and display:none ancestors", async () => {
+  const h = await createContentHarness({
+    settings: { enabled: true, defaultMode: "auto", clickDelayMs: 0 },
+  });
+
+  // 1. Oversized inline card text (> 2500 chars) is ignored safely.
+  const hugeCard = makeEl("section");
+  hugeCard.append("Allow graft to call read_file? " + "x".repeat(2600));
+  hugeCard.append(makeEl("button").append("Deny"));
+  hugeCard.append(makeEl("button").append("Allow once"));
+  h.docEl.append(hugeCard);
+  let diag = await h.sendMessage({ type: "GET_DIAGNOSTIC" });
+  assert.equal(diag.candidateCount, 0);
+  h.docEl.replaceChildren();
+
+  // 2. Hidden ancestors (aria-hidden, inert, display:none) suppress candidate dialogs.
+  for (const wrapper of [
+    makeEl("div", { attrs: { "aria-hidden": "true" } }),
+    makeEl("div", { attrs: { inert: "" } }),
+    makeEl("div", { style: { display: "none", visibility: "visible", opacity: "1", pointerEvents: "auto" } }),
+  ]) {
+    const { dialog } = makeDialog("Allow graft to call read_file?", [{ label: "Deny" }, { label: "Allow once" }]);
+    wrapper.append(dialog);
+    h.docEl.append(wrapper);
+    diag = await h.sendMessage({ type: "GET_DIAGNOSTIC" });
+    assert.equal(diag.candidateCount, 0);
+    h.docEl.replaceChildren();
+  }
+});
