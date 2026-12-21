@@ -553,12 +553,18 @@ func TestSQLiteDualHandleWALAndFilePermissions(t *testing.T) {
 
 func TestSQLiteAuditQualityRegressions(t *testing.T) {
 	// 1. Special URI characters (#, ?, %, spaces) in DSN/dir must not break PRAGMAs.
-	for _, tc := range []struct {
+	uriCases := []struct {
 		in, wantSub string
 	}{
 		{"/tmp/dir#1?a=%20x/agent.db", "dir%231%3Fa=%2520x/agent.db"},
-		{`C:\dir#1?a=%20x\agent.db`, "file:///C:/dir%231%3Fa=%2520x/agent.db"},
-	} {
+		{"C:/dir#1?a=%20x/agent.db", "file:///C:/dir%231%3Fa=%2520x/agent.db"},
+	}
+	if runtime.GOOS == "windows" {
+		uriCases = append(uriCases, struct{ in, wantSub string }{`C:\dir#1?a=%20x\agent.db`, "file:///C:/dir%231%3Fa=%2520x/agent.db"})
+	} else {
+		uriCases = append(uriCases, struct{ in, wantSub string }{`/tmp/back\slash#1/agent.db`, "back%5Cslash%231/agent.db"})
+	}
+	for _, tc := range uriCases {
 		dsn := buildSQLiteDSN(tc.in)
 		if !strings.Contains(dsn, tc.wantSub) || !strings.Contains(dsn, "_pragma=foreign_keys(ON)") || !strings.Contains(dsn, "_pragma=secure_delete(ON)") {
 			t.Fatalf("buildSQLiteDSN(%q) = %q, missing %q or pragmas", tc.in, dsn, tc.wantSub)
