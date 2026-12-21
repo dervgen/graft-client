@@ -379,11 +379,16 @@ test("service-worker handles conversation CRUD, origin checks, log/diagnostic sa
 test("service-worker truncates oversized legacy logs on install and self-clears alarm via tab lifecycle events", async () => {
   const sw = createSWHarness({
     settings: { enabled: true, backgroundKeepalive: true },
-    logs: Array.from({ length: 240 }, (_, i) => ({ action: "approve", ts: `2026-12-21T00:00:00Z`, idx: i })),
+    logs: [
+      { action: "bogus_legacy" },
+      null,
+      ...Array.from({ length: 240 }, (_, i) => ({ action: "approve", ts: "2026-12-21T00:00:00Z", idx: i })),
+    ],
     tabs: [{ id: 11, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/tab_life" }],
   });
   await sw.fireInstalled();
   assert.equal(sw.storageData.logs.length, 200);
+  assert.equal(sw.storageData.logs.every((l) => l.action === "approve"), true);
   assert.equal(sw.alarms.has("web-antigravity-keepalive"), true);
 
   // Removing the last Gemini tab triggers syncProtectionAndAlarm and clears alarm.

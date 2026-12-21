@@ -171,7 +171,7 @@ async function ensureDefaults() {
     updates[STORAGE_KEYS.conversations] = normalizeConversations(stored[STORAGE_KEYS.conversations]);
     updates[STORAGE_KEYS.stats] = normalizeStats(stored[STORAGE_KEYS.stats]);
     updates[STORAGE_KEYS.logs] = Array.isArray(stored[STORAGE_KEYS.logs])
-      ? stored[STORAGE_KEYS.logs].slice(0, MAX_LOGS)
+      ? stored[STORAGE_KEYS.logs].map(sanitizeLogEntry).filter(Boolean).slice(0, MAX_LOGS)
       : [];
     await chrome.storage.local.set(updates);
   });

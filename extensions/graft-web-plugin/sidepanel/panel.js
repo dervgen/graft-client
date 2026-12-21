@@ -163,7 +163,17 @@
       } catch (_err) {
         // Prior save error already surfaced.
       }
-      const next = normalizeSettings(mutator(normalizeSettings(state.settings)));
+      // Re-read storage inside the queue so concurrent edits from other extension views never clobber each other.
+      let base = normalizeSettings(state.settings);
+      try {
+        const fresh = await chrome.storage.local.get(STORAGE_KEYS.settings);
+        if (fresh && fresh[STORAGE_KEYS.settings]) {
+          base = normalizeSettings(fresh[STORAGE_KEYS.settings]);
+        }
+      } catch (_err) {
+        // Fall back to in-memory settings if read fails transiently.
+      }
+      const next = normalizeSettings(mutator(base));
       try {
         await chrome.storage.local.set({ [STORAGE_KEYS.settings]: next });
         state.settings = next;
@@ -235,6 +245,12 @@
     for (const el of document.querySelectorAll("[data-i18n]")) {
       const key = el.getAttribute("data-i18n");
       if (key) el.textContent = tr(key);
+    }
+    if (els.btnClear.dataset.confirmArmed === "1") {
+      disarmConfirm(els.btnClear, "btnClear", "clear");
+    }
+    if (els.btnReset.dataset.confirmArmed === "1") {
+      disarmConfirm(els.btnReset, "btnReset", "reset");
     }
     if (els.tabBar) els.tabBar.setAttribute("aria-label", tr("navPanelsLabel"));
     els.filterScope.setAttribute("aria-label", tr("filterScopeLabel"));
@@ -1009,16 +1025,26 @@
       }
     });
 
-    els.btnClear.addEventListener("click", async () => {
-      if (els.btnClear.dataset.confirmArmed !== "1") {
-        els.btnClear.dataset.confirmArmed = "1";
-        els.btnClear.classList.add("confirm-armed");
-        els.btnClear.textContent = tr("btnClearConfirm");
-        if (clearArmedTimer !== null) clearTimeout(clearArmedTimer);
-        clearArmedTimer = setTimeout(() => disarmConfirm(els.btnClear, "btnClear", "clear"), 3000);
-        return;
+    const armOrConfirm = (btn, labelKey, confirmKey, timerRefName) => {
+      if (btn.dataset.confirmArmed !== "1") {
+        btn.dataset.confirmArmed = "1";
+        btn.classList.add("confirm-armed");
+        btn.textContent = tr(confirmKey);
+        if (timerRefName === "clear") {
+          if (clearArmedTimer !== null) clearTimeout(clearArmedTimer);
+          clearArmedTimer = setTimeout(() => disarmConfirm(btn, labelKey, timerRefName), 3000);
+        } else {
+          if (resetArmedTimer !== null) clearTimeout(resetArmedTimer);
+          resetArmedTimer = setTimeout(() => disarmConfirm(btn, labelKey, timerRefName), 3000);
+        }
+        return false;
       }
-      disarmConfirm(els.btnClear, "btnClear", "clear");
+      disarmConfirm(btn, labelKey, timerRefName);
+      return true;
+    };
+
+    els.btnClear.addEventListener("click", async () => {
+      if (!armOrConfirm(els.btnClear, "btnClear", "btnClearConfirm", "clear")) return;
       try {
         const res = await chrome.runtime.sendMessage({ type: "CLEAR_HISTORY" });
         if (!res || !res.ok) {
@@ -1068,15 +1094,7 @@
     });
 
     els.btnReset.addEventListener("click", async () => {
-      if (els.btnReset.dataset.confirmArmed !== "1") {
-        els.btnReset.dataset.confirmArmed = "1";
-        els.btnReset.classList.add("confirm-armed");
-        els.btnReset.textContent = tr("btnResetConfirm");
-        if (resetArmedTimer !== null) clearTimeout(resetArmedTimer);
-        resetArmedTimer = setTimeout(() => disarmConfirm(els.btnReset, "btnReset", "reset"), 3000);
-        return;
-      }
-      disarmConfirm(els.btnReset, "btnReset", "reset");
+      if (!armOrConfirm(els.btnReset, "btnReset", "btnResetConfirm", "reset")) return;
       if (await updateSettings(() => cloneDefaults())) {
         setFeedback(tr("resetOk"));
       }
@@ -1129,13 +1147,7 @@
         state.lastDiagnostic = changes[STORAGE_KEYS.lastDiagnostic].newValue || null;
       }
       if (settingsChanged) {
-        applyStaticI18n();
-        renderHeader();
-        renderActiveConversation();
-        renderConversationsList();
-        renderPolicy();
-        renderHistory();
-        renderSettings();
+        render();
       } else {
         if (convsChanged) {
           renderActiveConversation();

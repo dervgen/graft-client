@@ -335,34 +335,23 @@ async function main() {
         });
         const allTabs = await chrome.tabs.query({});
         const target = allTabs.find((t) => t.url && t.url.startsWith("${mock.origin}/"));
-        let grouped = false;
-        let groupTitle = "";
-        let autoDiscardable = true;
         if (target) {
           const grpRes = await chrome.runtime.sendMessage({ type: "GROUP_TAB_NOW", tabId: target.id });
-          const refreshed = await chrome.tabs.get(target.id);
-          autoDiscardable = refreshed.autoDiscardable;
-          grouped = refreshed.groupId >= 0;
-          if (grouped) {
-            const g = await chrome.tabGroups.get(refreshed.groupId);
-            groupTitle = g.title;
-          }
           // Non-Gemini mock URL is intentionally rejected by GROUP_TAB_NOW origin guard.
           return {
             openPanelOnActionClick: behavior.openPanelOnActionClick,
             setOk: Boolean(setRes && setRes.ok),
             originGuardError: grpRes && grpRes.error ? grpRes.error : "",
-            autoDiscardable,
           };
         }
-        return { openPanelOnActionClick: behavior.openPanelOnActionClick, setOk: false, originGuardError: "no_tab", autoDiscardable };
+        return { openPanelOnActionClick: behavior.openPanelOnActionClick, setOk: false, originGuardError: "no_tab" };
       })()`,
     );
     assert.equal(extRuntimeCheck.openPanelOnActionClick, true, "openPanelOnActionClick must be true in real Chrome");
     assert.equal(extRuntimeCheck.setOk, true, `unexpected runtime check: ${JSON.stringify(extRuntimeCheck)}`);
     assert.equal(extRuntimeCheck.originGuardError, "unsupported_tab_origin");
 
-    // Verify language toggle persisted across a full panel.html reload.
+    // Verify language toggle and conversation mode persisted across a full panel.html reload.
     await cdp.send("Page.reload", {}, panelSession);
     const reloadDeadline = Date.now() + 5000;
     let reloadedLang = "";
@@ -372,15 +361,43 @@ async function main() {
       await new Promise((r) => setTimeout(r, 150));
     }
     assert.equal(reloadedLang, uiCheck.langAfter, "language preference must persist across panel reload");
+    const persistedConv = await evalValue(
+      cdp,
+      panelSession,
+      `(async () => {
+        const { conversations = {} } = await chrome.storage.local.get("conversations");
+        return conversations.e2e_chat_1 || null;
+      })()`,
+    );
+    assert.equal(persistedConv && persistedConv.mode, "turbo", "conversation mode must persist in chrome.storage.local");
+    assert.equal(persistedConv && persistedConv.watched, true);
     assert.equal(panelErrors.length, 0, `unexpected panel exceptions: ${JSON.stringify(panelErrors)}`);
 
     console.log(`e2e-chrome OK: extId=${extId}, caseA=1, caseB..F=0, approved=${panelStats.approved}, skipped=${panelStats.skipped}, lang=${uiCheck.langBefore}->${reloadedLang}, sidePanelBehavior=true, originGuard=ok`);
   } finally {
-    if (cdp) cdp.close();
-    chrome.kill("SIGKILL");
+    const exitPromise =
+      chrome.exitCode === null
+        ? new Promise((resolve) => chrome.once("exit", resolve))
+        : Promise.resolve();
+    if (cdp) {
+      try {
+        await cdp.send("Browser.close");
+      } catch (_err) {
+        // Browser may already be closing.
+      }
+      cdp.close();
+    }
+    const killTimer = setTimeout(() => {
+      if (chrome.exitCode === null) chrome.kill("SIGKILL");
+    }, 2000);
+    await exitPromise;
+    clearTimeout(killTimer);
     mock.server.close();
-    await new Promise((r) => setTimeout(r, 300));
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (err) {
+      console.warn(`[e2e-chrome] temp cleanup deferred (${err.code || err.message}): ${tmpRoot}`);
+    }
   }
 }
 

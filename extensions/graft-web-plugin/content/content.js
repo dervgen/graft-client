@@ -143,6 +143,11 @@
     return st;
   }
 
+  function isStyleHidden(st) {
+    if (!st) return false;
+    return st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0;
+  }
+
   function isHiddenInComposedTree(el, styleCache) {
     let cur = el;
     for (let i = 0; i < MAX_COMPOSED_DEPTH && cur; i += 1) {
@@ -152,12 +157,8 @@
       if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") {
         return true;
       }
-      if (cur.nodeType === 1) {
-        const st = getStyleCached(cur, styleCache);
-        if (st) {
-          if (st.display === "none" || st.visibility === "hidden") return true;
-          if (Number.parseFloat(st.opacity || "1") === 0) return true;
-        }
+      if (cur.nodeType === 1 && isStyleHidden(getStyleCached(cur, styleCache))) {
+        return true;
       }
       cur = composedParent(cur);
     }
@@ -171,10 +172,8 @@
     if (isHiddenInComposedTree(el, styleCache)) return false;
 
     const style = getStyleCached(el, styleCache);
-    if (style) {
-      if (style.display === "none" || style.visibility === "hidden") return false;
-      if (style.pointerEvents === "none") return false;
-      if (Number.parseFloat(style.opacity || "1") === 0) return false;
+    if (style && (isStyleHidden(style) || style.pointerEvents === "none")) {
+      return false;
     }
     if (el.getBoundingClientRect) {
       const rect = el.getBoundingClientRect();
@@ -244,7 +243,11 @@
         return true;
       }
       const st = getStyleCached(el, styleCache);
-      if (st && (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0)) {
+      if (isStyleHidden(st)) {
+        return true;
+      }
+      // Reject zero-font-size elements during app-name matching while keeping tool inspection intact.
+      if (excludeEditableAndCode && st && Number.parseFloat(st.fontSize || "12") === 0) {
         return true;
       }
       return false;
@@ -252,6 +255,7 @@
     if (isHiddenElement(container)) return "";
     if (container.childNodes) {
       const chunks = [];
+      const visited = new WeakSet();
       const pushSpace = () => {
         if (chunks.length > 0 && chunks[chunks.length - 1] !== " ") {
           chunks.push(" ");
@@ -264,6 +268,8 @@
           return;
         }
         if (node.nodeType !== 1) return;
+        if (visited.has(node)) return;
+        visited.add(node);
         if (isHiddenElement(node)) return;
         const tag = node.tagName ? node.tagName.toUpperCase() : "";
         const isBlock = BLOCK_TAGS.has(tag);
