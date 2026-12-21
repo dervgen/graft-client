@@ -166,7 +166,7 @@ func parseGitHubRepoURL(raw string) (host, owner, repo string, err error) {
 		return "", "", "", fmt.Errorf("%w: repo_url must not contain credentials, query, or fragment", tools.ErrGitHubInvalid)
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && !(scheme == "http" && isLoopbackHostname(u.Hostname())) {
+	if scheme != "https" && (scheme != "http" || !isLoopbackHostname(u.Hostname())) {
 		return "", "", "", fmt.Errorf("%w: repo_url must use https://", tools.ErrGitHubInvalid)
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
