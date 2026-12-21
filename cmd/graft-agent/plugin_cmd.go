@@ -294,10 +294,38 @@ func cmdPluginAdd(args []string) error {
 	return nil
 }
 
+func parseFlagsAnyOrder(fs *flag.FlagSet, args []string) error {
+	var flagsPart, posPart []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posPart = append(posPart, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && strings.HasPrefix(a, "-") {
+			flagsPart = append(flagsPart, a)
+			if !strings.Contains(a, "=") {
+				name := strings.TrimLeft(a, "-")
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flagsPart = append(flagsPart, args[i])
+						}
+					}
+				}
+			}
+			continue
+		}
+		posPart = append(posPart, a)
+	}
+	return fs.Parse(append(flagsPart, posPart...))
+}
+
 func cmdPluginToggle(args []string, enable bool) error {
 	fs := flag.NewFlagSet("plugin toggle", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -331,7 +359,7 @@ func cmdPluginToggle(args []string, enable bool) error {
 func cmdPluginRemove(args []string) error {
 	fs := flag.NewFlagSet("plugin remove", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
@@ -365,8 +393,11 @@ func cmdPluginDoctor(args []string) error {
 	fs := flag.NewFlagSet("plugin doctor", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
 	asJSON := fs.Bool("json", false, "Emit JSON report")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
+	}
+	if fs.NArg() > 1 {
+		return errors.New("usage: graft-agent plugin doctor [<id>] [--config path] [--json]")
 	}
 	cfg, err := agent.LoadConfig(*cfgPath)
 	if err != nil {
