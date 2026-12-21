@@ -6,6 +6,16 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, "..");
 
+function walkFiles(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full));
+    else out.push(full);
+  }
+  return out;
+}
+
 // 1. Assert zero @dervgen/tecton-* dependency anywhere in desktop/.
 const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
 const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
@@ -24,13 +34,15 @@ assert.ok(!mainTS.includes("0.0.0.0"), "desktop must never bind 0.0.0.0");
 const indexHTML = fs.readFileSync(path.join(desktopDir, "index.html"), "utf8");
 assert.ok(indexHTML.includes("connect-src 'none'"), "renderer CSP must forbid direct network calls");
 
-// 3. Assert no Tecton imports anywhere in src/ or electron/.
+// 3. Assert no Tecton imports or dangerouslySetInnerHTML anywhere under src/ or electron/ (recursively).
 for (const sub of ["src", "electron"]) {
-  for (const file of fs.readdirSync(path.join(desktopDir, sub))) {
-    const content = fs.readFileSync(path.join(desktopDir, sub, file), "utf8");
-    assert.ok(!content.includes("@dervgen/tecton"), `${sub}/${file} must not import @dervgen/tecton`);
-    assert.ok(!content.includes("dangerouslySetInnerHTML"), `${sub}/${file} must not use dangerouslySetInnerHTML`);
+  for (const full of walkFiles(path.join(desktopDir, sub))) {
+    if (!/\.(ts|tsx|js|mjs|css|html)$/.test(full)) continue;
+    const rel = path.relative(desktopDir, full).replaceAll(path.sep, "/");
+    const content = fs.readFileSync(full, "utf8");
+    assert.ok(!content.includes("@dervgen/tecton"), `${rel} must not import @dervgen/tecton`);
+    assert.ok(!content.includes("dangerouslySetInnerHTML"), `${rel} must not use dangerouslySetInnerHTML`);
   }
 }
 
-console.log("desktop-check OK: zero Tecton, hardened Electron + CSP verified.");
+console.log("desktop-check OK: zero Tecton, hardened Electron + CSP verified (recursive).");

@@ -4,6 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createPlaywrightServer, truncateUTF8 } from "../server.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverPath = path.resolve(here, "../server.mjs");
@@ -108,4 +109,139 @@ test("playwright stdio server handles initialize, tools/list, policy blocks, and
   } finally {
     await srv.close();
   }
+});
+
+test("createPlaywrightServer covers navigate, redirect block, snapshot, interact, screenshot, console, and close with mocked browser", async () => {
+  let currentURL = "about:blank";
+  let routeHandler = null;
+  let disconnectHandler = null;
+  let connected = true;
+  let nextGotoURL = null;
+  let screenshotSize = 64;
+  const pageEvents = {};
+  const calls = [];
+  const secretVal = "SUPER_SECRET_PASSWORD_99";
+
+  const fakePage = {
+    url: () => currentURL,
+    title: async () => `Title ${secretVal}`,
+    goto: async (u) => {
+      calls.push(["goto", u]);
+      currentURL = nextGotoURL || u;
+      nextGotoURL = null;
+    },
+    on: (ev, fn) => {
+      pageEvents[ev] = fn;
+    },
+    locator: (sel) => ({
+      ariaSnapshot: async () => `- document: secret=${secretVal}`,
+      click: async () => calls.push(["click", sel]),
+      fill: async (v) => calls.push(["fill", sel, v]),
+      selectOption: async (v) => calls.push(["select", sel, v]),
+      press: async (v) => calls.push(["press", sel, v]),
+      screenshot: async (opts) => {
+        calls.push(["shot", sel, opts.type]);
+        return Buffer.alloc(screenshotSize, 1);
+      },
+    }),
+    screenshot: async (opts) => {
+      calls.push(["shot", null, opts.type]);
+      return Buffer.alloc(screenshotSize, 2);
+    },
+  };
+
+  const fakeContext = {
+    setDefaultTimeout: () => {},
+    route: async (_glob, fn) => {
+      routeHandler = fn;
+    },
+    newPage: async () => fakePage,
+    close: async () => calls.push(["context.close"]),
+  };
+
+  const fakeBrowser = {
+    isConnected: () => connected,
+    on: (ev, fn) => {
+      if (ev === "disconnected") disconnectHandler = fn;
+    },
+    newContext: async () => fakeContext,
+    close: async () => calls.push(["browser.close"]),
+  };
+
+  const srv = createPlaywrightServer({
+    policy: { allow_hosts: ["127.0.0.1"], max_image_bytes: 1024 },
+    loadPlaywright: async () => ({ chromium: { launch: async () => fakeBrowser } }),
+    env: { DEMO_PASS: secretVal },
+  });
+
+  // Navigate OK.
+  const nav = await srv.handleToolCall("navigate", { url: "http://127.0.0.1:8080/app" });
+  assert.equal(nav.isError, undefined);
+
+  // Sub-request interceptor blocks disallowed origins.
+  let routeAction = "";
+  await routeHandler({
+    request: () => ({ url: () => "https://gemini.google.com/secret" }),
+    abort: async (r) => { routeAction = `abort:${r}`; },
+    continue: async () => { routeAction = "continue"; },
+  });
+  assert.equal(routeAction, "abort:blockedbyclient");
+  await routeHandler({
+    request: () => ({ url: () => "http://127.0.0.1:8080/ok" }),
+    abort: async () => { routeAction = "abort"; },
+    continue: async () => { routeAction = "continue"; },
+  });
+  assert.equal(routeAction, "continue");
+
+  // Interact: click, fill with credential_ref (and invalid/missing), select, press, bad selector/action.
+  assert.equal((await srv.handleToolCall("interact", { action: "click", selector: "" })).isError, true);
+  assert.equal((await srv.handleToolCall("interact", { action: "click", selector: "#go" })).content[0].text, "ok:click");
+  assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "bad-ref!" })).isError, true);
+  assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "UNSET_REF" })).isError, true);
+  assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "DEMO_PASS" })).content[0].text, "ok:fill");
+  assert.equal((await srv.handleToolCall("interact", { action: "select", selector: "#role", value: "admin" })).content[0].text, "ok:select");
+  assert.equal((await srv.handleToolCall("interact", { action: "press", selector: "#go", value: "Enter" })).content[0].text, "ok:press");
+  assert.equal((await srv.handleToolCall("interact", { action: "hover", selector: "#go" })).isError, true);
+
+  // Snapshot redacts injected secret.
+  const snap = await srv.handleToolCall("snapshot", {});
+  assert.ok(!snap.content[0].text.includes(secretVal));
+  assert.match(snap.content[0].text, /REDACTED/i);
+
+  // Console captures pageerror and error-level messages and redacts secrets.
+  pageEvents.pageerror(new Error(`boom ${secretVal}`));
+  pageEvents.console({ type: () => "log", text: () => "ignore me" });
+  pageEvents.console({ type: () => "error", text: () => `err ${secretVal}` });
+  const con = await srv.handleToolCall("console", {});
+  const conErrors = JSON.parse(con.content[0].text).errors;
+  assert.equal(conErrors.length, 3); // blocked request + pageerror + console error
+  assert.ok(conErrors.every((e) => !e.includes(secretVal)));
+
+  // Screenshot returns base64 image within budget and rejects oversize.
+  const shotOK = await srv.handleToolCall("screenshot", { type: "png", selector: "#app" });
+  assert.equal(shotOK.content[1].type, "image");
+  assert.equal(shotOK.content[1].mimeType, "image/png");
+  assert.equal((await srv.handleToolCall("screenshot", { selector: "   " })).isError, true);
+  screenshotSize = 2048;
+  assert.equal((await srv.handleToolCall("screenshot", { type: "jpeg" })).isError, true);
+
+  // Redirect to blocked host resets page to about:blank and returns error.
+  nextGotoURL = "https://gemini.google.com/oops";
+  const redir = await srv.handleToolCall("navigate", { url: "http://127.0.0.1:8080/redir" });
+  assert.equal(redir.isError, true);
+  assert.match(redir.content[0].text, /redirect/i);
+  assert.equal(currentURL, "about:blank");
+
+  // Disconnected browser resets state cleanly.
+  connected = false;
+  disconnectHandler();
+  assert.equal((await srv.handleToolCall("snapshot", {})).isError, true);
+
+  // Close succeeds cleanly even after disconnect.
+  assert.equal((await srv.handleToolCall("close", {})).content[0].text, "closed");
+
+  // UTF-8 safe truncation helper.
+  const truncated = truncateUTF8("界界界界", 7);
+  assert.match(truncated, /snapshot truncated at 7 bytes/);
+  assert.ok(!truncated.includes("\uFFFD"));
 });

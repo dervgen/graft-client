@@ -468,6 +468,9 @@ func (f *fakeGPURunner) Acquire(_ context.Context, req GPURunRequest) (GPUResour
 
 func (f *fakeGPURunner) PrepareExec(ctx context.Context, _ GPUResource, _ GPURunRequest) (*exec.Cmd, func(), error) {
 	if f.blockWait {
+		if runtime.GOOS == "windows" {
+			return exec.CommandContext(ctx, "pwsh", "-NoProfile", "-Command", "Start-Sleep -Seconds 30"), func() {}, nil
+		}
 		return exec.CommandContext(ctx, "sleep", "30"), func() {}, nil
 	}
 	if f.exitCode != 0 {
