@@ -7,6 +7,11 @@
 *.out
 coverage.txt
 
+# Electron desktop build & dependencies
+/desktop/node_modules/
+/desktop/dist/
+/desktop/dist-electron/
+
 # Web Console build & dependencies (RFC-0002)
 /web/node_modules/
 /web/dist/

@@ -1,7 +1,8 @@
 // Command graft-agent runs the cross-platform outbound local executor for the
 // three-tier graft architecture (RFC-0011). It pairs with graft-console via
-// RFC 8628-style Device Code auth, holds all local workspaces and credentials,
-// and executes MCP tool calls locally inside OS containment.
+// RFC 8628-style Device Code auth, holds all local workspaces, credentials,
+// operation history, and structured logs, and runs completely standalone in
+// CLI-only mode (with an optional Electron desktop configuration UI).
 package main
 
 import (
@@ -54,6 +55,14 @@ func main() {
 		err = cmdStatus(args)
 	case "doctor":
 		err = cmdDoctor(args)
+	case "config":
+		err = cmdConfig(args)
+	case "history":
+		err = cmdHistory(args)
+	case "logs":
+		err = cmdLogs(args)
+	case "ui":
+		err = cmdUI(args)
 	case "ui-api":
 		err = cmdUIAPI(args)
 	case "version", "--version":
@@ -69,12 +78,53 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|config|history|logs|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
 func hasBinary(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
+}
+
+func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, *telemetry.Redactor, error) {
+	red := telemetry.NewRedactor()
+	for _, s := range extraSecrets {
+		if strings.TrimSpace(s) != "" {
+			red.RegisterSecret(s)
+		}
+	}
+	st, err := agent.NewActivityStore(agent.DefaultLogsDir(cfg), cfg.Logging, red)
+	if err != nil {
+		return nil, red, err
+	}
+	return st, red, nil
+}
+
+func detectDesktopDir() (desktopDir string, built bool) {
+	candidates := []string{}
+	if env := strings.TrimSpace(os.Getenv("GRAFT_AGENT_DESKTOP_DIR")); env != "" {
+		candidates = append(candidates, env)
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "desktop"),
+			filepath.Join(exeDir, "..", "desktop"),
+		)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, filepath.Join(wd, "desktop"))
+	}
+	for _, dir := range candidates {
+		pkg := filepath.Join(dir, "package.json")
+		if _, err := os.Stat(pkg); err == nil {
+			_, mainErr := os.Stat(filepath.Join(dir, "dist-electron", "main.js"))
+			_, htmlErr := os.Stat(filepath.Join(dir, "dist", "index.html"))
+			return dir, mainErr == nil && htmlErr == nil
+		}
+	}
+	return "", false
 }
 
 func cmdLogin(args []string) error {
@@ -139,6 +189,16 @@ func cmdLogin(args []string) error {
 	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
 		return err
 	}
+	if act, _, aErr := openActivity(cfg, tok.Token); aErr == nil {
+		_ = act.RecordOperation(agent.OperationRecord{
+			Event:       "pair",
+			AgentID:     cfg.AgentID,
+			SandboxTier: string(tier),
+			Action:      cfg.ConsoleURL,
+			Status:      "ok",
+		})
+		slog.New(act.NewLogHandler(nil)).Info("paired graft-agent", "agent_id", cfg.AgentID, "console_url", cfg.ConsoleURL, "sandbox_tier", string(tier))
+	}
 	fmt.Printf("Paired agent %s (%s) with %s\n", cfg.AgentName, cfg.AgentID, cfg.ConsoleURL)
 	return nil
 }
@@ -153,13 +213,23 @@ func cmdLogout(args []string) error {
 	if err != nil {
 		return err
 	}
-	if tok, err := agent.LoadToken(cfg.TokenFile); err == nil && cfg.ConsoleURL != "" {
+	tok, tokErr := agent.LoadToken(cfg.TokenFile)
+	if tokErr == nil && cfg.ConsoleURL != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = agent.RevokeSelf(ctx, cfg.ConsoleURL, tok)
 	}
 	if err := agent.DeleteToken(cfg.TokenFile); err != nil {
 		return err
+	}
+	if act, _, aErr := openActivity(cfg, tok); aErr == nil {
+		_ = act.RecordOperation(agent.OperationRecord{
+			Event:   "logout",
+			AgentID: cfg.AgentID,
+			Action:  cfg.ConsoleURL,
+			Status:  "ok",
+		})
+		slog.New(act.NewLogHandler(nil)).Info("logged out graft-agent", "agent_id", cfg.AgentID)
 	}
 	fmt.Println("Logged out and removed local agent token.")
 	return nil
@@ -168,12 +238,16 @@ func cmdLogout(args []string) error {
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	logLevel := fs.String("log-level", "", "Override log level (debug|info|warn|error)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	cfg, err := agent.LoadConfig(*cfgPath)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(*logLevel) != "" {
+		cfg.Logging.Level = strings.ToLower(strings.TrimSpace(*logLevel))
 	}
 	tok, err := agent.LoadToken(cfg.TokenFile)
 	if err != nil {
@@ -194,9 +268,11 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	redactor := telemetry.NewRedactor()
-	redactor.RegisterSecret(tok)
+	act, redactor, err := openActivity(cfg, tok)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(act.NewLogHandler(os.Stdout))
 
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
 		Registry:           reg,
@@ -233,9 +309,34 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	runner.SetActivityStore(act)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logger.Info("starting graft-agent", "name", cfg.AgentName, "agent_id", cfg.AgentID, "os", runtime.GOOS, "arch", runtime.GOARCH, "sandbox_tier", string(tier))
+	_ = act.RecordOperation(agent.OperationRecord{
+		Event:       "agent_start",
+		AgentID:     cfg.AgentID,
+		SandboxTier: string(tier),
+		Action:      cfg.ConsoleURL,
+		Status:      "ok",
+	})
+	defer func() {
+		_ = act.RecordOperation(agent.OperationRecord{
+			Event:       "agent_stop",
+			AgentID:     cfg.AgentID,
+			SandboxTier: string(tier),
+			Status:      "ok",
+		})
+	}()
+
+	logger.Info("starting graft-agent",
+		"name", cfg.AgentName,
+		"agent_id", cfg.AgentID,
+		"os", runtime.GOOS,
+		"arch", runtime.GOARCH,
+		"sandbox_tier", string(tier),
+		"logs_dir", act.Dir(),
+	)
 	err = runner.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil
@@ -246,6 +347,7 @@ func cmdRun(args []string) error {
 func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	asJSON := fs.Bool("json", false, "Emit JSON status")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -256,8 +358,29 @@ func cmdStatus(args []string) error {
 	_, tokErr := agent.LoadToken(cfg.TokenFile)
 	paired := tokErr == nil
 	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBinary("bwrap"))
-	fmt.Printf("name=%s agent_id=%s console=%s paired=%v max_mode=%s sandbox_tier=%s\n",
-		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, cfg.MaxMode, tier)
+	logsDir := agent.DefaultLogsDir(cfg)
+	opsCount, logsCount := 0, 0
+	if act, _, aErr := openActivity(cfg); aErr == nil {
+		opsCount, logsCount = act.Stats()
+		logsDir = act.Dir()
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"name":             cfg.AgentName,
+			"agent_id":         cfg.AgentID,
+			"console_url":      cfg.ConsoleURL,
+			"paired":           paired,
+			"max_mode":         cfg.MaxMode,
+			"sandbox_tier":     tier,
+			"config_path":      *cfgPath,
+			"logs_dir":         logsDir,
+			"operations_count": opsCount,
+			"logs_count":       logsCount,
+			"cli_only_ready":   true,
+		})
+	}
+	fmt.Printf("name=%s agent_id=%s console=%s paired=%v max_mode=%s sandbox_tier=%s operations=%d logs=%d logs_dir=%s\n",
+		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, cfg.MaxMode, tier, opsCount, logsCount, logsDir)
 	return nil
 }
 
@@ -273,13 +396,344 @@ func cmdDoctor(args []string) error {
 	}
 	hasBwrap := hasBinary("bwrap")
 	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBwrap)
+	logsDir := agent.DefaultLogsDir(cfg)
+	desktopDir, desktopBuilt := detectDesktopDir()
+	electronStatus := "not installed (CLI-only mode fully supported)"
+	if desktopDir != "" {
+		if desktopBuilt {
+			electronStatus = fmt.Sprintf("ready (%s)", desktopDir)
+		} else {
+			electronStatus = fmt.Sprintf("found, not built (%s)", desktopDir)
+		}
+	}
 	fmt.Printf("os=%s/%s\n", runtime.GOOS, runtime.GOARCH)
 	fmt.Printf("git=%v\n", hasBinary("git"))
 	fmt.Printf("rg=%v\n", hasBinary("rg"))
 	fmt.Printf("bwrap=%v\n", hasBwrap)
 	fmt.Printf("sandbox_tier=%s (default run_command plugin tier: %s)\n", tier, tier.DefaultRunCommandTier())
 	fmt.Printf("config=%s\n", *cfgPath)
+	fmt.Printf("data_dir=%s\n", cfg.DataDir)
+	fmt.Printf("logs_dir=%s\n", logsDir)
+	fmt.Printf("operations_file=%s\n", filepath.Join(logsDir, "operations.jsonl"))
+	fmt.Printf("log_file=%s\n", filepath.Join(logsDir, "agent.log"))
+	fmt.Printf("electron_ui=%s\n", electronStatus)
 	return nil
+}
+
+func cmdConfig(args []string) error {
+	action := "show"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		args = args[1:]
+	}
+	switch action {
+	case "show":
+		fs := flag.NewFlagSet("config show", flag.ContinueOnError)
+		cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cfg, err := agent.LoadConfig(*cfgPath)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(cfg)
+	case "set":
+		fs := flag.NewFlagSet("config set", flag.ContinueOnError)
+		cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+		consoleURL := fs.String("console", "", "graft-console HTTPS base URL")
+		name := fs.String("name", "", "Display label for this machine")
+		maxMode := fs.String("max-mode", "", "Local permission ceiling (read|write|exec)")
+		maxMemMB := fs.Int("max-memory-mb", 0, "Max memory per command (MB)")
+		tmpfsMB := fs.Int("tmpfs-mb", -1, "Sandbox tmpfs size (MB, 0=auto)")
+		maxDiskGB := fs.Int("max-disk-gb", 0, "Workspace disk quota (GB)")
+		timeoutSec := fs.Int("timeout-seconds", 0, "Command timeout (seconds)")
+		maxConc := fs.Int("max-concurrency", 0, "Max concurrent commands (1..32)")
+		logLevel := fs.String("log-level", "", "Log level (debug|info|warn|error)")
+		logRetDays := fs.Int("log-retention-days", 0, "Log retention days (1..365)")
+		logMaxMB := fs.Int("log-max-file-mb", 0, "Max single log file size (MB, 1..100)")
+		logPayload := fs.String("log-payload-mode", "", "Payload mode (metadata|preview|full)")
+		addRoot := fs.String("add-allowed-root", "", "Append an absolute allowed root directory")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cfg, err := agent.LoadConfig(*cfgPath)
+		if err != nil {
+			return err
+		}
+		if *consoleURL != "" {
+			cfg.ConsoleURL = *consoleURL
+		}
+		if *name != "" {
+			cfg.AgentName = *name
+		}
+		if *maxMode != "" {
+			cfg.MaxMode = *maxMode
+		}
+		if *maxMemMB > 0 {
+			cfg.Resources.MaxMemoryMB = *maxMemMB
+		}
+		if *tmpfsMB >= 0 {
+			cfg.Resources.TmpfsMB = *tmpfsMB
+		}
+		if *maxDiskGB > 0 {
+			cfg.Resources.MaxDiskGB = *maxDiskGB
+		}
+		if *timeoutSec > 0 {
+			cfg.Resources.CommandTimeoutSeconds = *timeoutSec
+		}
+		if *maxConc > 0 {
+			cfg.MaxExecConcurrency = *maxConc
+		}
+		if *logLevel != "" {
+			cfg.Logging.Level = *logLevel
+		}
+		if *logRetDays > 0 {
+			cfg.Logging.RetentionDays = *logRetDays
+		}
+		if *logMaxMB > 0 {
+			cfg.Logging.MaxFileMB = *logMaxMB
+		}
+		if *logPayload != "" {
+			cfg.Logging.PayloadMode = *logPayload
+		}
+		if strings.TrimSpace(*addRoot) != "" {
+			clean := filepath.Clean(strings.TrimSpace(*addRoot))
+			found := false
+			for _, r := range cfg.AllowedRoots {
+				if r == clean {
+					found = true
+					break
+				}
+			}
+			if !found {
+				cfg.AllowedRoots = append(cfg.AllowedRoots, clean)
+			}
+		}
+		if err := agent.ValidateConfig(cfg); err != nil {
+			return err
+		}
+		if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
+			return err
+		}
+		if act, _, aErr := openActivity(cfg); aErr == nil {
+			_ = act.RecordOperation(agent.OperationRecord{
+				Event:   "config_update",
+				AgentID: cfg.AgentID,
+				Action:  "cli",
+				Status:  "ok",
+			})
+		}
+		fmt.Printf("Saved config to %s\n", *cfgPath)
+		return nil
+	default:
+		return fmt.Errorf("unknown config subcommand %q (expected show or set)", action)
+	}
+}
+
+func cmdHistory(args []string) error {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	limit := fs.Int("limit", 50, "Max operation records to return")
+	tool := fs.String("tool", "", "Filter by tool or event name")
+	status := fs.String("status", "", "Filter by status (ok|completed|error|killed)")
+	sessionID := fs.String("session", "", "Filter by session_id")
+	query := fs.String("q", "", "Substring search query")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	clear := fs.Bool("clear", false, "Clear local operation history")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	act, _, err := openActivity(cfg)
+	if err != nil {
+		return err
+	}
+	if *clear {
+		if err := act.ClearOperations(); err != nil {
+			return err
+		}
+		fmt.Printf("Cleared local operation history in %s\n", act.OperationsPath())
+		return nil
+	}
+	items, total, err := act.QueryOperations(agent.OperationFilter{
+		Limit:     *limit,
+		Tool:      *tool,
+		Status:    *status,
+		SessionID: *sessionID,
+		Query:     *query,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{
+			"operations": items,
+			"total":      total,
+			"path":       act.OperationsPath(),
+		})
+	}
+	if len(items) == 0 {
+		fmt.Printf("No operation records found (%s).\n", act.OperationsPath())
+		return nil
+	}
+	for _, op := range items {
+		label := op.Event
+		if op.Tool != "" {
+			label = op.Event + ":" + op.Tool
+		}
+		detail := op.ArgvPreview
+		if detail == "" {
+			detail = op.Action
+		}
+		if op.ErrorCode != "" {
+			detail = op.ErrorCode + " " + detail
+		}
+		fmt.Printf("%s  %-10s  %-26s  %4dms  %s\n",
+			op.Timestamp.UTC().Format(time.RFC3339),
+			op.Status,
+			label,
+			op.DurationMS,
+			strings.TrimSpace(detail),
+		)
+	}
+	fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.OperationsPath())
+	return nil
+}
+
+func formatLogEntryText(e agent.LogEntry) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %-5s  %s", e.Time.UTC().Format(time.RFC3339), e.Level, e.Msg)
+	if len(e.Attrs) > 0 {
+		if raw, err := json.Marshal(e.Attrs); err == nil {
+			b.WriteString("  ")
+			b.Write(raw)
+		}
+	}
+	return b.String()
+}
+
+func cmdLogs(args []string) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	lines := fs.Int("lines", 100, "Number of recent log entries to show")
+	level := fs.String("level", "", "Minimum log level (debug|info|warn|error)")
+	query := fs.String("q", "", "Substring search query")
+	follow := fs.Bool("follow", false, "Stream newly appended log entries")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	clear := fs.Bool("clear", false, "Clear local structured log files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	act, _, err := openActivity(cfg)
+	if err != nil {
+		return err
+	}
+	if *clear {
+		if err := act.ClearLogs(); err != nil {
+			return err
+		}
+		fmt.Printf("Cleared local agent logs in %s\n", act.LogPath())
+		return nil
+	}
+	items, total, err := act.QueryLogs(agent.LogFilter{
+		Limit: *lines,
+		Level: *level,
+		Query: *query,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON && !*follow {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{
+			"logs":  items,
+			"total": total,
+			"path":  act.LogPath(),
+		})
+	}
+	// Print chronological order for log reading.
+	for i := len(items) - 1; i >= 0; i-- {
+		if *asJSON {
+			_ = json.NewEncoder(os.Stdout).Encode(items[i])
+		} else {
+			fmt.Println(formatLogEntryText(items[i]))
+		}
+	}
+	if !*follow {
+		if len(items) == 0 {
+			fmt.Printf("No log entries found (%s).\n", act.LogPath())
+		} else {
+			fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.LogPath())
+		}
+		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return act.FollowLogs(ctx, *level, *query, func(e agent.LogEntry) {
+		if *asJSON {
+			_ = json.NewEncoder(os.Stdout).Encode(e)
+		} else {
+			fmt.Println(formatLogEntryText(e))
+		}
+	})
+}
+
+func cmdUI(args []string) error {
+	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	desktopOverride := fs.String("desktop-dir", "", "Path to graft-client/desktop directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*desktopOverride) != "" {
+		_ = os.Setenv("GRAFT_AGENT_DESKTOP_DIR", strings.TrimSpace(*desktopOverride))
+	}
+	dir, built := detectDesktopDir()
+	if dir == "" {
+		return errors.New("optional Electron desktop UI is not installed; CLI-only mode works standalone (use `status`, `config`, `run`, `history`, `logs`). Set GRAFT_AGENT_DESKTOP_DIR or see PLAYBOOK.md to install Electron UI")
+	}
+	if !built {
+		return fmt.Errorf("Electron desktop UI found at %s but not built yet; run `cd %s && pnpm install && pnpm run build` first (CLI-only mode works standalone)", dir, dir)
+	}
+	electronBin := filepath.Join(dir, "node_modules", ".bin", "electron")
+	if runtime.GOOS == "windows" {
+		if _, err := os.Stat(electronBin + ".cmd"); err == nil {
+			electronBin += ".cmd"
+		}
+	}
+	if _, err := os.Stat(electronBin); err != nil {
+		if found, lErr := exec.LookPath("electron"); lErr == nil {
+			electronBin = found
+		} else {
+			return fmt.Errorf("electron executable not found under %s/node_modules/.bin; run `pnpm install` in %s", dir, dir)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(electronBin, ".")
+	cmd.Dir = dir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(),
+		"GRAFT_AGENT_BIN="+self,
+		"GRAFT_AGENT_CONFIG="+*cfgPath,
+	)
+	return cmd.Run()
 }
 
 func cmdUIAPI(args []string) error {
@@ -309,10 +763,16 @@ func cmdUIAPI(args []string) error {
 	if err != nil {
 		return err
 	}
+	act, _, err := openActivity(cfg)
+	if err != nil {
+		return err
+	}
 	api, err := agent.NewLocalAPIServer(*cfgPath, token, version, hasBinary("bwrap"), gitStore)
 	if err != nil {
 		return err
 	}
+	api.SetActivityStore(act)
+
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err

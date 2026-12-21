@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 
@@ -14,13 +15,21 @@ function resolveAgentBinary(): string {
     return process.env.GRAFT_AGENT_BIN.trim();
   }
   const exe = process.platform === "win32" ? "graft-agent.exe" : "graft-agent";
-  return path.join(app.getAppPath(), "..", "bin", exe);
+  const bundled = path.join(app.getAppPath(), "..", "bin", exe);
+  if (fs.existsSync(bundled)) {
+    return bundled;
+  }
+  return exe;
 }
 
 async function startLocalAPI(): Promise<void> {
   const bin = resolveAgentBinary();
   localToken = crypto.randomBytes(24).toString("hex");
-  const child = spawn(bin, ["ui-api", "--listen", "127.0.0.1:0", "--token-stdin"], {
+  const args = ["ui-api", "--listen", "127.0.0.1:0", "--token-stdin"];
+  if (process.env.GRAFT_AGENT_CONFIG && process.env.GRAFT_AGENT_CONFIG.trim()) {
+    args.push("--config", process.env.GRAFT_AGENT_CONFIG.trim());
+  }
+  const child = spawn(bin, args, {
     stdio: ["pipe", "pipe", "pipe"],
   });
   agentProc = child;
@@ -98,6 +107,29 @@ function registerIPC(): void {
   ipcMain.handle("graft:deleteGitAccount", (_ev, id: string) =>
     callLocalAPI("DELETE", `/local/v1/git-accounts/${encodeURIComponent(id)}`),
   );
+  ipcMain.handle(
+    "graft:listOperations",
+    (_ev, params?: { limit?: number; tool?: string; status?: string; session_id?: string; q?: string }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit) qs.set("limit", String(params.limit));
+      if (params?.tool) qs.set("tool", params.tool);
+      if (params?.status) qs.set("status", params.status);
+      if (params?.session_id) qs.set("session_id", params.session_id);
+      if (params?.q) qs.set("q", params.q);
+      const query = qs.toString();
+      return callLocalAPI("GET", `/local/v1/operations${query ? `?${query}` : ""}`);
+    },
+  );
+  ipcMain.handle("graft:clearOperations", () => callLocalAPI("DELETE", "/local/v1/operations"));
+  ipcMain.handle("graft:listLogs", (_ev, params?: { limit?: number; level?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.level) qs.set("level", params.level);
+    if (params?.q) qs.set("q", params.q);
+    const query = qs.toString();
+    return callLocalAPI("GET", `/local/v1/logs${query ? `?${query}` : ""}`);
+  });
+  ipcMain.handle("graft:clearLogs", () => callLocalAPI("DELETE", "/local/v1/logs"));
   ipcMain.handle("graft:pickDirectory", async () => {
     const res = await dialog.showOpenDialog(mainWin!, { properties: ["openDirectory"] });
     if (res.canceled || res.filePaths.length === 0) return null;

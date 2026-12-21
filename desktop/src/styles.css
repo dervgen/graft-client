@@ -58,7 +58,13 @@ body {
 .brand {
   font-size: 16px;
   font-weight: 700;
-  padding: 4px 10px 12px;
+  padding: 4px 10px 2px;
+}
+
+.sidebar-note {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 10px 10px;
 }
 
 .nav-btn {
@@ -80,7 +86,7 @@ body {
 
 .main {
   padding: 20px 24px;
-  max-width: 780px;
+  max-width: 960px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -190,4 +196,91 @@ input, select {
   border-radius: 99px;
   border: 1px solid var(--border);
   font-family: ui-monospace, monospace;
+}
+
+.op-item {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.op-details {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.code-block {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+}
+
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 460px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--bg);
+}
+
+.log-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  padding-bottom: 3px;
+}
+
+.log-ts {
+  white-space: nowrap;
+}
+
+.log-msg {
+  color: var(--text);
+}
+
+.log-attrs {
+  word-break: break-word;
+}
+
+.level-error,
+.status-error,
+.status-killed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.level-warn {
+  color: var(--warn-text);
+  border-color: var(--warn-text);
+}
+
+.level-info,
+.status-ok,
+.status-completed {
+  color: var(--accent);
+  border-color: var(--accent);
 }

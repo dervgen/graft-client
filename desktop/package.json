@@ -10,6 +10,7 @@
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "pnpm run build:renderer && pnpm run build:electron",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "check": "node test/check-no-tecton.mjs",
     "start": "electron ."
   },

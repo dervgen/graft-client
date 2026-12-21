@@ -7,6 +7,13 @@ export interface ResourceConfig {
   command_timeout_seconds: number;
 }
 
+export interface LoggingConfig {
+  retention_days?: number;
+  max_file_mb?: number;
+  payload_mode?: "metadata" | "preview" | "full";
+  level?: "debug" | "info" | "warn" | "error";
+}
+
 export interface ProjectConfig {
   alias: string;
   path: string;
@@ -23,8 +30,40 @@ export interface AgentConfig {
   allow_unsandboxed_exec?: boolean;
   max_exec_concurrency: number;
   resources: ResourceConfig;
+  logging?: LoggingConfig;
   allowed_roots?: string[];
   projects?: ProjectConfig[];
+}
+
+export interface OperationRecord {
+  id: string;
+  timestamp: string;
+  event: string;
+  call_id?: string;
+  session_id?: string;
+  agent_id?: string;
+  workspace_id?: string;
+  repo?: string;
+  tool?: string;
+  action?: string;
+  risk_tier?: string;
+  sandbox_tier?: string;
+  status: string;
+  is_error?: boolean;
+  error_code?: string;
+  exit_code?: number;
+  duration_ms?: number;
+  argv_preview?: string;
+  args_preview?: string;
+  result_preview?: string;
+  accessed_paths?: string[];
+}
+
+export interface LogEntry {
+  time: string;
+  level: string;
+  msg: string;
+  attrs?: Record<string, unknown>;
 }
 
 export interface GitAccountSummary {
@@ -58,6 +97,21 @@ const api = {
   }): Promise<GitAccountSummary> => ipcRenderer.invoke("graft:addGitAccount", input),
   verifyGitAccount: (id: string): Promise<GitAccountSummary> => ipcRenderer.invoke("graft:verifyGitAccount", id),
   deleteGitAccount: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:deleteGitAccount", id),
+  listOperations: (params?: {
+    limit?: number;
+    tool?: string;
+    status?: string;
+    session_id?: string;
+    q?: string;
+  }): Promise<{ operations: OperationRecord[]; total: number; path: string }> =>
+    ipcRenderer.invoke("graft:listOperations", params),
+  clearOperations: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:clearOperations"),
+  listLogs: (params?: {
+    limit?: number;
+    level?: string;
+    q?: string;
+  }): Promise<{ logs: LogEntry[]; total: number; path: string }> => ipcRenderer.invoke("graft:listLogs", params),
+  clearLogs: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:clearLogs"),
 };
 
 contextBridge.exposeInMainWorld("graftDesktop", api);

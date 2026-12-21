@@ -2,13 +2,14 @@ package agent
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 )
 
 func escapeSBPLString(p string) string {
-	cleaned := filepath.Clean(strings.TrimSpace(p))
+	norm := strings.ReplaceAll(strings.TrimSpace(p), `\`, "/")
+	cleaned := path.Clean(norm)
 	cleaned = strings.ReplaceAll(cleaned, `\`, `\\`)
 	cleaned = strings.ReplaceAll(cleaned, `"`, `\"`)
 	return cleaned
