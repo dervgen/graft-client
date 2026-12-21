@@ -7,17 +7,22 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-client/internal/workspace"
 )
 
 const (
 	defaultServiceIdleTTL = 15 * time.Minute
 	maxServiceLogBytes    = 64 * 1024
 	maxConcurrentServices = 4
+	maxRetainedServices   = 32
 	serviceStatusRunning  = "running"
 	serviceStatusStopped  = "stopped"
 	serviceStatusExited   = "exited"
@@ -72,11 +77,14 @@ func (s *managedService) readLogs() string {
 }
 
 // ServiceTable supervises bounded background dev/preview services per workspace
-// with automatic idle expiration (inspired by E2B envd Process API).
+// with atomic slot reservation, process-group cleanup, log redaction, and idle expiration
+// (inspired by E2B envd Process API).
 type ServiceTable struct {
 	mu       sync.Mutex
 	services map[string]*managedService
+	reserved int
 	maxCount int
+	redactor *telemetry.Redactor
 }
 
 // NewServiceTable creates a ServiceTable bounded to maxCount concurrent services.
@@ -87,10 +95,19 @@ func NewServiceTable(maxCount int) *ServiceTable {
 	return &ServiceTable{
 		services: make(map[string]*managedService),
 		maxCount: maxCount,
+		redactor: telemetry.NewRedactor(),
 	}
 }
 
-// Start launches a managed background process in workDir with a scrubbed environment.
+// SetRedactor overrides the redactor used by ReadLogs.
+func (t *ServiceTable) SetRedactor(r *telemetry.Redactor) {
+	t.mu.Lock()
+	t.redactor = r
+	t.mu.Unlock()
+}
+
+// Start launches a managed background process in workDir with a scrubbed environment
+// inheriting safe runtime variables (PATH, HOME, etc.).
 func (t *ServiceTable) Start(wsID, label, workDir string, argv []string, loopbackPort int, idleTTL time.Duration) (ServiceRecord, error) {
 	return t.startWithExtraEnv(wsID, label, workDir, argv, loopbackPort, idleTTL, nil)
 }
@@ -109,23 +126,33 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 		idleTTL = defaultServiceIdleTTL
 	}
 
+	// Atomically reserve a concurrency slot before starting the subprocess so parallel callers cannot exceed maxCount.
 	t.mu.Lock()
-	running := 0
+	t.pruneExitedLocked()
+	active := t.reserved
 	for _, s := range t.services {
 		s.mu.Lock()
 		if s.rec.Status == serviceStatusRunning {
-			running++
+			active++
 		}
 		s.mu.Unlock()
 	}
-	if running >= t.maxCount {
+	if active >= t.maxCount {
 		t.mu.Unlock()
 		return ServiceRecord{}, fmt.Errorf("service_table: max concurrent services (%d) reached", t.maxCount)
 	}
+	t.reserved++
 	t.mu.Unlock()
+
+	releaseReserve := func() {
+		t.mu.Lock()
+		t.reserved--
+		t.mu.Unlock()
+	}
 
 	var raw [6]byte
 	if _, err := rand.Read(raw[:]); err != nil {
+		releaseReserve()
 		return ServiceRecord{}, err
 	}
 	id := "svc_" + hex.EncodeToString(raw[:])
@@ -133,7 +160,8 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = workDir
-	cmd.Env = append(ScrubbedPluginEnv(nil, id, nil), extraEnv...)
+	cmd.Env = append(ScrubbedPluginEnv(os.Environ(), id, nil), extraEnv...)
+	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
 
 	now := time.Now().UTC()
 	ms := &managedService{
@@ -157,6 +185,7 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 	cmd.Stderr = ms
 	if err := cmd.Start(); err != nil {
 		cancel()
+		releaseReserve()
 		return ServiceRecord{}, fmt.Errorf("service_table: start %q: %w", argv[0], err)
 	}
 	ms.mu.Lock()
@@ -164,6 +193,7 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 	ms.mu.Unlock()
 
 	t.mu.Lock()
+	t.reserved--
 	t.services[id] = ms
 	t.mu.Unlock()
 
@@ -187,6 +217,33 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 	return snap, nil
 }
 
+func (t *ServiceTable) pruneExitedLocked() {
+	if len(t.services) <= maxRetainedServices {
+		return
+	}
+	type candidate struct {
+		id string
+		at time.Time
+	}
+	var exited []candidate
+	for id, s := range t.services {
+		s.mu.Lock()
+		if s.rec.Status != serviceStatusRunning {
+			exited = append(exited, candidate{id: id, at: s.rec.LastTouchedAt})
+		}
+		s.mu.Unlock()
+	}
+	slices.SortFunc(exited, func(a, b candidate) int {
+		return a.at.Compare(b.at)
+	})
+	for _, c := range exited {
+		if len(t.services) <= maxRetainedServices {
+			break
+		}
+		delete(t.services, c.id)
+	}
+}
+
 // List returns snapshots of tracked services (optionally filtered by workspace ID).
 func (t *ServiceTable) List(wsID string) []ServiceRecord {
 	t.mu.Lock()
@@ -205,18 +262,25 @@ func (t *ServiceTable) List(wsID string) []ServiceRecord {
 	return out
 }
 
-// ReadLogs returns captured stdout/stderr and updates LastTouchedAt.
+// ReadLogs returns redacted captured stdout/stderr and refreshes LastTouchedAt while running.
 func (t *ServiceTable) ReadLogs(id string) (string, error) {
 	t.mu.Lock()
 	s, ok := t.services[id]
+	r := t.redactor
 	t.mu.Unlock()
 	if !ok {
 		return "", fmt.Errorf("service_table: service %q not found", id)
 	}
 	s.mu.Lock()
-	s.rec.LastTouchedAt = time.Now().UTC()
+	if s.rec.Status == serviceStatusRunning {
+		s.rec.LastTouchedAt = time.Now().UTC()
+	}
 	s.mu.Unlock()
-	return s.readLogs(), nil
+	txt := s.readLogs()
+	if r != nil {
+		txt = r.RedactString(txt)
+	}
+	return txt, nil
 }
 
 // AllowedLoopbackOrigins returns http://127.0.0.1:<port> origins for running services

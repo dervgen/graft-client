@@ -11,10 +11,13 @@ import {
 } from "./policy.mjs";
 
 const policy = parseConfigEnv();
+const injectedSecrets = new Set();
+const consoleErrors = [];
 let playwrightMod = null;
 let browser = null;
 let context = null;
 let page = null;
+let rpcQueue = Promise.resolve();
 
 function parseConfigEnv() {
   try {
@@ -98,7 +101,23 @@ const TOOL_SPECS = [
   },
 ];
 
-const consoleErrors = [];
+function redact(txt) {
+  return redactSensitiveText(txt, [...injectedSecrets]);
+}
+
+async function closeBrowser() {
+  try {
+    if (context) await context.close();
+  } catch { /* ignore shutdown errors */ }
+  try {
+    if (browser) await browser.close();
+  } catch { /* ignore shutdown errors */ }
+  context = null;
+  browser = null;
+  page = null;
+  consoleErrors.length = 0;
+  injectedSecrets.clear();
+}
 
 async function ensureBrowser(headless = true) {
   if (!playwrightMod) {
@@ -115,9 +134,9 @@ async function ensureBrowser(headless = true) {
     const vp = policy.viewport || { width: 1280, height: 800 };
     context = await browser.newContext({ viewport: { width: vp.width || 1280, height: vp.height || 800 } });
     page = await context.newPage();
-    page.on("pageerror", (err) => consoleErrors.push(redactSensitiveText(err.message)));
+    page.on("pageerror", (err) => consoleErrors.push(redact(err.message)));
     page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(redactSensitiveText(msg.text()));
+      if (msg.type() === "error") consoleErrors.push(redact(msg.text()));
     });
   }
   return page;
@@ -130,12 +149,12 @@ async function handleToolCall(name, args = {}) {
       if (!check.ok) return errText(`navigation blocked: ${check.reason}`);
       const p = await ensureBrowser(true);
       await p.goto(check.url, { waitUntil: args.wait_until || "domcontentloaded" });
-      return okText(JSON.stringify({ url: p.url(), title: await p.title() }));
+      return okText(JSON.stringify({ url: redact(p.url()), title: redact(await p.title()) }));
     }
     case "snapshot": {
       if (!page) return errText("no active page; call navigate first");
       const snap = await page.locator("body").ariaSnapshot();
-      return okText(redactSensitiveText(snap));
+      return okText(redact(snap));
     }
     case "interact": {
       if (!page) return errText("no active page; call navigate first");
@@ -146,6 +165,7 @@ async function handleToolCall(name, args = {}) {
         if (args.credential_ref) {
           val = process.env[String(args.credential_ref)] || "";
           if (!val) return errText(`credential_ref env var ${args.credential_ref} is not set`);
+          injectedSecrets.add(val);
         }
         await loc.fill(val);
       } else if (args.action === "select") await loc.selectOption(String(args.value || ""));
@@ -162,7 +182,7 @@ async function handleToolCall(name, args = {}) {
         ? await page.locator(String(args.selector)).screenshot(opts)
         : await page.screenshot(opts);
       const budget = checkImageBudget(buf.length, policy.max_image_bytes || DEFAULT_MAX_IMAGE_BYTES);
-      if (!budget.ok) return errText(budget.reason);
+      if (!budget.ok) return errText(`${budget.reason}; crop via selector or switch to type="jpeg"`);
       return {
         content: [
           { type: "text", text: JSON.stringify({ mime: `image/${imgType}`, bytes: buf.length }) },
@@ -180,12 +200,7 @@ async function handleToolCall(name, args = {}) {
       return errText("auth_open requires local interactive desktop confirmation before launching a visible login window.");
     }
     case "close": {
-      if (context) await context.close();
-      if (browser) await browser.close();
-      context = null;
-      browser = null;
-      page = null;
-      consoleErrors.length = 0;
+      await closeBrowser();
       return okText("closed");
     }
     default:
@@ -201,8 +216,11 @@ function errText(text) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on("line", async (line) => {
+function write(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+async function processLine(line) {
   if (!line.trim()) return;
   let req;
   try {
@@ -223,10 +241,19 @@ rl.on("line", async (line) => {
       write({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: `method not found: ${req.method}` } });
     }
   } catch (err) {
-    write({ jsonrpc: "2.0", id: req.id, result: errText(redactSensitiveText(err?.message || String(err))) });
+    write({ jsonrpc: "2.0", id: req.id, result: errText(redact(err?.message || String(err))) });
   }
-});
+}
 
-function write(obj) {
-  process.stdout.write(JSON.stringify(obj) + "\n");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  rpcQueue = rpcQueue.then(() => processLine(line)).catch(() => {});
+});
+rl.on("close", () => {
+  rpcQueue = rpcQueue.finally(() => closeBrowser());
+});
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => {
+    closeBrowser().finally(() => process.exit(0));
+  });
 }

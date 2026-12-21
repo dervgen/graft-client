@@ -87,3 +87,21 @@ func TestDetectInstalledProfiles(t *testing.T) {
 		t.Fatalf("unexpected detected summaries: %+v", summaries)
 	}
 }
+
+func TestValidateProfileIDsAndCustomCommands(t *testing.T) {
+	if err := ValidateProfileIDs([]string{"go", "python", "all"}); err != nil {
+		t.Errorf("valid profiles rejected: %v", err)
+	}
+	if err := ValidateProfileIDs([]string{"pythn"}); err == nil {
+		t.Errorf("typo profile should fail validation")
+	}
+	if err := ValidateCustomCommands([]CustomCommandSpec{{Name: "mytool", Categories: []CommandCategory{CategoryBuild}, RiskTier: "B"}}); err != nil {
+		t.Errorf("valid custom command rejected: %v", err)
+	}
+	if err := ValidateCustomCommands([]CustomCommandSpec{{Name: "evil.cmd"}}); err == nil {
+		t.Errorf("unsafe Windows shim must be rejected")
+	}
+	if err := ValidateCustomCommands([]CustomCommandSpec{{Name: "../bin/x"}}); err == nil {
+		t.Errorf("path separator in custom command must be rejected")
+	}
+}

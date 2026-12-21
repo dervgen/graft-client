@@ -32,6 +32,12 @@ func TestHelperMCPStdioServer(t *testing.T) {
 		}
 		switch req.Method {
 		case "initialize":
+			// Emit an interleaved notification before replying to verify framing resilience.
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "notifications/message",
+				"params":  map[string]any{"level": "info", "data": "booting"},
+			})
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
@@ -142,7 +148,7 @@ func TestPluginHostEndToEndSubprocess(t *testing.T) {
 		t.Fatalf("expected stripped GITHUB_TOKEN and GRAFT_PLUGIN_ID=mock, got %q (err=%v)", envRes.Text, envRes.IsError)
 	}
 
-	// 4. ToolsExecutorAdapter enforces ordered deny rule before dispatching.
+	// 4. ToolsExecutorAdapter enforces ordered deny & fail-closed ask rules before dispatching.
 	adapter := &ToolsExecutorAdapter{
 		PluginHost:  host,
 		Redactor:    telemetry.NewRedactor(),
@@ -157,5 +163,15 @@ func TestPluginHostEndToEndSubprocess(t *testing.T) {
 	}, nil)
 	if !denied.IsError || denied.ErrorCode != protocol.ErrCodeAgentDenied {
 		t.Fatalf("expected E_AGENT_DENIED from ordered rule, got %+v", denied)
+	}
+	adapter.Permissions = []PermissionRule{
+		{Action: "ext_mock_echo", Resource: "*", Effect: EffectAsk},
+	}
+	asked := adapter.Execute(context.Background(), protocol.CallRequest{
+		Tool:          "ext_mock_echo",
+		CallerMaxMode: "exec",
+	}, nil)
+	if !asked.IsError || asked.ErrorCode != protocol.ErrCodeApprovalDenied {
+		t.Fatalf("expected E_APPROVAL_DENIED for unapproved EffectAsk, got %+v", asked)
 	}
 }

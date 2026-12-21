@@ -278,9 +278,9 @@ func ValidateCommandForCategory(wsRoot string, argv []string, category CommandCa
 	if strings.ContainsAny(bin, `/\`) {
 		return fmt.Errorf("argv[0] %q must be a bare command name or allowlisted workspace wrapper", bin)
 	}
-	normBin := strings.ToLower(strings.TrimSuffix(bin, filepath.Ext(bin)))
-	if strings.ToLower(filepath.Ext(bin)) != ".exe" {
-		normBin = strings.ToLower(bin)
+	normBin := strings.ToLower(bin)
+	if strings.EqualFold(filepath.Ext(bin), ".exe") {
+		normBin = strings.ToLower(strings.TrimSuffix(bin, filepath.Ext(bin)))
 	}
 	for _, p := range selected {
 		if !slices.Contains(p.Categories, category) {
@@ -301,6 +301,55 @@ func ValidateCommandForCategory(wsRoot string, argv []string, category CommandCa
 		}
 	}
 	return fmt.Errorf("command %q is not in allowlisted profiles for category %q", bin, category)
+}
+
+// ValidateProfileIDs ensures every configured profile ID is recognized (or "all").
+func ValidateProfileIDs(profileIDs []string) error {
+	known := make(map[string]bool)
+	for _, p := range BuiltinCommandProfiles() {
+		known[p.ID] = true
+	}
+	for _, raw := range profileIDs {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if id == "" {
+			return fmt.Errorf("command_profiles entry must not be empty")
+		}
+		if id == "all" {
+			continue
+		}
+		if !known[id] {
+			return fmt.Errorf("unknown command profile %q", raw)
+		}
+	}
+	return nil
+}
+
+// ValidateCustomCommands checks user-defined command specs for path traversal,
+// unsafe Windows script shims, invalid categories, and invalid risk tiers.
+func ValidateCustomCommands(custom []CustomCommandSpec) error {
+	validCats := []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDeps, CategoryDiag}
+	for i, c := range custom {
+		name := strings.TrimSpace(c.Name)
+		if name == "" || name != c.Name {
+			return fmt.Errorf("custom_commands[%d].name must be non-empty without surrounding whitespace", i)
+		}
+		if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, '\x00') {
+			return fmt.Errorf("custom_commands[%d].name %q must be a bare binary name", i, name)
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext == ".cmd" || ext == ".bat" || ext == ".ps1" || ext == ".vbs" || ext == ".hta" {
+			return fmt.Errorf("custom_commands[%d].name %q uses unsafe Windows script shim", i, name)
+		}
+		for _, cat := range c.Categories {
+			if !slices.Contains(validCats, cat) {
+				return fmt.Errorf("custom_commands[%d] invalid category %q", i, cat)
+			}
+		}
+		if tier := strings.ToUpper(strings.TrimSpace(c.RiskTier)); tier != "" && tier != "A" && tier != "B" && tier != "C" {
+			return fmt.Errorf("custom_commands[%d] invalid risk_tier %q (expected A, B, or C)", i, c.RiskTier)
+		}
+	}
+	return nil
 }
 
 func verifyRegularWorkspaceFile(wsRoot, rel string) error {

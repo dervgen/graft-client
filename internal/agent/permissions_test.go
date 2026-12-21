@@ -52,3 +52,35 @@ func TestExtractPermissionResource(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestEvaluateToolPermissionsPreventsBatchAndRenameBypass(t *testing.T) {
+	rules := []PermissionRule{
+		{Action: "edit_file", Resource: "*.env", Effect: EffectDeny},
+		{Action: "edit_file", Resource: "deploy/*", Effect: EffectAsk},
+	}
+	eff, _ := EvaluateToolPermissions(rules, "edit_file", map[string]any{
+		"batch_edits": []any{
+			map[string]any{"path": "README.md"},
+			map[string]any{"path": "config/.env"},
+		},
+	}, EffectAllow)
+	if eff != EffectDeny {
+		t.Fatalf("expected batch_edits deny for .env, got %s", eff)
+	}
+	eff, _ = EvaluateToolPermissions(rules, "edit_file", map[string]any{
+		"path":      "safe.txt",
+		"rename_to": "secrets.env",
+	}, EffectAllow)
+	if eff != EffectDeny {
+		t.Fatalf("expected rename_to deny for .env, got %s", eff)
+	}
+	eff, _ = EvaluateToolPermissions(rules, "edit_file", map[string]any{
+		"batch_edits": []any{
+			map[string]any{"path": "README.md"},
+			map[string]any{"path": "deploy/prod.yaml"},
+		},
+	}, EffectAllow)
+	if eff != EffectAsk {
+		t.Fatalf("expected ask for deploy/prod.yaml, got %s", eff)
+	}
+}

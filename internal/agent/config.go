@@ -237,6 +237,12 @@ func ValidateConfig(cfg Config) error {
 	default:
 		return fmt.Errorf("agent: logging.level must be debug, info, warn, or error (got %q)", cfg.Logging.Level)
 	}
+	if err := tools.ValidateProfileIDs(cfg.CommandProfiles); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
+	if err := tools.ValidateCustomCommands(cfg.CustomCommands); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
 	if err := ValidatePermissionRules(cfg.Permissions); err != nil {
 		return err
 	}

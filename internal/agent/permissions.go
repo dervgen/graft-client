@@ -19,12 +19,12 @@ const (
 // and the last matching rule wins (broad catch-alls first, specific overrides last).
 // Rules can only tighten or gate local execution; they can never escalate past MaxMode.
 type PermissionRule struct {
-	Action   string           `json:"action"`   // e.g. "*", "read", "edit", "build", "test", "check", "deps", "run_command", "external_directory", "ext_playwright_*"
-	Resource string           `json:"resource"` // glob pattern over path, argv string, or origin
+	Action   string           `json:"action"`   // e.g. "*", "read_file", "edit_file", "run_command", "ext_playwright_*"
+	Resource string           `json:"resource"` // glob pattern over path, argv string, or URL
 	Effect   PermissionEffect `json:"effect"`   // "allow" | "ask" | "deny"
 }
 
-// ValidatePermissionRules ensures all configured rules use valid effects and non-empty actions.
+// ValidatePermissionRules ensures all configured rules use valid effects and non-empty fields.
 func ValidatePermissionRules(rules []PermissionRule) error {
 	for i, r := range rules {
 		if strings.TrimSpace(r.Action) == "" {
@@ -40,6 +40,19 @@ func ValidatePermissionRules(rules []PermissionRule) error {
 		}
 	}
 	return nil
+}
+
+func effectSeverity(e PermissionEffect) int {
+	switch e {
+	case EffectDeny:
+		return 3
+	case EffectAsk:
+		return 2
+	case EffectAllow:
+		return 1
+	default:
+		return 3 // fail-closed
+	}
 }
 
 // EvaluatePermissions evaluates ordered rules against (action, resource) and returns the
@@ -63,14 +76,35 @@ func EvaluatePermissions(rules []PermissionRule, action, resource string, defaul
 	return effect, matched
 }
 
-// wildcardMatch supports '*' (any sequence including '/') and '?' (single byte/rune),
-// falling back to case-insensitive matching on Windows-like or normalized resource strings.
+// EvaluateToolPermissions evaluates ordered rules across ALL candidate resources extracted
+// from tool args (including batch_edits[*].path, rename_to, and files[*].path) and returns
+// the strictest outcome (deny > ask > allow) so batch payloads cannot bypass path rules.
+func EvaluateToolPermissions(rules []PermissionRule, tool string, args map[string]any, defaultEffect PermissionEffect) (PermissionEffect, *PermissionRule) {
+	resources := ExtractPermissionResources(tool, args)
+	worst := defaultEffect
+	var worstRule *PermissionRule
+	first := true
+	for _, res := range resources {
+		eff, rule := EvaluatePermissions(rules, tool, res, defaultEffect)
+		if first || effectSeverity(eff) > effectSeverity(worst) {
+			worst = eff
+			worstRule = rule
+			first = false
+		}
+		if worst == EffectDeny {
+			return worst, worstRule
+		}
+	}
+	return worst, worstRule
+}
+
+// wildcardMatch supports '*' (any sequence including '/') and '?' (single byte),
+// matching case-insensitively so rules behave consistently across Windows and POSIX.
 func wildcardMatch(pattern, value string) bool {
 	if pattern == "*" {
 		return true
 	}
-	// Fast path via path.Match when pattern has no '**' or slash-spanning '*'.
-	if !strings.Contains(pattern, "*") {
+	if !strings.ContainsAny(pattern, "*?") {
 		return strings.EqualFold(pattern, value)
 	}
 	return matchStar(strings.ToLower(pattern), strings.ToLower(value))
@@ -102,9 +136,20 @@ func matchStar(p, s string) bool {
 	return pi == len(p)
 }
 
-// ExtractPermissionResource extracts a stable matching string from tool arguments
-// for rule evaluation (joined argv for command calls, path for file calls, or URL/selector).
-func ExtractPermissionResource(tool string, args map[string]any) string {
+func cleanRulePath(raw string) string {
+	return path.Clean(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"))
+}
+
+// ExtractPermissionResources returns every target resource referenced by a tool call
+// (argv, path, rename_to, batch_edits[*], files[*], url, repo_url, target_id).
+func ExtractPermissionResources(tool string, args map[string]any) []string {
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			out = append(out, v)
+		}
+	}
 	if rawArgv, ok := args["argv"]; ok {
 		if slice, ok := rawArgv.([]any); ok {
 			parts := make([]string, 0, len(slice))
@@ -114,19 +159,46 @@ func ExtractPermissionResource(tool string, args map[string]any) string {
 				}
 			}
 			if len(parts) > 0 {
-				return strings.Join(parts, " ")
+				add(strings.Join(parts, " "))
 			}
 		} else if slice, ok := rawArgv.([]string); ok && len(slice) > 0 {
-			return strings.Join(slice, " ")
+			add(strings.Join(slice, " "))
 		}
 	}
-	for _, key := range []string{"url", "path", "repo_url", "target_id"} {
+	for _, key := range []string{"url", "path", "rename_to", "repo_url", "target_id"} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
-			if key == "path" {
-				return path.Clean(strings.ReplaceAll(strings.TrimSpace(v), `\`, "/"))
+			if key == "path" || key == "rename_to" {
+				add(cleanRulePath(v))
+			} else {
+				add(v)
 			}
-			return strings.TrimSpace(v)
 		}
 	}
-	return tool
+	for _, listKey := range []string{"batch_edits", "files"} {
+		items, ok := args[listKey].([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
+				add(cleanRulePath(p))
+			}
+			if rt, ok := m["rename_to"].(string); ok && strings.TrimSpace(rt) != "" {
+				add(cleanRulePath(rt))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{tool}
+	}
+	return out
+}
+
+// ExtractPermissionResource returns the primary target resource for backwards compatibility.
+func ExtractPermissionResource(tool string, args map[string]any) string {
+	return ExtractPermissionResources(tool, args)[0]
 }

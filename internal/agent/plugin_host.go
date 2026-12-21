@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-client/internal/workspace"
 	"github.com/dervgen/graft-client/protocol"
 )
 
@@ -25,9 +27,14 @@ const (
 	defaultPluginTimeout   = 60 * time.Second
 	maxPluginLineBytes     = 4 * 1024 * 1024 // 4 MiB JSON-RPC line ceiling
 	maxPluginRawImageBytes = 2 * 1024 * 1024 // 2 MiB raw image limit matching read_file(mode="image")
+	maxPluginStderrBytes   = 8 * 1024
+	maxPluginRPCFrames     = 128 // skip at most 128 interleaved notifications per RPC call
 )
 
-var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,23}$`)
+var (
+	validPluginIDRe         = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,23}$`)
+	validPluginRemoteToolRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+)
 
 // PluginConfig declares an optional local MCP stdio plugin managed by graft-agent.
 // Plugins are opt-in (default disabled) and run with scrubbed environments.
@@ -50,16 +57,54 @@ type PluginToolDescriptor struct {
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
 }
 
+type boundedTailBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *boundedTailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.max {
+		b.buf.Reset()
+		_, _ = b.buf.Write(p[len(p)-b.max:])
+		return len(p), nil
+	}
+	if b.buf.Len()+len(p) > b.max {
+		drop := b.buf.Len() + len(p) - b.max
+		rem := append([]byte(nil), b.buf.Bytes()[drop:]...)
+		b.buf.Reset()
+		_, _ = b.buf.Write(rem)
+	}
+	_, _ = b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *boundedTailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(b.buf.String())
+}
+
 type pluginProcess struct {
-	id      string
-	cfg     PluginConfig
-	timeout time.Duration
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	stdout  *bufio.Reader
-	mu      sync.Mutex
-	nextID  atomic.Int64
-	tools   []PluginToolDescriptor
+	id       string
+	cfg      PluginConfig
+	timeout  time.Duration
+	cmd      *exec.Cmd
+	cancel   context.CancelFunc
+	stdin    io.WriteCloser
+	stdout   *bufio.Reader
+	stderr   *boundedTailBuffer
+	redactor *telemetry.Redactor
+	rpcMu    sync.Mutex
+	closed   atomic.Bool
+	waitDone chan struct{}
+	nextID   atomic.Int64
+	tools    []PluginToolDescriptor
 }
 
 // PluginHost supervises local MCP stdio plugin subprocesses under strict naming,
@@ -170,30 +215,45 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	}
 	cfg.MaxTier = normalizeMaxTier(cfg.MaxTier)
 
-	cmd := exec.Command(cmdName, cfg.Args...)
+	procCtx, procCancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(procCtx, cmdName, cfg.Args...)
 	cmd.Env = append(ScrubbedPluginEnv(os.Environ(), id, cfg.Config), extraEnv...)
+	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		procCancel()
 		return nil, fmt.Errorf("plugin_host: %s stdin pipe: %w", id, err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		procCancel()
 		_ = stdin.Close()
 		return nil, fmt.Errorf("plugin_host: %s stdout pipe: %w", id, err)
 	}
+	stderrBuf := &boundedTailBuffer{max: maxPluginStderrBytes}
+	cmd.Stderr = stderrBuf
 	if err := cmd.Start(); err != nil {
+		procCancel()
 		_ = stdin.Close()
 		return nil, fmt.Errorf("plugin_host: start %s: %w", id, err)
 	}
 
 	proc := &pluginProcess{
-		id:      id,
-		cfg:     cfg,
-		timeout: timeout,
-		cmd:     cmd,
-		stdin:   stdin,
-		stdout:  bufio.NewReaderSize(stdout, 64*1024),
+		id:       id,
+		cfg:      cfg,
+		timeout:  timeout,
+		cmd:      cmd,
+		cancel:   procCancel,
+		stdin:    stdin,
+		stdout:   bufio.NewReaderSize(stdout, 64*1024),
+		stderr:   stderrBuf,
+		redactor: h.redactor,
+		waitDone: make(chan struct{}),
 	}
+	go func() {
+		defer close(proc.waitDone)
+		_ = cmd.Wait()
+	}()
 
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -202,14 +262,22 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 		"clientInfo":      map[string]any{"name": "graft-agent", "version": protocol.ProtocolVersion},
 		"capabilities":    map[string]any{},
 	}); err != nil {
+		detail := proc.stderrTail()
 		_ = proc.close()
+		if detail != "" {
+			return nil, fmt.Errorf("plugin_host: %s initialize failed: %w (stderr: %s)", id, err, detail)
+		}
 		return nil, fmt.Errorf("plugin_host: %s initialize failed: %w", id, err)
 	}
 	_ = proc.rpcNotify("notifications/initialized", map[string]any{})
 
 	rawTools, err := proc.rpcCall(initCtx, "tools/list", map[string]any{})
 	if err != nil {
+		detail := proc.stderrTail()
 		_ = proc.close()
+		if detail != "" {
+			return nil, fmt.Errorf("plugin_host: %s tools/list failed: %w (stderr: %s)", id, err, detail)
+		}
 		return nil, fmt.Errorf("plugin_host: %s tools/list failed: %w", id, err)
 	}
 	var listResp struct {
@@ -229,12 +297,14 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 		return nil, fmt.Errorf("plugin_host: %s decode tools/list: %w", id, err)
 	}
 
+	seenRemote := make(map[string]bool, len(listResp.Tools))
 	descs := make([]PluginToolDescriptor, 0, len(listResp.Tools))
 	for _, t := range listResp.Tools {
 		remoteName := strings.TrimSpace(t.Name)
-		if remoteName == "" {
+		if !validPluginRemoteToolRe.MatchString(remoteName) || seenRemote[remoteName] {
 			continue
 		}
+		seenRemote[remoteName] = true
 		tier := strings.ToUpper(strings.TrimSpace(t.RiskTier))
 		if tier == "" {
 			if t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint {
@@ -264,7 +334,7 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	h.mu.Lock()
 	if old, exists := h.plugins[id]; exists {
 		h.unregisterLocked(id)
-		_ = old.close()
+		go func(oldProc *pluginProcess) { _ = oldProc.close() }(old)
 	}
 	h.plugins[id] = proc
 	for _, d := range descs {
@@ -338,6 +408,9 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 			IsError:   true,
 			ErrorCode: protocol.ErrCodeSandboxTierBlocked,
 		}
+	}
+	if args == nil {
+		args = map[string]any{}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, proc.timeout)
 	defer cancel()
@@ -415,7 +488,7 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 	}
 }
 
-// Close terminates all running plugin subprocesses.
+// Close terminates all running plugin subprocesses without deadlocking behind active RPCs.
 func (h *PluginHost) Close() {
 	h.mu.Lock()
 	procs := make([]*pluginProcess, 0, len(h.plugins))
@@ -431,9 +504,26 @@ func (h *PluginHost) Close() {
 	}
 }
 
+func (p *pluginProcess) stderrTail() string {
+	if p.stderr == nil {
+		return ""
+	}
+	txt := p.stderr.String()
+	if p.redactor != nil {
+		txt = p.redactor.RedactString(txt)
+	}
+	return txt
+}
+
 func (p *pluginProcess) rpcNotify(method string, params any) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.closed.Load() {
+		return errors.New("plugin_host: plugin closed")
+	}
+	p.rpcMu.Lock()
+	defer p.rpcMu.Unlock()
+	if p.closed.Load() {
+		return errors.New("plugin_host: plugin closed")
+	}
 	msg, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"method":  method,
@@ -447,6 +537,9 @@ func (p *pluginProcess) rpcNotify(method string, params any) error {
 }
 
 func (p *pluginProcess) rpcCall(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if p.closed.Load() {
+		return nil, errors.New("plugin_host: plugin closed")
+	}
 	id := p.nextID.Add(1)
 	reqBytes, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -458,45 +551,64 @@ func (p *pluginProcess) rpcCall(ctx context.Context, method string, params any) 
 		return nil, err
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.rpcMu.Lock()
+	defer p.rpcMu.Unlock()
+	if p.closed.Load() {
+		return nil, errors.New("plugin_host: plugin closed")
+	}
 	if _, err := p.stdin.Write(append(reqBytes, '\n')); err != nil {
 		return nil, err
 	}
 
 	type readResult struct {
-		line []byte
-		err  error
+		result json.RawMessage
+		err    error
 	}
 	resCh := make(chan readResult, 1)
 	go func() {
-		line, rErr := readLineBounded(p.stdout, maxPluginLineBytes)
-		resCh <- readResult{line: line, err: rErr}
+		for frames := 0; frames < maxPluginRPCFrames; frames++ {
+			line, rErr := readLineBounded(p.stdout, maxPluginLineBytes)
+			if rErr != nil {
+				resCh <- readResult{err: rErr}
+				return
+			}
+			var env struct {
+				ID     *int64          `json:"id"`
+				Method string          `json:"method"`
+				Result json.RawMessage `json:"result"`
+				Error  *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(line, &env); err != nil {
+				resCh <- readResult{err: err}
+				return
+			}
+			// Skip interleaved server-to-client notifications (no id).
+			if env.ID == nil {
+				continue
+			}
+			if *env.ID != id {
+				continue
+			}
+			if env.Error != nil {
+				resCh <- readResult{err: fmt.Errorf("rpc error %d: %s", env.Error.Code, env.Error.Message)}
+				return
+			}
+			resCh <- readResult{result: env.Result}
+			return
+		}
+		resCh <- readResult{err: errors.New("plugin_host: exceeded max interleaved RPC notifications")}
 	}()
 
 	select {
 	case <-ctx.Done():
-		_ = p.cmd.Process.Kill()
+		_ = p.close()
+		<-resCh
 		return nil, ctx.Err()
 	case rr := <-resCh:
-		if rr.err != nil {
-			return nil, rr.err
-		}
-		var env struct {
-			ID     int64           `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(rr.line, &env); err != nil {
-			return nil, err
-		}
-		if env.Error != nil {
-			return nil, fmt.Errorf("rpc error %d: %s", env.Error.Code, env.Error.Message)
-		}
-		return env.Result, nil
+		return rr.result, rr.err
 	}
 }
 
@@ -517,13 +629,22 @@ func readLineBounded(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
+// close terminates the subprocess without acquiring rpcMu so active RPC waiters unblock immediately.
 func (p *pluginProcess) close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	if !p.closed.CompareAndSwap(false, true) {
+		<-p.waitDone
+		return nil
+	}
 	_ = p.stdin.Close()
+	if p.cancel != nil {
+		p.cancel()
+	}
 	if p.cmd.Process != nil {
 		_ = p.cmd.Process.Kill()
 	}
-	_, _ = p.cmd.Process.Wait()
+	select {
+	case <-p.waitDone:
+	case <-time.After(3 * time.Second):
+	}
 	return nil
 }
