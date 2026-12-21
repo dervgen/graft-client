@@ -399,12 +399,14 @@ func TestLocalGitHubBridgeAPIAllowlistAndGuards(t *testing.T) {
 
 	// Non-conflict rebase failure caused by missing git identity returns ErrGitHubAPI.
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_COMMITTER_NAME", "")
 	t.Setenv("GIT_COMMITTER_EMAIL", "")
 	t.Setenv("EMAIL", "")
 	runGit("config", "--unset", "user.name")
 	runGit("config", "--unset", "user.email")
+	runGit("config", "user.useConfigOnly", "true")
 	runGit("checkout", "-b", "feat/noid", "feat/rb")
 	if err := os.WriteFile(filepath.Join(repoDir, "noid.txt"), []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
