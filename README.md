@@ -1,41 +1,80 @@
 # graft-client
 
-**`graft` 开源客户端组件仓（Apache-2.0）** — Open-core client components for **graft**:
+**`graft` 开源客户端套件（Apache-2.0）** — 将你的本地开发机（Windows / macOS / Linux）通过**仅出站 HTTPS 隧道**安全接入 **Gemini Web / `graft-console`**，让远端 AI 助手在你的严格权限边界内完成代码审查、定点编辑、沙箱测试、GitHub/GitLab PR 协作、SSH/Colab 远端跑测以及本地 MCP 插件调用，同时让**源码、凭证、操作记录与运行日志 100% 留存本机**。
 
-- **`cmd/graft-agent/`（CLI，必需，可独立运行）** — 跨平台仅出站本地执行器（`linux` / `darwin` / `windows` × `amd64` / `arm64`，零 CGO、纯 Go 内嵌 SQLite WAL 审计库 `modernc.org/sqlite`）。**无需安装 Electron，仅凭 CLI 即可完整完成配对、运行、配置管理、会话/命令/文件/PR 审计与日志查看。**
-- **`desktop/`（Electron 桌面端，可选）** — 独立零 Tecton 的 Electron 本地管理与日志查看界面（**零 `@dervgen/tecton-*` 依赖**，强制 `contextIsolation` + `sandbox` + 严格 CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理资源上限、日志保留策略、目录白名单、GitHub/GitLab 加密凭证，并实时查看/检索/清理本地操作记录与日志。
-- **`extensions/graft-web-plugin/`（Chrome MV3 Side Panel，可选）** — 零构建伴生扩展，用于 Gemini Web 确认弹窗与风险策略（零 RPC/`fetch`/`XHR` 拦截）。
-- **`plugins/playwright/`（可选本地 MCP stdio 插件）** — 独立 Node/Playwright 可选插件（ARIA 快照、≤ 2 MiB 截图、`credential_ref` 注入、永久硬拦截 `gemini.google.com` 与云元数据地址），与零 CGO 主二进制解耦。
-- **`plugins/catalog.json`（MCP 插件预设目录）** — 11 项公开开源 MCP 预设（`playwright` 为 `bundled`，另含 `chrome-devtools`、`blender`、`unity`、`unreal`、`godot`、`houdini`、`comfyui`、`context7`、`postgres`、`sqlite` 社区预设），通过 `graft-agent plugin` CLI 管理，支持 `stdio` / `app_bridge` / `streamable_http` 三种传输。
-- **`protocol/`** — 开放线协议规范（`contract.json`、`tools.json`）与 Go DTO / SSE 辅助库（`X-Graft-Protocol: 2026-12-21`）。
-- **`scripts/demo_mock_console.go`** — 零外部依赖的回环模拟 `graft-console`，供开发者与 **Antigravity** 本地一键完成端到端安装与演示。
-
-> **完整安装与 Antigravity 一键演示手册**：请参阅 [PLAYBOOK.md](PLAYBOOK.md)。
+> - **用 Antigravity 直接安装**：已内置技能 [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md)（见下方 [§3.1 使用 Antigravity 直接完成安装](#31-使用-antigravity-直接完成安装推荐)）。
+> - **完整端到端演示手册**：请参阅 [PLAYBOOK.md](PLAYBOOK.md)。
+> - **贡献与 AI Agent 开发规范**：请参阅 [AGENTS.md](AGENTS.md)。
 
 ---
 
-## 架构：CLI + 可选 Electron（双组件解耦）
+## 1. 产品介绍
 
-```text
-graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本地 GUI)
+### 为什么需要 `graft-client`？
+
+在传统远程 AI 编码方案中，开发者往往需要把代码仓库上传到云端 VM、开放入站 SSH 端口，或者把 GitHub PAT / 私有密钥托管到第三方控制面。`graft-client` 采用**控制面与执行面分离**的 Open-Core 架构（搭配服务端 [`graft-server`](https://github.com/dervgen/graft-server) 与零依赖公共库 [`graft-common`](https://github.com/dervgen/graft-common)）：
+
+- **零入站端口**：`graft-agent` 仅主动出站连接 `graft-console`（HTTPS `SSE + POST`），无需公网 IP、端口映射或内网穿透。
+- **核心安全数据 100% 本地化**：目录白名单、`allowed_roots`、资源上限、GitHub/GitLab PAT（AES-256-GCM 加密）、SSH 私钥、源码、**SQLite WAL 审计库 (`agent.db`)** 与 **运行日志 (`agent.log`)** 均只保存在本机，永不上传控制面。
+- **CLI 核心独立可用**：零 CGO、零 Node/Electron 运行时依赖的单二进制 `graft-agent`，开箱完成配对、隧道、配置、审计与日志查询；Electron 桌面端、Chrome 侧边栏与 MCP 插件全部**按需选装**。
+- **全工具与插件生态**：支持 **29 项核心开发工具**（含 `fork_workspace`、GitHub 8 工具、`init_workspace_env`、SSH/Colab 远端跑测、Repo Fleet 与跨仓审查账本），并通过 `plugins/catalog.json` 集成 **11 项开源 MCP 预设**（Blender、Unity、Unreal、Godot、Houdini、ComfyUI、Playwright、Chrome DevTools、Context7、PostgreSQL、SQLite），全部默认关闭、风险档位只允许单调收紧。
+
+### 架构总览
+
+```mermaid
+flowchart LR
+  Web["Gemini Web / MCP 客户端"]
+  Console["graft-server (graft-console)\n控制面 · OAuth 2.1 · AgentHub"]
+  subgraph Local["开发者本机 (100% 核心安全数据留存本地)"]
+    CLI["cmd/graft-agent (CLI, 必需)\n零 CGO · 仅出站 HTTPS"]
+    Store[("agent.json · agent.token\ngit-hosts.enc\nlogs/agent.db (SQLite WAL)\nlogs/agent.log")]
+    UIAPI["graft-agent ui-api\n127.0.0.1:0 + stdin Bearer"]
+    Desktop["desktop/ (Electron, 可选)\nZero-Tecton · CSP connect-src 'none'"]
+    Plugins["plugins/ (MCP, 可选)\nstdio · app_bridge · streamable_http"]
+  end
+  Ext["extensions/graft-web-plugin (可选)\nChrome MV3 Side Panel"]
+
+  Web -- "Streamable HTTP (/mcp)" --> Console
+  CLI -- "仅出站 HTTPS (SSE + POST)\nX-Graft-Protocol: 2026-12-21" --> Console
+  CLI -- "双侧脱敏读写" --> Store
+  CLI -- "按需拉起" --> Plugins
+  UIAPI -- "脱敏读写" --> Store
+  Desktop -- "IPC + 回环 Bearer" --> UIAPI
+  Ext -. "本地弹窗确认 (零 RPC 拦截)" .-> Web
 ```
 
-两者共享同一份本地目录（**100% 留存开发者本机，永不上传控制面**）：
+### 组件矩阵
+
+| 组件 | 必需？ | 依赖 | 说明 |
+|---|:---:|---|---|
+| **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`）。独立完成配对、运行、配置、会话/命令/文件/PR 审计与日志查看。 |
+| **`desktop/`（Electron 桌面端）** | 可选 | Node `22+`、`pnpm 10+` | 零 Tecton 本地管理界面（强制 `contextIsolation` + `sandbox` + CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理配额、日志策略、目录白名单、Git 凭证与实时审计视图。 |
+| **`extensions/graft-web-plugin/`（Chrome MV3）** | 可选 | Chrome `114+` | 零构建伴生 Side Panel，提供 `Review`/`Ask`/`Auto`/`Turbo` 四档弹窗确认与中英双语时间线（零 RPC/`fetch`/`XHR` 拦截）。 |
+| **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | Node / `uvx` / Python（按需） | 独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 10 项社区预设，默认全关。 |
+| **`protocol/`** | 内置 | Go stdlib | 开放线协议契约（`contract.json`、`tools.json`、`plugin_tools.go`），与 `graft-server` 保持同步。 |
+| **`skills/graft-client-install/`** | 内置 | Antigravity | 供 Antigravity 直接执行跨平台安装、自检、隔离演示与配对的官方 Skill。 |
+| **`scripts/demo_mock_console.go`** | 内置 | Go stdlib | 仅绑定 `127.0.0.1` 的模拟 `graft-console`，零外部服务器完成端到端安装与演示。 |
+
+### 本地文件与数据边界
+
+CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永不上传控制面**）：
 
 | 文件 | 职责 | 权限 / 安全 |
 |---|---|---|
 | `<ConfigDir>/agent.json` | 控制台 URL、资源上限、`allowed_roots`、日志轮转与保留策略 | `0600` 原子写入 |
 | `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌 | `0600` 原子写入 |
 | `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT | AES-256-GCM，`0600` |
-| `<DataDir>/logs/agent.db` | **本地 SQLite (WAL) 结构化审计库**（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；落盘前双侧脱敏，启用 `secure_delete(ON)`，启动单事务幂等回填旧 `operations.jsonl`） | `0600`（含 `-wal`/`-shm`），按 `retention_days` 清理过期操作（级联 `command_runs`/`file_accesses`、`pull_requests.operation_id` 置空、重算并清理空过期 `sessions`） |
-| `<DataDir>/logs/operations.jsonl` | 兼容保留的旧版 JSONL 操作记录（自动导入至 `agent.db`） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
-| `<DataDir>/logs/agent.log` | **本地结构化运行日志**（JSONL；同时镜像可读文本至 stdout，落盘与输出双侧脱敏） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
+| `<DataDir>/logs/agent.db` | 本地 SQLite (WAL) 结构化审计库（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；`secure_delete(ON)`，启动幂等回填旧 `operations.jsonl`） | `0600`（含 `-wal`/`-shm`），按 `retention_days` 自动清理 |
+| `<DataDir>/logs/operations.jsonl` | 兼容保留的旧版 JSONL 操作记录（自动导入 `agent.db`） | `0600` |
+| `<DataDir>/logs/agent.log` | 结构化运行日志（JSONL，stdout 与落盘双侧脱敏） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
+
+> 默认路径：Windows 配置 `%APPDATA%\graft-agent` / 数据 `%LOCALAPPDATA%\graft-agent`；macOS & Linux 配置 `~/.graft-agent`（或 `$XDG_CONFIG_HOME/graft-agent`）/ 数据 `<ConfigDir>/data`。
 
 ---
 
-## 服务策略（Session 模型）
+## 2. 服务策略（Session 模型）
 
-控制面（`graft-console`）采用统一的 **Session（活跃会话槽位）** 策略，避免干扰 Gemini Web 的 MCP 连接池：
+控制面（`graft-console`）采用统一的 **Session（活跃会话槽位）** 策略，不限制本机审计库与日志留存：
 
 | 套餐 | 最大并发 Session | 月费 | 有效期 | 调用量限制 | 备注 |
 |---|---|---|---|---|---|
@@ -44,43 +83,80 @@ graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本
 | **Pro** | **5 个 session** | $9.9 | 按订阅周期续费 | **不限量**（`0`） | 适合多机协作（笔记本 / 台式机 / 云开发机） |
 | **Ultra**（隐藏） | **不限量**（`0`） | 按内部方案 | 按订阅周期续费 | **不限量**（`0`） | 团队/重度多机不限活跃会话（`hidden: true`） |
 
-> **注**：本地 `agent.db`（兼容旧 `operations.jsonl`）与 `agent.log` 始终留在开发者本机，不受云端套餐限制。
-
 ---
 
-## 快速开始
+## 3. 安装方法
 
-### 1. 仅 CLI 模式（零 Node / 零 Electron 依赖）
+### 环境前置要求
 
-```bash
-# 编译当前平台二进制（零 CGO）
-go build -o ./bin/graft-agent ./cmd/graft-agent        # Linux / macOS
-# Windows (pwsh): go build -o .\bin\graft-agent.exe .\cmd\graft-agent
+- **必需**：`Go 1.27.4+`（编译 `graft-agent`；运行期零依赖）、`git`
+- **推荐**：`ripgrep` (`rg`)；Linux 上安装 `bubblewrap` (`bwrap`) 以启用内核级断网沙箱 `linux_bwrap`
+- **可选**：`Node.js 22+` 与 `pnpm 10+`（仅 Electron 桌面端）、`Chrome 114+`（仅侧边栏插件）
 
-# 环境与路径自检（包含日志路径与 Electron 是否就绪）
-./bin/graft-agent doctor
+### 3.1 使用 Antigravity 直接完成安装（推荐）
 
-# 纯 CLI 配置资源上限、允许目录与日志策略
-./bin/graft-agent config set --max-mode exec --max-memory-mb 4096 --log-level info --log-retention-days 30 --log-payload-mode preview
-./bin/graft-agent config show
+仓库在 [`skills/graft-client-install/SKILL.md`](skills/graft-client-install/SKILL.md) 提供了专为 **Antigravity** 设计的安装技能，自动完成环境探测、跨平台零 CGO 编译、`doctor` / 单测校验、隔离临时目录端到端演示，并按需安装 Electron / Chrome 插件 / MCP 预设或配对真实 `graft-server`（详见 [skills/README.md](skills/README.md)）。
 
-# 配对并运行出站隧道（零入站端口要求）
-./bin/graft-agent login --console https://graft.example.com --name my-laptop
-./bin/graft-agent run
+**方式 1：复制安装为 Antigravity 复用 Skill**
 
-# 查看本地状态、操作记录与日志（无需 Electron）
-./bin/graft-agent status
-./bin/graft-agent history --limit 50
-./bin/graft-agent history --status error --json
-./bin/graft-agent logs --lines 100 --level info
-./bin/graft-agent logs --follow
+- **Windows (`pwsh`)**：
+  ```powershell
+  $dst = Join-Path $HOME ".agents\skills\graft-client-install"
+  New-Item -ItemType Directory -Force -Path $dst | Out-Null
+  Copy-Item -Force .\skills\graft-client-install\SKILL.md $dst\SKILL.md
+  ```
+- **macOS / Linux (`bash`)**：
+  ```bash
+  mkdir -p ~/.agents/skills/graft-client-install
+  cp ./skills/graft-client-install/SKILL.md ~/.agents/skills/graft-client-install/SKILL.md
+  ```
+
+然后在 Antigravity 对话中发送：
+
+```text
+请使用 graft-client-install 技能帮我安装并验证 graft-client（默认先安装 CLI-only 并跑通隔离本地演示；不要修改我的现有 ~/.graft-agent 配置）。
 ```
 
-### 2. CLI + Electron 桌面端（可选）
+**方式 2：免复制直接引用**
+
+在已打开 `graft-client` 仓库的 Antigravity 对话中直接发送：
+
+```text
+请阅读并严格遵循 skills/graft-client-install/SKILL.md，在当前机器完成 graft-client 安装、自检和隔离端到端演示；如果需要配对我的 graft-server，请先向我确认控制台 URL。
+```
+
+### 3.2 手动安装：仅 CLI 模式（零 Node / 零 Electron）
+
+- **macOS / Linux (`bash`)**：
+  ```bash
+  git clone https://github.com/dervgen/graft-client.git
+  cd graft-client
+  mkdir -p ./bin
+  CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent
+  ./bin/graft-agent version
+  ./bin/graft-agent doctor
+
+  # （可选）安装到用户 PATH
+  install -d ~/.local/bin && install -m 0755 ./bin/graft-agent ~/.local/bin/graft-agent
+  ```
+- **Windows (`pwsh`)**：
+  ```powershell
+  git clone https://github.com/dervgen/graft-client.git
+  cd graft-client
+  New-Item -ItemType Directory -Force -Path .\bin | Out-Null
+  $env:CGO_ENABLED = "0"
+  go build -trimpath -o .\bin\graft-agent.exe .\cmd\graft-agent
+  .\bin\graft-agent.exe version
+  .\bin\graft-agent.exe doctor
+  ```
+
+### 3.3 手动安装：可选 Electron 桌面端
 
 ```bash
 cd desktop
-pnpm install
+pnpm install --frozen-lockfile
+# pnpm v10 若跳过 install script 且缺少 electron 二进制，可执行：node node_modules/electron/install.js
+pnpm run typecheck
 pnpm run check   # 零 Tecton 与 Electron 安全守门
 pnpm run build   # 构建 Renderer (Vite) + Electron Main/Preload
 cd ..
@@ -91,7 +167,45 @@ cd ..
 
 > 若未安装 Electron，`graft-agent ui` 会友好提示当前 CLI-only 模式可完全独立运行。
 
-### 3. CLI 命令速查
+### 3.4 手动安装：可选 Chrome 侧边栏插件与 MCP 插件预设
+
+- **Chrome MV3 Side Panel (`extensions/graft-web-plugin/`)**：
+  打开 `chrome://extensions` → 开启 **开发者模式** → **加载已解压的扩展程序** → 选择 `extensions/graft-web-plugin`，随后刷新 Gemini Web 标签页（详见 [extensions/graft-web-plugin/README.md](extensions/graft-web-plugin/README.md)）。
+- **MCP 插件预设 (`plugins/catalog.json`)**：
+  ```bash
+  ./bin/graft-agent plugin catalog
+  # 以内置 Playwright stdio 插件为例（详情见 plugins/playwright/README.md）：
+  cd plugins/playwright && npm install playwright && npx playwright install chromium && npm test && cd ../..
+  ./bin/graft-agent plugin add playwright
+  ./bin/graft-agent plugin enable playwright
+  ./bin/graft-agent plugin doctor playwright
+  ```
+  > Windows 注意：请直接指向 `node.exe` / `python.exe` / `uvx.exe` 与脚本入口，避免 `.cmd` / `.bat` / `.ps1` shim。
+
+### 3.5 快速配对与使用
+
+```bash
+# 纯 CLI 配置资源上限、允许目录与日志策略
+./bin/graft-agent config set --max-mode exec --max-memory-mb 4096 --log-level info --log-retention-days 30 --log-payload-mode preview
+./bin/graft-agent config show
+
+# 与真实 graft-server 配对（在网页 /console/pair 输入终端显示的 XXXX-XXXX）并启动出站隧道
+./bin/graft-agent login --console https://graft.example.com --name my-laptop
+./bin/graft-agent run
+
+# 查看本地状态、SQLite 审计记录与日志（无需 Electron）
+./bin/graft-agent status
+./bin/graft-agent history --limit 50
+./bin/graft-agent history --view commands --json
+./bin/graft-agent logs --lines 100 --level info
+./bin/graft-agent logs --follow
+```
+
+> 没有远端服务器时，可使用 `scripts/demo_mock_console.go` 在本机完成零依赖端到端演示，详见 [PLAYBOOK.md](PLAYBOOK.md)。
+
+---
+
+## 4. CLI 命令速查
 
 | 命令 | 说明 |
 |---|---|
@@ -103,26 +217,26 @@ cd ..
 | `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
 | `history [--view ops\|sessions\|commands\|files\|prs] [--limit N] [--tool T] [--status S] [--session ID] [--workspace WS] [--repo R] [--path P] [--kind K] [--q Q] [--json] [--clear]` | 按视图查询、筛选或清空本地 SQLite 审计库（`agent.db`） |
 | `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |
-| `plugin <catalog\|list\|add\|enable\|disable\|remove\|doctor>` | 浏览并管理 `stdio` / `app_bridge` / `streamable_http` MCP 插件预设（默认全关，Windows 需避免 `.cmd` shim） |
+| `plugin <catalog\|list\|add\|enable\|disable\|remove\|doctor>` | 浏览并管理 `stdio` / `app_bridge` / `streamable_http` MCP 插件预设（默认全关） |
 | `ui [--desktop-dir <dir>]` | 启动可选 Electron 桌面端（缺失时提示 CLI 独立可用） |
 | `ui-api --listen 127.0.0.1:0 --token-stdin` | 启动仅回环 + Bearer 鉴权的本地 HTTP API（供 Electron 调用） |
 | `version` | 打印版本与平台信息 |
 
 ---
 
-## 安全保证
+## 5. 安全保证
 
 1. **仅出站连接**：`graft-agent` 仅主动出站连接 HTTPS/443（回环地址允许 HTTP）。本地 `ui-api` 强制绑定 `127.0.0.1`/`localhost` 并校验 `>= 16` 字节一次性 Bearer 令牌。
 2. **核心安全数据 100% 本地化**：资源上限、`allowed_roots`、GitHub/GitLab PAT（`git-hosts.enc`）、SSH 私钥、源码、**操作记录（`agent.db`）与日志（`agent.log`）**均仅保存在本机。
 3. **落盘前双侧脱敏**：所有操作参数预览、argv、结果预览与结构化日志在写入磁盘及镜像 stdout 前均经过 `github.com/dervgen/graft-common/telemetry.Redactor` 与敏感键名过滤。
 4. **加固零 Tecton Electron**：`desktop/` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP `connect-src 'none'`，禁止 `dangerouslySetInnerHTML`。
-5. **诚实沙箱档位与桥接能力**：当前实现仅在 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`，其余平台如实上报 `unsandboxed_trusted`（待原生 Seatbelt/JobObject runner 落地后再启用对应档位）。未接入宿主桥接的能力（当前为 `fork_workspace` / GitHub / SSH / Colab）会在心跳与 `doctor` 中如实屏蔽并告警。
+5. **诚实沙箱档位与完整宿主桥接**：`internal/agent/bridges.go` 的全部 7 项宿主桥接（Forker / GitHub / InitEnv / RemoteRunner / FleetStore / FleetSync / Reviews）均已接线；`DetectDefaultSandboxTier` 仅在 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`，其余平台如实上报 `unsandboxed_trusted`（待原生 Seatbelt/JobObject runner 接入后再启用对应档位）。
 6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。
 7. **插件最小权限与 SSRF 护栏**：MCP 插件默认关闭，工具风险档位与 `tool_tier_overrides` 只允许单调收紧；`env` 禁止覆盖系统/加载器/`GRAFT_*`/云与 Git 令牌，`secret_env` / `secret_header_env` 仅引用宿主环境变量名并自动脱敏；`streamable_http` 远端强制 HTTPS、拦截元数据 IP 与 `gemini.google.com` 等域名且限制同源重定向。
 
 ---
 
-## 验证命令
+## 6. 验证命令
 
 ```bash
 # 统一质量门禁（fmt-check / vet / golangci-lint / test-race / build-all / hygiene）
@@ -139,6 +253,15 @@ node desktop/test/check-no-tecton.mjs
 node --test extensions/graft-web-plugin/test/*.test.mjs
 bash scripts/check-oss-hygiene.sh
 ```
+
+## 7. 文档导航
+
+- [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md) — Antigravity 一键安装与验证 Skill
+- [PLAYBOOK.md](PLAYBOOK.md) — 隔离本地端到端演示与排错 Playbook
+- [AGENTS.md](AGENTS.md) — 仓库架构与 AI Agent 开发规范
+- [desktop/README.md](desktop/README.md) — 可选 Electron 桌面端说明
+- [extensions/graft-web-plugin/README.md](extensions/graft-web-plugin/README.md) — 可选 Chrome MV3 侧边栏说明
+- [plugins/playwright/README.md](plugins/playwright/README.md) — 可选 Playwright stdio 插件说明
 
 ## 许可证
 

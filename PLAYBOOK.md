@@ -93,8 +93,8 @@ flowchart LR
   ```
 
 **预期输出（关键字段）**：
-- `sandbox_tier=...`（Linux `linux_bwrap`、macOS `macos_seatbelt`、Windows `windows_job_restricted`）
-- `logs_dir=...`、`operations_file=.../operations.jsonl`、`log_file=.../agent.log`
+- `sandbox_tier=...`（仅 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`；macOS、Windows 或未装 `bwrap` 的 Linux 如实上报 `unsandboxed_trusted`）
+- `logs_dir=...`、`audit_db=.../agent.db`、`operations_file=.../operations.jsonl`、`log_file=.../agent.log`
 - 未装 Electron 时显示 `electron_ui=not installed (CLI-only mode fully supported)` — 这是正常状态。
 
 ### 方式 B：加装可选 Electron 桌面端
@@ -245,7 +245,7 @@ wait "${AGENT_PID}" 2>/dev/null || true
 | `graft-agent status --json` | `paired: true`、`operations_count >= 5`（`config_update`, `pair`, `agent_start`, 2× `tool_call`, `agent_stop`）、`logs_count >= 3` |
 | `graft-agent history` | 能看到 `tool_call:list_workspaces`（`completed`）和 `tool_call:list_files`（`error`），以及 `pair` / `config_update` |
 | `graft-agent logs` | 能看到 `starting graft-agent`、`connected to graft-console`、`tool call finished` |
-| 脱敏检查 | `operations.jsonl` 与 `agent.log` 中**绝对不含**明文 `gagt1_demo_local_token_not_for_production` |
+| 脱敏检查 | `agent.db`（及兼容 `operations.jsonl`）与 `agent.log` 中**绝对不含**明文 `gagt1_demo_local_token_not_for_production` |
 | `ui-api` | `/local/v1/status`、`/local/v1/operations`、`/local/v1/logs` 携带 Bearer 返回 `200`，不带令牌返回 `401` |
 
 ---

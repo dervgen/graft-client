@@ -6,7 +6,7 @@ Deliberately uses plain React 19 + CSS variables (no `@dervgen/tecton-*` depende
 
 ## Features
 - **Overview**: Local agent status, OS/`sandbox_tier`, pairing ID, `graft-console` URL, local operation/log counters, and logs directory path.
-- **Activity & Logs**: Inspect, filter, auto-refresh, expand redacted details (`call_id`, `session_id`, `argv_preview`, `args_preview`, `result_preview`, `accessed_paths`), and clear local `operations.jsonl` & `agent.log` (mirrors `graft-agent history` and `graft-agent logs`).
+- **Activity & Logs**: Inspect, filter, auto-refresh, expand redacted details (`call_id`, `session_id`, `argv_preview`, `args_preview`, `result_preview`, `accessed_paths`), and clear local SQLite WAL audit DB (`agent.db`, backfilling legacy `operations.jsonl`) & `agent.log` (mirrors `graft-agent history` and `graft-agent logs`).
 - **Resources & Logging**: Max memory per command (MB), sandbox `tmpfs` (MB), workspace disk quota (GB), concurrent execution slots, command timeout, local permission ceiling (`read` / `write` / `exec`), plus log level, payload mode (`metadata` / `preview` / `full`), retention days, and rotation file size.
 - **Directory Access**: Native folder picker for `allowed_roots` hard ceiling and mounted projects (`clone` isolated vs `direct` live checkout).
 - **GitHub / GitLab**: Multi-instance credential manager (`github.com`, GitHub Enterprise, `gitlab.com`, self-hosted GitLab). Tokens are encrypted locally in `git-hosts.enc` (AES-256-GCM) via `graft-agent ui-api` on loopback `127.0.0.1` — never sent to `graft-server`.
@@ -24,4 +24,6 @@ pnpm install
 pnpm run check   # Zero-Tecton & Electron security gate
 pnpm run build   # Build renderer (Vite) + Electron main/preload
 pnpm start       # Launch desktop window (or run `graft-agent ui`)
+# Or run full desktop CI gate from repo root:
+# just desktop-check
 ```

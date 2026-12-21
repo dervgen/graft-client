@@ -1,0 +1,59 @@
+# Agent Guidelines — graft-client
+
+> **Project**: `github.com/dervgen/graft-client` — Apache-2.0 open-core client suite for **graft**: cross-platform outbound executor (`graft-agent` CLI), optional zero-Tecton Electron desktop UI (`desktop/`), optional Chrome MV3 Side Panel (`extensions/graft-web-plugin/`), optional MCP stdio plugins (`plugins/`), and Antigravity installation skill (`skills/`).
+
+## 1. Design Philosophy & Open-Core Boundaries
+
+- **CLI-First, Zero-CGO Core**: `cmd/graft-agent` builds with `CGO_ENABLED=0` across `linux`/`darwin`/`windows` × `amd64`/`arm64` using pure Go SQLite (`modernc.org/sqlite`). Never require Node.js or Electron for core CLI pairing, execution, configuration, audit history, or logs.
+- **Outbound-Only & Local-First Privacy**: `graft-agent` opens outbound HTTPS (`SSE + POST`) tunnels to `graft-console` (HTTP permitted strictly on loopback for local demos). `agent.json`, `agent.token`, `git-hosts.enc`, SSH keys, source code, `agent.db`, and `agent.log` stay 100% on the developer machine.
+- **Apache-2.0 OSS Hygiene**: Never commit internal server IPs, private module imports (`github.com/sautille-stroke/*`), real tokens/PATs, private keys, or proprietary test fixtures. Always run `bash scripts/check-oss-hygiene.sh` (included in `just check`).
+- **Zero-Tecton Desktop UI**: `desktop/` must remain free of `@dervgen/tecton-*` dependencies (enforced by `desktop/test/check-no-tecton.mjs`).
+- **Zero RPC Interception in Chrome Extension**: `extensions/graft-web-plugin/` must never hook `fetch`/`XHR`, read Gemini Web cookies, CDP, GraphQL, or WebChannel.
+
+## 2. Architecture & Package Layout
+
+| Path | Responsibility |
+|---|---|
+| `cmd/graft-agent/` | Sole Go CLI binary: `login`/`pair`, `logout`, `run`, `status`, `doctor`, `config`, `history`, `logs`, `plugin`, `ui`, `ui-api`, `version` |
+| `internal/agent/` | Outbound SSE+POST tunnel client, Device Code pairing, config/token storage, SQLite WAL audit store (`migrations/0001_audit.sql`, `0002_audit_meta.sql`), `git-hosts.enc` vault, ordered permission rules, `PluginHost` (`stdio` / `app_bridge` / `streamable_http`), `plugin_catalog.json`, `ui-api` loopback server, and host-side runtime bridges |
+| `internal/tools/` | 29-tool local executor (`os.OpenRoot`, `read_file`, `edit_file`, `search_text`, `git_inspect`, `run_command`, `task_status`, `workspace_notes`, `github_*`, `init_workspace_env`, `ssh_*`, `colab_*`, `fleet_*`, `review_ledger`), Linux `bwrap` sandbox args, command profiles, and SSOT checks |
+| `internal/devenv/` | Managed toolchain installer (SHA-256 + bounded archive extraction), `.bazelrc.user` initialization, isolated lockfile prewarm, and layered cache GC |
+| `internal/remoterun/` | Remote SSH target execution (pinned `known_hosts` + DNS IP pinning + staging atomic sync) and Google Colab lease/pool runner (`GRAFT_EXIT_CODE_<runID>` sentinel) |
+| `protocol/` | Open wire-protocol spec (`contract.json`, `tools.json`, `X-Graft-Protocol: 2026-12-21`) and Go DTO/SSE/plugin-tool helpers (synced byte-for-byte with `graft-server/internal/protocol/`) |
+| `desktop/` | Optional hardened Electron + React 19 local GUI (IPC -> loopback `graft-agent ui-api` with stdin Bearer token; strict CSP `connect-src 'none'`) |
+| `extensions/graft-web-plugin/` | Optional zero-build Chrome MV3 Side Panel (`Review`/`Ask`/`Auto`/`Turbo`, 29-tool A/B/C mapping, bilingual `zh-CN`/`en`) |
+| `plugins/` | `catalog.json` (11 open-source MCP presets, default disabled) + bundled optional `plugins/playwright/` stdio plugin |
+| `scripts/` | `demo_mock_console.go` (loopback-only zero-server E2E demo) and `check-oss-hygiene.sh` |
+| `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
+
+### Shared Dependency
+- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.1.0+`): `atomicfile`, `envelope`, `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
+
+### Current Runtime Truth (Verify Before Editing Docs)
+- **Host Bridges (`internal/agent/bridges.go` `DefaultWiredBridges`)**: All 7 runtime bridges (`HasForker`, `HasGitHub`, `HasInitEnv`, `HasRemoteRunner`, `HasFleetStore`, `HasFleetSync`, `HasReviews`) are wired. Never reintroduce fake stubs for unimplemented features.
+- **Honest Sandbox Tier (`internal/agent/executor.go` `DetectDefaultSandboxTier`)**: Reports `linux_bwrap` **only** on Linux when `bwrap` is available; macOS, Windows, and Linux without `bwrap` honestly report `unsandboxed_trusted` until native Seatbelt/JobObject runners are wired into execution (`sandbox_profiles.go` provides helper builders only).
+- **Local Audit Store**: Primary audit store is `<DataDir>/logs/agent.db` (SQLite WAL, `secure_delete(ON)`, `0600`), idempotently backfilling legacy `operations.jsonl` on startup; runtime logs live in `<DataDir>/logs/agent.log`.
+
+## 3. Non-Negotiable Security Invariants
+
+1. **Loopback-Only `ui-api` & Non-Loopback HTTPS**: `graft-agent ui-api` refuses non-loopback bind addresses and enforces a `>= 16`-byte stdin Bearer token. `graft-agent login` refuses non-loopback `http://` console URLs.
+2. **Double-Sided Redaction**: Scrub parameters, `argv`, previews, and logs through `graft-common/telemetry.Redactor` before disk persistence and stdout emission.
+3. **Hardened Electron Desktop**: Maintain `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, CSP `connect-src 'none'`, and zero Tecton imports.
+4. **Plugin Least-Privilege & SSRF Guardrails**: All presets default to `enabled: false`; `tool_tier_overrides` may only tighten risk tiers; `env` forbids overriding system/loader/`GRAFT_*`/cloud/Git keys; `secret_env` / `secret_header_env` reference host env var names only and auto-redact values `>= 8` bytes; `streamable_http` enforces HTTPS for non-loopback, same-origin redirects (`<= 3`), and permanent blocklisting of metadata IPs, `gemini.google.com`, `bard.google.com`, and `oauth-redirect*.googleusercontent.com`; Windows rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` shims.
+5. **Protocol & Catalog Parity**: Keep `internal/agent/plugin_catalog.json` byte-identical with `plugins/catalog.json`; keep `protocol/tools.json` and `protocol/plugin_tools.go` aligned with `graft-server`; keep `extensions/graft-web-plugin/shared/tools.js` passing `validate.mjs`.
+
+## 4. Verification Gates
+
+```bash
+just check            # fmt-check, vet, lint, test-race, build-all, hygiene
+just desktop-check    # desktop pnpm frozen install, lint, typecheck, check-no-tecton, build, test
+just ext-check        # Chrome MV3 unit tests + validate.mjs drift check
+just playwright-test  # plugins/playwright policy & server tests
+```
+
+## 5. Git Worktree & PR Workflow
+
+- Never push directly to `main`; use isolated `git worktree` branches following `branch -> PR -> review -> merge`.
+- Conventional Commits & PR titles: `<type>(<scope>): <desc> [<model-tag>]` (no leading `[PLAN-xxxx]` prefix before `<type>`).
+- PR body line 1: `> **Operated by**: \`<model-tag>\``.
+- Maintain UTF-8 without BOM + `LF` line endings across all files.
