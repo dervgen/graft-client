@@ -475,6 +475,9 @@ func (e *Executor) execGitHubPRComment(ctx context.Context, ws workspace.Workspa
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
+	if len(body) > 16<<10 {
+		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"body\" exceeds 16384 byte limit")
+	}
 	pullNumber := optionalInt(args, "pull_number", 0)
 	if pullNumber < 0 {
 		return errorResultWithCode(ErrCodeInvalidParams, "pull_number must be positive when specified")
@@ -631,6 +634,19 @@ func (e *Executor) execGitHubRebase(ctx context.Context, ws workspace.Workspace,
 		KeyID:       strings.TrimSpace(optionalString(args, "key_id", "")),
 	})
 	if err != nil {
+		if errors.Is(err, ErrGitHubRebaseConflict) && res.Status == "conflict" {
+			if u := e.WorkspaceConsoleURL(ws.ID, "rebase"); u != "" {
+				res.ConsoleURL = u
+			}
+			out := jsonResultWithTelemetry(res, CallTelemetry{
+				ErrorCode: ErrCodeRebaseConflict,
+				Outcome:   outcomeForErrorCode(ErrCodeRebaseConflict),
+				Action:    "rebase_conflict",
+				Engine:    "git",
+			})
+			out.IsError = true
+			return out
+		}
 		return errorResultWithCode(classifyGitHubError(err), "%s", err.Error())
 	}
 
@@ -660,7 +676,7 @@ func classifyGitHubError(err error) ErrorCode {
 		return ErrCodeGitHubUnavailable
 	case errors.Is(err, ErrGitHubNotFound), errors.Is(err, workspace.ErrNotFound):
 		return ErrCodeNotFound
-	case errors.Is(err, ErrGitHubInvalid):
+	case errors.Is(err, ErrGitHubInvalid), errors.Is(err, workspace.ErrFleetInvalid):
 		return ErrCodeInvalidParams
 	case errors.Is(err, ErrGitHubForbidden):
 		return ErrCodeModeDenied

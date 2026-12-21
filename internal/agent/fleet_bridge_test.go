@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,8 +73,7 @@ func runGitAt(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
-	// Build a local bare remote + initial baseline clone + working pusher clone.
+func TestFetchBaselineSmartHTTPAndDirtyGuard(t *testing.T) {
 	tmp := t.TempDir()
 	bareDir := filepath.Join(tmp, "alpha.git")
 	workDir := filepath.Join(tmp, "work")
@@ -88,8 +88,6 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 	runGitAt(t, tmp, "clone", bareDir, baseDir)
 	sha1 := runGitAt(t, baseDir, "rev-parse", "HEAD")
 
-	// Serve bareDir over smart HTTP so gitx's protocol.file.allow=never stays enforced
-	// and we verify transient Basic Authorization header injection on git fetch.
 	var sawBasicAuth atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.Header.Get("Authorization"), "Basic ") {
@@ -120,7 +118,6 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	runGitAt(t, baseDir, "remote", "set-url", "origin", srv.URL+"/acme/alpha")
 
 	stateDir := t.TempDir()
 	store, err := NewGitHostStore(stateDir)
@@ -139,7 +136,6 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Advance remote to v2 so the first sync fetches a new commit.
 	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("v2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +162,50 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	ghLocal := newLocalGitHubBridge(tmp, reg, store)
 
-	fleets, err := workspace.NewFleetStore(filepath.Join(stateDir, "fleets"))
+	// Canonical URL fetch works even if local origin points elsewhere.
+	runGitAt(t, baseDir, "remote", "set-url", "origin", "https://blocked.invalid/evil/repo.git")
+	prev, next, updated, err := ghLocal.fetchBaseline(context.Background(), "fl_alpha_000001", "", "", time.Hour)
+	if err != nil {
+		t.Fatalf("fetchBaseline: %v", err)
+	}
+	if prev != sha1 || next != sha2 || updated.SyncGeneration != 1 || updated.SyncedAt.IsZero() {
+		t.Fatalf("unexpected fetchBaseline result: prev=%s next=%s ws=%+v", prev, next, updated)
+	}
+	if !sawBasicAuth.Load() {
+		t.Fatal("expected git fetch to send Basic Authorization header")
+	}
+
+	// Dirty baseline is rejected cleanly.
+	if err := os.WriteFile(filepath.Join(baseDir, "dirty.txt"), []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ghLocal.fetchBaseline(context.Background(), "fl_alpha_000001", "", "", time.Hour); !errors.Is(err, tools.ErrGitHubAPI) {
+		t.Fatalf("expected dirty baseline error, got %v", err)
+	}
+}
+
+func TestLocalFleetSyncBridgeGuardsMatchingEvictionAndCloseRace(t *testing.T) {
+	tmp := t.TempDir()
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	if err := reg.Register(workspace.Workspace{
+		ID:        "ws_other_host",
+		Repo:      "acme/alpha",
+		RepoURL:   "https://ghe.example.com/acme/alpha",
+		Branch:    "main",
+		Root:      t.TempDir(),
+		Mode:      workspace.ModeRead,
+		Kind:      workspace.KindBaseline,
+		Immutable: true,
+		CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fleets, err := workspace.NewFleetStore(filepath.Join(tmp, "fleets"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,47 +219,58 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 			{
 				Repo:        "acme/alpha",
 				RepoURL:     "https://github.com/acme/alpha",
-				WorkspaceID: "fl_alpha_000001",
+				WorkspaceID: "ws_other_host", // mismatched host must NOT match
 			},
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
+	var clonedURLs []string
+	var cloneMu sync.Mutex
 	stubGH := &stubFleetGitHub{
 		listRepos: []tools.GitHubRepoSummary{
 			{Host: "https://github.com", FullName: "acme/beta", Name: "beta", DefaultBranch: "main"},
 			{Host: "https://github.com", FullName: "acme/ignored", Name: "ignored", DefaultBranch: "main"},
 		},
-		cloneFn: func(_ context.Context, req tools.GitHubCloneRequest) (workspace.Workspace, error) {
-			if strings.HasSuffix(req.RepoURL, "/beta") {
-				ws := workspace.Workspace{
-					ID:        "ws_beta_cloned",
-					Repo:      "acme/beta",
-					RepoURL:   req.RepoURL,
-					Branch:    "main",
-					BaseSHA:   "cccccccccccccccccccccccccccccccccccccccc",
-					Root:      t.TempDir(),
-					Mode:      workspace.ModeRead,
-					Kind:      workspace.KindBaseline,
-					Immutable: true,
-					CreatedAt: now,
-					ExpiresAt: now.Add(time.Hour),
-				}
-				if rErr := reg.Register(ws); rErr != nil {
-					return workspace.Workspace{}, rErr
-				}
-				return ws, nil
+		cloneFn: func(ctx context.Context, req tools.GitHubCloneRequest) (workspace.Workspace, error) {
+			if err := ctx.Err(); err != nil {
+				return workspace.Workspace{}, err
 			}
-			return workspace.Workspace{}, errors.New("unexpected clone url: " + req.RepoURL)
+			cloneMu.Lock()
+			clonedURLs = append(clonedURLs, req.RepoURL)
+			cloneMu.Unlock()
+			id := "ws_c_" + filepath.Base(req.RepoURL)
+			ws := workspace.Workspace{
+				ID:        id,
+				Repo:      "acme/" + filepath.Base(req.RepoURL),
+				RepoURL:   req.RepoURL,
+				Branch:    "main",
+				BaseSHA:   "cccccccccccccccccccccccccccccccccccccccc",
+				Root:      t.TempDir(),
+				Mode:      workspace.ModeRead,
+				Kind:      workspace.KindBaseline,
+				Immutable: true,
+				SyncedAt:  now,
+				CreatedAt: now,
+				ExpiresAt: now.Add(time.Hour),
+			}
+			if rErr := reg.Register(ws); rErr != nil {
+				return workspace.Workspace{}, rErr
+			}
+			return ws, nil
 		},
 	}
 
-	ghLocal := newLocalGitHubBridge(tmp, reg, store)
-	br := newLocalFleetSyncBridge(tmp, fleets, reg, stubGH, ghLocal)
+	br := newLocalFleetSyncBridge(tmp, fleets, reg, stubGH, nil)
 	defer br.Close()
 
-	// Guards: missing fleet, read-only ceiling, unsafe ref, invalid TTL.
+	// Guards: pre-canceled ctx, missing fleet, read-only ceiling, unsafe ref, invalid TTL.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := br.StartSync(canceledCtx, tools.FleetSyncRequest{FleetID: "flt_core"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
 	if _, err := br.StartSync(context.Background(), tools.FleetSyncRequest{FleetID: "missing"}); !errors.Is(err, tools.ErrFleetNotFound) {
 		t.Fatalf("expected ErrFleetNotFound, got %v", err)
 	}
@@ -235,7 +284,12 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 		t.Fatalf("expected ErrGitHubInvalid for bad TTL, got %v", err)
 	}
 
-	// First sync refreshes org (adds acme/beta, skips acme/ignored), fetches alpha v1->v2, clones beta.
+	// Mismatched-host baseline must NOT be matched.
+	if _, ok := br.findBaseline("ws_other_host", workspace.FleetRepo{Repo: "acme/alpha", RepoURL: "https://github.com/acme/alpha"}); ok {
+		t.Fatal("findBaseline must reject mismatched host")
+	}
+
+	// First sync refreshes org and clones BOTH github.com/acme/alpha and github.com/acme/beta.
 	res1, err := br.StartSync(context.Background(), tools.FleetSyncRequest{
 		FleetID:     "flt_core",
 		RefreshOrg:  true,
@@ -245,38 +299,65 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartSync #1: %v", err)
 	}
-	if res1.Status != "completed" || res1.Total != 2 || res1.Succeeded != 2 || res1.Failed != 0 {
+	if res1.Status != "completed" || res1.Total != 2 || res1.Succeeded != 2 {
 		t.Fatalf("unexpected sync #1 result: %+v", res1)
 	}
-	if gotSHA := runGitAt(t, baseDir, "rev-parse", "HEAD"); gotSHA != sha2 {
-		t.Fatalf("expected alpha baseline at %s, got %s", sha2, gotSHA)
-	}
-	if !sawBasicAuth.Load() {
-		t.Fatal("expected git fetch to send Basic Authorization header")
-	}
-
-	// GetSyncStatus returns latest job for fleet.
 	latest, ok := br.GetSyncStatus("flt_core", "")
 	if !ok || latest.SyncID != res1.SyncID {
-		t.Fatalf("unexpected GetSyncStatus: ok=%v latest=%+v want=%s", ok, latest, res1.SyncID)
+		t.Fatalf("unexpected GetSyncStatus: ok=%v latest=%+v", ok, latest)
 	}
 
-	// Second filtered sync on alpha reports unchanged.
-	res2, err := br.StartSync(context.Background(), tools.FleetSyncRequest{
+	// Rate limit enforced when EnforceRate=true within cooldown window.
+	if _, err := br.StartSync(context.Background(), tools.FleetSyncRequest{
 		FleetID:     "flt_core",
-		ReposFilter: []string{"alpha"},
-		WaitSeconds: 10,
+		EnforceRate: true,
 		CallerMax:   workspace.ModeWrite,
-	})
-	if err != nil {
-		t.Fatalf("StartSync #2: %v", err)
-	}
-	if res2.Status != "completed" || res2.Total != 1 || res2.Unchanged != 1 {
-		t.Fatalf("expected unchanged sync #2, got %+v", res2)
+	}); !errors.Is(err, tools.ErrGitHubQuota) {
+		t.Fatalf("expected ErrGitHubQuota when rate limited, got %v", err)
 	}
 
-	savedFleet, err := fleets.Get("flt_core")
-	if err != nil || len(savedFleet.Repos) != 2 {
-		t.Fatalf("expected persisted fleet with 2 repos, got %+v err=%v", savedFleet, err)
+	// Eviction cleans latestByFleet properly.
+	br.mu.Lock()
+	for i := range maxFleetSyncJobs + 5 {
+		fid := fmt.Sprintf("flt_evict_%d", i)
+		sid := fmt.Sprintf("sync_evict_%d", i)
+		br.evictFinishedLocked()
+		br.jobs[sid] = &fleetSyncJob{result: tools.FleetSyncResult{SyncID: sid, FleetID: fid, Status: "completed"}, done: make(chan struct{})}
+		br.jobOrder = append(br.jobOrder, sid)
+		br.latestByFleet[fid] = sid
+	}
+	if len(br.jobs) > maxFleetSyncJobs {
+		t.Fatalf("expected jobs capped at %d, got %d", maxFleetSyncJobs, len(br.jobs))
+	}
+	for fid, sid := range br.latestByFleet {
+		if _, exists := br.jobs[sid]; !exists {
+			t.Fatalf("dangling latestByFleet[%s] -> %s", fid, sid)
+		}
+	}
+	br.mu.Unlock()
+
+	// Concurrent StartSync + Close must not race or panic under -race.
+	var wg sync.WaitGroup
+	br2 := newLocalFleetSyncBridge(tmp, fleets, reg, stubGH, nil)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = br2.StartSync(context.Background(), tools.FleetSyncRequest{FleetID: "flt_core", WaitSeconds: 0, CallerMax: workspace.ModeWrite})
+	}()
+	go func() {
+		defer wg.Done()
+		br2.Close()
+	}()
+	wg.Wait()
+
+	// RefreshOrg with nil github returns ErrGitHubUnavailable.
+	brNoGH := newLocalFleetSyncBridge(tmp, fleets, reg, nil, nil)
+	defer brNoGH.Close()
+	if _, err := brNoGH.StartSync(context.Background(), tools.FleetSyncRequest{
+		FleetID:    "flt_core",
+		RefreshOrg: true,
+		CallerMax:  workspace.ModeWrite,
+	}); !errors.Is(err, tools.ErrGitHubUnavailable) {
+		t.Fatalf("expected ErrGitHubUnavailable when RefreshOrg without github, got %v", err)
 	}
 }

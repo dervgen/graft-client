@@ -280,13 +280,18 @@ func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) Cal
 			if exSet[strings.ToLower(r.FullName)] || exSet[strings.ToLower(r.Name)] {
 				continue
 			}
-			host := strings.ToLower(strings.TrimSpace(r.Host))
+			host := strings.TrimRight(strings.ToLower(strings.TrimSpace(r.Host)), "/")
 			if host == "" {
-				host = "github.com"
+				host = "https://github.com"
+			} else if !strings.Contains(host, "://") {
+				host = "https://" + host
+			}
+			if !strings.HasPrefix(host, "https://") {
+				return errorResultWithCode(ErrCodeInvalidParams, "resolve org %q returned non-https host %q for %s", sourceOrg, r.Host, r.FullName)
 			}
 			repos = append(repos, workspace.FleetRepo{
 				Repo:    r.FullName,
-				RepoURL: "https://" + host + "/" + r.FullName,
+				RepoURL: host + "/" + r.FullName,
 			})
 		}
 	}
@@ -303,7 +308,10 @@ func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) Cal
 		Repos:           repos,
 	})
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		if errors.Is(err, workspace.ErrFleetInvalid) {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		}
+		return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -324,7 +332,10 @@ func (e *Executor) execFleetDelete(args map[string]any) CallResult {
 		if errors.Is(err, workspace.ErrFleetNotFound) {
 			return errorResultWithCode(ErrCodeFleetNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		if errors.Is(err, workspace.ErrFleetInvalid) {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		}
+		return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -417,7 +428,10 @@ func (e *Executor) execFleetImportManifest(args map[string]any) CallResult {
 		}, nil
 	})
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		if errors.Is(err, workspace.ErrFleetInvalid) {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		}
+		return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -433,6 +447,10 @@ func (e *Executor) execFleetSync(ctx context.Context, args map[string]any, ceili
 	fleetID, err := requiredString(args, "fleet_id")
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	fleetID = strings.TrimSpace(fleetID)
+	if err := workspace.ValidateID(fleetID); err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "invalid fleet_id %q: %v", fleetID, err)
 	}
 	var reposFilter []string
 	if rawRepos, has := args["repos"]; has && rawRepos != nil {

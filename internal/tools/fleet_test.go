@@ -168,7 +168,11 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 		t.Fatalf("import_manifest failed: %s", impRes.Text)
 	}
 
-	// 3. Sync + sync_status via bridge.
+	// 3. Sync + sync_status via bridge, plus invalid fleet_id mapping and resolve_org Host normalization.
+	badSync := execSvc.Execute(ctx, "fleet_manage", map[string]any{"action": "sync", "fleet_id": "../bad"}, workspace.ModeWrite)
+	if !badSync.IsError || badSync.Telemetry.ErrorCode != ErrCodeInvalidParams {
+		t.Fatalf("expected E_INVALID_PARAMS for malformed fleet_id, got %+v", badSync)
+	}
 	syncRes := execSvc.Execute(ctx, "fleet_manage", map[string]any{"action": "sync", "fleet_id": "acme", "wait_seconds": 5}, workspace.ModeWrite)
 	if syncRes.IsError || fleetBridge.syncCalls != 1 {
 		t.Fatalf("sync failed: %s (calls=%d)", syncRes.Text, fleetBridge.syncCalls)

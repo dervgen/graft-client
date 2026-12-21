@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
@@ -26,9 +27,13 @@ const (
 
 var _ tools.WorkspaceForker = (*localWorkspaceForker)(nil)
 
+type baselineFetcher func(ctx context.Context, wsID, ref, keyID string, ttl time.Duration) (string, string, workspace.Workspace, error)
+
 type localWorkspaceForker struct {
 	dataDir  string
 	registry *workspace.Registry
+	fetchFn  baselineFetcher
+	forkMu   sync.Mutex
 	now      func() time.Time
 }
 
@@ -101,6 +106,17 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	}
 
+	if req.Fetch {
+		if f.fetchFn == nil {
+			return workspace.Workspace{}, fmt.Errorf("%w: fetch=true requires configured GitHub bridge", tools.ErrGitHubUnavailable)
+		}
+		_, _, updated, fErr := f.fetchFn(ctx, src.ID, ref, "", defaultForkTTL)
+		if fErr != nil {
+			return workspace.Workspace{}, fErr
+		}
+		src = updated
+	}
+
 	targetMode := req.Mode
 	if targetMode == "" {
 		targetMode = workspace.ModeRead
@@ -115,14 +131,12 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds source workspace mode %q", tools.ErrForkModeDenied, targetMode, src.Mode)
 	}
 
-	_, activeSessions := f.registry.ListBaselines()
-	if activeSessions >= maxForkWorkspaces {
-		return workspace.Workspace{}, fmt.Errorf("%w: active session workspace limit (%d) reached", tools.ErrForkQuotaExceeded, maxForkWorkspaces)
-	}
-
 	// Validate ro_deps before creating any filesystem state.
 	roDeps := make([]workspace.RoDepSpec, 0, len(req.RoDeps))
-	seenDeps := make(map[string]struct{}, len(req.RoDeps))
+	seenDeps := make(map[string]struct{}, len(req.RoDeps)+1)
+	if primaryMount := workspace.PrimaryWorkspaceMountName(src.Repo); primaryMount != "" {
+		seenDeps[strings.ToLower(primaryMount)] = struct{}{}
+	}
 	for _, rawDep := range req.RoDeps {
 		depSpec := strings.TrimSpace(rawDep)
 		if depSpec == "" {
@@ -143,27 +157,21 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		mountName := strings.TrimSpace(alias)
 		if !hasAlias || mountName == "" {
 			mountName = filepath.Base(depWS.Root)
-		}
-		if err := workspace.ValidateRoDepMountName(mountName); err != nil {
+			if err := workspace.ValidateRoDepMountName(mountName); err != nil {
+				return workspace.Workspace{}, fmt.Errorf("%w: ro_dep %q requires an explicit valid alias", tools.ErrForkInvalid, depID)
+			}
+		} else if err := workspace.ValidateRoDepMountName(mountName); err != nil {
 			return workspace.Workspace{}, fmt.Errorf("%w: invalid ro_dep mount name %q: %w", tools.ErrForkInvalid, mountName, err)
 		}
-		if _, dup := seenDeps[mountName]; dup {
-			return workspace.Workspace{}, fmt.Errorf("%w: duplicate ro_dep mount name %q", tools.ErrForkInvalid, mountName)
+		key := strings.ToLower(mountName)
+		if _, dup := seenDeps[key]; dup {
+			return workspace.Workspace{}, fmt.Errorf("%w: ro_dep mount name %q collides with existing mount", tools.ErrForkInvalid, mountName)
 		}
-		seenDeps[mountName] = struct{}{}
+		seenDeps[key] = struct{}{}
 		roDeps = append(roDeps, workspace.RoDepSpec{
 			WorkspaceID: depWS.ID,
 			MountName:   mountName,
 		})
-	}
-
-	// Confirm source root is a git repository.
-	if _, err := gitx.Run(ctx, gitx.Options{
-		Dir:         src.Root,
-		StdoutLimit: gitOutputLimitBytes,
-		StderrLimit: gitOutputLimitBytes,
-	}, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q is not a git repository: %w", tools.ErrForkInvalid, src.ID, err)
 	}
 
 	b := make([]byte, 6)
@@ -183,6 +191,26 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	}()
 
+	f.forkMu.Lock()
+	defer f.forkMu.Unlock()
+
+	_, activeSessions := f.registry.ListBaselines()
+	if activeSessions >= maxForkWorkspaces {
+		return workspace.Workspace{}, fmt.Errorf("%w: active session workspace limit (%d) reached", tools.ErrForkQuotaExceeded, maxForkWorkspaces)
+	}
+
+	unlockSrc := f.registry.Lock(src.ID)
+	defer unlockSrc()
+
+	// Confirm source root is a git repository and resolve HEAD under source lock.
+	if _, err := gitx.Run(ctx, gitx.Options{
+		Dir:         src.Root,
+		StdoutLimit: gitOutputLimitBytes,
+		StderrLimit: gitOutputLimitBytes,
+	}, "rev-parse", "--is-inside-work-tree"); err != nil {
+		return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q is not a git repository: %w", tools.ErrForkInvalid, src.ID, err)
+	}
+
 	checkoutRef := ref
 	if checkoutRef == "" {
 		res, bErr := gitx.Run(ctx, gitx.Options{
@@ -196,8 +224,20 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		checkoutRef = strings.TrimSpace(res.Stdout)
 	}
 
-	unlockSrc := f.registry.Lock(src.ID)
-	defer unlockSrc()
+	rollbackWorktree := func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, _ = gitx.Run(cleanCtx, gitx.Options{
+			Dir:         src.Root,
+			StdoutLimit: gitOutputLimitBytes,
+			StderrLimit: gitOutputLimitBytes,
+		}, "worktree", "remove", "--force", dstRoot)
+		_, _ = gitx.Run(cleanCtx, gitx.Options{
+			Dir:         src.Root,
+			StdoutLimit: gitOutputLimitBytes,
+			StderrLimit: gitOutputLimitBytes,
+		}, "worktree", "prune")
+	}
 
 	if targetMode == workspace.ModeRead {
 		if _, err := gitx.Run(ctx, gitx.Options{
@@ -205,6 +245,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
 		}, "worktree", "add", "--detach", dstRoot, checkoutRef); err != nil {
+			rollbackWorktree()
 			return workspace.Workspace{}, fmt.Errorf("%w: git worktree add failed: %w", tools.ErrForkInvalid, err)
 		}
 	} else {
@@ -217,17 +258,33 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}, "clone", "--local", "--no-hardlinks", src.Root, dstRoot); err != nil {
 			return workspace.Workspace{}, fmt.Errorf("%w: git clone --local failed: %w", tools.ErrForkInvalid, err)
 		}
-		if ref != "" {
+		cloneHEAD := ""
+		if hRes, hErr := gitx.Run(ctx, gitx.Options{
+			Dir:         dstRoot,
+			StdoutLimit: gitOutputLimitBytes,
+			StderrLimit: gitOutputLimitBytes,
+		}, "rev-parse", "HEAD"); hErr == nil {
+			cloneHEAD = strings.TrimSpace(hRes.Stdout)
+		}
+		if checkoutRef != "" && (ref != "" || checkoutRef != cloneHEAD) {
 			if _, err := gitx.Run(ctx, gitx.Options{
 				Dir:         dstRoot,
 				StdoutLimit: gitOutputLimitBytes,
 				StderrLimit: gitOutputLimitBytes,
-			}, "checkout", "--detach", ref); err != nil {
-				return workspace.Workspace{}, fmt.Errorf("%w: git checkout %q failed: %w", tools.ErrForkInvalid, ref, err)
+			}, "checkout", "--detach", checkoutRef); err != nil {
+				return workspace.Workspace{}, fmt.Errorf("%w: git checkout %q failed: %w", tools.ErrForkInvalid, checkoutRef, err)
 			}
 		}
 	}
 
+	baseSHA := ""
+	if sRes, sErr := gitx.Run(ctx, gitx.Options{
+		Dir:         dstRoot,
+		StdoutLimit: gitOutputLimitBytes,
+		StderrLimit: gitOutputLimitBytes,
+	}, "rev-parse", "HEAD"); sErr == nil {
+		baseSHA = strings.TrimSpace(sRes.Stdout)
+	}
 	branch := ""
 	if bRes, bErr := gitx.Run(ctx, gitx.Options{
 		Dir:         dstRoot,
@@ -239,7 +296,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 			branch = bName
 		}
 	}
-	if branch == "" {
+	if branch == "" && ref == "" {
 		branch = src.Branch
 	}
 
@@ -248,7 +305,10 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		ID:         wsID,
 		ParentID:   src.ID,
 		Repo:       src.Repo,
+		RepoURL:    src.RepoURL,
+		BoundKeyID: src.BoundKeyID,
 		Branch:     branch,
+		BaseSHA:    baseSHA,
 		Root:       dstRoot,
 		Mode:       targetMode,
 		Kind:       workspace.KindSession,
@@ -260,7 +320,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 	}
 	if err := f.registry.RegisterCheckedRoDeps(ws); err != nil {
 		if targetMode == workspace.ModeRead {
-			_, _ = gitx.Run(ctx, gitx.Options{Dir: src.Root}, "worktree", "remove", "--force", dstRoot)
+			rollbackWorktree()
 		}
 		return workspace.Workspace{}, err
 	}

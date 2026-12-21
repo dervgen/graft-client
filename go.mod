@@ -3,7 +3,7 @@ module github.com/dervgen/graft-client
 go 1.27.4
 
 require (
-	github.com/dervgen/graft-common v0.1.0
+	github.com/dervgen/graft-common v0.1.1
 	modernc.org/sqlite v1.64.0
 )
 

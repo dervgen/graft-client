@@ -56,7 +56,7 @@ func TestLocalWorkspaceForkerReadWriteDepsAndGuards(t *testing.T) {
 	reg := workspace.NewRegistry()
 	now := time.Now().UTC()
 	for _, ws := range []workspace.Workspace{
-		{ID: "ws_base", Repo: "acme/alpha", Branch: "main", Root: srcRoot, Mode: workspace.ModeExec, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: "ws_base", Repo: "acme/alpha", RepoURL: "https://github.com/acme/alpha", BoundKeyID: "git_1", Branch: "main", Root: srcRoot, Mode: workspace.ModeExec, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
 		{ID: "ws_ro", Repo: "acme/ro", Branch: "main", Root: srcRoot, Mode: workspace.ModeRead, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
 		{ID: "ws_dep", Repo: "acme/shared", Branch: "main", Root: depRoot, Mode: workspace.ModeRead, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
 	} {
@@ -88,6 +88,9 @@ func TestLocalWorkspaceForkerReadWriteDepsAndGuards(t *testing.T) {
 	})
 	if wsRead.ParentID != "ws_base" || wsRead.Mode != workspace.ModeRead || wsRead.Kind != workspace.KindSession {
 		t.Fatalf("unexpected read fork metadata: %+v", wsRead)
+	}
+	if wsRead.BaseSHA != headSHA || wsRead.RepoURL != "https://github.com/acme/alpha" || wsRead.BoundKeyID != "git_1" {
+		t.Fatalf("expected BaseSHA/RepoURL/BoundKeyID inherited on read fork, got %+v", wsRead)
 	}
 	b, err := os.ReadFile(filepath.Join(wsRead.Root, "README.md"))
 	if err != nil || string(b) != "baseline\n" {
@@ -153,5 +156,26 @@ func TestLocalWorkspaceForkerReadWriteDepsAndGuards(t *testing.T) {
 		Purpose:           "self dep",
 	}); !errors.Is(err, tools.ErrForkInvalid) {
 		t.Fatalf("expected ErrForkInvalid for self ro_dep, got %v", err)
+	}
+	if _, err := forker.ForkWorkspace(context.Background(), tools.ForkRequest{
+		SourceWorkspaceID: "ws_base",
+		RoDeps:            []string{"ws_dep:Shared", "ws_dep:shared"},
+		Purpose:           "case-insensitive dup",
+	}); !errors.Is(err, tools.ErrForkInvalid) {
+		t.Fatalf("expected ErrForkInvalid for case-insensitive dup ro_dep, got %v", err)
+	}
+	if _, err := forker.ForkWorkspace(context.Background(), tools.ForkRequest{
+		SourceWorkspaceID: "ws_base",
+		RoDeps:            []string{"ws_dep:" + workspace.PrimaryWorkspaceMountName("acme/alpha")},
+		Purpose:           "primary mount collision",
+	}); !errors.Is(err, tools.ErrForkInvalid) {
+		t.Fatalf("expected ErrForkInvalid for primary mount collision, got %v", err)
+	}
+	if _, err := forker.ForkWorkspace(context.Background(), tools.ForkRequest{
+		SourceWorkspaceID: "ws_base",
+		Fetch:             true,
+		Purpose:           "fetch without bridge",
+	}); !errors.Is(err, tools.ErrGitHubUnavailable) {
+		t.Fatalf("expected ErrGitHubUnavailable when fetch=true without fetcher, got %v", err)
 	}
 }

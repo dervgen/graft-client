@@ -321,6 +321,14 @@ func cmdRun(args []string) error {
 	if len(effectiveAllowed) == 0 {
 		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
 	}
+	defer func() {
+		_ = act.RecordOperation(agent.OperationRecord{
+			Event:       "agent_stop",
+			AgentID:     cfg.AgentID,
+			SandboxTier: string(tier),
+			Status:      "ok",
+		})
+	}()
 	bridges, err := agent.BuildRuntimeBridges(cfg, stateDir, reg, logger)
 	if err != nil {
 		return err
@@ -352,7 +360,7 @@ func cmdRun(args []string) error {
 		SandboxTmpfsBytes:  int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
 		MaxWorkspaceBytes:  int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
 		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
-		IsLoopbackListen:   agent.IsLoopbackBind(cfg.ConsoleURL),
+		IsLoopbackListen:   agent.IsLoopbackURL(cfg.ConsoleURL),
 		AllowedCommands:    effectiveAllowed,
 		CommandProfiles:    effectiveProfiles,
 		CustomCommands:     cfg.CustomCommands,
@@ -417,14 +425,6 @@ func cmdRun(args []string) error {
 		Action:      cfg.ConsoleURL,
 		Status:      "ok",
 	})
-	defer func() {
-		_ = act.RecordOperation(agent.OperationRecord{
-			Event:       "agent_stop",
-			AgentID:     cfg.AgentID,
-			SandboxTier: string(tier),
-			Status:      "ok",
-		})
-	}()
 
 	logger.Info("starting graft-agent",
 		"name", cfg.AgentName,
@@ -550,7 +550,34 @@ func cmdDoctor(args []string) error {
 		profiles = tools.DefaultEnabledProfileIDs()
 	}
 	fmt.Printf("command_profiles=%s\n", strings.Join(profiles, ","))
-	unwired := agent.UnwiredCapabilities(cfg.Capabilities, agent.DefaultWiredBridges())
+	wired := agent.DefaultWiredBridges()
+	hasGit := hasBinary("git")
+	if !hasGit {
+		wired.HasForker = false
+		wired.HasGitHub = false
+		wired.HasFleetSync = false
+	}
+	stateDir := filepath.Join(cfg.DataDir, "state")
+	if _, statErr := os.Stat(filepath.Join(stateDir, "git-hosts.enc")); statErr == nil {
+		if _, gErr := agent.NewGitHostStore(stateDir); gErr != nil {
+			wired.HasGitHub = false
+			wired.HasFleetSync = false
+			fmt.Printf("git_host_store=error (%v)\n", gErr)
+		}
+	}
+	wiredCount := 0
+	for _, ok := range []bool{
+		wired.HasForker, wired.HasGitHub, wired.HasInitEnv,
+		wired.HasRemoteRunner, wired.HasFleetStore, wired.HasFleetSync, wired.HasReviews,
+	} {
+		if ok {
+			wiredCount++
+		}
+	}
+	fmt.Printf("wired_bridges=%d/7 (forker=%v github=%v init_env=%v remote_runner=%v fleet_store=%v fleet_sync=%v reviews=%v)\n",
+		wiredCount, wired.HasForker, wired.HasGitHub, wired.HasInitEnv,
+		wired.HasRemoteRunner, wired.HasFleetStore, wired.HasFleetSync, wired.HasReviews)
+	unwired := agent.UnwiredCapabilities(cfg.Capabilities, wired)
 	if len(unwired) > 0 {
 		fmt.Printf("unwired_capabilities=%s\n", strings.Join(unwired, ","))
 	} else {
