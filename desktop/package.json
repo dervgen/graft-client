@@ -1,0 +1,29 @@
+{
+  "name": "graft-agent-desktop",
+  "version": "0.7.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Local Electron configuration UI for graft-agent (zero Tecton dependency): memory limits, directory access allowlist, and GitHub/GitLab credentials.",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "pnpm run build:renderer && pnpm run build:electron",
+    "check": "node test/check-no-tecton.mjs",
+    "start": "electron ."
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.0.0"
+  }
+}

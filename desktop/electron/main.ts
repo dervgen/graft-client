@@ -1,0 +1,153 @@
+import { app, BrowserWindow, dialog, ipcMain } from "electron";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import crypto from "node:crypto";
+import path from "node:path";
+import readline from "node:readline";
+
+let agentProc: ChildProcessWithoutNullStreams | null = null;
+let localBaseURL = "";
+let localToken = "";
+let mainWin: BrowserWindow | null = null;
+
+function resolveAgentBinary(): string {
+  if (process.env.GRAFT_AGENT_BIN && process.env.GRAFT_AGENT_BIN.trim()) {
+    return process.env.GRAFT_AGENT_BIN.trim();
+  }
+  const exe = process.platform === "win32" ? "graft-agent.exe" : "graft-agent";
+  return path.join(app.getAppPath(), "..", "bin", exe);
+}
+
+async function startLocalAPI(): Promise<void> {
+  const bin = resolveAgentBinary();
+  localToken = crypto.randomBytes(24).toString("hex");
+  const child = spawn(bin, ["ui-api", "--listen", "127.0.0.1:0", "--token-stdin"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  agentProc = child;
+  child.stdin.write(localToken + "\n");
+  child.stdin.end();
+
+  await new Promise<void>((resolve, reject) => {
+    const rl = readline.createInterface({ input: child.stdout });
+    const timer = setTimeout(() => {
+      rl.close();
+      reject(new Error("Timed out waiting for graft-agent ui-api startup"));
+    }, 10_000);
+    rl.once("line", (line) => {
+      clearTimeout(timer);
+      rl.close();
+      try {
+        const parsed = JSON.parse(line) as { addr?: string };
+        if (!parsed.addr) throw new Error("missing addr");
+        localBaseURL = `http://${parsed.addr}`;
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      rl.close();
+      reject(err);
+    });
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      rl.close();
+      if (!localBaseURL) {
+        reject(new Error(`graft-agent ui-api exited early with code ${code ?? "null"}`));
+      }
+    });
+  });
+}
+
+async function callLocalAPI(method: string, route: string, body?: unknown): Promise<unknown> {
+  if (!localBaseURL || !localToken) {
+    throw new Error("Local graft-agent API is not running");
+  }
+  const resp = await fetch(`${localBaseURL}${route}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${localToken}`,
+      Accept: "application/json",
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await resp.text();
+  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  if (!resp.ok) {
+    throw new Error(String(parsed?.message ?? parsed?.error ?? `HTTP ${resp.status}`));
+  }
+  return parsed;
+}
+
+function registerIPC(): void {
+  ipcMain.handle("graft:getStatus", () => callLocalAPI("GET", "/local/v1/status"));
+  ipcMain.handle("graft:getConfig", () => callLocalAPI("GET", "/local/v1/config"));
+  ipcMain.handle("graft:saveConfig", (_ev, cfg: unknown) => callLocalAPI("PUT", "/local/v1/config", cfg));
+  ipcMain.handle("graft:checkProject", (_ev, dirPath: string) =>
+    callLocalAPI("POST", "/local/v1/projects/check", { path: dirPath }),
+  );
+  ipcMain.handle("graft:listGitAccounts", () => callLocalAPI("GET", "/local/v1/git-accounts"));
+  ipcMain.handle("graft:addGitAccount", (_ev, input: unknown) =>
+    callLocalAPI("POST", "/local/v1/git-accounts", input),
+  );
+  ipcMain.handle("graft:verifyGitAccount", (_ev, id: string) =>
+    callLocalAPI("POST", `/local/v1/git-accounts/${encodeURIComponent(id)}/verify`),
+  );
+  ipcMain.handle("graft:deleteGitAccount", (_ev, id: string) =>
+    callLocalAPI("DELETE", `/local/v1/git-accounts/${encodeURIComponent(id)}`),
+  );
+  ipcMain.handle("graft:pickDirectory", async () => {
+    const res = await dialog.showOpenDialog(mainWin!, { properties: ["openDirectory"] });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0] ?? null;
+  });
+}
+
+async function createWindow(): Promise<void> {
+  mainWin = new BrowserWindow({
+    width: 960,
+    height: 680,
+    minWidth: 760,
+    minHeight: 540,
+    title: "graft-agent Local Settings",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  // Block navigation away from bundled local assets.
+  mainWin.webContents.on("will-navigate", (ev) => ev.preventDefault());
+  mainWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+
+  const devURL = process.env.VITE_DEV_SERVER_URL;
+  if (devURL) {
+    await mainWin.loadURL(devURL);
+  } else {
+    await mainWin.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  }
+}
+
+app.whenReady().then(async () => {
+  registerIPC();
+  try {
+    await startLocalAPI();
+  } catch (err) {
+    dialog.showErrorBox("graft-agent startup error", err instanceof Error ? err.message : String(err));
+  }
+  await createWindow();
+});
+
+app.on("before-quit", () => {
+  if (agentProc && !agentProc.killed) {
+    agentProc.kill("SIGTERM");
+    agentProc = null;
+  }
+});
+
+app.on("window-all-closed", () => {
+  app.quit();
+});
