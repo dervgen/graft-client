@@ -1,64 +1,142 @@
 # graft-client
 
-Open-core client components for **graft**:
+**`graft` 开源客户端组件仓（Apache-2.0）** — Open-core client components for **graft**:
 
-- **`cmd/graft-agent/`** — Cross-platform outbound local executor (`linux`, `darwin`, `windows` × `amd64` / `arm64`, zero CGO, zero third-party Go runtime dependencies), including the loopback-only `ui-api` server for the desktop app.
-- **`desktop/`** — Standalone Electron local configuration UI (**no `@dervgen/tecton-*` dependency**, hardened `contextIsolation` + `sandbox` + strict CSP `connect-src 'none'`) to manage memory/resource limits, allowed directory roots, and encrypted GitHub/GitLab credentials strictly on the user's machine.
-- **`extensions/graft-web-plugin/`** — Zero-build Manifest V3 Chrome Side Panel companion extension for Gemini Web confirmation prompts and risk policies (zero RPC/fetch/XHR interception).
-- **`protocol/`** — Open wire protocol specification (`contract.json`) and Go DTO / SSE helpers shared between `graft-client` and compatible control planes (`X-Graft-Protocol: 2026-12-21`).
+- **`cmd/graft-agent/`（CLI，必需，可独立运行）** — 跨平台仅出站本地执行器（`linux` / `darwin` / `windows` × `amd64` / `arm64`，零 CGO、零第三方 Go 运行时依赖）。**无需安装 Electron，仅凭 CLI 即可完整完成配对、运行、配置管理、操作记录与日志查看。**
+- **`desktop/`（Electron 桌面端，可选）** — 独立零 Tecton 的 Electron 本地管理与日志查看界面（**零 `@dervgen/tecton-*` 依赖**，强制 `contextIsolation` + `sandbox` + 严格 CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理资源上限、日志保留策略、目录白名单、GitHub/GitLab 加密凭证，并实时查看/检索/清理本地操作记录与日志。
+- **`extensions/graft-web-plugin/`（Chrome MV3 Side Panel，可选）** — 零构建伴生扩展，用于 Gemini Web 确认弹窗与风险策略（零 RPC/`fetch`/`XHR` 拦截）。
+- **`protocol/`** — 开放线协议规范（`contract.json`）与 Go DTO / SSE 辅助库（`X-Graft-Protocol: 2026-12-21`）。
+- **`scripts/demo_mock_console.go`** — 零外部依赖的回环模拟 `graft-console`，供开发者与 **Antigravity** 本地一键完成端到端安装与演示。
 
-## Quick Start
+> **完整安装与 Antigravity 一键演示手册**：请参阅 [PLAYBOOK.md](PLAYBOOK.md)。
 
-```bash
-# Build graft-agent for your OS
-go build ./cmd/graft-agent
+---
 
-# Pair with a compatible graft-server console
-./graft-agent login --console https://graft.example.com --name my-laptop
+## 架构：CLI + 可选 Electron（双组件解耦）
 
-# Run outbound tunnel (zero inbound ports required)
-./graft-agent run
-
-# Inspect local environment and sandbox tier
-./graft-agent doctor
-
-# Start the loopback-only local configuration API (used by desktop/)
-printf '%s\n' "$(openssl rand -hex 24)" | ./graft-agent ui-api --config ~/.graft/agent.json --listen 127.0.0.1:0 --token-stdin
+```text
+graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本地 GUI)
 ```
 
-## Security Guarantees
+两者共享同一份本地目录（**100% 留存开发者本机，永不上传控制面**）：
 
-1. **Outbound-Only**: `graft-agent` connects strictly outbound over HTTPS/443 (HTTP allowed on loopback only). The local `ui-api` enforces `127.0.0.1`/`localhost` binding and a bearer token (`>= 16` chars).
-2. **Local-Only Core Security State**: Memory/tmpfs/disk/timeout limits (`ResourceConfig`), allowed directory roots (`AllowedRoots`), GitHub/GitLab PATs (`git-hosts.enc` + `git-hosts.key`, AES-256-GCM, `0600`), SSH keys, source code, and command logs stay strictly on your machine.
-3. **Hardened Zero-Tecton Desktop UI**: `desktop/` runs with `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `connect-src 'none'`, and an ephemeral bearer token passed over `stdin`.
-4. **Local-First Redaction**: Output is scrubbed via `internal/telemetry.Redactor` before leaving the host.
-5. **Honest Sandbox Tiers**: Advertises real OS containment (`linux_bwrap`, `windows_wsl2_bwrap`, `macos_seatbelt`, `windows_appcontainer_job`, `windows_job_restricted`, `unsandboxed_trusted`).
-6. **Zero RPC Interception**: `extensions/graft-web-plugin` never patches `fetch`/`XHR` or reads Gemini Web cookies/CDP/WebChannel.
+| 文件 | 职责 | 权限 / 安全 |
+|---|---|---|
+| `<ConfigDir>/agent.json` | 控制台 URL、资源上限、`allowed_roots`、日志轮转与保留策略 | `0600` 原子写入 |
+| `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌 | `0600` 原子写入 |
+| `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT | AES-256-GCM，`0600` |
+| `<DataDir>/logs/operations.jsonl` | **本地操作记录**（`tool_call`、`call_cancel`、`pair`、`logout`、`config_update`、本地 Git 凭证变更；落盘前自动脱敏与按体积轮转） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
+| `<DataDir>/logs/agent.log` | **本地结构化运行日志**（JSONL；同时镜像可读文本至 stdout，落盘与输出双侧脱敏） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
 
-## Verification
+---
+
+## 服务策略（Session 模型）
+
+控制面（`graft-console`）采用统一的 **Session（活跃会话槽位）** 策略，避免干扰 Gemini Web 的 MCP 连接池：
+
+| 套餐 | 最大并发 Session | 有效期 | 调用量限制 | 备注 |
+|---|---|---|---|---|
+| **Free** | **1 个 session** | **可用 7 天**（自首次激活/建号起算） | **不限量**（`0`） | 体验完整本地执行与日志留存 |
+| **Pro** | **5 个 session** | 按订阅周期续费 | **不限量**（`0`） | 适合多机协作（笔记本 / 台式机 / 云开发机） |
+| **Ultra** | **不限量**（`0`） | 按订阅周期续费 | **不限量**（`0`） | 团队/重度多机不限活跃会话 |
+
+> **注**：本地 `operations.jsonl` 与 `agent.log` 始终留在开发者本机，不受云端套餐限制。
+
+---
+
+## 快速开始
+
+### 1. 仅 CLI 模式（零 Node / 零 Electron 依赖）
 
 ```bash
-# Go protocol & agent tests
+# 编译当前平台二进制（零 CGO）
+go build -o ./bin/graft-agent ./cmd/graft-agent        # Linux / macOS
+# Windows (pwsh): go build -o .\bin\graft-agent.exe .\cmd\graft-agent
+
+# 环境与路径自检（包含日志路径与 Electron 是否就绪）
+./bin/graft-agent doctor
+
+# 纯 CLI 配置资源上限、允许目录与日志策略
+./bin/graft-agent config set --max-mode exec --max-memory-mb 4096 --log-level info --log-retention-days 30 --log-payload-mode preview
+./bin/graft-agent config show
+
+# 配对并运行出站隧道（零入站端口要求）
+./bin/graft-agent login --console https://graft.example.com --name my-laptop
+./bin/graft-agent run
+
+# 查看本地状态、操作记录与日志（无需 Electron）
+./bin/graft-agent status
+./bin/graft-agent history --limit 50
+./bin/graft-agent history --status error --json
+./bin/graft-agent logs --lines 100 --level info
+./bin/graft-agent logs --follow
+```
+
+### 2. CLI + Electron 桌面端（可选）
+
+```bash
+cd desktop
+pnpm install
+pnpm run check   # 零 Tecton 与 Electron 安全守门
+pnpm run build   # 构建 Renderer (Vite) + Electron Main/Preload
+cd ..
+
+# 通过 CLI 启动桌面端（自动注入 GRAFT_AGENT_BIN 与 GRAFT_AGENT_CONFIG）
+./bin/graft-agent ui
+```
+
+> 若未安装 Electron，`graft-agent ui` 会友好提示当前 CLI-only 模式可完全独立运行。
+
+### 3. CLI 命令速查
+
+| 命令 | 说明 |
+|---|---|
+| `login` / `pair` | 通过 Device Code（`XXXX-XXXX`）与 `graft-console` 配对 |
+| `logout` | 吊销远端令牌并删除本地 `agent.token` |
+| `run [--log-level <lvl>]` | 启动出站 SSE + POST 隧道，本地脱敏写入操作记录与日志 |
+| `status [--json]` | 查看配对状态、沙箱档位、本地操作记录/日志条数与路径 |
+| `doctor` | 检查 OS、`git`、`rg`、`bwrap`、沙箱档位、日志目录与可选 Electron 状态 |
+| `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
+| `history [--limit N] [--tool T] [--status S] [--session ID] [--q Q] [--json] [--clear]` | 查询、筛选或清空本地 `operations.jsonl` |
+| `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |
+| `ui [--desktop-dir <dir>]` | 启动可选 Electron 桌面端（缺失时提示 CLI 独立可用） |
+| `ui-api --listen 127.0.0.1:0 --token-stdin` | 启动仅回环 + Bearer 鉴权的本地 HTTP API（供 Electron 调用） |
+| `version` | 打印版本与平台信息 |
+
+---
+
+## 安全保证
+
+1. **仅出站连接**：`graft-agent` 仅主动出站连接 HTTPS/443（回环地址允许 HTTP）。本地 `ui-api` 强制绑定 `127.0.0.1`/`localhost` 并校验 `>= 16` 字节一次性 Bearer 令牌。
+2. **核心安全数据 100% 本地化**：资源上限、`allowed_roots`、GitHub/GitLab PAT（`git-hosts.enc`）、SSH 私钥、源码、**操作记录（`operations.jsonl`）与日志（`agent.log`）**均仅保存在本机。
+3. **落盘前双侧脱敏**：所有操作参数预览、argv、结果预览与结构化日志在写入磁盘及镜像 stdout 前均经过 `internal/telemetry.Redactor` 与敏感键名过滤。
+4. **加固零 Tecton Electron**：`desktop/` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP `connect-src 'none'`，禁止 `dangerouslySetInnerHTML`。
+5. **诚实沙箱档位**：如实上报 `linux_bwrap`、`windows_wsl2_bwrap`、`macos_seatbelt`、`windows_appcontainer_job`、`windows_job_restricted` 或 `unsandboxed_trusted`。
+6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。
+
+---
+
+## 验证命令
+
+```bash
+# Go 协议与 Agent 测试（含本地操作记录、日志脱敏、轮转、ui-api 与 Runner 记录测试）
 go test -count=1 ./protocol/... ./internal/agent/...
 
-# Cross-platform zero-CGO builds
+# 跨平台零 CGO 构建
 GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/graft-agent
 GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/graft-agent
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/graft-agent
 
-# Electron desktop security & zero-Tecton guard
+# Electron 零 Tecton 与安全守门
 node desktop/test/check-no-tecton.mjs
 
-# Extension tests (Node 22+)
+# Chrome 扩展测试（Node 22+）
 node --test extensions/graft-web-plugin/test/*.test.mjs
+
+# 开源卫生检查（无私有依赖、无内网 IP、无私钥）
 bash scripts/check-oss-hygiene.sh
 ```
 
-## Current Status & Roadmap
+## 许可证
 
-- **Implemented**: `protocol/contract.json` + tests, `graft-agent` CLI + `ui-api`, AES-256-GCM GitHub/GitLab vault (`githosts.go`), `ResourceConfig` + `AllowedRoots`, `desktop/` Electron UI scaffold & hardening check, `pathguard.go` + `sandbox_profiles.go`, and `graft-web-plugin` console client (`background/console-client.js`).
-- **Next**: Wire `pathguard.go`, `sandbox_profiles.go`, and `ResourceConfig.MaxMemoryMB` into OS-level command execution, add `project add` / `daemon install`, install `desktop/` npm dependencies for full `tsc`/`vite` packaging, and add the Monitor tab + pairing UI to `graft-web-plugin`.
-
-## License
-
-Apache-2.0 — see [LICENSE](LICENSE).
+Apache-2.0 — 见 [LICENSE](LICENSE)。

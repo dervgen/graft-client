@@ -1,0 +1,821 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-client/protocol"
+)
+
+const (
+	operationsFileName   = "operations.jsonl"
+	agentLogFileName     = "agent.log"
+	maxRotatedBackups    = 4
+	maxScanLineBytes     = 4 << 20
+	maxPreviewBytes      = 2048
+	maxFullPayloadBytes  = 16 * 1024
+	defaultOpsQueryLimit = 50
+	defaultLogQueryLimit = 200
+	maxQueryLimit        = 1000
+	maxAccessedPaths     = 64
+)
+
+// OperationRecord captures one locally audited graft-agent action (tool execution,
+// cancellation, pairing, logout, config update, or local git credential mutation).
+// Records are redacted strictly on the user's machine before hitting disk.
+type OperationRecord struct {
+	ID            string    `json:"id"`
+	Timestamp     time.Time `json:"timestamp"`
+	Event         string    `json:"event"` // tool_call | call_cancel | agent_start | agent_stop | pair | logout | config_update | git_account_add | git_account_verify | git_account_delete
+	CallID        string    `json:"call_id,omitempty"`
+	SessionID     string    `json:"session_id,omitempty"`
+	AgentID       string    `json:"agent_id,omitempty"`
+	WorkspaceID   string    `json:"workspace_id,omitempty"`
+	Repo          string    `json:"repo,omitempty"`
+	Tool          string    `json:"tool,omitempty"`
+	Action        string    `json:"action,omitempty"`
+	RiskTier      string    `json:"risk_tier,omitempty"`
+	SandboxTier   string    `json:"sandbox_tier,omitempty"`
+	Status        string    `json:"status"` // ok | running | completed | error | killed
+	IsError       bool      `json:"is_error,omitempty"`
+	ErrorCode     string    `json:"error_code,omitempty"`
+	ExitCode      int       `json:"exit_code,omitempty"`
+	DurationMS    int64     `json:"duration_ms,omitempty"`
+	ArgvPreview   string    `json:"argv_preview,omitempty"`
+	ArgsPreview   string    `json:"args_preview,omitempty"`
+	ResultPreview string    `json:"result_preview,omitempty"`
+	AccessedPaths []string  `json:"accessed_paths,omitempty"`
+}
+
+// LogEntry represents one redacted structured log record persisted in agent.log.
+type LogEntry struct {
+	Time  time.Time      `json:"time"`
+	Level string         `json:"level"`
+	Msg   string         `json:"msg"`
+	Attrs map[string]any `json:"attrs,omitempty"`
+}
+
+// OperationFilter filters persisted OperationRecord queries.
+type OperationFilter struct {
+	Limit     int
+	Tool      string
+	Status    string
+	SessionID string
+	Query     string
+}
+
+// LogFilter filters persisted LogEntry queries.
+type LogFilter struct {
+	Limit int
+	Level string // minimum level: debug | info | warn | error
+	Query string
+}
+
+// ActivityStore persists redacted local operation records and structured agent logs
+// under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
+// Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
+type ActivityStore struct {
+	mu       sync.Mutex
+	dir      string
+	opsPath  string
+	logPath  string
+	cfg      LoggingConfig
+	redactor *telemetry.Redactor
+	now      func() time.Time
+}
+
+// NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
+func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redactor) (*ActivityStore, error) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return nil, errors.New("agent: logs directory is required")
+	}
+	if cfg.RetentionDays <= 0 {
+		cfg.RetentionDays = 30
+	}
+	if cfg.MaxFileMB <= 0 {
+		cfg.MaxFileMB = 10
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.PayloadMode))
+	if mode == "" {
+		mode = "preview"
+	}
+	cfg.PayloadMode = mode
+	lvl := strings.ToLower(strings.TrimSpace(cfg.Level))
+	if lvl == "" {
+		lvl = "info"
+	}
+	cfg.Level = lvl
+	if redactor == nil {
+		redactor = telemetry.NewRedactor()
+	}
+	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
+		return nil, fmt.Errorf("agent: create logs dir %q: %w", cleanDir, err)
+	}
+	st := &ActivityStore{
+		dir:      cleanDir,
+		opsPath:  filepath.Join(cleanDir, operationsFileName),
+		logPath:  filepath.Join(cleanDir, agentLogFileName),
+		cfg:      cfg,
+		redactor: redactor,
+		now:      func() time.Time { return time.Now().UTC() },
+	}
+	st.pruneExpiredLocked(st.opsPath)
+	st.pruneExpiredLocked(st.logPath)
+	return st, nil
+}
+
+// Dir returns the local logs directory path.
+func (s *ActivityStore) Dir() string { return s.dir }
+
+// OperationsPath returns the active operations JSONL file path.
+func (s *ActivityStore) OperationsPath() string { return s.opsPath }
+
+// LogPath returns the active structured log JSONL file path.
+func (s *ActivityStore) LogPath() string { return s.logPath }
+
+func (s *ActivityStore) maxFileBytes() int64 {
+	return int64(s.cfg.MaxFileMB) << 20
+}
+
+func (s *ActivityStore) payloadLimit() int {
+	switch s.cfg.PayloadMode {
+	case "metadata":
+		return 0
+	case "full":
+		return maxFullPayloadBytes
+	default:
+		return maxPreviewBytes
+	}
+}
+
+func generateOpID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "op_" + hex.EncodeToString(b[:])
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes] + "...[truncated]"
+}
+
+func (s *ActivityStore) sanitizeString(raw string, maxBytes int) string {
+	if raw == "" {
+		return ""
+	}
+	clean := protocol.StripANSI(raw)
+	if s.redactor != nil {
+		clean = s.redactor.RedactString(clean)
+	}
+	return truncateUTF8(clean, maxBytes)
+}
+
+// ExtractArgvPreview extracts a redacted argv string from tool call arguments.
+func ExtractArgvPreview(args map[string]any, redactor *telemetry.Redactor) string {
+	if args == nil {
+		return ""
+	}
+	raw, ok := args["argv"]
+	if !ok || raw == nil {
+		return ""
+	}
+	var parts []string
+	switch v := raw.(type) {
+	case []string:
+		parts = v
+	case []any:
+		for _, item := range v {
+			if str, ok := item.(string); ok {
+				parts = append(parts, str)
+			}
+		}
+	default:
+		return ""
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	joined := protocol.StripANSI(strings.Join(parts, " "))
+	if redactor != nil {
+		joined = redactor.RedactString(joined)
+	}
+	return truncateUTF8(joined, maxPreviewBytes)
+}
+
+// FormatArgsPreview serializes redacted tool arguments up to maxBytes.
+func FormatArgsPreview(args map[string]any, redactor *telemetry.Redactor, maxBytes int) string {
+	if len(args) == 0 || maxBytes <= 0 {
+		return ""
+	}
+	var sanitized any = args
+	if redactor != nil {
+		sanitized = redactor.RedactAny(args)
+	}
+	raw, err := json.Marshal(sanitized)
+	if err != nil {
+		return ""
+	}
+	return truncateUTF8(string(raw), maxBytes)
+}
+
+// RecordOperation redacts and appends one OperationRecord to operations.jsonl.
+func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
+	if s == nil {
+		return nil
+	}
+	if rec.ID == "" {
+		rec.ID = generateOpID()
+	}
+	if rec.Timestamp.IsZero() {
+		rec.Timestamp = s.now()
+	}
+	if rec.Status == "" {
+		if rec.IsError {
+			rec.Status = "error"
+		} else {
+			rec.Status = "ok"
+		}
+	}
+	limit := s.payloadLimit()
+	rec.ArgvPreview = s.sanitizeString(rec.ArgvPreview, maxPreviewBytes)
+	if limit == 0 {
+		rec.ArgsPreview = ""
+		rec.ResultPreview = ""
+	} else {
+		rec.ArgsPreview = s.sanitizeString(rec.ArgsPreview, limit)
+		rec.ResultPreview = s.sanitizeString(rec.ResultPreview, limit)
+	}
+	if len(rec.AccessedPaths) > maxAccessedPaths {
+		rec.AccessedPaths = slices.Clone(rec.AccessedPaths[:maxAccessedPaths])
+	} else if len(rec.AccessedPaths) > 0 {
+		rec.AccessedPaths = slices.Clone(rec.AccessedPaths)
+	}
+	for i := range rec.AccessedPaths {
+		rec.AccessedPaths[i] = s.sanitizeString(rec.AccessedPaths[i], 512)
+	}
+	rec.Action = s.sanitizeString(rec.Action, 128)
+	rec.ErrorCode = s.sanitizeString(rec.ErrorCode, 128)
+
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	return s.appendLine(s.opsPath, line)
+}
+
+func (s *ActivityStore) appendLogEntry(entry LogEntry) error {
+	if s == nil {
+		return nil
+	}
+	if entry.Time.IsZero() {
+		entry.Time = s.now()
+	}
+	entry.Msg = s.sanitizeString(entry.Msg, maxFullPayloadBytes)
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	return s.appendLine(s.logPath, line)
+}
+
+func (s *ActivityStore) appendLine(targetPath string, line []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	s.rotateIfNeededLocked(targetPath, int64(len(line)))
+	f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, wErr := f.Write(line)
+	cErr := f.Close()
+	if wErr != nil {
+		return wErr
+	}
+	return cErr
+}
+
+func (s *ActivityStore) rotateIfNeededLocked(targetPath string, incomingBytes int64) {
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		return
+	}
+	if info.Size()+incomingBytes <= s.maxFileBytes() {
+		return
+	}
+	for i := maxRotatedBackups; i >= 1; i-- {
+		dst := fmt.Sprintf("%s.%d", targetPath, i)
+		if i == maxRotatedBackups {
+			_ = os.Remove(dst)
+			continue
+		}
+		next := fmt.Sprintf("%s.%d", targetPath, i+1)
+		_ = os.Rename(dst, next)
+	}
+	_ = os.Rename(targetPath, targetPath+".1")
+	s.pruneExpiredLocked(targetPath)
+}
+
+func (s *ActivityStore) pruneExpiredLocked(basePath string) {
+	if s.cfg.RetentionDays <= 0 {
+		return
+	}
+	cutoff := s.now().Add(-time.Duration(s.cfg.RetentionDays) * 24 * time.Hour)
+	for i := 1; i <= maxRotatedBackups; i++ {
+		p := fmt.Sprintf("%s.%d", basePath, i)
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(p)
+		}
+	}
+}
+
+// candidateFilesOrdered returns existing active and rotated files newest-first.
+func candidateFilesOrdered(basePath string) []string {
+	out := make([]string, 0, maxRotatedBackups+1)
+	if _, err := os.Stat(basePath); err == nil {
+		out = append(out, basePath)
+	}
+	for i := 1; i <= maxRotatedBackups; i++ {
+		p := fmt.Sprintf("%s.%d", basePath, i)
+		if _, err := os.Stat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func readLinesReversed(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	var lines []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), maxScanLineBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	slices.Reverse(lines)
+	return lines, nil
+}
+
+// QueryOperations returns matching operation records ordered newest-first plus total matched count.
+func (s *ActivityStore) QueryOperations(f OperationFilter) ([]OperationRecord, int, error) {
+	if s == nil {
+		return []OperationRecord{}, 0, nil
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultOpsQueryLimit
+	}
+	if limit > maxQueryLimit {
+		limit = maxQueryLimit
+	}
+	toolFilter := strings.ToLower(strings.TrimSpace(f.Tool))
+	statusFilter := strings.ToLower(strings.TrimSpace(f.Status))
+	sessionFilter := strings.TrimSpace(f.SessionID)
+	q := strings.ToLower(strings.TrimSpace(f.Query))
+
+	var matched []OperationRecord
+	total := 0
+	for _, p := range candidateFilesOrdered(s.opsPath) {
+		lines, err := readLinesReversed(p)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, line := range lines {
+			var rec OperationRecord
+			if json.Unmarshal([]byte(line), &rec) != nil {
+				continue
+			}
+			if toolFilter != "" && strings.ToLower(rec.Tool) != toolFilter && strings.ToLower(rec.Event) != toolFilter {
+				continue
+			}
+			if statusFilter != "" && strings.ToLower(rec.Status) != statusFilter {
+				continue
+			}
+			if sessionFilter != "" && rec.SessionID != sessionFilter {
+				continue
+			}
+			if q != "" {
+				haystack := strings.ToLower(strings.Join([]string{
+					rec.ID, rec.Event, rec.CallID, rec.SessionID, rec.WorkspaceID,
+					rec.Repo, rec.Tool, rec.Action, rec.ErrorCode, rec.ArgvPreview,
+					rec.ArgsPreview, rec.ResultPreview,
+				}, " "))
+				if !strings.Contains(haystack, q) {
+					continue
+				}
+			}
+			total++
+			if len(matched) < limit {
+				matched = append(matched, rec)
+			}
+		}
+	}
+	if matched == nil {
+		matched = []OperationRecord{}
+	}
+	return matched, total, nil
+}
+
+// ClearOperations deletes the active and rotated operation history files.
+func (s *ActivityStore) ClearOperations() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return removeWithBackups(s.opsPath)
+}
+
+func levelRank(lvl string) int {
+	switch strings.ToLower(strings.TrimSpace(lvl)) {
+	case "debug":
+		return 0
+	case "info", "":
+		return 1
+	case "warn", "warning":
+		return 2
+	case "error":
+		return 3
+	default:
+		return 1
+	}
+}
+
+// QueryLogs returns matching structured log entries ordered newest-first plus total matched count.
+func (s *ActivityStore) QueryLogs(f LogFilter) ([]LogEntry, int, error) {
+	if s == nil {
+		return []LogEntry{}, 0, nil
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultLogQueryLimit
+	}
+	if limit > maxQueryLimit {
+		limit = maxQueryLimit
+	}
+	minRank := -1
+	if strings.TrimSpace(f.Level) != "" {
+		minRank = levelRank(f.Level)
+	}
+	q := strings.ToLower(strings.TrimSpace(f.Query))
+
+	var matched []LogEntry
+	total := 0
+	for _, p := range candidateFilesOrdered(s.logPath) {
+		lines, err := readLinesReversed(p)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, line := range lines {
+			var entry LogEntry
+			if json.Unmarshal([]byte(line), &entry) != nil {
+				continue
+			}
+			if minRank >= 0 && levelRank(entry.Level) < minRank {
+				continue
+			}
+			if q != "" {
+				attrsJSON, _ := json.Marshal(entry.Attrs)
+				haystack := strings.ToLower(entry.Level + " " + entry.Msg + " " + string(attrsJSON))
+				if !strings.Contains(haystack, q) {
+					continue
+				}
+			}
+			total++
+			if len(matched) < limit {
+				matched = append(matched, entry)
+			}
+		}
+	}
+	if matched == nil {
+		matched = []LogEntry{}
+	}
+	return matched, total, nil
+}
+
+// ClearLogs deletes the active and rotated structured log files.
+func (s *ActivityStore) ClearLogs() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return removeWithBackups(s.logPath)
+}
+
+func removeWithBackups(basePath string) error {
+	var firstErr error
+	if err := os.Remove(basePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		firstErr = err
+	}
+	for i := 1; i <= maxRotatedBackups; i++ {
+		if err := os.Remove(fmt.Sprintf("%s.%d", basePath, i)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// Stats returns counts of stored operation records and log entries without loading payloads into memory.
+func (s *ActivityStore) Stats() (opsCount int, logsCount int) {
+	if s == nil {
+		return 0, 0
+	}
+	opsCount = countJSONLLines(s.opsPath)
+	logsCount = countJSONLLines(s.logPath)
+	return opsCount, logsCount
+}
+
+func countJSONLLines(basePath string) int {
+	total := 0
+	for _, p := range candidateFilesOrdered(basePath) {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64*1024), maxScanLineBytes)
+		for sc.Scan() {
+			if strings.TrimSpace(sc.Text()) != "" {
+				total++
+			}
+		}
+		_ = f.Close()
+	}
+	return total
+}
+
+// FollowLogs polls agent.log for newly appended entries until ctx is canceled.
+func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, emit func(LogEntry)) error {
+	if s == nil || emit == nil {
+		return nil
+	}
+	var offset int64
+	if info, err := os.Stat(s.logPath); err == nil {
+		offset = info.Size()
+	}
+	minRank := -1
+	if strings.TrimSpace(minLevel) != "" {
+		minRank = levelRank(minLevel)
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			info, err := os.Stat(s.logPath)
+			if err != nil {
+				offset = 0
+				continue
+			}
+			if info.Size() < offset {
+				// Rotated or cleared; start from beginning of new file.
+				offset = 0
+			}
+			if info.Size() == offset {
+				continue
+			}
+			f, err := os.Open(s.logPath)
+			if err != nil {
+				continue
+			}
+			if _, err := f.Seek(offset, io.SeekStart); err == nil {
+				sc := bufio.NewScanner(f)
+				sc.Buffer(make([]byte, 0, 64*1024), maxScanLineBytes)
+				for sc.Scan() {
+					line := strings.TrimSpace(sc.Text())
+					if line == "" {
+						continue
+					}
+					var entry LogEntry
+					if json.Unmarshal([]byte(line), &entry) != nil {
+						continue
+					}
+					if minRank >= 0 && levelRank(entry.Level) < minRank {
+						continue
+					}
+					if q != "" {
+						attrsJSON, _ := json.Marshal(entry.Attrs)
+						haystack := strings.ToLower(entry.Level + " " + entry.Msg + " " + string(attrsJSON))
+						if !strings.Contains(haystack, q) {
+							continue
+						}
+					}
+					emit(entry)
+				}
+				if pos, sErr := f.Seek(0, io.SeekCurrent); sErr == nil {
+					offset = pos
+				}
+			}
+			_ = f.Close()
+		}
+	}
+}
+
+// NewLogHandler returns a slog.Handler that writes redacted logs to agent.log
+// and optionally mirrors human-readable text logs to mirror (e.g. os.Stdout).
+func (s *ActivityStore) NewLogHandler(mirror io.Writer) slog.Handler {
+	lvl := telemetry.ParseLogLevel(s.cfg.Level)
+	var mirrorHandler slog.Handler
+	if mirror != nil {
+		mirrorHandler = slog.NewTextHandler(mirror, &slog.HandlerOptions{Level: lvl})
+	}
+	return &activityLogHandler{
+		store:    s,
+		minLevel: lvl,
+		mirror:   mirrorHandler,
+	}
+}
+
+type activityLogHandler struct {
+	store    *ActivityStore
+	minLevel slog.Level
+	mirror   slog.Handler
+	attrs    []slog.Attr
+	groups   []string
+}
+
+func (h *activityLogHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= h.minLevel
+}
+
+func (h *activityLogHandler) sanitizeValue(key string, v slog.Value) any {
+	v = v.Resolve()
+	if telemetry.IsSensitiveKey(key) {
+		return "[REDACTED]"
+	}
+	switch v.Kind() {
+	case slog.KindString:
+		return h.store.sanitizeString(v.String(), maxPreviewBytes)
+	case slog.KindInt64:
+		return v.Int64()
+	case slog.KindUint64:
+		return v.Uint64()
+	case slog.KindFloat64:
+		return v.Float64()
+	case slog.KindBool:
+		return v.Bool()
+	case slog.KindDuration:
+		return v.Duration().String()
+	case slog.KindTime:
+		return v.Time().UTC().Format(time.RFC3339Nano)
+	case slog.KindGroup:
+		m := make(map[string]any)
+		for _, a := range v.Group() {
+			m[a.Key] = h.sanitizeValue(a.Key, a.Value)
+		}
+		return m
+	case slog.KindAny:
+		if errVal, ok := v.Any().(error); ok && errVal != nil {
+			return h.store.sanitizeString(errVal.Error(), maxPreviewBytes)
+		}
+		if h.store.redactor != nil {
+			return h.store.redactor.RedactAny(v.Any())
+		}
+		return v.Any()
+	default:
+		return h.store.sanitizeString(v.String(), maxPreviewBytes)
+	}
+}
+
+func (h *activityLogHandler) Handle(ctx context.Context, rec slog.Record) error {
+	attrs := make(map[string]any)
+	apply := func(a slog.Attr) {
+		target := attrs
+		for _, g := range h.groups {
+			sub, ok := target[g].(map[string]any)
+			if !ok {
+				sub = make(map[string]any)
+				target[g] = sub
+			}
+			target = sub
+		}
+		target[a.Key] = h.sanitizeValue(a.Key, a.Value)
+	}
+	for _, a := range h.attrs {
+		apply(a)
+	}
+	rec.Attrs(func(a slog.Attr) bool {
+		apply(a)
+		return true
+	})
+	if len(attrs) == 0 {
+		attrs = nil
+	}
+	_ = h.store.appendLogEntry(LogEntry{
+		Time:  rec.Time.UTC(),
+		Level: rec.Level.String(),
+		Msg:   rec.Message,
+		Attrs: attrs,
+	})
+	if h.mirror != nil && h.mirror.Enabled(ctx, rec.Level) {
+		// Redact mirrored record text/attrs too so stdout never leaks registered secrets.
+		safe := slog.NewRecord(rec.Time, rec.Level, h.store.sanitizeString(rec.Message, maxFullPayloadBytes), rec.PC)
+		rec.Attrs(func(a slog.Attr) bool {
+			if telemetry.IsSensitiveKey(a.Key) {
+				safe.AddAttrs(slog.String(a.Key, "[REDACTED]"))
+			} else if a.Value.Kind() == slog.KindString {
+				safe.AddAttrs(slog.String(a.Key, h.store.sanitizeString(a.Value.String(), maxPreviewBytes)))
+			} else if errVal, ok := a.Value.Any().(error); ok && errVal != nil {
+				safe.AddAttrs(slog.String(a.Key, h.store.sanitizeString(errVal.Error(), maxPreviewBytes)))
+			} else {
+				safe.AddAttrs(a)
+			}
+			return true
+		})
+		_ = h.mirror.Handle(ctx, safe)
+	}
+	return nil
+}
+
+func (h *activityLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	merged := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
+	merged = append(merged, h.attrs...)
+	merged = append(merged, attrs...)
+	var m slog.Handler
+	if h.mirror != nil {
+		safeAttrs := make([]slog.Attr, len(attrs))
+		for i, a := range attrs {
+			if telemetry.IsSensitiveKey(a.Key) {
+				safeAttrs[i] = slog.String(a.Key, "[REDACTED]")
+			} else if a.Value.Kind() == slog.KindString {
+				safeAttrs[i] = slog.String(a.Key, h.store.sanitizeString(a.Value.String(), maxPreviewBytes))
+			} else {
+				safeAttrs[i] = a
+			}
+		}
+		m = h.mirror.WithAttrs(safeAttrs)
+	}
+	return &activityLogHandler{
+		store:    h.store,
+		minLevel: h.minLevel,
+		mirror:   m,
+		attrs:    merged,
+		groups:   slices.Clone(h.groups),
+	}
+}
+
+func (h *activityLogHandler) WithGroup(name string) slog.Handler {
+	if strings.TrimSpace(name) == "" {
+		return h
+	}
+	groups := make([]string, 0, len(h.groups)+1)
+	groups = append(groups, h.groups...)
+	groups = append(groups, name)
+	var m slog.Handler
+	if h.mirror != nil {
+		m = h.mirror.WithGroup(name)
+	}
+	return &activityLogHandler{
+		store:    h.store,
+		minLevel: h.minLevel,
+		mirror:   m,
+		attrs:    slices.Clone(h.attrs),
+		groups:   groups,
+	}
+}

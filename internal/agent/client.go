@@ -28,17 +28,33 @@ type LocalExecutor interface {
 
 // Runner maintains an outbound SSE tunnel and heartbeat loop against graft-console.
 type Runner struct {
-	cfg     Config
-	token   string
-	version string
-	exec    LocalExecutor
-	httpCli *http.Client
-	sseCli  *http.Client
-	logger  *slog.Logger
+	cfg      Config
+	token    string
+	version  string
+	exec     LocalExecutor
+	httpCli  *http.Client
+	sseCli   *http.Client
+	logger   *slog.Logger
+	activity *ActivityStore
 
 	mu       sync.Mutex
 	inFlight map[string]context.CancelFunc
 	lastID   string
+}
+
+// SetActivityStore attaches a local ActivityStore so every tool call and cancel
+// is recorded (redacted) to disk for CLI and Electron inspection.
+func (r *Runner) SetActivityStore(store *ActivityStore) {
+	r.mu.Lock()
+	r.activity = store
+	r.mu.Unlock()
+}
+
+func (r *Runner) getActivity() *ActivityStore {
+	r.mu.Lock()
+	st := r.activity
+	r.mu.Unlock()
+	return st
 }
 
 // NewRunner creates an outbound agent Runner.
@@ -316,6 +332,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 }
 
 func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallRequest) {
+	started := time.Now()
 	callCtx, cancel := context.WithCancel(parentCtx)
 	r.mu.Lock()
 	r.inFlight[call.CallID] = cancel
@@ -353,6 +370,64 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 	}
 
 	res := r.exec.Execute(callCtx, call, emitChunk)
+	durationMS := time.Since(started).Milliseconds()
+	errCode := string(res.ErrorCode)
+	if errCode == "" {
+		errCode = res.Telemetry.ErrorCode
+	}
+	if act := r.getActivity(); act != nil {
+		status := "completed"
+		if res.ErrorCode == protocol.ErrCodeKilled {
+			status = "killed"
+		} else if res.IsError {
+			status = "error"
+		}
+		wsID := res.Telemetry.WorkspaceID
+		if wsID == "" {
+			if raw, ok := call.Arguments["workspace_id"].(string); ok {
+				wsID = raw
+			}
+		}
+		_ = act.RecordOperation(OperationRecord{
+			Event:         "tool_call",
+			CallID:        call.CallID,
+			SessionID:     call.SessionID,
+			AgentID:       r.cfg.AgentID,
+			WorkspaceID:   wsID,
+			Repo:          res.Telemetry.Repo,
+			Tool:          call.Tool,
+			Action:        res.Telemetry.Action,
+			RiskTier:      call.RiskTier,
+			SandboxTier:   string(r.exec.SandboxTier()),
+			Status:        status,
+			IsError:       res.IsError,
+			ErrorCode:     errCode,
+			ExitCode:      res.Telemetry.ExitCode,
+			DurationMS:    durationMS,
+			ArgvPreview:   ExtractArgvPreview(call.Arguments, act.redactor),
+			ArgsPreview:   FormatArgsPreview(call.Arguments, act.redactor, act.payloadLimit()),
+			ResultPreview: res.Text,
+			AccessedPaths: res.Telemetry.AccessedPaths,
+		})
+	}
+	if r.logger != nil {
+		level := slog.LevelInfo
+		status := "completed"
+		if res.ErrorCode == protocol.ErrCodeKilled {
+			status = "killed"
+			level = slog.LevelWarn
+		} else if res.IsError {
+			status = "error"
+			level = slog.LevelWarn
+		}
+		r.logger.Log(parentCtx, level, "tool call finished",
+			"call_id", call.CallID,
+			"tool", call.Tool,
+			"status", status,
+			"duration_ms", durationMS,
+			"error_code", errCode,
+		)
+	}
 	if len(res.Text) > protocol.MaxResultTextBytes {
 		res.Text = res.Text[:protocol.MaxResultTextBytes] + "\n...[truncated by agent]"
 	}
@@ -367,6 +442,17 @@ func (r *Runner) cancelCall(callID string) {
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
+		if act := r.getActivity(); act != nil {
+			_ = act.RecordOperation(OperationRecord{
+				Event:   "call_cancel",
+				CallID:  callID,
+				AgentID: r.cfg.AgentID,
+				Status:  "killed",
+			})
+		}
+		if r.logger != nil {
+			r.logger.Info("canceled in-flight tool call", "call_id", callID)
+		}
 	}
 }
 

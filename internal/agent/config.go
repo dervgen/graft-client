@@ -32,6 +32,14 @@ type ResourceConfig struct {
 	CommandTimeoutSeconds int `json:"command_timeout_seconds"`
 }
 
+// LoggingConfig controls local-only operation history and structured log persistence.
+type LoggingConfig struct {
+	RetentionDays int    `json:"retention_days,omitempty"` // default 30 (1..365)
+	MaxFileMB     int    `json:"max_file_mb,omitempty"`    // default 10 (1..100)
+	PayloadMode   string `json:"payload_mode,omitempty"`   // "metadata" | "preview" (default) | "full"
+	Level         string `json:"level,omitempty"`          // "debug" | "info" (default) | "warn" | "error"
+}
+
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.
 type Config struct {
@@ -43,6 +51,7 @@ type Config struct {
 	AllowUnsandboxed   bool                       `json:"allow_unsandboxed_exec,omitempty"`
 	MaxExecConcurrency int                        `json:"max_exec_concurrency,omitempty"`
 	Resources          ResourceConfig             `json:"resources"`
+	Logging            LoggingConfig              `json:"logging"`
 	AllowedRoots       []string                   `json:"allowed_roots,omitempty"`
 	Capabilities       protocol.AgentCapabilities `json:"capabilities"`
 	AllowedCommands    []string                   `json:"allowed_commands,omitempty"`
@@ -83,6 +92,15 @@ func DefaultDataDir() string {
 	return filepath.Join(DefaultConfigDir(), "data")
 }
 
+// DefaultLogsDir returns the local directory storing operation history and agent logs.
+func DefaultLogsDir(cfg Config) string {
+	dataDir := strings.TrimSpace(cfg.DataDir)
+	if dataDir == "" {
+		dataDir = DefaultDataDir()
+	}
+	return filepath.Join(dataDir, "logs")
+}
+
 // DefaultConfig builds conservative defaults for a new local graft-agent.
 func DefaultConfig() Config {
 	host, _ := os.Hostname()
@@ -100,6 +118,12 @@ func DefaultConfig() Config {
 			TmpfsMB:               512,
 			MaxDiskGB:             20,
 			CommandTimeoutSeconds: 120,
+		},
+		Logging: LoggingConfig{
+			RetentionDays: 30,
+			MaxFileMB:     10,
+			PayloadMode:   "preview",
+			Level:         "info",
 		},
 		Capabilities: protocol.AgentCapabilities{
 			AllowFork:        true,
@@ -149,6 +173,18 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.Resources.MaxDiskGB <= 0 {
 		cfg.Resources.MaxDiskGB = 20
 	}
+	if cfg.Logging.RetentionDays <= 0 {
+		cfg.Logging.RetentionDays = 30
+	}
+	if cfg.Logging.MaxFileMB <= 0 {
+		cfg.Logging.MaxFileMB = 10
+	}
+	if strings.TrimSpace(cfg.Logging.PayloadMode) == "" {
+		cfg.Logging.PayloadMode = "preview"
+	}
+	if strings.TrimSpace(cfg.Logging.Level) == "" {
+		cfg.Logging.Level = "info"
+	}
 	return cfg, nil
 }
 
@@ -178,6 +214,22 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.Resources.CommandTimeoutSeconds < 5 || cfg.Resources.CommandTimeoutSeconds > 3600 {
 		return fmt.Errorf("agent: resources.command_timeout_seconds must be between 5 and 3600 (got %d)", cfg.Resources.CommandTimeoutSeconds)
+	}
+	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < 1 || cfg.Logging.RetentionDays > 365) {
+		return fmt.Errorf("agent: logging.retention_days must be between 1 and 365 (got %d)", cfg.Logging.RetentionDays)
+	}
+	if cfg.Logging.MaxFileMB != 0 && (cfg.Logging.MaxFileMB < 1 || cfg.Logging.MaxFileMB > 100) {
+		return fmt.Errorf("agent: logging.max_file_mb must be between 1 and 100 (got %d)", cfg.Logging.MaxFileMB)
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Logging.PayloadMode)) {
+	case "", "metadata", "preview", "full":
+	default:
+		return fmt.Errorf("agent: logging.payload_mode must be metadata, preview, or full (got %q)", cfg.Logging.PayloadMode)
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Logging.Level)) {
+	case "", "debug", "info", "warn", "warning", "error":
+	default:
+		return fmt.Errorf("agent: logging.level must be debug, info, warn, or error (got %q)", cfg.Logging.Level)
 	}
 	seenAliases := make(map[string]bool, len(cfg.Projects))
 	for _, proj := range cfg.Projects {

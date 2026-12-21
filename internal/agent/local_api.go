@@ -10,19 +10,27 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/dervgen/graft-client/internal/httpx"
 )
 
 // LocalAPIServer serves the loopback-only authenticated HTTP API consumed by the
-// Electron desktop configuration UI (memory limits, directory access, GitHub/GitLab).
+// Electron desktop configuration UI (memory limits, directory access, GitHub/GitLab,
+// and local operation history / logs).
 type LocalAPIServer struct {
 	configPath string
 	token      string
 	version    string
 	hasBwrap   bool
 	gitStore   *GitHostStore
+	activity   *ActivityStore
+}
+
+// SetActivityStore attaches the local ActivityStore backing /local/v1/operations and /local/v1/logs.
+func (s *LocalAPIServer) SetActivityStore(store *ActivityStore) {
+	s.activity = store
 }
 
 // NewLocalAPIServer constructs a LocalAPIServer enforcing a non-empty bearer token.
@@ -68,6 +76,10 @@ func (s *LocalAPIServer) Handler() http.Handler {
 	mux.HandleFunc("POST /local/v1/git-accounts", s.withAuth(s.handleAddGit))
 	mux.HandleFunc("POST /local/v1/git-accounts/{id}/verify", s.withAuth(s.handleVerifyGit))
 	mux.HandleFunc("DELETE /local/v1/git-accounts/{id}", s.withAuth(s.handleDeleteGit))
+	mux.HandleFunc("GET /local/v1/operations", s.withAuth(s.handleListOperations))
+	mux.HandleFunc("DELETE /local/v1/operations", s.withAuth(s.handleClearOperations))
+	mux.HandleFunc("GET /local/v1/logs", s.withAuth(s.handleListLogs))
+	mux.HandleFunc("DELETE /local/v1/logs", s.withAuth(s.handleClearLogs))
 	return mux
 }
 
@@ -103,6 +115,12 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	cfg, _ := LoadConfig(s.configPath)
 	_, tokErr := LoadToken(cfg.TokenFile)
 	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
+	opsCount, logsCount := 0, 0
+	logsDir := DefaultLogsDir(cfg)
+	if s.activity != nil {
+		opsCount, logsCount = s.activity.Stats()
+		logsDir = s.activity.Dir()
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"version":               s.version,
 		"os":                    runtime.GOOS,
@@ -114,7 +132,14 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"sandbox_tier":          tier,
 		"run_command_risk_tier": tier.DefaultRunCommandTier(),
 		"config_path":           s.configPath,
+		"logs_dir":              logsDir,
+		"operations_count":      opsCount,
+		"logs_count":            logsCount,
 		"git_accounts_count":    len(s.gitStore.List()),
+		"components": map[string]bool{
+			"cli":               true,
+			"electron_optional": true,
+		},
 	})
 }
 
@@ -139,6 +164,14 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 	if err := SaveConfig(s.configPath, cfg); err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 		return
+	}
+	if s.activity != nil {
+		_ = s.activity.RecordOperation(OperationRecord{
+			Event:   "config_update",
+			AgentID: cfg.AgentID,
+			Action:  "ui_api",
+			Status:  "ok",
+		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
@@ -188,6 +221,13 @@ func (s *LocalAPIServer) handleAddGit(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_git_account", err.Error())
 		return
 	}
+	if s.activity != nil {
+		_ = s.activity.RecordOperation(OperationRecord{
+			Event:  "git_account_add",
+			Action: string(sum.Provider),
+			Status: "ok",
+		})
+	}
 	httpx.WriteJSON(w, http.StatusCreated, sum)
 }
 
@@ -197,6 +237,18 @@ func (s *LocalAPIServer) handleVerifyGit(w http.ResponseWriter, r *http.Request)
 		httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
 		return
 	}
+	if s.activity != nil {
+		status := "ok"
+		if sum.Status != "verified" {
+			status = "error"
+		}
+		_ = s.activity.RecordOperation(OperationRecord{
+			Event:   "git_account_verify",
+			Action:  string(sum.Provider),
+			Status:  status,
+			IsError: status == "error",
+		})
+	}
 	httpx.WriteJSON(w, http.StatusOK, sum)
 }
 
@@ -204,6 +256,85 @@ func (s *LocalAPIServer) handleDeleteGit(w http.ResponseWriter, r *http.Request)
 	if err := s.gitStore.Delete(r.PathValue("id")); err != nil {
 		httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
 		return
+	}
+	if s.activity != nil {
+		_ = s.activity.RecordOperation(OperationRecord{
+			Event:  "git_account_delete",
+			Status: "ok",
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func parseLimitParam(raw string, fallback int) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
+		return n
+	}
+	return fallback
+}
+
+func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Request) {
+	if s.activity == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"operations": []OperationRecord{}, "total": 0, "path": ""})
+		return
+	}
+	q := r.URL.Query()
+	items, total, err := s.activity.QueryOperations(OperationFilter{
+		Limit:     parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		Tool:      q.Get("tool"),
+		Status:    q.Get("status"),
+		SessionID: q.Get("session_id"),
+		Query:     q.Get("q"),
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "operations_read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"operations": items,
+		"total":      total,
+		"path":       s.activity.OperationsPath(),
+	})
+}
+
+func (s *LocalAPIServer) handleClearOperations(w http.ResponseWriter, _ *http.Request) {
+	if s.activity != nil {
+		if err := s.activity.ClearOperations(); err != nil {
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "operations_clear_failed", err.Error())
+			return
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *LocalAPIServer) handleListLogs(w http.ResponseWriter, r *http.Request) {
+	if s.activity == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"logs": []LogEntry{}, "total": 0, "path": ""})
+		return
+	}
+	q := r.URL.Query()
+	items, total, err := s.activity.QueryLogs(LogFilter{
+		Limit: parseLimitParam(q.Get("limit"), defaultLogQueryLimit),
+		Level: q.Get("level"),
+		Query: q.Get("q"),
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logs_read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"logs":  items,
+		"total": total,
+		"path":  s.activity.LogPath(),
+	})
+}
+
+func (s *LocalAPIServer) handleClearLogs(w http.ResponseWriter, _ *http.Request) {
+	if s.activity != nil {
+		if err := s.activity.ClearLogs(); err != nil {
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logs_clear_failed", err.Error())
+			return
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
