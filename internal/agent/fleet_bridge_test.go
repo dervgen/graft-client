@@ -29,8 +29,8 @@ func (s *stubFleetGitHub) CloneRepo(ctx context.Context, req tools.GitHubCloneRe
 	return s.cloneFn(ctx, req)
 }
 
-func (s *stubFleetGitHub) PRStatus(context.Context, tools.GitHubPRStatusRequest) (tools.GitHubPRInfo, workspace.Workspace, error) {
-	return tools.GitHubPRInfo{}, workspace.Workspace{}, errors.New("unused")
+func (s *stubFleetGitHub) PRStatus(context.Context, tools.GitHubPRStatusRequest) (*tools.GitHubPRInfo, workspace.Workspace, error) {
+	return nil, workspace.Workspace{}, errors.New("unused")
 }
 
 func (s *stubFleetGitHub) SubmitPR(context.Context, tools.GitHubSubmitPRRequest) (tools.GitHubSubmitPRResult, error) {
