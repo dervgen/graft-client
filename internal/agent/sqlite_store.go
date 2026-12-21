@@ -176,7 +176,7 @@ func parseSQLiteTime(raw string) time.Time {
 func buildSQLiteDSN(dbPath string) string {
 	uriPath := filepath.ToSlash(dbPath)
 	// Windows drive-letter paths need forward slashes and a leading slash for RFC 3986 file:///C:/... URIs.
-	if len(uriPath) >= 2 && uriPath[1] == ':' && !strings.HasPrefix(uriPath, "/") {
+	if len(uriPath) >= 2 && ((uriPath[0] >= 'A' && uriPath[0] <= 'Z') || (uriPath[0] >= 'a' && uriPath[0] <= 'z')) && uriPath[1] == ':' && !strings.HasPrefix(uriPath, "/") {
 		uriPath = "/" + strings.ReplaceAll(uriPath, `\`, "/")
 	}
 	u := url.URL{

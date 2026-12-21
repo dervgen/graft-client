@@ -27,7 +27,7 @@ test("every IPC route in electron/main.ts matches a registered LocalAPIServer ro
   assert.ok(calls.length >= 15, `expected at least 15 local API calls in main.ts, found ${calls.length}`);
   for (const c of calls) {
     const method = c[1];
-    const rawRoute = c[2].replace(/\$\{query.*$/, "").split("?")[0].trim();
+    const rawRoute = c[2].replace(/\$\{[^}]*\?.*$/, "").split("?")[0].trim();
     const normalized = rawRoute.replaceAll(/\$\{[^}]+\}/g, ":param");
     assert.ok(registered.has(`${method} ${normalized}`), `IPC route ${method} ${normalized} missing from local_api.go`);
   }
@@ -45,9 +45,16 @@ test("preload.ts exposes every ipcMain.handle channel in main.ts", () => {
   }
 });
 
-test("electron security hardening flags remain enabled", () => {
+test("electron security hardening flags, shutdown cleanup, and audit table styles remain intact", () => {
   const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
   assert.ok(mainTS.includes("contextIsolation: true"));
   assert.ok(mainTS.includes("nodeIntegration: false"));
   assert.ok(mainTS.includes("sandbox: true"));
+  assert.ok(mainTS.includes("proc.exitCode !== null"), "shutdownLocalAPI must guard already-exited child");
+  assert.ok(mainTS.includes('localBaseURL = ""'), "shutdownLocalAPI must clear localBaseURL");
+  assert.ok(mainTS.includes('localToken = ""'), "shutdownLocalAPI must clear localToken");
+
+  const css = fs.readFileSync(path.join(desktopDir, "src/styles.css"), "utf8");
+  assert.ok(css.includes(".table-wrap"), "styles.css must define .table-wrap for SQLite audit tables");
+  assert.ok(css.includes(".data-table"), "styles.css must define .data-table for SQLite audit tables");
 });
