@@ -14,7 +14,7 @@
 
 ```text
 请严格按照 graft-client/PLAYBOOK.md 完成以下安装、验证与本地端到端演示（使用隔离临时目录，不要修改我的个人 ~/.graft-agent 配置）：
-1. 检查 Go（>= 1.27）与可选 Node/pnpm 环境，构建 ./bin/graft-agent（Windows 为 .\bin\graft-agent.exe）。
+1. 检查 Go（>= 1.27.4）与可选 Node/pnpm 环境，构建 ./bin/graft-agent（Windows 为 .\bin\graft-agent.exe）。
 2. 运行 graft-agent version、graft-agent doctor 和基础测试（go test -count=1 ./protocol/... ./internal/agent/... && node desktop/test/check-no-tecton.mjs）。
 3. 使用临时目录作为 demo 配置与数据目录，通过 graft-agent config set 验证纯 CLI 配置能力（max_mode=read、log_level=info、payload_mode=preview）。
 4. 启动 scripts/demo_mock_console.go（127.0.0.1 回环端口、--auto-approve），执行 graft-agent login 配对并运行 graft-agent run 接收演示调用（list_workspaces 成功 + list_files 缺工作区错误演示），完成后停止后台进程。
@@ -33,7 +33,7 @@ flowchart LR
   Console["graft-console\n(或 demo_mock_console.go)"]
   subgraph Local["开发者本机 (100% 核心安全数据留存本地)"]
     CLI["graft-agent CLI (必需，可独立运行)\nlogin / run / config / history / logs / ui"]
-    Files[("~/.graft-agent\nagent.json · agent.token\ngit-hosts.enc\nlogs/operations.jsonl\nlogs/agent.log")]
+    Files[("~/.graft-agent\nagent.json · agent.token\ngit-hosts.enc\nlogs/agent.db (WAL)\nlogs/operations.jsonl (compat)\nlogs/agent.log")]
     UIAPI["graft-agent ui-api\n127.0.0.1:0 + stdin Bearer"]
     Electron["desktop/ Electron UI (可选)\nZero-Tecton · CSP connect-src 'none'"]
   end
@@ -52,7 +52,7 @@ flowchart LR
 
 | 组件 | 必需？ | 依赖 | 说明 |
 |---|---|---|---|
-| **`graft-agent` CLI** | **必需** | Go `1.27+`（编译期）；**运行时零依赖** | 完整支持配对、隧道、配置管理、操作记录与日志查看 |
+| **`graft-agent` CLI** | **必需** | Go `1.27.4+`（编译期）；**运行时零依赖** | 完整支持配对、隧道、配置管理、操作记录与日志查看 |
 | **Electron Desktop (`desktop/`)** | 可选 | Node `22+`、`pnpm` | 本地可视化配置 + 加密 Git 凭证 + **Activity & Logs** 实时查看 |
 | **`graft-web-plugin`** | 可选 | Chrome `114+` | Gemini Web 侧边栏确认与监控插件（零构建依赖） |
 
@@ -94,6 +94,7 @@ flowchart LR
 
 **预期输出（关键字段）**：
 - `sandbox_tier=...`（仅 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`；macOS、Windows 或未装 `bwrap` 的 Linux 如实上报 `unsandboxed_trusted`）
+- `wired_bridges=7/7 (...)`（当 `git` 可用且 `git-hosts.enc` 正常时 `unwired_capabilities=none`）
 - `logs_dir=...`、`audit_db=.../agent.db`、`operations_file=.../operations.jsonl`、`log_file=.../agent.log`
 - 未装 Electron 时显示 `electron_ui=not installed (CLI-only mode fully supported)` — 这是正常状态。
 
@@ -145,10 +146,15 @@ $bin      = Resolve-Path ".\bin\graft-agent.exe"
 & $bin config set --config $demoCfg --max-memory-mb 2048 --log-level info --log-retention-days 14 --log-payload-mode preview
 & $bin config show --config $demoCfg
 
-# 2. 启动回环模拟 graft-console（默认自动批准 GRFT-DEMO）
-$mockLog = Join-Path $demoRoot "mock.log"
-$mockProc = Start-Process -FilePath go -ArgumentList "run","./scripts/demo_mock_console.go","--listen","127.0.0.1:18790","--auto-approve" -RedirectStandardOutput $mockLog -PassThru -NoNewWindow
-Start-Sleep -Seconds 2
+# 2. 编译并启动回环模拟 graft-console（直接执行二进制避免 go run 残留子进程）
+$mockBin  = Join-Path $demoRoot "demo_mock_console.exe"
+go build -o $mockBin ./scripts/demo_mock_console.go
+$mockLog  = Join-Path $demoRoot "mock.log"
+$mockProc = Start-Process -FilePath $mockBin -ArgumentList "--listen","127.0.0.1:18790","--auto-approve" -RedirectStandardOutput $mockLog -PassThru -NoNewWindow
+for ($i = 0; $i -lt 20; $i++) {
+  if ((Test-Path $mockLog) -and ((Get-Content $mockLog -Raw -ErrorAction SilentlyContinue) -match "READY ")) { break }
+  Start-Sleep -Milliseconds 100
+}
 Get-Content $mockLog
 
 # 3. 配对（auto-approve 会自动通过）
@@ -208,10 +214,15 @@ EOF
 "${BIN}" config set --config "${DEMO_CFG}" --max-memory-mb 2048 --log-level info --log-retention-days 14 --log-payload-mode preview
 "${BIN}" config show --config "${DEMO_CFG}"
 
-# 2. 启动回环模拟 graft-console
-go run ./scripts/demo_mock_console.go --listen 127.0.0.1:18790 --auto-approve > "${DEMO_ROOT}/mock.log" 2>&1 &
+# 2. 编译并启动回环模拟 graft-console
+MOCK_BIN="${DEMO_ROOT}/demo_mock_console"
+go build -o "${MOCK_BIN}" ./scripts/demo_mock_console.go
+"${MOCK_BIN}" --listen 127.0.0.1:18790 --auto-approve > "${DEMO_ROOT}/mock.log" 2>&1 &
 MOCK_PID=$!
-sleep 2
+for _ in $(seq 1 20); do
+  grep -q '^READY ' "${DEMO_ROOT}/mock.log" 2>/dev/null && break
+  sleep 0.1
+done
 cat "${DEMO_ROOT}/mock.log"
 
 # 3. 配对
@@ -241,7 +252,7 @@ wait "${AGENT_PID}" 2>/dev/null || true
 
 | 检查点 | 预期结果 |
 |---|---|
-| `mock.log` | 含 `PAIR_APPROVED device_id=agt_demo_local`、`AGENT_CONNECTED`、`RESULT call_id=call_demo_001`、`RESULT call_id=call_demo_002`、`DEMO_COMPLETE results=2` |
+| `mock.log` | 含 `PAIR_APPROVED device_id=agt_000000000001`、`AGENT_CONNECTED`、`RESULT call_id=call_0000000000000001`、`RESULT call_id=call_0000000000000002`、`DEMO_COMPLETE results=2` |
 | `graft-agent status --json` | `paired: true`、`operations_count >= 5`（`config_update`, `pair`, `agent_start`, 2× `tool_call`, `agent_stop`）、`logs_count >= 3` |
 | `graft-agent history` | 能看到 `tool_call:list_workspaces`（`completed`）和 `tool_call:list_files`（`error`），以及 `pair` / `config_update` |
 | `graft-agent logs` | 能看到 `starting graft-agent`、`connected to graft-console`、`tool call finished` |
