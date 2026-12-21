@@ -16,6 +16,8 @@ type ToolsExecutorAdapter struct {
 	Executor    *tools.Executor
 	Registry    *workspace.Registry
 	Redactor    *telemetry.Redactor
+	PluginHost  *PluginHost
+	Permissions []PermissionRule
 	SandboxKind protocol.SandboxTier
 }
 
@@ -57,6 +59,27 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 	}
 	if emitChunk != nil {
 		emitChunk("status", "executing "+req.Tool)
+	}
+	if len(a.Permissions) > 0 {
+		resource := ExtractPermissionResource(req.Tool, req.Arguments)
+		if eff, rule := EvaluatePermissions(a.Permissions, req.Tool, resource, EffectAllow); eff == EffectDeny {
+			msg := "permission denied by local agent rule"
+			if rule != nil {
+				msg = "permission denied by local agent rule (" + rule.Action + " " + rule.Resource + ")"
+			}
+			return protocol.CallResult{
+				Text:      msg,
+				IsError:   true,
+				ErrorCode: protocol.ErrCodeAgentDenied,
+			}
+		}
+	}
+	if a.PluginHost != nil && a.PluginHost.HasTool(req.Tool) {
+		res := a.PluginHost.Call(ctx, req.Tool, req.Arguments)
+		if a.Redactor != nil {
+			res.Text = a.Redactor.RedactString(res.Text)
+		}
+		return res
 	}
 	res := a.Executor.Execute(ctx, req.Tool, req.Arguments, callerMode)
 	text := res.Text

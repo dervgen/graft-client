@@ -147,6 +147,10 @@ func ScrubbedPluginEnv(base []string, pluginID string, cfg map[string]any) []str
 // Start launches an enabled MCP stdio plugin, runs initialize + tools/list, and registers
 // its namespaced ext_<id>_<tool> descriptors.
 func (h *PluginHost) Start(ctx context.Context, id string, cfg PluginConfig) ([]PluginToolDescriptor, error) {
+	return h.startWithExtraEnv(ctx, id, cfg, nil)
+}
+
+func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg PluginConfig, extraEnv []string) ([]PluginToolDescriptor, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
@@ -167,7 +171,7 @@ func (h *PluginHost) Start(ctx context.Context, id string, cfg PluginConfig) ([]
 	cfg.MaxTier = normalizeMaxTier(cfg.MaxTier)
 
 	cmd := exec.Command(cmdName, cfg.Args...)
-	cmd.Env = ScrubbedPluginEnv(os.Environ(), id, cfg.Config)
+	cmd.Env = append(ScrubbedPluginEnv(os.Environ(), id, cfg.Config), extraEnv...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("plugin_host: %s stdin pipe: %w", id, err)

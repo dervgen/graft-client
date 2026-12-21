@@ -36,6 +36,7 @@ type Runner struct {
 	sseCli   *http.Client
 	logger   *slog.Logger
 	activity *ActivityStore
+	plugins  *PluginHost
 
 	mu       sync.Mutex
 	inFlight map[string]context.CancelFunc
@@ -47,6 +48,13 @@ type Runner struct {
 func (r *Runner) SetActivityStore(store *ActivityStore) {
 	r.mu.Lock()
 	r.activity = store
+	r.mu.Unlock()
+}
+
+// SetPluginHost attaches a PluginHost so heartbeats advertise active plugin IDs.
+func (r *Runner) SetPluginHost(host *PluginHost) {
+	r.mu.Lock()
+	r.plugins = host
 	r.mu.Unlock()
 }
 
@@ -250,12 +258,21 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		})
 	}
 	start := time.Now()
+	var activePlugins []string
+	r.mu.Lock()
+	ph := r.plugins
+	r.mu.Unlock()
+	if ph != nil {
+		activePlugins = ph.EnabledNames()
+	}
 	hb := protocol.AgentHeartbeatRequest{
 		Version:         r.version,
 		SandboxTier:     r.exec.SandboxTier(),
 		MaxMode:         r.cfg.MaxMode,
 		Capabilities:    r.cfg.Capabilities,
 		AllowedCommands: r.cfg.AllowedCommands,
+		CommandProfiles: r.cfg.CommandProfiles,
+		Plugins:         activePlugins,
 		Projects:        projects,
 		Workspaces:      r.exec.Workspaces(),
 		InFlightCallIDs: inFlight,

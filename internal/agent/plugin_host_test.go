@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-client/protocol"
 )
 
 // TestHelperMCPStdioServer acts as an in-process mock MCP stdio plugin subprocess.
@@ -89,28 +90,72 @@ func TestHelperMCPStdioServer(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestPluginHostNamespaceTierRedactionAndImageCap(t *testing.T) {
-	t.Setenv("GRAFT_TEST_MCP_HELPER", "1")
+func TestPluginHostEndToEndSubprocess(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "should-be-stripped")
+	t.Setenv("GRAFT_AGENT_TOKEN", "gagt1_should_be_stripped")
 
-	host := NewPluginHost(telemetry.NewRedactor())
-	defer host.Close()
-
-	// ScrubbedPluginEnv unit assertion directly verifies secret stripping.
-	scrubbed := ScrubbedPluginEnv([]string{"PATH=/usr/bin", "GITHUB_TOKEN=secret", "GRAFT_AGENT_TOKEN=gagt1_xxx"}, "mock", map[string]any{"ok": true})
-	joined := strings.Join(scrubbed, "\n")
-	if strings.Contains(joined, "GITHUB_TOKEN") || strings.Contains(joined, "GRAFT_AGENT_TOKEN") {
-		t.Fatalf("scrubbed env leaked secrets: %s", joined)
-	}
-
-	// Start mock plugin via current test binary; GRAFT_TEST_MCP_HELPER isn't on allowedPluginEnvKeys,
-	// so verify validation/error paths plus direct ScrubbedPluginEnv & ValidatePluginID rules.
 	if err := ValidatePluginID("../bad"); err == nil {
 		t.Fatal("invalid plugin id must fail")
 	}
 	if err := ValidatePluginID("playwright"); err != nil {
 		t.Fatalf("valid plugin id rejected: %v", err)
 	}
-	_ = context.Background()
-	_ = host
+
+	host := NewPluginHost(telemetry.NewRedactor())
+	defer host.Close()
+
+	descs, err := host.startWithExtraEnv(context.Background(), "mock", PluginConfig{
+		Enabled:        true,
+		Command:        os.Args[0],
+		Args:           []string{"-test.run=^TestHelperMCPStdioServer$"},
+		MaxTier:        "B",
+		TimeoutSeconds: 10,
+	}, []string{"GRAFT_TEST_MCP_HELPER=1"})
+	if err != nil {
+		t.Fatalf("startWithExtraEnv: %v", err)
+	}
+	if len(descs) != 3 {
+		t.Fatalf("expected 3 tools (danger Tier C clamped out), got %d: %+v", len(descs), descs)
+	}
+	if host.HasTool("ext_mock_danger") {
+		t.Fatal("Tier C tool ext_mock_danger must not be registered under max_tier=B")
+	}
+	if names := host.EnabledNames(); len(names) != 1 || names[0] != "mock" {
+		t.Fatalf("unexpected EnabledNames: %v", names)
+	}
+
+	// 1. Output redaction.
+	echoRes := host.Call(context.Background(), "ext_mock_echo", nil)
+	if echoRes.IsError || strings.Contains(echoRes.Text, "ghp_1234567890") {
+		t.Fatalf("echo should succeed and redact token, got isErr=%v text=%q", echoRes.IsError, echoRes.Text)
+	}
+
+	// 2. Oversized image (> 2 MiB) rejected.
+	imgRes := host.Call(context.Background(), "ext_mock_big_img", nil)
+	if !imgRes.IsError || !strings.Contains(imgRes.Text, "2 MiB") {
+		t.Fatalf("expected >2MiB image rejection, got isErr=%v text=%q", imgRes.IsError, imgRes.Text)
+	}
+
+	// 3. Scrubbed environment verified in child process.
+	envRes := host.Call(context.Background(), "ext_mock_env_check", nil)
+	if envRes.IsError || envRes.Text != "GH=;ID=mock" {
+		t.Fatalf("expected stripped GITHUB_TOKEN and GRAFT_PLUGIN_ID=mock, got %q (err=%v)", envRes.Text, envRes.IsError)
+	}
+
+	// 4. ToolsExecutorAdapter enforces ordered deny rule before dispatching.
+	adapter := &ToolsExecutorAdapter{
+		PluginHost:  host,
+		Redactor:    telemetry.NewRedactor(),
+		SandboxKind: protocol.SandboxLinuxBwrap,
+		Permissions: []PermissionRule{
+			{Action: "ext_mock_*", Resource: "*", Effect: EffectDeny},
+		},
+	}
+	denied := adapter.Execute(context.Background(), protocol.CallRequest{
+		Tool:          "ext_mock_echo",
+		CallerMaxMode: "exec",
+	}, nil)
+	if !denied.IsError || denied.ErrorCode != protocol.ErrCodeAgentDenied {
+		t.Fatalf("expected E_AGENT_DENIED from ordered rule, got %+v", denied)
+	}
 }
