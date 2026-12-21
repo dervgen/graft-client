@@ -71,6 +71,12 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
       value: { language: "zh-SG" },
     });
     assert.equal(i18n.resolveLocale("auto"), "zh-CN");
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {},
+    });
+    assert.equal(i18n.resolveLocale("auto"), "en");
   } finally {
     if (origChrome === undefined) delete globalThis.chrome;
     else globalThis.chrome = origChrome;

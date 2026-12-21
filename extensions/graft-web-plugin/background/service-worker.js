@@ -571,7 +571,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
 
   if (typeof message.type !== "string" || !Object.hasOwn(handlers, message.type)) return false;
-  if (sender.tab && !CONTENT_SCRIPT_ALLOWED_TYPES.has(message.type)) {
+  const isExtensionPage =
+    typeof sender.url === "string" &&
+    sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`);
+  if (sender.tab && !isExtensionPage && !CONTENT_SCRIPT_ALLOWED_TYPES.has(message.type)) {
     sendResponse({ ok: false, error: "forbidden_sender" });
     return false;
   }

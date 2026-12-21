@@ -62,7 +62,7 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 ## 开发、打包与校验 / Development & Validation
 
 ```bash
-# 运行扩展单测与 MV3/CSP/i18n/零 RPC 校验（Node 22+）
+# 运行扩展单测与 MV3/CSP/i18n/零 RPC 校验（Node 22+，57 项单测与运行时回归）
 node --test extensions/graft-web-plugin/test/*.test.mjs
 node extensions/graft-web-plugin/test/validate.mjs
 

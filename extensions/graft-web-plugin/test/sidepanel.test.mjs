@@ -173,6 +173,7 @@ async function createPanelHarness(initial = {}) {
     lastDiagnostic: initial.lastDiagnostic || null,
   });
   const storageListeners = [];
+  const activatedListeners = [];
   const sentMessages = [];
   const timers = [];
   let failStorageSet = false;
@@ -192,7 +193,7 @@ async function createPanelHarness(initial = {}) {
     tabs: {
       query: (q) => tabsQueryHandler(q),
       sendMessage: async () => ({ ok: true, title: "Active Chat" }),
-      onActivated: { addListener: () => {} },
+      onActivated: { addListener: (fn) => activatedListeners.push(fn) },
       onUpdated: { addListener: () => {} },
     },
     windows: {
@@ -266,6 +267,10 @@ async function createPanelHarness(initial = {}) {
     setSendMessageHandler: (fn) => { sendMessageHandler = fn; },
     emitStorageChange: (changes) => {
       for (const fn of storageListeners) fn(changes, "local");
+    },
+    emitTabActivated: async () => {
+      for (const fn of activatedListeners) fn();
+      await new Promise((r) => setImmediate(r));
     },
     flush: () => new Promise((r) => setImmediate(r)),
   };
@@ -424,4 +429,78 @@ test("sidepanel History tab filters events, falls back for unknown reasons, and 
   await clearBtn.dispatch("click");
   await clearBtn.dispatch("click");
   assert.equal(p.sentMessages.filter((m) => m.type === "CLEAR_HISTORY").length, 1);
+
+  // Reset button arms, auto-disarms after timeout, and restores defaults on double-click.
+  p.byId.get("opt-dry-run").checked = true;
+  await p.byId.get("opt-dry-run").dispatch("change");
+  await p.flush();
+  assert.equal(p.storageData.settings.dryRun, true);
+  const resetBtn = p.byId.get("btn-reset");
+  await resetBtn.dispatch("click");
+  assert.equal(resetBtn.dataset.confirmArmed, "1");
+  const resetDisarm = p.timers.filter((t) => !t.cleared).at(-1);
+  resetDisarm.fn();
+  assert.equal(resetBtn.dataset.confirmArmed, "0");
+  await resetBtn.dispatch("click");
+  await resetBtn.dispatch("click");
+  await p.flush();
+  assert.equal(p.storageData.settings.dryRun, false);
+});
+
+test("sidepanel serializes overlapping settings writes, rolls back failed watchCb, and guards out-of-order tab refresh", async () => {
+  const p = await createPanelHarness({
+    settings: { enabled: true, defaultMode: "auto", language: "en", dryRun: false, allowUnknownTools: false },
+    conversations: {
+      conv_active: { cid: "conv_active", mode: "auto", watched: false, url: "https://gemini.google.com/app/conv_active", title: "Active Chat" },
+    },
+    sendMessageHandler: async () => ({ ok: false, error: "watch_fail" }),
+  });
+
+  // Concurrent settings mutations serialize so neither write clobbers the other.
+  p.byId.get("opt-dry-run").checked = true;
+  p.byId.get("opt-unknown").checked = true;
+  await Promise.all([
+    p.byId.get("opt-dry-run").dispatch("change"),
+    p.byId.get("opt-unknown").dispatch("change"),
+  ]);
+  await p.flush();
+  assert.equal(p.storageData.settings.dryRun, true);
+  assert.equal(p.storageData.settings.allowUnknownTools, true);
+
+  // Failed watch checkbox toggle rolls back visual state and reports error.
+  const activeBody = p.byId.get("active-conv-body");
+  const findWatchCb = (node) => {
+    for (const c of node.children || []) {
+      if (c.tagName === "INPUT") return c;
+      const found = findWatchCb(c);
+      if (found) return found;
+    }
+    return null;
+  };
+  const watchCb = findWatchCb(activeBody);
+  assert.ok(watchCb);
+  watchCb.checked = true;
+  await watchCb.dispatch("change");
+  assert.equal(watchCb.checked, false);
+  assert.match(p.byId.get("feedback").textContent, /watch_fail/);
+
+  // Out-of-order tabs.query results must not overwrite newer active tab info.
+  let resolveSlow;
+  let callIdx = 0;
+  p.setTabsQueryHandler(() => {
+    callIdx += 1;
+    if (callIdx === 1) {
+      return new Promise((resolve) => {
+        resolveSlow = () => resolve([{ id: 10, url: "https://gemini.google.com/app/stale_tab", title: "Stale Chat" }]);
+      });
+    }
+    return Promise.resolve([{ id: 20, url: "https://gemini.google.com/app/fresh_tab", title: "Fresh Chat" }]);
+  });
+  await p.emitTabActivated(); // slow call #1
+  await p.emitTabActivated(); // fast call #2
+  resolveSlow();
+  await p.flush();
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ");
+  assert.match(textOf(p.byId.get("active-conv-body")), /fresh_tab/);
+  assert.doesNotMatch(textOf(p.byId.get("active-conv-body")), /stale_tab/);
 });

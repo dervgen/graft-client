@@ -236,4 +236,6 @@ test("normalizeSettings and extractConversationInfo handle malformed inputs and 
   assert.equal(normalized.chat_bad_prefix.mode, "inherit");
   assert.equal(normalized.chat_bad_prefix.accountPrefix, "");
   assert.equal(Object.hasOwn(normalized, "chat_bad_prefix"), true);
+  assert.equal(sanitizeConversationTitle(null), "");
+  assert.deepEqual(normalizeConversations(null), {});
 });
