@@ -324,6 +324,19 @@ test("ignores non-graft prompts, repo paths, and unknown tools by default", () =
   });
   assert.equal(unknownTool.action, "skip");
   assert.equal(unknownTool.reason, "unknown_tool");
+
+  const codeSpoofedApp = evaluatePrompt({
+    text: "Allow OtherApp to read_file graft?",
+    appText: "Allow OtherApp to read_file ?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Allow once", ref: "once" },
+    ],
+    isExplicitDialog: true,
+    settings,
+  });
+  assert.equal(codeSpoofedApp.action, "ignore");
+  assert.equal(codeSpoofedApp.reason, "not_graft_prompt");
 });
 
 test("strips invisible/bidi chars and blocks overbroad always-allow suffixes", () => {
@@ -348,6 +361,8 @@ test("strips invisible/bidi chars and blocks overbroad always-allow suffixes", (
   }
 
   for (const label of [
+    "Always allow graft",
+    "Always allow graft forever",
     "Always allow graft to run everything",
     "Always allow graft and all apps",
     "Always allow graft and github_merge_pr",

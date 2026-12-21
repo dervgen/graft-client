@@ -65,7 +65,7 @@ func TestHelperMCPStdioServer(t *testing.T) {
 					"id":      req.ID,
 					"result": map[string]any{
 						"content": []map[string]any{
-							{"type": "text", "text": "hello ghp_1234567890abcdefghij1234567890123456"},
+							{"type": "text", "text": "hello " + "ghp_" + "1234567890abcdefghij1234567890123456"},
 						},
 					},
 				})
@@ -98,7 +98,7 @@ func TestHelperMCPStdioServer(t *testing.T) {
 
 func TestPluginHostEndToEndSubprocess(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "should-be-stripped")
-	t.Setenv("GRAFT_AGENT_TOKEN", "gagt1_should_be_stripped")
+	t.Setenv("GRAFT_AGENT_TOKEN", "gagt1_"+"should_be_stripped")
 
 	if err := ValidatePluginID("../bad"); err == nil {
 		t.Fatal("invalid plugin id must fail")

@@ -38,7 +38,7 @@
   const INVISIBLE_CHARS_RE = /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0\ufe00-\ufe0f\u2800]/gu;
 
   const ALWAYS_ALLOW_OVERBROAD_TOKEN_RE =
-    /(?:^|[^a-z0-9_])(?:all|everything|anything|any|always)(?:$|[^a-z0-9_])|所有|全部|任何|一切/iu;
+    /(?:^|[^a-z0-9_])(?:all|everything|anything|any|always|forever|permanently|global|globally|apps|tools)(?:$|[^a-z0-9_])|所有|全部|任何|一切|永久|全局/iu;
 
   const NEUTRAL_BUTTON_SUFFIX_RE =
     /^(?:this\s+action|this\s+tool|once|for\s+this\s+session|此操作|该操作|本操作|此工具|本次|此会话)?$/iu;
@@ -108,17 +108,21 @@
   function isToolAllowed(tool, effectiveSettings) {
     if (!tool || !effectiveSettings) return false;
     if (effectiveSettings.reviewMode) return false;
-    if (Object.prototype.hasOwnProperty.call(effectiveSettings.toolOverrides || {}, tool.name)) {
+    if (Object.hasOwn(effectiveSettings.toolOverrides || {}, tool.name)) {
       return effectiveSettings.toolOverrides[tool.name] === true;
     }
-    return Boolean(effectiveSettings.tiers && effectiveSettings.tiers[tool.tier]);
+    return Boolean(
+      effectiveSettings.tiers &&
+        Object.hasOwn(effectiveSettings.tiers, tool.tier) &&
+        effectiveSettings.tiers[tool.tier],
+    );
   }
 
   function highestRiskTier(tools) {
     let best = null;
     let bestRank = 0;
     for (const tool of tools) {
-      const rank = toolsMod.TIER_RANK[tool.tier] || 0;
+      const rank = Object.hasOwn(toolsMod.TIER_RANK, tool.tier) ? toolsMod.TIER_RANK[tool.tier] : 0;
       if (rank > bestRank) {
         bestRank = rank;
         best = tool.tier;
@@ -156,7 +160,9 @@
     if (NEUTRAL_BUTTON_SUFFIX_RE.test(suffix)) return true;
 
     // Check tools first so "Always allow graft and github_merge_pr" cannot pass via app-name match alone.
+    // Also reject app-only suffixes like "Always allow graft" that grant blanket access across all tools.
     const suffixTools = matchTools(suffix);
+    if (suffixTools.length === 0) return false;
     for (const st of suffixTools) {
       if (!matchedTools.some((mt) => mt.name === st.name)) {
         return false;
@@ -211,6 +217,10 @@
       typeof (input && input.text) === "string"
         ? input.text.replace(INVISIBLE_CHARS_RE, "").replace(/\s+/g, " ").trim()
         : "";
+    const appText =
+      typeof (input && input.appText) === "string"
+        ? input.appText.replace(INVISIBLE_CHARS_RE, "").replace(/\s+/g, " ").trim()
+        : text;
     const isExplicitDialog = Boolean(input && input.isExplicitDialog);
 
     if (!effective.enabled) {
@@ -236,7 +246,7 @@
 
     const matchedTools = matchTools(text);
     const matchedToolNames = matchedTools.map((t) => t.name);
-    const matchedApps = matchAppNames(text, effective.appNames);
+    const matchedApps = matchAppNames(appText, effective.appNames);
 
     // Always require an explicit configured app identifier (default "graft") so generic
     // tool names or English titles in unrelated dialogs can never trigger auto-approval.

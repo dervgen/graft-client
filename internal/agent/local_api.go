@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/dervgen/graft-client/internal/httpx"
 )
@@ -25,12 +28,24 @@ type LocalAPIServer struct {
 	version    string
 	hasBwrap   bool
 	gitStore   *GitHostStore
-	activity   *ActivityStore
+
+	cfgMu    sync.Mutex
+	actMu    sync.RWMutex
+	activity *ActivityStore
 }
 
 // SetActivityStore attaches the local ActivityStore backing /local/v1/operations and /local/v1/logs.
 func (s *LocalAPIServer) SetActivityStore(store *ActivityStore) {
+	s.actMu.Lock()
 	s.activity = store
+	s.actMu.Unlock()
+}
+
+func (s *LocalAPIServer) getActivity() *ActivityStore {
+	s.actMu.RLock()
+	st := s.activity
+	s.actMu.RUnlock()
+	return st
 }
 
 // NewLocalAPIServer constructs a LocalAPIServer enforcing a non-empty bearer token.
@@ -112,14 +127,18 @@ func decodeLocalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
-	cfg, _ := LoadConfig(s.configPath)
+	cfg, err := LoadConfig(s.configPath)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		return
+	}
 	_, tokErr := LoadToken(cfg.TokenFile)
 	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
 	opsCount, logsCount := 0, 0
 	logsDir := DefaultLogsDir(cfg)
-	if s.activity != nil {
-		opsCount, logsCount = s.activity.Stats()
-		logsDir = s.activity.Dir()
+	if act := s.getActivity(); act != nil {
+		opsCount, logsCount = act.Stats()
+		logsDir = act.Dir()
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"version":               s.version,
@@ -152,21 +171,137 @@ func (s *LocalAPIServer) handleGetConfig(w http.ResponseWriter, _ *http.Request)
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
 
+var errForbiddenConfigField = errors.New("agent: forbidden config field mutation")
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func mergeConfigPatch(base Config, patch map[string]json.RawMessage) (Config, error) {
+	if raw, ok := patch["agent_id"]; ok {
+		var agentID string
+		if !isJSONNull(raw) {
+			if err := json.Unmarshal(raw, &agentID); err != nil {
+				return Config{}, fmt.Errorf("agent_id must be a string: %w", err)
+			}
+		}
+		if agentID != base.AgentID {
+			return Config{}, fmt.Errorf("%w: agent_id cannot be modified via ui-api", errForbiddenConfigField)
+		}
+	}
+	if raw, ok := patch["token_file"]; ok {
+		var tokenFile string
+		if !isJSONNull(raw) {
+			if err := json.Unmarshal(raw, &tokenFile); err != nil {
+				return Config{}, fmt.Errorf("token_file must be a string: %w", err)
+			}
+		}
+		if tokenFile != base.TokenFile {
+			return Config{}, fmt.Errorf("%w: token_file cannot be modified via ui-api", errForbiddenConfigField)
+		}
+	}
+	if raw, ok := patch["allow_unsandboxed_exec"]; ok {
+		var allow bool
+		if !isJSONNull(raw) {
+			if err := json.Unmarshal(raw, &allow); err != nil {
+				return Config{}, fmt.Errorf("allow_unsandboxed_exec must be a boolean: %w", err)
+			}
+		}
+		if allow && !base.AllowUnsandboxed {
+			return Config{}, fmt.Errorf("%w: allow_unsandboxed_exec cannot be enabled via ui-api", errForbiddenConfigField)
+		}
+	}
+
+	baseBytes, err := json.Marshal(base)
+	if err != nil {
+		return Config{}, err
+	}
+	var mergedMap map[string]json.RawMessage
+	if err := json.Unmarshal(baseBytes, &mergedMap); err != nil {
+		return Config{}, err
+	}
+	nestedObjects := map[string]bool{
+		"resources":    true,
+		"logging":      true,
+		"capabilities": true,
+	}
+	for k, v := range patch {
+		if nestedObjects[k] {
+			if isJSONNull(v) {
+				continue
+			}
+			var subPatch map[string]json.RawMessage
+			if err := json.Unmarshal(v, &subPatch); err != nil {
+				return Config{}, fmt.Errorf("%s must be an object: %w", k, err)
+			}
+			subBase := make(map[string]json.RawMessage)
+			if curRaw, exists := mergedMap[k]; exists && !isJSONNull(curRaw) {
+				if err := json.Unmarshal(curRaw, &subBase); err != nil {
+					return Config{}, err
+				}
+			}
+			for sk, sv := range subPatch {
+				subBase[sk] = sv
+			}
+			mergedSub, err := json.Marshal(subBase)
+			if err != nil {
+				return Config{}, err
+			}
+			mergedMap[k] = mergedSub
+			continue
+		}
+		mergedMap[k] = v
+	}
+	outBytes, err := json.Marshal(mergedMap)
+	if err != nil {
+		return Config{}, err
+	}
+	var merged Config
+	if err := json.Unmarshal(outBytes, &merged); err != nil {
+		return Config{}, err
+	}
+	return merged, nil
+}
+
 func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
-	var cfg Config
-	if !decodeLocalJSON(w, r, &cfg) {
+	var patch map[string]json.RawMessage
+	if !decodeLocalJSON(w, r, &patch) {
+		return
+	}
+	if patch == nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", "config payload must be a JSON object")
+		return
+	}
+	s.cfgMu.Lock()
+	cur, err := LoadConfig(s.configPath)
+	if err != nil {
+		s.cfgMu.Unlock()
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		return
+	}
+	cfg, err := mergeConfigPatch(cur, patch)
+	if err != nil {
+		s.cfgMu.Unlock()
+		if errors.Is(err, errForbiddenConfigField) {
+			httpx.WriteErrorJSON(w, http.StatusForbidden, "forbidden_field", err.Error())
+			return
+		}
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
 	}
 	if err := ValidateConfig(cfg); err != nil {
+		s.cfgMu.Unlock()
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
 	}
 	if err := SaveConfig(s.configPath, cfg); err != nil {
+		s.cfgMu.Unlock()
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 		return
 	}
-	if s.activity != nil {
-		_ = s.activity.RecordOperation(OperationRecord{
+	s.cfgMu.Unlock()
+	if act := s.getActivity(); act != nil {
+		_ = act.RecordOperation(OperationRecord{
 			Event:   "config_update",
 			AgentID: cfg.AgentID,
 			Action:  "ui_api",
@@ -193,17 +328,26 @@ func (s *LocalAPIServer) handleCheckProject(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	clean := filepath.Clean(strings.TrimSpace(body.Path))
-	info, err := os.Stat(clean)
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_directory", "path must be an existing directory")
+		return
+	}
+	if err := ValidatePathWithinAllowedRoots(resolved, cfg.AllowedRoots); err != nil {
+		httpx.WriteErrorJSON(w, http.StatusForbidden, "outside_allowed_roots", err.Error())
+		return
+	}
+	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_directory", "path must be an existing directory")
 		return
 	}
-	_, gitErr := os.Stat(filepath.Join(clean, ".git"))
+	_, gitErr := os.Stat(filepath.Join(resolved, ".git"))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
-		"path":   clean,
+		"path":   resolved,
 		"is_git": gitErr == nil,
-		"alias":  filepath.Base(clean),
+		"alias":  filepath.Base(resolved),
 	})
 }
 
@@ -221,8 +365,8 @@ func (s *LocalAPIServer) handleAddGit(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_git_account", err.Error())
 		return
 	}
-	if s.activity != nil {
-		_ = s.activity.RecordOperation(OperationRecord{
+	if act := s.getActivity(); act != nil {
+		_ = act.RecordOperation(OperationRecord{
 			Event:  "git_account_add",
 			Action: string(sum.Provider),
 			Status: "ok",
@@ -234,15 +378,19 @@ func (s *LocalAPIServer) handleAddGit(w http.ResponseWriter, r *http.Request) {
 func (s *LocalAPIServer) handleVerifyGit(w http.ResponseWriter, r *http.Request) {
 	sum, err := s.gitStore.Verify(r.Context(), r.PathValue("id"))
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+		if errors.Is(err, ErrGitAccountNotFound) {
+			httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "verify_failed", err.Error())
 		return
 	}
-	if s.activity != nil {
+	if act := s.getActivity(); act != nil {
 		status := "ok"
 		if sum.Status != "verified" {
 			status = "error"
 		}
-		_ = s.activity.RecordOperation(OperationRecord{
+		_ = act.RecordOperation(OperationRecord{
 			Event:   "git_account_verify",
 			Action:  string(sum.Provider),
 			Status:  status,
@@ -254,11 +402,15 @@ func (s *LocalAPIServer) handleVerifyGit(w http.ResponseWriter, r *http.Request)
 
 func (s *LocalAPIServer) handleDeleteGit(w http.ResponseWriter, r *http.Request) {
 	if err := s.gitStore.Delete(r.PathValue("id")); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+		if errors.Is(err, ErrGitAccountNotFound) {
+			httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
-	if s.activity != nil {
-		_ = s.activity.RecordOperation(OperationRecord{
+	if act := s.getActivity(); act != nil {
+		_ = act.RecordOperation(OperationRecord{
 			Event:  "git_account_delete",
 			Status: "ok",
 		})
@@ -274,12 +426,13 @@ func parseLimitParam(raw string, fallback int) int {
 }
 
 func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Request) {
-	if s.activity == nil {
+	act := s.getActivity()
+	if act == nil {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"operations": []OperationRecord{}, "total": 0, "path": ""})
 		return
 	}
 	q := r.URL.Query()
-	items, total, err := s.activity.QueryOperations(OperationFilter{
+	items, total, err := act.QueryOperations(OperationFilter{
 		Limit:     parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
 		Tool:      q.Get("tool"),
 		Status:    q.Get("status"),
@@ -293,13 +446,13 @@ func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Req
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"operations": items,
 		"total":      total,
-		"path":       s.activity.OperationsPath(),
+		"path":       act.OperationsPath(),
 	})
 }
 
 func (s *LocalAPIServer) handleClearOperations(w http.ResponseWriter, _ *http.Request) {
-	if s.activity != nil {
-		if err := s.activity.ClearOperations(); err != nil {
+	if act := s.getActivity(); act != nil {
+		if err := act.ClearOperations(); err != nil {
 			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "operations_clear_failed", err.Error())
 			return
 		}
@@ -308,12 +461,13 @@ func (s *LocalAPIServer) handleClearOperations(w http.ResponseWriter, _ *http.Re
 }
 
 func (s *LocalAPIServer) handleListLogs(w http.ResponseWriter, r *http.Request) {
-	if s.activity == nil {
+	act := s.getActivity()
+	if act == nil {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"logs": []LogEntry{}, "total": 0, "path": ""})
 		return
 	}
 	q := r.URL.Query()
-	items, total, err := s.activity.QueryLogs(LogFilter{
+	items, total, err := act.QueryLogs(LogFilter{
 		Limit: parseLimitParam(q.Get("limit"), defaultLogQueryLimit),
 		Level: q.Get("level"),
 		Query: q.Get("q"),
@@ -325,13 +479,13 @@ func (s *LocalAPIServer) handleListLogs(w http.ResponseWriter, r *http.Request) 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"logs":  items,
 		"total": total,
-		"path":  s.activity.LogPath(),
+		"path":  act.LogPath(),
 	})
 }
 
 func (s *LocalAPIServer) handleClearLogs(w http.ResponseWriter, _ *http.Request) {
-	if s.activity != nil {
-		if err := s.activity.ClearLogs(); err != nil {
+	if act := s.getActivity(); act != nil {
+		if err := act.ClearLogs(); err != nil {
 			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logs_clear_failed", err.Error())
 			return
 		}

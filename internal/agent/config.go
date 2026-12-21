@@ -170,6 +170,9 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.MaxMode == "" {
 		cfg.MaxMode = "exec"
 	}
+	if cfg.MaxExecConcurrency == 0 {
+		cfg.MaxExecConcurrency = 2
+	}
 	if cfg.Resources.MaxMemoryMB <= 0 {
 		cfg.Resources.MaxMemoryMB = 2048
 	}
@@ -237,6 +240,36 @@ func ValidateConfig(cfg Config) error {
 	default:
 		return fmt.Errorf("agent: logging.level must be debug, info, warn, or error (got %q)", cfg.Logging.Level)
 	}
+	if strings.ContainsRune(cfg.TokenFile, '\x00') {
+		return errors.New("agent: token_file contains NUL byte")
+	}
+	if strings.ContainsRune(cfg.DataDir, '\x00') {
+		return errors.New("agent: data_dir contains NUL byte")
+	}
+	if strings.ContainsRune(cfg.GlobalRulesPath, '\x00') {
+		return errors.New("agent: global_rules_path contains NUL byte")
+	}
+	for i, rawRoot := range cfg.AllowedRoots {
+		if strings.ContainsRune(rawRoot, '\x00') {
+			return fmt.Errorf("agent: allowed_roots[%d] contains NUL byte", i)
+		}
+		clean := filepath.Clean(strings.TrimSpace(rawRoot))
+		if clean == "" || clean == "." || !filepath.IsAbs(clean) {
+			return fmt.Errorf("agent: allowed_roots[%d] %q must be an absolute path", i, rawRoot)
+		}
+	}
+	for i, rawCmd := range cfg.AllowedCommands {
+		cmd := strings.TrimSpace(rawCmd)
+		if cmd == "" || cmd != rawCmd {
+			return fmt.Errorf("agent: allowed_commands[%d] must be non-empty without surrounding whitespace", i)
+		}
+		if strings.ContainsAny(cmd, `/\`) || strings.ContainsRune(cmd, '\x00') {
+			return fmt.Errorf("agent: allowed_commands[%d] %q must be a bare binary name", i, rawCmd)
+		}
+		if IsUnsafeWindowsShim(cmd) {
+			return fmt.Errorf("agent: allowed_commands[%d] %q uses unsafe Windows script shim", i, rawCmd)
+		}
+	}
 	if err := tools.ValidateProfileIDs(cfg.CommandProfiles); err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
@@ -275,12 +308,14 @@ func ValidateConfig(cfg Config) error {
 			return fmt.Errorf("agent: duplicate project alias %q", alias)
 		}
 		seenAliases[alias] = true
-		switch proj.DefaultMode {
+		switch strings.ToLower(strings.TrimSpace(proj.DefaultMode)) {
 		case "read", "write", "exec":
 		default:
 			return fmt.Errorf("agent: project %q invalid default_mode %q", alias, proj.DefaultMode)
 		}
-		if proj.CheckoutStrategy != "" && proj.CheckoutStrategy != "clone" && proj.CheckoutStrategy != "direct" {
+		switch strings.ToLower(strings.TrimSpace(proj.CheckoutStrategy)) {
+		case "", "clone", "direct":
+		default:
 			return fmt.Errorf("agent: project %q invalid checkout_strategy %q", alias, proj.CheckoutStrategy)
 		}
 		if err := ValidatePathWithinAllowedRoots(proj.Path, cfg.AllowedRoots); err != nil {
@@ -290,9 +325,36 @@ func ValidateConfig(cfg Config) error {
 	return nil
 }
 
+func evalSymlinksNearest(p string) (string, error) {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 // ValidatePathWithinAllowedRoots enforces that path is absolute and lies within at least
-// one entry in allowedRoots (when allowedRoots is non-empty).
+// one entry in allowedRoots (when allowedRoots is non-empty), resolving symlinks so
+// symlinks pointing outside allowedRoots cannot escape.
 func ValidatePathWithinAllowedRoots(targetPath string, allowedRoots []string) error {
+	if strings.ContainsRune(targetPath, '\x00') {
+		return fmt.Errorf("path %q contains NUL byte", targetPath)
+	}
 	cleanTarget := filepath.Clean(strings.TrimSpace(targetPath))
 	if cleanTarget == "" || cleanTarget == "." || !filepath.IsAbs(cleanTarget) {
 		return fmt.Errorf("path %q must be an absolute directory path", targetPath)
@@ -300,12 +362,23 @@ func ValidatePathWithinAllowedRoots(targetPath string, allowedRoots []string) er
 	if len(allowedRoots) == 0 {
 		return nil
 	}
+	resolvedTarget, err := evalSymlinksNearest(cleanTarget)
+	if err != nil {
+		return fmt.Errorf("path %q cannot be resolved safely: %w", targetPath, err)
+	}
 	for _, rawRoot := range allowedRoots {
+		if strings.ContainsRune(rawRoot, '\x00') {
+			continue
+		}
 		root := filepath.Clean(strings.TrimSpace(rawRoot))
 		if root == "" || !filepath.IsAbs(root) {
 			continue
 		}
-		rel, err := filepath.Rel(root, cleanTarget)
+		resolvedRoot, rErr := evalSymlinksNearest(root)
+		if rErr != nil {
+			continue
+		}
+		rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
 		if err != nil {
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -154,8 +155,8 @@ func TestBwrapMaskingFailsClosedOnCapIgnoredDirAndNestedGit(t *testing.T) {
 		t.Fatal("expected buildBwrapArgsWithCommands to fail closed when sensitive path cap is exceeded")
 	}
 
-	// 3. Unreadable directory (chmod 000) must fail closed when running as non-root.
-	if os.Geteuid() != 0 {
+	// 3. Unreadable directory (chmod 000) must fail closed when running as non-root on Unix.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		permWS := t.TempDir()
 		lockedDir := filepath.Join(permWS, "locked")
 		if err := os.MkdirAll(lockedDir, 0o755); err != nil {

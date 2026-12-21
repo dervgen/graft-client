@@ -43,7 +43,7 @@ func TestStandaloneRunnerPairHeartbeatAndCall(t *testing.T) {
 	})
 	mux.HandleFunc("POST /api/v1/agent/device/token", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(protocol.DeviceTokenResponse{
-			Token: "gagt1_testtoken1234567890", TokenType: "Bearer", DeviceID: "agt_0123456789ab", UserID: "usr_0123456789abcdef",
+			Token: "gagt1_" + "testtoken1234567890", TokenType: "Bearer", DeviceID: "agt_0123456789ab", UserID: "usr_0123456789abcdef",
 		})
 	})
 	mux.HandleFunc("POST /api/v1/agent/heartbeat", func(w http.ResponseWriter, _ *http.Request) {

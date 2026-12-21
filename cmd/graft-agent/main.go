@@ -184,10 +184,16 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	cfg.AgentID = tok.DeviceID
-	if err := agent.SaveToken(cfg.TokenFile, tok.Token); err != nil {
+	prevCfgRaw, prevCfgErr := os.ReadFile(*cfgPath)
+	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
 		return err
 	}
-	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
+	if err := agent.SaveToken(cfg.TokenFile, tok.Token); err != nil {
+		if prevCfgErr == nil {
+			_ = os.WriteFile(*cfgPath, prevCfgRaw, 0o600)
+		} else if errors.Is(prevCfgErr, os.ErrNotExist) {
+			_ = os.Remove(*cfgPath)
+		}
 		return err
 	}
 	if act, _, aErr := openActivity(cfg, tok.Token); aErr == nil {
@@ -215,22 +221,34 @@ func cmdLogout(args []string) error {
 		return err
 	}
 	tok, tokErr := agent.LoadToken(cfg.TokenFile)
+	var revokeErr error
 	if tokErr == nil && cfg.ConsoleURL != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = agent.RevokeSelf(ctx, cfg.ConsoleURL, tok)
+		if revokeErr = agent.RevokeSelf(ctx, cfg.ConsoleURL, tok); revokeErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to revoke remote agent token: %v\n", revokeErr)
+		}
 	}
 	if err := agent.DeleteToken(cfg.TokenFile); err != nil {
 		return err
 	}
 	if act, _, aErr := openActivity(cfg, tok); aErr == nil {
+		status := "ok"
+		if revokeErr != nil {
+			status = "error"
+		}
 		_ = act.RecordOperation(agent.OperationRecord{
 			Event:   "logout",
 			AgentID: cfg.AgentID,
 			Action:  cfg.ConsoleURL,
-			Status:  "ok",
+			Status:  status,
+			IsError: revokeErr != nil,
 		})
-		slog.New(act.NewLogHandler(nil)).Info("logged out graft-agent", "agent_id", cfg.AgentID)
+		logger := slog.New(act.NewLogHandler(nil))
+		if revokeErr != nil {
+			logger.Warn("failed to revoke remote agent token during logout", "agent_id", cfg.AgentID, "error", revokeErr)
+		}
+		logger.Info("logged out graft-agent", "agent_id", cfg.AgentID)
 	}
 	fmt.Println("Logged out and removed local agent token.")
 	return nil
@@ -249,6 +267,9 @@ func cmdRun(args []string) error {
 	}
 	if strings.TrimSpace(*logLevel) != "" {
 		cfg.Logging.Level = strings.ToLower(strings.TrimSpace(*logLevel))
+	}
+	if err := agent.ValidateConfig(cfg); err != nil {
+		return fmt.Errorf("invalid agent config: %w", err)
 	}
 	tok, err := agent.LoadToken(cfg.TokenFile)
 	if err != nil {
@@ -280,8 +301,13 @@ func cmdRun(args []string) error {
 		effectiveProfiles = tools.DefaultEnabledProfileIDs()
 	}
 	effectiveAllowed := cfg.AllowedCommands
-	if len(effectiveAllowed) == 0 && (len(cfg.CommandProfiles) > 0 || len(cfg.CustomCommands) > 0) {
+	if len(effectiveAllowed) == 0 {
 		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
+	}
+	var ghRead, ghWrite *bool
+	if cfg.Capabilities.AllowGitHub {
+		r, w := cfg.Capabilities.AllowGitHubRead, cfg.Capabilities.AllowGitHubWrite
+		ghRead, ghWrite = &r, &w
 	}
 
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
@@ -289,16 +315,18 @@ func cmdRun(args []string) error {
 		MaxMode:            maxMode,
 		DataDir:            cfg.DataDir,
 		MaxExecConcurrency: cfg.MaxExecConcurrency,
+		SandboxTmpfsBytes:  int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
+		MaxWorkspaceBytes:  int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
 		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
-		IsLoopbackListen:   cfg.AllowUnsandboxed,
+		IsLoopbackListen:   agent.IsLoopbackBind(cfg.ConsoleURL),
 		AllowedCommands:    effectiveAllowed,
 		CommandProfiles:    effectiveProfiles,
 		CustomCommands:     cfg.CustomCommands,
 		Capabilities: tools.CapabilityPolicy{
 			AllowMCPFork:        cfg.Capabilities.AllowFork,
 			AllowMCPGitHub:      cfg.Capabilities.AllowGitHub,
-			AllowMCPGitHubRead:  &cfg.Capabilities.AllowGitHubRead,
-			AllowMCPGitHubWrite: &cfg.Capabilities.AllowGitHubWrite,
+			AllowMCPGitHubRead:  ghRead,
+			AllowMCPGitHubWrite: ghWrite,
 			AllowMCPInitEnv:     cfg.Capabilities.AllowInitEnv,
 			AllowMCPSSH:         cfg.Capabilities.AllowSSH,
 			AllowMCPColab:       cfg.Capabilities.AllowColab,
@@ -565,7 +593,11 @@ func cmdConfig(args []string) error {
 			cfg.Logging.PayloadMode = *logPayload
 		}
 		if strings.TrimSpace(*addRoot) != "" {
-			clean := filepath.Clean(strings.TrimSpace(*addRoot))
+			rawRoot := strings.TrimSpace(*addRoot)
+			if strings.ContainsRune(rawRoot, '\x00') || !filepath.IsAbs(rawRoot) {
+				return fmt.Errorf("agent: --add-allowed-root %q must be an absolute path", *addRoot)
+			}
+			clean := filepath.Clean(rawRoot)
 			found := false
 			for _, r := range cfg.AllowedRoots {
 				if r == clean {
@@ -732,7 +764,9 @@ func cmdLogs(args []string) error {
 	// Print chronological order for log reading.
 	for i := len(items) - 1; i >= 0; i-- {
 		if *asJSON {
-			_ = json.NewEncoder(os.Stdout).Encode(items[i])
+			if err := json.NewEncoder(os.Stdout).Encode(items[i]); err != nil {
+				return err
+			}
 		} else {
 			fmt.Println(formatLogEntryText(items[i]))
 		}
@@ -747,13 +781,24 @@ func cmdLogs(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return act.FollowLogs(ctx, *level, *query, func(e agent.LogEntry) {
+	var encodeErr error
+	err = act.FollowLogs(ctx, *level, *query, func(e agent.LogEntry) {
+		if encodeErr != nil {
+			return
+		}
 		if *asJSON {
-			_ = json.NewEncoder(os.Stdout).Encode(e)
+			if encErr := json.NewEncoder(os.Stdout).Encode(e); encErr != nil {
+				encodeErr = encErr
+				stop()
+			}
 		} else {
 			fmt.Println(formatLogEntryText(e))
 		}
 	})
+	if encodeErr != nil {
+		return encodeErr
+	}
+	return err
 }
 
 func cmdUI(args []string) error {
@@ -771,7 +816,7 @@ func cmdUI(args []string) error {
 		return errors.New("optional Electron desktop UI is not installed; CLI-only mode works standalone (use `status`, `config`, `run`, `history`, `logs`). Set GRAFT_AGENT_DESKTOP_DIR or see PLAYBOOK.md to install Electron UI")
 	}
 	if !built {
-		return fmt.Errorf("Electron desktop UI found at %s but not built yet; run `cd %s && pnpm install && pnpm run build` first (CLI-only mode works standalone)", dir, dir)
+		return fmt.Errorf("electron desktop UI found at %s but not built yet; run `cd %s && pnpm install && pnpm run build` first (CLI-only mode works standalone)", dir, dir)
 	}
 	electronBin := filepath.Join(dir, "node_modules", ".bin", "electron")
 	if runtime.GOOS == "windows" {
@@ -847,6 +892,9 @@ func cmdUIAPI(args []string) error {
 	srv := &http.Server{
 		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

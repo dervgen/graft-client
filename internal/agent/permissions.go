@@ -98,7 +98,7 @@ func EvaluateToolPermissions(rules []PermissionRule, tool string, args map[strin
 	return worst, worstRule
 }
 
-// wildcardMatch supports '*' (any sequence including '/') and '?' (single byte),
+// wildcardMatch supports '*' (any sequence including '/') and '?' (single Unicode rune),
 // matching case-insensitively so rules behave consistently across Windows and POSIX.
 func wildcardMatch(pattern, value string) bool {
 	if pattern == "*" {
@@ -107,10 +107,10 @@ func wildcardMatch(pattern, value string) bool {
 	if !strings.ContainsAny(pattern, "*?") {
 		return strings.EqualFold(pattern, value)
 	}
-	return matchStar(strings.ToLower(pattern), strings.ToLower(value))
+	return matchStar([]rune(strings.ToLower(pattern)), []rune(strings.ToLower(value)))
 }
 
-func matchStar(p, s string) bool {
+func matchStar(p, s []rune) bool {
 	pi, si := 0, 0
 	starIdx := -1
 	matchIdx := 0
@@ -165,30 +165,39 @@ func ExtractPermissionResources(tool string, args map[string]any) []string {
 			add(strings.Join(slice, " "))
 		}
 	}
-	for _, key := range []string{"url", "path", "rename_to", "repo_url", "target_id"} {
+	for _, key := range []string{
+		"url", "path", "rename_to", "repo_url", "target_id",
+		"action", "cwd", "subdir", "workspace_id", "source_workspace_id",
+		"repo", "base_ref", "head_ref", "branch", "onto",
+		"fleet_id", "review_id", "lease_id",
+	} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
-			if key == "path" || key == "rename_to" {
+			if key == "path" || key == "rename_to" || key == "cwd" || key == "subdir" {
 				add(cleanRulePath(v))
 			} else {
 				add(v)
 			}
 		}
 	}
-	for _, listKey := range []string{"batch_edits", "files"} {
-		items, ok := args[listKey].([]any)
-		if !ok {
-			continue
+	addEntryMap := func(m map[string]any) {
+		if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
+			add(cleanRulePath(p))
 		}
-		for _, item := range items {
-			m, ok := item.(map[string]any)
-			if !ok {
-				continue
+		if rt, ok := m["rename_to"].(string); ok && strings.TrimSpace(rt) != "" {
+			add(cleanRulePath(rt))
+		}
+	}
+	for _, listKey := range []string{"batch_edits", "files"} {
+		switch items := args[listKey].(type) {
+		case []any:
+			for _, item := range items {
+				if m, ok := item.(map[string]any); ok {
+					addEntryMap(m)
+				}
 			}
-			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
-				add(cleanRulePath(p))
-			}
-			if rt, ok := m["rename_to"].(string); ok && strings.TrimSpace(rt) != "" {
-				add(cleanRulePath(rt))
+		case []map[string]any:
+			for _, m := range items {
+				addEntryMap(m)
 			}
 		}
 	}

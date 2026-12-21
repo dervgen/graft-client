@@ -115,6 +115,7 @@ type PluginHost struct {
 	plugins  map[string]*pluginProcess
 	byTool   map[string]*pluginProcess
 	toolSpec map[string]PluginToolDescriptor
+	closeWG  sync.WaitGroup
 }
 
 // NewPluginHost creates an empty PluginHost.
@@ -148,16 +149,18 @@ func riskTierRank(tier string) int {
 	}
 }
 
-func normalizeMaxTier(raw string) string {
+func normalizeMaxTier(raw string) (string, error) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "":
+		return "B", nil
 	case "A":
-		return "A"
+		return "A", nil
 	case "B":
-		return "B"
+		return "B", nil
 	case "C":
-		return "C"
+		return "C", nil
 	default:
-		return "B"
+		return "", fmt.Errorf("plugin_host: invalid max_tier %q (expected A, B, or C)", raw)
 	}
 }
 
@@ -214,14 +217,25 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	if IsUnsafeWindowsShim(cmdName) {
 		return nil, fmt.Errorf("plugin_host: plugin %q command %q uses unsafe Windows script shim", id, cmdName)
 	}
+	resolvedCmd, err := exec.LookPath(cmdName)
+	if err != nil {
+		return nil, fmt.Errorf("plugin_host: plugin %q command %q not found: %w", id, cmdName, err)
+	}
+	if IsUnsafeWindowsShim(resolvedCmd) {
+		return nil, fmt.Errorf("plugin_host: plugin %q command %q resolved to unsafe Windows script shim %q", id, cmdName, resolvedCmd)
+	}
 	timeout := defaultPluginTimeout
 	if cfg.TimeoutSeconds > 0 {
 		timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
 	}
-	cfg.MaxTier = normalizeMaxTier(cfg.MaxTier)
+	normTier, err := normalizeMaxTier(cfg.MaxTier)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxTier = normTier
 
 	procCtx, procCancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(procCtx, cmdName, cfg.Args...)
+	cmd := exec.CommandContext(procCtx, resolvedCmd, cfg.Args...)
 	cmd.Env = append(ScrubbedPluginEnv(os.Environ(), id, cfg.Config), extraEnv...)
 	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
 	stdin, err := cmd.StdinPipe()
@@ -240,6 +254,7 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	if err := cmd.Start(); err != nil {
 		procCancel()
 		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, fmt.Errorf("plugin_host: start %s: %w", id, err)
 	}
 
@@ -339,7 +354,11 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	h.mu.Lock()
 	if old, exists := h.plugins[id]; exists {
 		h.unregisterLocked(id)
-		go func(oldProc *pluginProcess) { _ = oldProc.close() }(old)
+		h.closeWG.Add(1)
+		go func(oldProc *pluginProcess) {
+			defer h.closeWG.Done()
+			_ = oldProc.close()
+		}(old)
 	}
 	h.plugins[id] = proc
 	for _, d := range descs {
@@ -450,7 +469,7 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 	for _, item := range resp.Content {
 		switch item.Type {
 		case "text":
-			txt := item.Text
+			txt := protocol.StripANSI(item.Text)
 			if h.redactor != nil {
 				txt = h.redactor.RedactString(txt)
 			}
@@ -463,6 +482,12 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 			if mime != "image/png" && mime != "image/jpeg" && mime != "image/webp" && mime != "image/gif" {
 				return protocol.CallResult{
 					Text:    fmt.Sprintf("plugin %q returned disallowed image MIME type %q", spec.Plugin, item.MIMEType),
+					IsError: true,
+				}
+			}
+			if len(item.Data) > protocol.MaxImageBytes {
+				return protocol.CallResult{
+					Text:    fmt.Sprintf("plugin %q encoded image (%d bytes) exceeds %d byte limit", spec.Plugin, len(item.Data), protocol.MaxImageBytes),
 					IsError: true,
 				}
 			}
@@ -482,10 +507,7 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 			images = append(images, protocol.CallImage{MIMEType: mime, Data: item.Data})
 		}
 	}
-	combined := strings.Join(textParts, "\n")
-	if len(combined) > protocol.MaxResultTextBytes {
-		combined = combined[:protocol.MaxResultTextBytes] + "\n... [truncated]"
-	}
+	combined := truncateHeadWithSuffixUTF8(strings.Join(textParts, "\n"), protocol.MaxResultTextBytes, "\n... [truncated]")
 	return protocol.CallResult{
 		Text:    combined,
 		Images:  images,
@@ -507,6 +529,7 @@ func (h *PluginHost) Close() {
 	for _, p := range procs {
 		_ = p.close()
 	}
+	h.closeWG.Wait()
 }
 
 func (p *pluginProcess) stderrTail() string {
@@ -610,7 +633,12 @@ func (p *pluginProcess) rpcCall(ctx context.Context, method string, params any) 
 	select {
 	case <-ctx.Done():
 		_ = p.close()
-		<-resCh
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-resCh:
+			timer.Stop()
+		case <-timer.C:
+		}
 		return nil, ctx.Err()
 	case rr := <-resCh:
 		return rr.result, rr.err

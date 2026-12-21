@@ -45,6 +45,11 @@ assert.deepEqual(
   ["https://gemini.google.com/*"],
   "host_permissions must stay scoped to gemini.google.com",
 );
+assert.deepEqual(
+  manifest.optional_host_permissions,
+  ["https://*/*", "http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions must only allow expected safe schemes",
+);
 assertFileExists("_locales/en/messages.json");
 assertFileExists("_locales/zh_CN/messages.json");
 

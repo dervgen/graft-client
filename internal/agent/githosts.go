@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ const (
 	ProviderGitHub GitProvider = "github"
 	ProviderGitLab GitProvider = "gitlab"
 )
+
+// ErrGitAccountNotFound is returned when a referenced git account ID does not exist.
+var ErrGitAccountNotFound = errors.New("agent: git account not found")
 
 // GitAccountSummary exposes non-secret metadata for UI and JSON responses.
 type GitAccountSummary struct {
@@ -79,10 +83,16 @@ type GitHostStore struct {
 }
 
 func loadOrCreateLocalKey(keyPath string) ([]byte, error) {
-	if raw, err := atomicfile.ReadFileNoFollow(keyPath, 4096); err == nil {
-		if k, dErr := hex.DecodeString(strings.TrimSpace(string(raw))); dErr == nil && len(k) == 32 {
-			return k, nil
+	raw, err := atomicfile.ReadFileNoFollow(keyPath, 4096)
+	if err == nil {
+		k, dErr := hex.DecodeString(strings.TrimSpace(string(raw)))
+		if dErr != nil || len(k) != 32 {
+			return nil, fmt.Errorf("agent: corrupted git vault key %q", keyPath)
 		}
+		return k, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("agent: read git vault key %q: %w", keyPath, err)
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
@@ -107,11 +117,16 @@ func NewGitHostStore(stateDir string) (*GitHostStore, error) {
 		return nil, err
 	}
 	st := &GitHostStore{
-		path:    filepath.Join(stateDir, "git-hosts.enc"),
-		key:     key,
-		httpCli: &http.Client{Timeout: 15 * time.Second},
-		now:     func() time.Time { return time.Now().UTC() },
-		items:   make(map[string]gitAccountRecord),
+		path: filepath.Join(stateDir, "git-hosts.enc"),
+		key:  key,
+		httpCli: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		now:   func() time.Time { return time.Now().UTC() },
+		items: make(map[string]gitAccountRecord),
 	}
 	if err := st.load(); err != nil {
 		return nil, err
@@ -219,7 +234,7 @@ func normalizeGitHostURL(provider GitProvider, raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("agent: unsupported git host scheme %q", u.Scheme)
 	}
-	return u.Scheme + "://" + u.Host, nil
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
 }
 
 func maskToken(tok string) string {
@@ -236,7 +251,9 @@ func (s *GitHostStore) List() []GitAccountSummary {
 	defer s.mu.RUnlock()
 	out := make([]GitAccountSummary, 0, len(s.items))
 	for _, rec := range s.items {
-		out = append(out, rec.Summary)
+		sum := rec.Summary
+		sum.RepoAllowlist = slices.Clone(sum.RepoAllowlist)
+		out = append(out, sum)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -273,7 +290,7 @@ func (s *GitHostStore) Add(in AddGitAccountInput) (GitAccountSummary, error) {
 			Host:          host,
 			Label:         label,
 			MaskedHint:    maskToken(tok),
-			RepoAllowlist: in.RepoAllowlist,
+			RepoAllowlist: slices.Clone(in.RepoAllowlist),
 			IsDefault:     in.IsDefault,
 			Status:        "unverified",
 			UpdatedAt:     now,
@@ -305,7 +322,7 @@ func (s *GitHostStore) Delete(id string) error {
 	defer s.mu.Unlock()
 	prev, ok := s.items[id]
 	if !ok {
-		return errors.New("agent: git account not found")
+		return ErrGitAccountNotFound
 	}
 	delete(s.items, id)
 	if err := s.saveLocked(); err != nil {
@@ -321,7 +338,7 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 	rec, ok := s.items[id]
 	s.mu.RUnlock()
 	if !ok {
-		return GitAccountSummary{}, errors.New("agent: git account not found")
+		return GitAccountSummary{}, ErrGitAccountNotFound
 	}
 
 	var endpoint string
@@ -354,8 +371,11 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 		lastErr = err.Error()
 	} else {
 		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, rErr := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		if rErr != nil {
+			status = "error"
+			lastErr = fmt.Sprintf("read response from %s: %v", endpoint, rErr)
+		} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			status = "error"
 			lastErr = fmt.Sprintf("HTTP %d from %s", resp.StatusCode, endpoint)
 		} else {
@@ -363,11 +383,19 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 				Login    string `json:"login"`
 				Username string `json:"username"`
 			}
-			_ = json.Unmarshal(body, &info)
-			if rec.Summary.Provider == ProviderGitLab {
-				username = info.Username
+			if uErr := json.Unmarshal(body, &info); uErr != nil {
+				status = "error"
+				lastErr = fmt.Sprintf("decode response from %s: %v", endpoint, uErr)
 			} else {
-				username = info.Login
+				if rec.Summary.Provider == ProviderGitLab {
+					username = strings.TrimSpace(info.Username)
+				} else {
+					username = strings.TrimSpace(info.Login)
+				}
+				if username == "" {
+					status = "error"
+					lastErr = fmt.Sprintf("response from %s missing username", endpoint)
+				}
 			}
 		}
 	}
@@ -376,8 +404,9 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 	defer s.mu.Unlock()
 	cur, ok := s.items[id]
 	if !ok {
-		return GitAccountSummary{}, errors.New("agent: git account not found")
+		return GitAccountSummary{}, ErrGitAccountNotFound
 	}
+	prev := cur
 	cur.Summary.Status = status
 	cur.Summary.LastError = lastErr
 	if username != "" {
@@ -385,6 +414,11 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 	}
 	cur.Summary.UpdatedAt = s.now()
 	s.items[id] = cur
-	_ = s.saveLocked()
-	return cur.Summary, nil
+	if err := s.saveLocked(); err != nil {
+		s.items[id] = prev
+		return GitAccountSummary{}, err
+	}
+	res := cur.Summary
+	res.RepoAllowlist = slices.Clone(res.RepoAllowlist)
+	return res, nil
 }

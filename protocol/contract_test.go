@@ -51,10 +51,18 @@ func TestContractMatchesGoConstants(t *testing.T) {
 		ErrCodeAgentOffline, ErrCodeAgentUnreachable, ErrCodeAgentAmbiguous,
 		ErrCodeAgentDisconnected, ErrCodeAgentDenied, ErrCodeApprovalDenied,
 		ErrCodeApprovalTimeout, ErrCodeSandboxTierBlocked, ErrCodeKilled,
+		ErrCodePlanQuotaExceeded,
 	}
-	for _, c := range wantCodes {
+	wantCodeStrings := make([]string, len(wantCodes))
+	for i, c := range wantCodes {
+		wantCodeStrings[i] = string(c)
 		if !slices.Contains(spec.ErrorCodes, string(c)) {
 			t.Errorf("contract.json missing error_code %q", c)
+		}
+	}
+	for _, c := range spec.ErrorCodes {
+		if !slices.Contains(wantCodeStrings, c) {
+			t.Errorf("Go protocol ErrCode constants missing contract.json error_code %q", c)
 		}
 	}
 }

@@ -581,9 +581,36 @@ func countJSONLLines(basePath string) int {
 				total++
 			}
 		}
+		if err := sc.Err(); err != nil {
+			slog.Warn("activity: scan error while counting JSONL lines", "path", p, "error", err)
+		}
 		_ = f.Close()
 	}
 	return total
+}
+
+func readCompleteLineBounded(r *bufio.Reader, limit int) (line []byte, complete bool, err error) {
+	var buf []byte
+	for {
+		frag, rErr := r.ReadSlice('\n')
+		if len(buf)+len(frag) > limit {
+			// Drain remainder of oversized line so caller can skip cleanly.
+			if rErr == bufio.ErrBufferFull {
+				for rErr == bufio.ErrBufferFull {
+					_, rErr = r.ReadSlice('\n')
+				}
+			}
+			return nil, rErr == nil, rErr
+		}
+		buf = append(buf, frag...)
+		if rErr == nil {
+			return buf, true, nil
+		}
+		if errors.Is(rErr, bufio.ErrBufferFull) {
+			continue
+		}
+		return buf, false, rErr
+	}
 }
 
 // FollowLogs polls agent.log for newly appended entries until ctx is canceled.
@@ -592,8 +619,10 @@ func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, 
 		return nil
 	}
 	var offset int64
+	var lastInfo os.FileInfo
 	if info, err := os.Stat(s.logPath); err == nil {
 		offset = info.Size()
+		lastInfo = info
 	}
 	minRank := -1
 	if strings.TrimSpace(minLevel) != "" {
@@ -611,12 +640,14 @@ func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, 
 			info, err := os.Stat(s.logPath)
 			if err != nil {
 				offset = 0
+				lastInfo = nil
 				continue
 			}
-			if info.Size() < offset {
-				// Rotated or cleared; start from beginning of new file.
+			if (lastInfo != nil && !os.SameFile(lastInfo, info)) || info.Size() < offset {
+				// Replaced (new inode) or truncated/rotated; start from beginning of new file.
 				offset = 0
 			}
+			lastInfo = info
 			if info.Size() == offset {
 				continue
 			}
@@ -625,10 +656,19 @@ func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, 
 				continue
 			}
 			if _, err := f.Seek(offset, io.SeekStart); err == nil {
-				sc := bufio.NewScanner(f)
-				sc.Buffer(make([]byte, 0, 64*1024), maxScanLineBytes)
-				for sc.Scan() {
-					line := strings.TrimSpace(sc.Text())
+				br := bufio.NewReaderSize(f, 64*1024)
+				for {
+					rawLine, complete, rErr := readCompleteLineBounded(br, maxScanLineBytes)
+					if !complete {
+						// Incomplete trailing line without '\n'; leave offset unchanged so the
+						// next poll re-reads it once flushed.
+						break
+					}
+					offset += int64(len(rawLine))
+					if len(rawLine) == 0 {
+						continue
+					}
+					line := strings.TrimSpace(string(rawLine))
 					if line == "" {
 						continue
 					}
@@ -647,9 +687,9 @@ func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, 
 						}
 					}
 					emit(entry)
-				}
-				if pos, sErr := f.Seek(0, io.SeekCurrent); sErr == nil {
-					offset = pos
+					if rErr != nil {
+						break
+					}
 				}
 			}
 			_ = f.Close()
@@ -723,6 +763,34 @@ func (h *activityLogHandler) sanitizeValue(key string, v slog.Value) any {
 	}
 }
 
+func (h *activityLogHandler) sanitizeMirrorAttr(a slog.Attr) slog.Attr {
+	v := a.Value.Resolve()
+	if telemetry.IsSensitiveKey(a.Key) {
+		return slog.String(a.Key, "[REDACTED]")
+	}
+	switch v.Kind() {
+	case slog.KindString:
+		return slog.String(a.Key, h.store.sanitizeString(v.String(), maxPreviewBytes))
+	case slog.KindGroup:
+		groupAttrs := v.Group()
+		safeGroup := make([]slog.Attr, len(groupAttrs))
+		for i, ga := range groupAttrs {
+			safeGroup[i] = h.sanitizeMirrorAttr(ga)
+		}
+		return slog.Attr{Key: a.Key, Value: slog.GroupValue(safeGroup...)}
+	case slog.KindAny:
+		if errVal, ok := v.Any().(error); ok && errVal != nil {
+			return slog.String(a.Key, h.store.sanitizeString(errVal.Error(), maxPreviewBytes))
+		}
+		if h.store.redactor != nil {
+			return slog.Any(a.Key, h.store.redactor.RedactAny(v.Any()))
+		}
+		return slog.Attr{Key: a.Key, Value: v}
+	default:
+		return slog.Attr{Key: a.Key, Value: v}
+	}
+}
+
 func (h *activityLogHandler) Handle(ctx context.Context, rec slog.Record) error {
 	attrs := make(map[string]any)
 	apply := func(a slog.Attr) {
@@ -757,15 +825,7 @@ func (h *activityLogHandler) Handle(ctx context.Context, rec slog.Record) error 
 		// Redact mirrored record text/attrs too so stdout never leaks registered secrets.
 		safe := slog.NewRecord(rec.Time, rec.Level, h.store.sanitizeString(rec.Message, maxFullPayloadBytes), rec.PC)
 		rec.Attrs(func(a slog.Attr) bool {
-			if telemetry.IsSensitiveKey(a.Key) {
-				safe.AddAttrs(slog.String(a.Key, "[REDACTED]"))
-			} else if a.Value.Kind() == slog.KindString {
-				safe.AddAttrs(slog.String(a.Key, h.store.sanitizeString(a.Value.String(), maxPreviewBytes)))
-			} else if errVal, ok := a.Value.Any().(error); ok && errVal != nil {
-				safe.AddAttrs(slog.String(a.Key, h.store.sanitizeString(errVal.Error(), maxPreviewBytes)))
-			} else {
-				safe.AddAttrs(a)
-			}
+			safe.AddAttrs(h.sanitizeMirrorAttr(a))
 			return true
 		})
 		_ = h.mirror.Handle(ctx, safe)
@@ -781,13 +841,7 @@ func (h *activityLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if h.mirror != nil {
 		safeAttrs := make([]slog.Attr, len(attrs))
 		for i, a := range attrs {
-			if telemetry.IsSensitiveKey(a.Key) {
-				safeAttrs[i] = slog.String(a.Key, "[REDACTED]")
-			} else if a.Value.Kind() == slog.KindString {
-				safeAttrs[i] = slog.String(a.Key, h.store.sanitizeString(a.Value.String(), maxPreviewBytes))
-			} else {
-				safeAttrs[i] = a
-			}
+			safeAttrs[i] = h.sanitizeMirrorAttr(a)
 		}
 		m = h.mirror.WithAttrs(safeAttrs)
 	}

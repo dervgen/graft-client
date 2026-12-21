@@ -34,7 +34,7 @@
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ["open", "hidden", "disabled", "aria-disabled", "aria-hidden", "style", "class"],
+    attributeFilter: ["open", "hidden", "inert", "disabled", "aria-disabled", "aria-hidden", "style", "class"],
   };
 
   let currentSettings = normalizeSettings(null);
@@ -121,8 +121,18 @@
   function isHiddenInComposedTree(el) {
     let cur = el;
     for (let i = 0; i < 32 && cur; i += 1) {
+      if (cur.hasAttribute && (cur.hasAttribute("inert") || cur.hasAttribute("hidden"))) {
+        return true;
+      }
       if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") {
         return true;
+      }
+      if (cur.nodeType === 1 && globalThis.getComputedStyle) {
+        const st = globalThis.getComputedStyle(cur);
+        if (st) {
+          if (st.display === "none" || st.visibility === "hidden") return true;
+          if (Number.parseFloat(st.opacity || "1") === 0) return true;
+        }
       }
       cur = composedParent(cur);
     }
@@ -172,14 +182,24 @@
     return (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
   }
 
-  function getContainerText(container) {
+  function getContainerText(container, options = {}) {
     if (!container) return "";
-    // Walk visible elements only so display:none, aria-hidden, script/style, or <pre> text never leaks.
+    const excludeEditableAndCode = Boolean(options.excludeEditableAndCode);
+    const hiddenSelector = excludeEditableAndCode
+      ? 'pre, code, textarea, [contenteditable="true"], script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]'
+      : 'pre, script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]';
+    if (excludeEditableAndCode && container.closest && container.closest('code, textarea, [contenteditable="true"]')) {
+      return "";
+    }
+    // Walk visible elements only so display:none, visibility:hidden, opacity:0, inert,
+    // aria-hidden, script/style, or <pre> text never leaks. App-name matching also skips
+    // code, textarea, and contenteditable while tool matching still inspects inline <code>
+    // so higher-tier tool mentions cannot be hidden.
     if (document.createTreeWalker && globalThis.NodeFilter) {
       const styleCache = new Map();
       const isHiddenElement = (el) => {
         if (!el || el.nodeType !== 1) return false;
-        if (el.matches && el.matches('pre, script, style, noscript, template, [hidden], [aria-hidden="true"]')) {
+        if (el.matches && el.matches(hiddenSelector)) {
           return true;
         }
         if (globalThis.getComputedStyle) {
@@ -188,7 +208,7 @@
             st = globalThis.getComputedStyle(el) || null;
             styleCache.set(el, st);
           }
-          if (st && (st.display === "none" || st.visibility === "hidden")) {
+          if (st && (st.display === "none" || st.visibility === "hidden" || Number.parseFloat(st.opacity || "1") === 0)) {
             return true;
           }
         }
@@ -319,7 +339,13 @@
       const buttons = collectButtons(cur);
       const hasNegative = buttons.some((b) => classifyButtonLabel(b.label) === "negative");
       if (hasNegative) {
-        return { container: cur, text, buttons, isExplicitDialog: false };
+        return {
+          container: cur,
+          text,
+          appText: getContainerText(cur, { excludeEditableAndCode: true }),
+          buttons,
+          isExplicitDialog: false,
+        };
       }
       cur = composedParent(cur);
     }
@@ -338,6 +364,7 @@
       candidates.push({
         container: dialog,
         text: getContainerText(dialog),
+        appText: getContainerText(dialog, { excludeEditableAndCode: true }),
         buttons: collectButtons(dialog),
         isExplicitDialog: true,
       });
@@ -442,11 +469,13 @@
       const freshCandidate = {
         container: candidate.container,
         text: getContainerText(candidate.container),
+        appText: getContainerText(candidate.container, { excludeEditableAndCode: true }),
         buttons: collectButtons(candidate.container),
         isExplicitDialog: candidate.isExplicitDialog,
       };
       const freshDecision = evaluatePrompt({
         text: freshCandidate.text,
+        appText: freshCandidate.appText,
         buttons: freshCandidate.buttons,
         isExplicitDialog: freshCandidate.isExplicitDialog,
         settings: currentPolicy.effectiveSettings,
@@ -493,6 +522,7 @@
     for (const candidate of candidates) {
       const decision = evaluatePrompt({
         text: candidate.text,
+        appText: candidate.appText,
         buttons: candidate.buttons,
         isExplicitDialog: candidate.isExplicitDialog,
         settings: currentPolicy.effectiveSettings,
@@ -563,6 +593,7 @@
         if (
           rec.attributeName === "open" ||
           rec.attributeName === "hidden" ||
+          rec.attributeName === "inert" ||
           rec.attributeName === "aria-hidden" ||
           rec.attributeName === "disabled" ||
           rec.attributeName === "aria-disabled" ||
@@ -704,6 +735,7 @@
           const candidates = collectCandidates().map((c) => {
             const decision = evaluatePrompt({
               text: c.text,
+              appText: c.appText,
               buttons: c.buttons,
               isExplicitDialog: c.isExplicitDialog,
               settings: currentPolicy.effectiveSettings,

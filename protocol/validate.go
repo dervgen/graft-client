@@ -62,6 +62,11 @@ func ValidateUserCode(code string) error {
 
 // ValidateConsoleURL ensures agents and plugins only connect to HTTPS origins (HTTP allowed on loopback only).
 func ValidateConsoleURL(raw string) (string, error) {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "", errors.New("protocol: console URL must not contain control characters")
+		}
+	}
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
 		return "", errors.New("protocol: console URL is required")
@@ -73,7 +78,8 @@ func ValidateConsoleURL(raw string) (string, error) {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("protocol: console URL must not include userinfo, query, or fragment")
 	}
-	switch strings.ToLower(u.Scheme) {
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
 	case "https":
 	case "http":
 		host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
@@ -86,7 +92,9 @@ func ValidateConsoleURL(raw string) (string, error) {
 	default:
 		return "", fmt.Errorf("protocol: unsupported console URL scheme %q", u.Scheme)
 	}
-	return trimmed, nil
+	u.Scheme = scheme
+	u.Host = strings.ToLower(u.Host)
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 // ValidateChunk enforces bounded streaming stdout/stderr uploads.

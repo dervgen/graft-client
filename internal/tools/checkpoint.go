@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dervgen/graft-client/internal/workspace"
 )
 
 const (
@@ -46,26 +50,45 @@ func NewCheckpointStore() *CheckpointStore {
 	}
 }
 
-func runGitSafe(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+func runGitSafeBytes(ctx context.Context, dir string, extraEnv []string, stdin []byte, args ...string) ([]byte, error) {
 	fullArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Dir = dir
 	env := append(os.Environ(),
 		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 	)
 	cmd.Env = append(env, extraEnv...)
-	out, err := cmd.CombinedOutput()
+	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, msg)
+	}
+	return stdout.Bytes(), nil
+}
+
+func runGitSafe(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
+	out, err := runGitSafeBytes(ctx, dir, extraEnv, nil, args...)
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Create snapshots tracked and untracked files (respecting .gitignore) using a
-// temporary GIT_INDEX_FILE so the real index stays untouched, then wraps the tree
-// in a commit object stored under refs/graft/checkpoints/<id>.
+// Create snapshots tracked and untracked non-sensitive files (respecting .gitignore)
+// using a temporary GIT_INDEX_FILE inside a 0700 directory so the real index stays
+// untouched, then wraps the tree in a commit object stored under refs/graft/checkpoints/<id>.
 func (s *CheckpointStore) Create(ctx context.Context, wsID, wsRoot, label string) (CheckpointRecord, error) {
 	if strings.TrimSpace(wsRoot) == "" {
 		return CheckpointRecord{}, errors.New("checkpoint: workspace root is empty")
@@ -76,14 +99,12 @@ func (s *CheckpointStore) Create(ctx context.Context, wsID, wsRoot, label string
 	}
 	id := "chk_" + hex.EncodeToString(raw[:])
 
-	tmpIdx, err := os.CreateTemp("", "graft-chk-index-*")
+	tmpDir, err := os.MkdirTemp("", "graft-chk-*")
 	if err != nil {
 		return CheckpointRecord{}, err
 	}
-	tmpIdxPath := tmpIdx.Name()
-	_ = tmpIdx.Close()
-	_ = os.Remove(tmpIdxPath) // git expects non-existent path or valid index file
-	defer func() { _ = os.Remove(tmpIdxPath) }()
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	tmpIdxPath := filepath.Join(tmpDir, "index")
 
 	idxEnv := []string{"GIT_INDEX_FILE=" + tmpIdxPath}
 	// Seed temporary index from HEAD if present (silently allow unborn repositories).
@@ -92,8 +113,31 @@ func (s *CheckpointStore) Create(ctx context.Context, wsID, wsRoot, label string
 			return CheckpointRecord{}, err
 		}
 	}
-	if _, err := runGitSafe(ctx, wsRoot, idxEnv, "add", "-A"); err != nil {
+	// Enumerate modified, deleted, and untracked files and skip sensitive paths so
+	// credentials/secrets are never written into Git objects by checkpointing.
+	changedRaw, err := runGitSafeBytes(ctx, wsRoot, idxEnv, nil, "ls-files", "-d", "-m", "-o", "--exclude-standard", "-z")
+	if err != nil {
 		return CheckpointRecord{}, err
+	}
+	var pathspec bytes.Buffer
+	seen := make(map[string]bool)
+	for _, entry := range bytes.Split(changedRaw, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		p := string(entry)
+		if seen[p] || workspace.IsSensitivePath(p) {
+			continue
+		}
+		seen[p] = true
+		pathspec.Write(entry)
+		pathspec.WriteByte(0)
+	}
+	if pathspec.Len() > 0 {
+		addEnv := append(slices.Clone(idxEnv), "GIT_LITERAL_PATHSPECS=1")
+		if _, err := runGitSafeBytes(ctx, wsRoot, addEnv, pathspec.Bytes(), "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"); err != nil {
+			return CheckpointRecord{}, err
+		}
 	}
 	treeSHA, err := runGitSafe(ctx, wsRoot, idxEnv, "write-tree")
 	if err != nil {
@@ -123,15 +167,18 @@ func (s *CheckpointStore) Create(ctx context.Context, wsID, wsRoot, label string
 		CreatedAt: time.Now().UTC(),
 	}
 
+	var evictRef string
 	s.mu.Lock()
 	list := append(s.records[wsID], rec)
 	if len(list) > maxCheckpointsPerWorkspace {
-		evict := list[0]
+		evictRef = list[0].Ref
 		list = list[1:]
-		_, _ = runGitSafe(ctx, wsRoot, nil, "update-ref", "-d", evict.Ref)
 	}
 	s.records[wsID] = list
 	s.mu.Unlock()
+	if evictRef != "" {
+		_, _ = runGitSafe(ctx, wsRoot, nil, "update-ref", "-d", evictRef)
+	}
 	return rec, nil
 }
 
