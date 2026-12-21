@@ -46,13 +46,16 @@ describe("AuditTables panels", () => {
   it("renders rows and empty states across all four SQLite views", () => {
     const { rerender } = render(
       <SessionsPanel
-        items={[
+        hidden={false}
+        sessions={[
           {
             session_id: "sess_1",
             agent_id: "agt_1",
+            workspace_id: "ws_1",
             repo: "acme/demo",
+            status: "active",
             started_at: "2026-12-21T10:00:00Z",
-            last_seen_at: "2026-12-21T10:05:00Z",
+            last_active_at: "2026-12-21T10:05:00Z",
             op_count: 5,
             cmd_count: 1,
             file_count: 3,
@@ -64,21 +67,21 @@ describe("AuditTables panels", () => {
     expect(screen.getByText("sess_1")).toBeInTheDocument();
     expect(screen.getByText("acme/demo")).toBeInTheDocument();
 
-    rerender(<CommandsPanel items={[]} />);
-    expect(screen.getByText(/No commands recorded yet/i)).toBeInTheDocument();
+    rerender(<CommandsPanel hidden={false} commands={[]} />);
+    expect(screen.getByText("No command runs recorded yet.")).toBeInTheDocument();
 
     rerender(
       <FilesPanel
-        items={[
+        hidden={false}
+        files={[
           {
             id: 1,
-            timestamp: "2026-12-21T10:01:00Z",
+            operation_id: "op_1",
             session_id: "sess_1",
             workspace_id: "ws_1",
             path: "src/main.go",
             access_kind: "edit",
-            status: "completed",
-            tool: "edit_file",
+            created_at: "2026-12-21T10:01:00Z",
           },
         ]}
       />,
@@ -88,17 +91,20 @@ describe("AuditTables panels", () => {
 
     rerender(
       <PullRequestsPanel
-        items={[
+        hidden={false}
+        pullRequests={[
           {
-            id: 1,
-            timestamp: "2026-12-21T10:02:00Z",
+            id: "pr_1",
             session_id: "sess_1",
             repo: "acme/demo",
+            provider: "github",
             pr_number: 42,
-            action: "submit",
             branch: "feat/x",
             title: "Ship X",
-            url: "https://github.com/acme/demo/pull/42",
+            pr_url: "https://github.com/acme/demo/pull/42",
+            status: "open",
+            created_at: "2026-12-21T10:02:00Z",
+            updated_at: "2026-12-21T10:02:00Z",
           },
         ]}
       />,
@@ -155,7 +161,7 @@ describe("Extracted settings tabs", () => {
     expect(onChangeCfg).toHaveBeenCalledWith({ ...baseConfig, allowed_roots: [] });
   });
 
-  it("handles GitTab provider switching and delete confirmation", () => {
+  it("handles GitTab delete confirmation flow", () => {
     const onRequestDelete = vi.fn();
     const onConfirmDelete = vi.fn();
     const acc: GitAccountSummary = {
@@ -165,7 +171,6 @@ describe("Extracted settings tabs", () => {
       label: "Work GH",
       masked_hint: "ghp_***1234",
       status: "verified",
-      updated_at: "2026-12-21T10:00:00Z",
     };
     const { rerender } = render(
       <GitTab
