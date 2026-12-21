@@ -1,0 +1,60 @@
+package protocol
+
+import (
+	_ "embed"
+	"encoding/json"
+	"slices"
+	"testing"
+)
+
+//go:embed contract.json
+var contractJSON []byte
+
+func TestContractMatchesGoConstants(t *testing.T) {
+	var spec struct {
+		ProtocolVersion string            `json:"protocol_version"`
+		TokenPrefixes   map[string]string `json:"token_prefixes"`
+		SSEEvents       []string          `json:"sse_events"`
+		SandboxTiers    map[string]string `json:"sandbox_tiers"`
+		ErrorCodes      []string          `json:"error_codes"`
+	}
+	if err := json.Unmarshal(contractJSON, &spec); err != nil {
+		t.Fatalf("decode contract.json: %v", err)
+	}
+	if spec.ProtocolVersion != ProtocolVersion {
+		t.Fatalf("protocol_version mismatch: contract=%q go=%q", spec.ProtocolVersion, ProtocolVersion)
+	}
+	if spec.TokenPrefixes["agent"] != AgentTokenPrefix || spec.TokenPrefixes["plugin"] != PluginTokenPrefix {
+		t.Fatalf("token_prefixes mismatch: %+v", spec.TokenPrefixes)
+	}
+	wantEvents := []string{
+		EventPing, EventToolCall, EventCallCancel, EventTaskKill, EventPolicySync,
+		EventAgentStatus, EventCallStarted, EventCallChunk, EventCallFinished,
+		EventApprovalRequest, EventApprovalDecided, EventPolicyUpdated,
+	}
+	for _, ev := range wantEvents {
+		if !slices.Contains(spec.SSEEvents, ev) {
+			t.Errorf("contract.json missing SSE event %q", ev)
+		}
+	}
+	for rawTier, wantRisk := range spec.SandboxTiers {
+		tier := SandboxTier(rawTier)
+		if !tier.Valid() {
+			t.Errorf("contract.json declares unknown sandbox_tier %q", rawTier)
+			continue
+		}
+		if got := tier.DefaultRunCommandTier(); got != wantRisk {
+			t.Errorf("sandbox_tier %q risk mismatch: contract=%q go=%q", rawTier, wantRisk, got)
+		}
+	}
+	wantCodes := []ErrorCode{
+		ErrCodeAgentOffline, ErrCodeAgentUnreachable, ErrCodeAgentAmbiguous,
+		ErrCodeAgentDisconnected, ErrCodeAgentDenied, ErrCodeApprovalDenied,
+		ErrCodeApprovalTimeout, ErrCodeSandboxTierBlocked, ErrCodeKilled,
+	}
+	for _, c := range wantCodes {
+		if !slices.Contains(spec.ErrorCodes, string(c)) {
+			t.Errorf("contract.json missing error_code %q", c)
+		}
+	}
+}

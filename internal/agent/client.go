@@ -142,6 +142,7 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -261,6 +262,8 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
 	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
+	req.Header.Set("X-Graft-Client-Version", r.version)
 	r.mu.Lock()
 	if r.lastID != "" {
 		req.Header.Set("Last-Event-ID", r.lastID)

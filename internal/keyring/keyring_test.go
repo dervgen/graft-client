@@ -71,7 +71,7 @@ func TestStoreEncryptPersistReloadAndMasking(t *testing.T) {
 		Name:          "graft-bot",
 		Kind:          KindPAT,
 		Token:         secretTok,
-		RepoAllowlist: []string{"sautille-stroke/*"},
+		RepoAllowlist: []string{"dervgen/*"},
 		IsDefault:     true,
 	})
 	if err != nil {
@@ -148,8 +148,8 @@ func TestStoreAutoLocalMasterKeyAndVerify(t *testing.T) {
 		case "/user":
 			w.Header().Set("X-OAuth-Scopes", "repo, read:org")
 			_, _ = w.Write([]byte(`{"login":"graft-bot"}`))
-		case "/repos/sautille-stroke/graft":
-			_, _ = w.Write([]byte(`{"full_name":"sautille-stroke/graft","private":true,"permissions":{"pull":true,"push":true,"admin":false}}`))
+		case "/repos/dervgen/graft-client":
+			_, _ = w.Write([]byte(`{"full_name":"dervgen/graft-client","private":true,"permissions":{"pull":true,"push":true,"admin":false}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
