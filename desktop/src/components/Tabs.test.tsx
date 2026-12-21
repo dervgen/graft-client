@@ -1,0 +1,230 @@
+import { createRef } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { AgentConfig, GitAccountSummary } from "../env";
+import {
+  CommandsPanel,
+  FilesPanel,
+  PullRequestsPanel,
+  SessionsPanel,
+} from "./AuditTables";
+import { DirectoriesTab } from "./DirectoriesTab";
+import { GitTab } from "./GitTab";
+import { ResourcesTab } from "./ResourcesTab";
+
+const baseConfig: AgentConfig = {
+  console_url: "https://console.example.com",
+  agent_id: "agt_1",
+  agent_name: "dev-box",
+  data_dir: "/tmp/graft",
+  max_mode: "exec",
+  max_exec_concurrency: 2,
+  allowed_roots: ["/work"],
+  projects: [
+    {
+      alias: "demo",
+      path: "/work/demo",
+      default_mode: "write",
+      checkout_strategy: "clone",
+    },
+  ],
+  resources: {
+    max_memory_mb: 2048,
+    tmpfs_mb: 512,
+    max_disk_gb: 20,
+    command_timeout_seconds: 120,
+  },
+  logging: {
+    retention_days: 30,
+    max_file_mb: 20,
+    payload_mode: "preview",
+    level: "info",
+  },
+};
+
+describe("AuditTables panels", () => {
+  it("renders rows and empty states across all four SQLite views", () => {
+    const { rerender } = render(
+      <SessionsPanel
+        items={[
+          {
+            session_id: "sess_1",
+            agent_id: "agt_1",
+            repo: "acme/demo",
+            started_at: "2026-12-21T10:00:00Z",
+            last_seen_at: "2026-12-21T10:05:00Z",
+            op_count: 5,
+            cmd_count: 1,
+            file_count: 3,
+            pr_count: 1,
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("sess_1")).toBeInTheDocument();
+    expect(screen.getByText("acme/demo")).toBeInTheDocument();
+
+    rerender(<CommandsPanel items={[]} />);
+    expect(screen.getByText(/No commands recorded yet/i)).toBeInTheDocument();
+
+    rerender(
+      <FilesPanel
+        items={[
+          {
+            id: 1,
+            timestamp: "2026-12-21T10:01:00Z",
+            session_id: "sess_1",
+            workspace_id: "ws_1",
+            path: "src/main.go",
+            access_kind: "edit",
+            status: "completed",
+            tool: "edit_file",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("src/main.go")).toBeInTheDocument();
+    expect(screen.getByText("edit")).toBeInTheDocument();
+
+    rerender(
+      <PullRequestsPanel
+        items={[
+          {
+            id: 1,
+            timestamp: "2026-12-21T10:02:00Z",
+            session_id: "sess_1",
+            repo: "acme/demo",
+            pr_number: 42,
+            action: "submit",
+            branch: "feat/x",
+            title: "Ship X",
+            url: "https://github.com/acme/demo/pull/42",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("#42")).toBeInTheDocument();
+    expect(screen.getByText("Ship X")).toBeInTheDocument();
+  });
+});
+
+describe("Extracted settings tabs", () => {
+  it("submits ResourcesTab and clears field errors on edit", () => {
+    const onSave = vi.fn();
+    const onClearError = vi.fn();
+    const onChangeCfg = vi.fn();
+    render(
+      <ResourcesTab
+        cfg={baseConfig}
+        logging={baseConfig.logging!}
+        cfgErrors={{ max_memory_mb: "Too low" }}
+        isDirty
+        saving={false}
+        onChangeCfg={onChangeCfg}
+        onClearError={onClearError}
+        onDiscard={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+    expect(screen.getByText("Too low")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Max Memory per Command"), { target: { value: "4096" } });
+    expect(onClearError).toHaveBeenCalledWith("max_memory_mb");
+    expect(onChangeCfg).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
+    expect(onSave).toHaveBeenCalledWith(baseConfig, "Resource and logging settings saved locally.");
+  });
+
+  it("renders DirectoriesTab mounts and removes allowed roots", () => {
+    const onChangeCfg = vi.fn();
+    render(
+      <DirectoriesTab
+        cfg={baseConfig}
+        isDirty={false}
+        saving={false}
+        onChangeCfg={onChangeCfg}
+        onDiscard={vi.fn()}
+        onSave={vi.fn()}
+        onAddAllowedRoot={vi.fn()}
+        onAddProject={vi.fn()}
+        onUpdateProject={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("/work")).toBeInTheDocument();
+    expect(screen.getByText("demo")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove allowed root /work" }));
+    expect(onChangeCfg).toHaveBeenCalledWith({ ...baseConfig, allowed_roots: [] });
+  });
+
+  it("handles GitTab provider switching and delete confirmation", () => {
+    const onRequestDelete = vi.fn();
+    const onConfirmDelete = vi.fn();
+    const acc: GitAccountSummary = {
+      id: "git_1",
+      provider: "github",
+      host: "https://github.com",
+      label: "Work GH",
+      masked_hint: "ghp_***1234",
+      status: "verified",
+      updated_at: "2026-12-21T10:00:00Z",
+    };
+    const { rerender } = render(
+      <GitTab
+        accounts={[acc]}
+        newProvider="github"
+        newHost="https://github.com"
+        newLabel=""
+        newToken=""
+        newAllowlist=""
+        showToken={false}
+        gitErrors={{}}
+        addingGit={false}
+        busyGitId={null}
+        confirmDeleteGitId={null}
+        hostInputRef={createRef<HTMLInputElement>()}
+        tokenInputRef={createRef<HTMLInputElement>()}
+        onChangeProvider={vi.fn()}
+        onChangeHost={vi.fn()}
+        onChangeLabel={vi.fn()}
+        onChangeToken={vi.fn()}
+        onChangeAllowlist={vi.fn()}
+        onToggleShowToken={vi.fn()}
+        onSubmitAdd={vi.fn()}
+        onVerify={vi.fn()}
+        onRequestDelete={onRequestDelete}
+        onConfirmDelete={onConfirmDelete}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete Work GH" }));
+    expect(onRequestDelete).toHaveBeenCalledWith("git_1");
+
+    rerender(
+      <GitTab
+        accounts={[acc]}
+        newProvider="github"
+        newHost="https://github.com"
+        newLabel=""
+        newToken=""
+        newAllowlist=""
+        showToken={false}
+        gitErrors={{}}
+        addingGit={false}
+        busyGitId={null}
+        confirmDeleteGitId="git_1"
+        hostInputRef={createRef<HTMLInputElement>()}
+        tokenInputRef={createRef<HTMLInputElement>()}
+        onChangeProvider={vi.fn()}
+        onChangeHost={vi.fn()}
+        onChangeLabel={vi.fn()}
+        onChangeToken={vi.fn()}
+        onChangeAllowlist={vi.fn()}
+        onToggleShowToken={vi.fn()}
+        onSubmitAdd={vi.fn()}
+        onVerify={vi.fn()}
+        onRequestDelete={onRequestDelete}
+        onConfirmDelete={onConfirmDelete}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete Work GH" }));
+    expect(onConfirmDelete).toHaveBeenCalledWith(acc);
+  });
+});

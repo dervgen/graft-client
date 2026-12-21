@@ -11,8 +11,11 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "pnpm run build:renderer && pnpm run build:electron",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "lint": "eslint src electron --max-warnings=0 && pnpm run lint:css",
+    "lint:css": "stylelint \"src/**/*.css\"",
     "check": "node test/check-no-tecton.mjs",
-    "test": "node --test test/*.test.mjs",
+    "test:ui": "vitest run",
+    "test": "node --test test/*.test.mjs && pnpm run test:ui",
     "start": "electron ."
   },
   "dependencies": {
@@ -20,12 +23,22 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^35.0.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^15.15.0",
+    "jsdom": "^25.0.1",
+    "stylelint": "^16.19.1",
     "typescript": "^5.8.0",
-    "vite": "^6.0.0"
+    "typescript-eslint": "^8.74.0",
+    "vite": "^6.0.0",
+    "vitest": "^3.2.4"
   }
 }
