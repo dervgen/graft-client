@@ -513,7 +513,13 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 				wsID = raw
 			}
 		}
-		_ = act.RecordOperation(OperationRecord{
+		var rawArgsJSON string
+		if len(call.Arguments) > 0 {
+			if b, mErr := json.Marshal(call.Arguments); mErr == nil {
+				rawArgsJSON = string(b)
+			}
+		}
+		if recErr := act.RecordOperation(OperationRecord{
 			Event:         "tool_call",
 			CallID:        call.CallID,
 			SessionID:     call.SessionID,
@@ -533,7 +539,11 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			ArgsPreview:   FormatArgsPreview(call.Arguments, act.redactor, act.payloadLimit()),
 			ResultPreview: res.Text,
 			AccessedPaths: res.Telemetry.AccessedPaths,
-		})
+			RawArgsJSON:   rawArgsJSON,
+			RawResultJSON: res.Text,
+		}); recErr != nil && r.logger != nil {
+			r.logger.WarnContext(parentCtx, "failed to record local audit operation", "call_id", call.CallID, "tool", call.Tool, "error", recErr)
+		}
 	}
 	if r.logger != nil {
 		level := slog.LevelInfo
@@ -573,12 +583,14 @@ func (r *Runner) cancelCall(callID string) {
 	if cancel != nil {
 		cancel()
 		if act := r.getActivity(); act != nil {
-			_ = act.RecordOperation(OperationRecord{
+			if recErr := act.RecordOperation(OperationRecord{
 				Event:   "call_cancel",
 				CallID:  callID,
 				AgentID: r.cfg.AgentID,
 				Status:  "killed",
-			})
+			}); recErr != nil && r.logger != nil {
+				r.logger.Warn("failed to record call_cancel audit event", "call_id", callID, "error", recErr)
+			}
 		}
 		if r.logger != nil {
 			r.logger.Info("canceled in-flight tool call", "call_id", callID)

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/internal/telemetry"
 	"github.com/dervgen/graft-client/protocol"
@@ -60,6 +61,9 @@ type OperationRecord struct {
 	ArgsPreview   string    `json:"args_preview,omitempty"`
 	ResultPreview string    `json:"result_preview,omitempty"`
 	AccessedPaths []string  `json:"accessed_paths,omitempty"`
+	// In-memory untruncated payloads used solely to extract structured command/PR metadata before redaction/truncation.
+	RawArgsJSON   string `json:"-"`
+	RawResultJSON string `json:"-"`
 }
 
 // LogEntry represents one redacted structured log record persisted in agent.log.
@@ -90,15 +94,17 @@ type LogFilter struct {
 // under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
-	mu       sync.Mutex
-	dir      string
-	dbPath   string
-	db       *sql.DB
-	opsPath  string
-	logPath  string
-	cfg      LoggingConfig
-	redactor *telemetry.Redactor
-	now      func() time.Time
+	mu        sync.RWMutex
+	dir       string
+	dbPath    string
+	db        *sql.DB
+	hasSQLite bool
+	closed    bool
+	opsPath   string
+	logPath   string
+	cfg       LoggingConfig
+	redactor  *telemetry.Redactor
+	now       func() time.Time
 }
 
 // NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
@@ -135,14 +141,15 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redacto
 		return nil, err
 	}
 	st := &ActivityStore{
-		dir:      cleanDir,
-		dbPath:   dbPath,
-		db:       db,
-		opsPath:  filepath.Join(cleanDir, operationsFileName),
-		logPath:  filepath.Join(cleanDir, agentLogFileName),
-		cfg:      cfg,
-		redactor: redactor,
-		now:      func() time.Time { return time.Now().UTC() },
+		dir:       cleanDir,
+		dbPath:    dbPath,
+		db:        db,
+		hasSQLite: true,
+		opsPath:   filepath.Join(cleanDir, operationsFileName),
+		logPath:   filepath.Join(cleanDir, agentLogFileName),
+		cfg:       cfg,
+		redactor:  redactor,
+		now:       func() time.Time { return time.Now().UTC() },
 	}
 	st.backfillLegacyOperations()
 	st.pruneExpiredSQLite()
@@ -188,7 +195,11 @@ func truncateUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxBytes] + "...[truncated]"
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "...[truncated]"
 }
 
 func (s *ActivityStore) sanitizeString(raw string, maxBytes int) string {
@@ -250,34 +261,7 @@ func FormatArgsPreview(args map[string]any, redactor *telemetry.Redactor, maxByt
 	return truncateUTF8(string(raw), maxBytes)
 }
 
-// RecordOperation redacts and appends one OperationRecord to operations.jsonl.
-func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
-	if s == nil {
-		return nil
-	}
-	if rec.ID == "" {
-		rec.ID = generateOpID()
-	}
-	if rec.Timestamp.IsZero() {
-		rec.Timestamp = s.now()
-	}
-	if rec.Status == "" {
-		if rec.IsError {
-			rec.Status = "error"
-		} else {
-			rec.Status = "ok"
-		}
-	}
-	// Extract structured command/PR metadata before payload truncation or metadata-mode stripping.
-	rawArgvJSON, rawCwd := extractCommandArgs(rec.ArgsPreview)
-	prMeta := extractPullRequestMeta(rec.Tool, rec.Repo, rec.ResultPreview, rec.IsError)
-	if rawArgvJSON != "" && rawArgvJSON != "[]" && s.redactor != nil {
-		rawArgvJSON = s.sanitizeString(rawArgvJSON, maxPreviewBytes)
-	}
-	if rawCwd != "" {
-		rawCwd = s.sanitizeString(rawCwd, 512)
-	}
-
+func (s *ActivityStore) sanitizeOperationRecord(rec OperationRecord) OperationRecord {
 	limit := s.payloadLimit()
 	rec.ArgvPreview = s.sanitizeString(rec.ArgvPreview, maxPreviewBytes)
 	if limit == 0 {
@@ -295,10 +279,49 @@ func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
 	for i := range rec.AccessedPaths {
 		rec.AccessedPaths[i] = s.sanitizeString(rec.AccessedPaths[i], 512)
 	}
+	rec.SessionID = s.sanitizeString(rec.SessionID, 128)
+	rec.CallID = s.sanitizeString(rec.CallID, 128)
+	rec.AgentID = s.sanitizeString(rec.AgentID, 128)
+	rec.WorkspaceID = s.sanitizeString(rec.WorkspaceID, 128)
+	rec.Repo = s.sanitizeString(rec.Repo, 256)
+	rec.Event = s.sanitizeString(rec.Event, 64)
+	rec.Tool = s.sanitizeString(rec.Tool, 128)
 	rec.Action = s.sanitizeString(rec.Action, 128)
+	rec.RiskTier = s.sanitizeString(rec.RiskTier, 32)
+	rec.SandboxTier = s.sanitizeString(rec.SandboxTier, 64)
+	rec.Status = s.sanitizeString(rec.Status, 64)
 	rec.ErrorCode = s.sanitizeString(rec.ErrorCode, 128)
+	rec.RawArgsJSON = ""
+	rec.RawResultJSON = ""
+	return rec
+}
 
-	if s.db != nil {
+// RecordOperation redacts and persists one OperationRecord (SQLite WAL when active, JSONL otherwise).
+func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
+	if s == nil {
+		return nil
+	}
+	if rec.ID == "" {
+		rec.ID = generateOpID()
+	}
+	if rec.Timestamp.IsZero() {
+		rec.Timestamp = s.now()
+	}
+	if rec.Status == "" {
+		if rec.IsError {
+			rec.Status = "error"
+		} else {
+			rec.Status = "ok"
+		}
+	}
+	// Extract structured command/PR metadata from untruncated payloads before metadata-mode stripping.
+	rawArgs := firstNonEmpty(rec.RawArgsJSON, rec.ArgsPreview)
+	rawResult := firstNonEmpty(rec.RawResultJSON, rec.ResultPreview)
+	rawArgvJSON, rawCwd := extractCommandArgs(rawArgs, s.sanitizeString)
+	prMeta := extractPullRequestMeta(rec.Tool, rec.Repo, rawArgs, rawResult, rec.IsError)
+	rec = s.sanitizeOperationRecord(rec)
+
+	if s.hasSQLite {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.recordOperationSQLite(rec, rawArgvJSON, rawCwd, prMeta)
@@ -429,8 +452,13 @@ func (s *ActivityStore) QueryOperations(f OperationFilter) ([]OperationRecord, i
 	if s == nil {
 		return []OperationRecord{}, 0, nil
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.db != nil {
 		return s.queryOperationsSQLite(f)
+	}
+	if s.hasSQLite {
+		return []OperationRecord{}, 0, errAuditStoreClosed
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -487,19 +515,22 @@ func (s *ActivityStore) QueryOperations(f OperationFilter) ([]OperationRecord, i
 	return matched, total, nil
 }
 
-// ClearOperations deletes the active and rotated operation history files.
+// ClearOperations deletes all SQLite audit tables and any legacy/rotated operation history files.
 func (s *ActivityStore) ClearOperations() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.db != nil {
-		if err := s.clearSQLiteOperations(); err != nil {
-			return err
-		}
+	rmErr := removeWithBackups(s.opsPath)
+	var dbErr error
+	if s.hasSQLite {
+		dbErr = s.clearSQLiteOperations()
 	}
-	return removeWithBackups(s.opsPath)
+	if dbErr != nil {
+		return dbErr
+	}
+	return rmErr
 }
 
 func levelRank(lvl string) int {
@@ -597,12 +628,18 @@ func (s *ActivityStore) Stats() (opsCount int, logsCount int) {
 	if s == nil {
 		return 0, 0
 	}
+	s.mu.RLock()
 	if s.db != nil {
-		_ = s.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&opsCount)
-	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations").Scan(&opsCount); err != nil {
+			slog.Warn("agent: failed to query operations count", "error", err)
+		}
+		cancel()
+	} else if !s.hasSQLite {
 		opsCount = countJSONLLines(s.opsPath)
 	}
 	logsCount = countJSONLLines(s.logPath)
+	s.mu.RUnlock()
 	return opsCount, logsCount
 }
 

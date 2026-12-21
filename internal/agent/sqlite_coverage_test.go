@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -547,5 +548,269 @@ func TestSQLiteDualHandleWALAndFilePermissions(t *testing.T) {
 	_, sessTotal, err := st1.QuerySessions(SessionFilter{Limit: 10})
 	if err != nil || sessTotal != 2 {
 		t.Fatalf("expected 2 sessions across dual handles, total=%d err=%v", sessTotal, err)
+	}
+}
+
+func TestSQLiteAuditQualityRegressions(t *testing.T) {
+	// 1. Special URI characters (#, ?, %, spaces) in DSN/dir must not break PRAGMAs.
+	for _, tc := range []struct {
+		in, wantSub string
+	}{
+		{"/tmp/dir#1?a=%20x/agent.db", "dir%231%3Fa=%2520x/agent.db"},
+		{`C:\dir#1?a=%20x\agent.db`, "file:///C:/dir%231%3Fa=%2520x/agent.db"},
+	} {
+		dsn := buildSQLiteDSN(tc.in)
+		if !strings.Contains(dsn, tc.wantSub) || !strings.Contains(dsn, "_pragma=foreign_keys(ON)") || !strings.Contains(dsn, "_pragma=secure_delete(ON)") {
+			t.Fatalf("buildSQLiteDSN(%q) = %q, missing %q or pragmas", tc.in, dsn, tc.wantSub)
+		}
+	}
+	specialName := "dir#1?a=%20x"
+	if runtime.GOOS == "windows" {
+		specialName = "dir#1 %20x"
+	}
+	specialDir := filepath.Join(t.TempDir(), specialName)
+	red := telemetry.NewRedactor()
+	red.RegisterSecret("legacy_leak_secret_value")
+	stSpec, err := NewActivityStore(specialDir, LoggingConfig{RetentionDays: 30, PayloadMode: "metadata"}, red)
+	if err != nil {
+		t.Fatalf("NewActivityStore(special URI chars): %v", err)
+	}
+	var fkOn int
+	if err := stSpec.db.QueryRow("PRAGMA foreign_keys;").Scan(&fkOn); err != nil || fkOn != 1 {
+		_ = stSpec.Close()
+		t.Fatalf("expected foreign_keys=1 with special URI dir, got %d err=%v", fkOn, err)
+	}
+	// Verify RawArgsJSON & RawResultJSON extract structured metadata even in metadata PayloadMode.
+	t0 := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:          "op_x",
+		Timestamp:   t0,
+		Event:       "tool_call",
+		SessionID:   "sess_real",
+		Repo:        "acme/real",
+		Tool:        "run_command",
+		Action:      "run",
+		Status:      "ok",
+		ArgvPreview: "echo hi",
+		RawArgsJSON: `{"argv":["echo","` + strings.Repeat("a", 600) + `"],"cwd":"/work/repo"}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	// ID "x" must not collide with "op_x" in command_runs.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:          "x",
+		Timestamp:   t0.Add(time.Second),
+		Event:       "tool_call",
+		SessionID:   "sess_real",
+		Repo:        "acme/real",
+		Tool:        "run_command",
+		Action:      "run",
+		Status:      "ok",
+		ArgvPreview: "echo two",
+		RawArgsJSON: `{"argv":["echo","two"],"cwd":"/work/repo"}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	// Polling status action must NOT create a command_runs row.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:        "op_poll",
+		Timestamp: t0.Add(2 * time.Second),
+		Event:     "tool_call",
+		SessionID: "sess_real",
+		Repo:      "acme/real",
+		Tool:      "ssh_exec",
+		Action:    "status",
+		Status:    "ok",
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	cmds, cmdTotal, err := stSpec.QueryCommands(CommandFilter{SessionID: "sess_real"})
+	if err != nil || cmdTotal != 2 {
+		_ = stSpec.Close()
+		t.Fatalf("expected 2 command runs (no op_x/x collision, no status poll), total=%d err=%v", cmdTotal, err)
+	}
+	for _, c := range cmds {
+		var parsed []string
+		if err := json.Unmarshal([]byte(c.ArgvJSON), &parsed); err != nil {
+			_ = stSpec.Close()
+			t.Fatalf("expected valid JSON in argv_json even after truncation, got %q err=%v", c.ArgvJSON, err)
+		}
+		if c.Cwd != "/work/repo" {
+			_ = stSpec.Close()
+			t.Fatalf("expected cwd extracted from RawArgsJSON in metadata mode, got %q", c.Cwd)
+		}
+	}
+
+	// Real tools.GitHub* payload shapes: head_branch, merged status, merge_pr recovering pull_number from RawArgsJSON, out-of-order regression guard.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:            "op_pr_sub",
+		Timestamp:     t0.Add(3 * time.Second),
+		Event:         "tool_call",
+		SessionID:     "sess_real",
+		Repo:          "acme/real",
+		Tool:          "github_submit_pr",
+		Status:        "ok",
+		RawResultJSON: `{"pushed":true,"branch":"feat/real","head_sha":"aaa111","pr":{"number":77,"title":"real","state":"open","merged":false,"html_url":"https://github.com/acme/real/pull/77","head_branch":"feat/real","base_branch":"main"}}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	// Real GitHubMergePRResult has NO number/url/branch — pull_number must come from RawArgsJSON.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:            "op_pr_mrg",
+		Timestamp:     t0.Add(5 * time.Second),
+		Event:         "tool_call",
+		SessionID:     "sess_real",
+		Repo:          "acme/real",
+		Tool:          "github_merge_pr",
+		Status:        "ok",
+		RawArgsJSON:   `{"pull_number":77,"workspace_id":"ws_1"}`,
+		RawResultJSON: `{"merged":true,"sha":"bbb222","message":"merged","branch_deleted":true}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	// Delayed older open status must NOT revert merged back to open.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:            "op_pr_stale",
+		Timestamp:     t0.Add(4 * time.Second),
+		Event:         "tool_call",
+		SessionID:     "sess_real",
+		Repo:          "acme/real",
+		Tool:          "github_pr_status",
+		Status:        "ok",
+		RawResultJSON: `{"pr":{"number":77,"state":"open","merged":false,"head_branch":"feat/real"}}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	// Failed push carrying PR #77 must NOT overwrite merged status with failed.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:            "op_pr_fail",
+		Timestamp:     t0.Add(6 * time.Second),
+		Event:         "tool_call",
+		SessionID:     "sess_real",
+		Repo:          "acme/real",
+		Tool:          "github_submit_pr",
+		Status:        "error",
+		IsError:       true,
+		RawResultJSON: `{"branch":"feat/real","pr":{"number":77,"head_branch":"feat/real"}}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	// github_pr_status with state=closed and merged=true records merged.
+	if err := stSpec.RecordOperation(OperationRecord{
+		ID:            "op_pr_st2",
+		Timestamp:     t0.Add(7 * time.Second),
+		Event:         "tool_call",
+		SessionID:     "sess_real",
+		Repo:          "acme/real",
+		Tool:          "github_pr_status",
+		Status:        "ok",
+		RawResultJSON: `{"pr":{"number":78,"state":"closed","merged":true,"head_branch":"feat/m2","html_url":"https://github.com/acme/real/pull/78"}}`,
+	}); err != nil {
+		_ = stSpec.Close()
+		t.Fatal(err)
+	}
+	prs, prTotal, err := stSpec.QueryPullRequests(PRFilter{Repo: "acme/real"})
+	if err != nil || prTotal != 2 {
+		_ = stSpec.Close()
+		t.Fatalf("expected 2 deduplicated PRs (#77 and #78), total=%d prs=%+v err=%v", prTotal, prs, err)
+	}
+	for _, pr := range prs {
+		if pr.PRNumber == 77 && (pr.Status != "merged" || pr.HeadSHA != "bbb222" || pr.Branch != "feat/real") {
+			_ = stSpec.Close()
+			t.Fatalf("PR #77 regressed or missed merge/branch: %+v", pr)
+		}
+		if pr.PRNumber == 78 && (pr.Status != "merged" || pr.Branch != "feat/m2") {
+			_ = stSpec.Close()
+			t.Fatalf("PR #78 missed merged/head_branch: %+v", pr)
+		}
+	}
+
+	// Literal LIKE escaping: '_' must not match arbitrary characters.
+	_ = stSpec.RecordOperation(OperationRecord{
+		ID: "op_like1", Timestamp: t0.Add(8 * time.Second), Event: "tool_call",
+		SessionID: "sess_real", Tool: "read_file", Status: "ok", AccessedPaths: []string{"a_b.go", "axb.go"},
+	})
+	likeFiles, likeTotal, err := stSpec.QueryFileAccesses(FileAccessFilter{Path: "a_b.go"})
+	if err != nil || likeTotal != 1 || likeFiles[0].Path != "a_b.go" {
+		_ = stSpec.Close()
+		t.Fatalf("expected literal LIKE match only a_b.go, total=%d files=%+v err=%v", likeTotal, likeFiles, err)
+	}
+	_ = stSpec.Close()
+
+	// Operations after Close must return errAuditStoreClosed instead of silently dropping writes or panicking.
+	if err := stSpec.RecordOperation(OperationRecord{Event: "tool_call", Tool: "read_file"}); err == nil {
+		t.Fatal("expected error recording operation after Close")
+	}
+	if _, _, err := stSpec.QueryOperations(OperationFilter{Limit: 5}); err == nil {
+		t.Fatal("expected error querying operations after Close")
+	}
+
+	// 2. Expired legacy JSONL backfills only once (no infinite loop on reopen) & re-sanitizes secrets; prune deletes empty expired sessions.
+	expDir := t.TempDir()
+	oldLine, _ := json.Marshal(OperationRecord{
+		ID:            "op_expired_legacy",
+		Timestamp:     time.Now().UTC().AddDate(0, 0, -45),
+		Event:         "tool_call",
+		SessionID:     "sess_expired_legacy",
+		Repo:          "acme/old",
+		Tool:          "run_command",
+		Status:        "ok",
+		ArgvPreview:   "curl legacy_leak_secret_value",
+		AccessedPaths: []string{"secret.txt"},
+	})
+	if err := os.WriteFile(filepath.Join(expDir, operationsFileName), append(oldLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stExp1, err := NewActivityStore(expDir, LoggingConfig{RetentionDays: 7, PayloadMode: "preview"}, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessAfterPrune, sessCnt, err := stExp1.QuerySessions(SessionFilter{Limit: 10})
+	if err != nil || sessCnt != 0 || len(sessAfterPrune) != 0 {
+		_ = stExp1.Close()
+		t.Fatalf("expected expired empty session deleted by prune, cnt=%d sess=%+v err=%v", sessCnt, sessAfterPrune, err)
+	}
+	_ = stExp1.Close()
+
+	// Second open must not re-import expired legacy JSONL into sessions.
+	stExp2, err := NewActivityStore(expDir, LoggingConfig{RetentionDays: 7, PayloadMode: "preview"}, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stExp2.Close() }()
+	if _, cnt, err := stExp2.QuerySessions(SessionFilter{Limit: 10}); err != nil || cnt != 0 {
+		t.Fatalf("expected expired legacy JSONL not re-imported on reopen, cnt=%d err=%v", cnt, err)
+	}
+
+	// Non-expired legacy JSONL re-sanitizes secrets on backfill.
+	freshDir := t.TempDir()
+	freshLine, _ := json.Marshal(OperationRecord{
+		ID:          "op_fresh_legacy",
+		Timestamp:   time.Now().UTC().Add(-time.Hour),
+		Event:       "tool_call",
+		SessionID:   "sess_san",
+		Repo:        "acme/san",
+		Tool:        "run_command",
+		Status:      "ok",
+		ArgvPreview: "echo legacy_leak_secret_value",
+	})
+	if err := os.WriteFile(filepath.Join(freshDir, operationsFileName), append(freshLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stSan, err := NewActivityStore(freshDir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stSan.Close() }()
+	sanCmds, sanCnt, err := stSan.QueryCommands(CommandFilter{SessionID: "sess_san"})
+	if err != nil || sanCnt != 1 || strings.Contains(sanCmds[0].ArgvPreview, "legacy_leak_secret_value") {
+		t.Fatalf("expected secret redacted during legacy backfill, cnt=%d cmds=%+v err=%v", sanCnt, sanCmds, err)
 	}
 }

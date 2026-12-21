@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -140,9 +141,11 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
 	opsCount, logsCount := 0, 0
 	logsDir := DefaultLogsDir(cfg)
+	dbPath := filepath.Join(logsDir, auditDBFileName)
 	if act := s.getActivity(); act != nil {
 		opsCount, logsCount = act.Stats()
 		logsDir = act.Dir()
+		dbPath = act.DBPath()
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"version":               s.version,
@@ -156,6 +159,7 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"run_command_risk_tier": tier.DefaultRunCommandTier(),
 		"config_path":           s.configPath,
 		"logs_dir":              logsDir,
+		"audit_db":              dbPath,
 		"operations_count":      opsCount,
 		"logs_count":            logsCount,
 		"git_accounts_count":    len(s.gitStore.List()),
@@ -305,12 +309,14 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 	}
 	s.cfgMu.Unlock()
 	if act := s.getActivity(); act != nil {
-		_ = act.RecordOperation(OperationRecord{
+		if err := act.RecordOperation(OperationRecord{
 			Event:   "config_update",
 			AgentID: cfg.AgentID,
 			Action:  "ui_api",
 			Status:  "ok",
-		})
+		}); err != nil {
+			slog.Warn("agent: failed to record config_update audit event", "error", err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, cfg)
 }
@@ -370,11 +376,13 @@ func (s *LocalAPIServer) handleAddGit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if act := s.getActivity(); act != nil {
-		_ = act.RecordOperation(OperationRecord{
+		if err := act.RecordOperation(OperationRecord{
 			Event:  "git_account_add",
 			Action: string(sum.Provider),
 			Status: "ok",
-		})
+		}); err != nil {
+			slog.Warn("agent: failed to record git_account_add audit event", "error", err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusCreated, sum)
 }
@@ -394,12 +402,14 @@ func (s *LocalAPIServer) handleVerifyGit(w http.ResponseWriter, r *http.Request)
 		if sum.Status != "verified" {
 			status = "error"
 		}
-		_ = act.RecordOperation(OperationRecord{
+		if err := act.RecordOperation(OperationRecord{
 			Event:   "git_account_verify",
 			Action:  string(sum.Provider),
 			Status:  status,
 			IsError: status == "error",
-		})
+		}); err != nil {
+			slog.Warn("agent: failed to record git_account_verify audit event", "error", err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, sum)
 }
@@ -414,10 +424,12 @@ func (s *LocalAPIServer) handleDeleteGit(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if act := s.getActivity(); act != nil {
-		_ = act.RecordOperation(OperationRecord{
+		if err := act.RecordOperation(OperationRecord{
 			Event:  "git_account_delete",
 			Status: "ok",
-		})
+		}); err != nil {
+			slog.Warn("agent: failed to record git_account_delete audit event", "error", err)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -432,7 +444,7 @@ func parseLimitParam(raw string, fallback int) int {
 func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Request) {
 	act := s.getActivity()
 	if act == nil {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"operations": []OperationRecord{}, "total": 0, "path": ""})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"operations": []OperationRecord{}, "total": 0, "path": "", "db_path": ""})
 		return
 	}
 	q := r.URL.Query()

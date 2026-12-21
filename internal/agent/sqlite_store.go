@@ -5,14 +5,19 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // Pure-Go CGO_ENABLED=0 SQLite driver.
 )
@@ -21,9 +26,13 @@ import (
 var auditMigrationsFS embed.FS
 
 const (
-	auditDBFileName = "agent.db"
-	sqliteTimeFmt   = "2006-01-02T15:04:05.000000000Z"
+	auditDBFileName    = "agent.db"
+	sqliteTimeFmt      = "2006-01-02T15:04:05.000000000Z"
+	sqliteOpTimeout    = 8 * time.Second
+	metaLegacyBackfill = "legacy_backfill_done"
 )
+
+var errAuditStoreClosed = errors.New("agent: audit database closed")
 
 // SessionRecord summarizes one local MCP/agent session tracked in SQLite.
 type SessionRecord struct {
@@ -164,11 +173,47 @@ func parseSQLiteTime(raw string) time.Time {
 	return time.Time{}
 }
 
+func buildSQLiteDSN(dbPath string) string {
+	uriPath := filepath.ToSlash(dbPath)
+	// Windows drive-letter paths need a leading slash for RFC 3986 file:///C:/... URIs.
+	if len(uriPath) >= 2 && uriPath[1] == ':' && !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	u := url.URL{
+		Scheme: "file",
+		Path:   uriPath,
+		RawQuery: strings.Join([]string{
+			"_pragma=journal_mode(WAL)",
+			"_pragma=busy_timeout(5000)",
+			"_pragma=foreign_keys(ON)",
+			"_pragma=synchronous(NORMAL)",
+			"_pragma=temp_store(MEMORY)",
+			"_pragma=secure_delete(ON)",
+		}, "&"),
+	}
+	return u.String()
+}
+
+func tightenSQLitePermissions(dbPath string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	dir := filepath.Dir(dbPath)
+	if err := os.Chmod(dir, 0o700); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("agent: failed to chmod sqlite dir", "dir", dir, "error", err)
+	}
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("agent: failed to chmod sqlite file", "path", p, "error", err)
+		}
+	}
+}
+
 func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("agent: mkdir sqlite dir: %w", err)
 	}
-	dsn := "file:" + filepath.ToSlash(dbPath) + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
+	dsn := buildSQLiteDSN(dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("agent: open sqlite %q: %w", dbPath, err)
@@ -177,18 +222,19 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer pingCancel()
+	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("agent: ping sqlite %q: %w", dbPath, err)
 	}
-	if err := migrateAuditSQLite(ctx, db); err != nil {
+	migCtx, migCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer migCancel()
+	if err := migrateAuditSQLite(migCtx, db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	// Best-effort restrictive mode on POSIX hosts.
-	_ = os.Chmod(dbPath, 0o600)
+	tightenSQLitePermissions(dbPath)
 	return db, nil
 }
 
@@ -340,34 +386,90 @@ func commandRunnerFor(tool, sandboxTier string) string {
 	}
 }
 
-func extractCommandArgs(argsPreview string) (argvJSON, cwd string) {
-	if strings.TrimSpace(argsPreview) == "" {
+func isCommandAction(tool, action string) bool {
+	if !isCommandTool(tool) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "status", "kill":
+		return false
+	default:
+		return true
+	}
+}
+
+func truncateArgvElement(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "...[truncated]"
+}
+
+func extractCommandArgs(rawArgs string, sanitize func(string, int) string) (argvJSON, cwd string) {
+	if strings.TrimSpace(rawArgs) == "" {
 		return "[]", ""
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(argsPreview), &obj); err != nil {
+	if err := json.Unmarshal([]byte(rawArgs), &obj); err != nil {
 		return "[]", ""
 	}
-	if rawArgv, ok := obj["argv"]; ok && rawArgv != nil {
-		if b, err := json.Marshal(rawArgv); err == nil {
+	argvJSON = "[]"
+	if rawArgv, ok := obj["argv"].([]any); ok {
+		parts := make([]string, 0, min(len(rawArgv), 64))
+		totalBytes := 0
+		for _, item := range rawArgv {
+			if len(parts) >= 64 || totalBytes >= maxPreviewBytes {
+				break
+			}
+			str, ok := item.(string)
+			if !ok {
+				continue
+			}
+			if sanitize != nil {
+				str = sanitize(str, 512)
+			} else {
+				str = truncateArgvElement(str, 512)
+			}
+			parts = append(parts, str)
+			totalBytes += len(str)
+		}
+		if b, err := json.Marshal(parts); err == nil {
 			argvJSON = string(b)
 		}
 	}
-	if argvJSON == "" {
-		argvJSON = "[]"
-	}
 	if rawCwd, ok := obj["cwd"].(string); ok {
-		cwd = rawCwd
+		if sanitize != nil {
+			cwd = sanitize(rawCwd, 512)
+		} else {
+			cwd = truncateArgvElement(rawCwd, 512)
+		}
 	}
 	return argvJSON, cwd
 }
 
-func extractPullRequestMeta(tool, fallbackRepo, rawResult string, isError bool) *PullRequestMeta {
+func extractPullRequestMeta(tool, fallbackRepo, rawArgs, rawResult string, isError bool) *PullRequestMeta {
 	t := strings.ToLower(strings.TrimSpace(tool))
 	if t != "github_submit_pr" && t != "github_merge_pr" && t != "github_pr_status" {
 		return nil
 	}
+	var argMeta struct {
+		PullNumber int    `json:"pull_number"`
+		Number     int    `json:"number"`
+		PRNumber   int    `json:"pr_number"`
+		Repo       string `json:"repo"`
+		Branch     string `json:"branch"`
+	}
+	if strings.TrimSpace(rawArgs) != "" {
+		_ = json.Unmarshal([]byte(rawArgs), &argMeta)
+	}
 	if strings.TrimSpace(rawResult) == "" {
+		if t == "github_submit_pr" && isError {
+			return &PullRequestMeta{Provider: "github", Repo: firstNonEmpty(fallbackRepo, argMeta.Repo), Branch: argMeta.Branch, Status: "failed"}
+		}
 		return nil
 	}
 	var payload struct {
@@ -381,8 +483,10 @@ func extractPullRequestMeta(tool, fallbackRepo, rawResult string, isError bool) 
 			HTMLURL    string `json:"html_url"`
 			Title      string `json:"title"`
 			State      string `json:"state"`
+			Merged     bool   `json:"merged"`
 			BaseBranch string `json:"base_branch"`
 			Base       string `json:"base"`
+			HeadBranch string `json:"head_branch"`
 			Head       string `json:"head"`
 			HeadSHA    string `json:"head_sha"`
 		} `json:"pr"`
@@ -400,25 +504,32 @@ func extractPullRequestMeta(tool, fallbackRepo, rawResult string, isError bool) 
 	}
 	if err := json.Unmarshal([]byte(rawResult), &payload); err != nil {
 		if t == "github_submit_pr" && isError {
-			return &PullRequestMeta{Provider: "github", Repo: fallbackRepo, Status: "failed"}
+			return &PullRequestMeta{Provider: "github", Repo: firstNonEmpty(fallbackRepo, argMeta.Repo), Branch: argMeta.Branch, Status: "failed"}
 		}
 		return nil
 	}
+	prNum := payload.PR.Number
+	if prNum == 0 {
+		prNum = payload.Number
+	}
+	if prNum == 0 {
+		if argMeta.PullNumber > 0 {
+			prNum = argMeta.PullNumber
+		} else if argMeta.PRNumber > 0 {
+			prNum = argMeta.PRNumber
+		} else if argMeta.Number > 0 {
+			prNum = argMeta.Number
+		}
+	}
 	meta := &PullRequestMeta{
 		Provider:   "github",
-		Repo:       fallbackRepo,
-		Branch:     firstNonEmpty(payload.Branch, payload.PR.Head, payload.Workspace.Branch),
+		Repo:       firstNonEmpty(fallbackRepo, payload.Workspace.Repo, argMeta.Repo),
+		Branch:     firstNonEmpty(payload.Branch, payload.PR.HeadBranch, payload.PR.Head, payload.Workspace.Branch, argMeta.Branch),
 		BaseBranch: firstNonEmpty(payload.PR.BaseBranch, payload.PR.Base, payload.Workspace.BaseBranch),
-		PRNumber:   payload.PR.Number,
+		PRNumber:   prNum,
 		PRURL:      firstNonEmpty(payload.PR.URL, payload.PR.HTMLURL, payload.URL, payload.HTMLURL),
 		Title:      firstNonEmpty(payload.PR.Title, payload.Title),
 		HeadSHA:    firstNonEmpty(payload.HeadSHA, payload.PR.HeadSHA, payload.SHA),
-	}
-	if meta.Repo == "" {
-		meta.Repo = payload.Workspace.Repo
-	}
-	if meta.PRNumber == 0 {
-		meta.PRNumber = payload.Number
 	}
 	switch t {
 	case "github_submit_pr":
@@ -439,7 +550,11 @@ func extractPullRequestMeta(tool, fallbackRepo, rawResult string, isError bool) 
 		if meta.PRNumber == 0 && meta.PRURL == "" {
 			return nil
 		}
-		meta.Status = firstNonEmpty(strings.ToLower(payload.PR.State), strings.ToLower(payload.State), "open")
+		if payload.PR.Merged || payload.Merged {
+			meta.Status = "merged"
+		} else {
+			meta.Status = firstNonEmpty(strings.ToLower(payload.PR.State), strings.ToLower(payload.State), "open")
+		}
 	}
 	if meta.PRNumber == 0 && meta.PRURL == "" && meta.Branch == "" && meta.Status != "failed" {
 		return nil
@@ -471,6 +586,7 @@ func (s *ActivityStore) Close() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	if s.db == nil {
 		return nil
 	}
@@ -480,9 +596,26 @@ func (s *ActivityStore) Close() error {
 }
 
 func (s *ActivityStore) recordOperationSQLite(rec OperationRecord, rawArgvJSON, rawCwd string, pr *PullRequestMeta) error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
+	if s.closed || s.db == nil {
+		return errAuditStoreClosed
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.recordOperationTx(ctx, tx, rec, rawArgvJSON, rawCwd, pr); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *ActivityStore) recordOperationTx(ctx context.Context, tx *sql.Tx, rec OperationRecord, rawArgvJSON, rawCwd string, pr *PullRequestMeta) error {
 	tsStr := formatSQLiteTime(rec.Timestamp)
 	paths := rec.AccessedPaths
 	if paths == nil {
@@ -497,14 +630,6 @@ func (s *ActivityStore) recordOperationSQLite(rec OperationRecord, rawArgvJSON, 
 		isErrInt = 1
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	tag, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO operations (
     id, session_id, call_id, agent_id, workspace_id, repo, event, tool, action,
@@ -518,12 +643,16 @@ INSERT OR IGNORE INTO operations (
 	if err != nil {
 		return err
 	}
-	if affected, _ := tag.RowsAffected(); affected == 0 {
+	affected, err := tag.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
 		// Duplicate ID during idempotent JSONL backfill.
-		return tx.Commit()
+		return nil
 	}
 
-	hasCmd := isCommandTool(rec.Tool) || strings.TrimSpace(rec.ArgvPreview) != ""
+	hasCmd := isCommandAction(rec.Tool, rec.Action) || (strings.TrimSpace(rec.ArgvPreview) != "" && strings.ToLower(strings.TrimSpace(rec.Action)) != "status" && strings.ToLower(strings.TrimSpace(rec.Action)) != "kill")
 	cmdInc := 0
 	if hasCmd {
 		cmdInc = 1
@@ -534,8 +663,8 @@ INSERT OR IGNORE INTO operations (
 		if rec.DurationMS > 0 {
 			startedAt = startedAt.Add(-time.Duration(rec.DurationMS) * time.Millisecond)
 		}
-		cmdID := "cmd_" + strings.TrimPrefix(rec.ID, "op_")
-		if _, err := tx.ExecContext(ctx, `
+		cmdID := "cmd_" + rec.ID
+		cmdTag, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO command_runs (
     id, operation_id, session_id, workspace_id, repo, runner, argv_json, argv_preview,
     cwd, exit_code, duration_ms, stdout_preview, sandbox_tier, status, started_at, finished_at
@@ -544,8 +673,12 @@ INSERT OR IGNORE INTO command_runs (
 			commandRunnerFor(rec.Tool, rec.SandboxTier),
 			rawArgvJSON, rec.ArgvPreview, rawCwd, rec.ExitCode, rec.DurationMS,
 			rec.ResultPreview, rec.SandboxTier, rec.Status,
-			formatSQLiteTime(startedAt), tsStr); err != nil {
+			formatSQLiteTime(startedAt), tsStr)
+		if err != nil {
 			return err
+		}
+		if ca, caErr := cmdTag.RowsAffected(); caErr == nil {
+			cmdInc = int(ca)
 		}
 	}
 
@@ -567,21 +700,20 @@ VALUES (?,?,?,?,?,?,?)`,
 	}
 
 	prInc := 0
+	sanitizedBranch := ""
 	if pr != nil {
-		if err := upsertPullRequestTx(ctx, tx, rec, pr, tsStr, s.sanitizeString); err != nil {
+		sanitizedBranch = s.sanitizeString(pr.Branch, 256)
+		prAff, err := upsertPullRequestTx(ctx, tx, rec, pr, tsStr, s.sanitizeString)
+		if err != nil {
 			return err
 		}
-		prInc = 1
+		prInc = prAff
 	}
 
 	if strings.TrimSpace(rec.SessionID) != "" {
 		lastErr := ""
 		if rec.IsError {
 			lastErr = firstNonEmpty(rec.ErrorCode, rec.Status)
-		}
-		branch := ""
-		if pr != nil {
-			branch = pr.Branch
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO sessions (
@@ -600,16 +732,16 @@ ON CONFLICT (session_id) DO UPDATE SET
     file_count = sessions.file_count + EXCLUDED.file_count,
     pr_count = sessions.pr_count + EXCLUDED.pr_count,
     last_error = CASE WHEN EXCLUDED.last_error != '' THEN EXCLUDED.last_error ELSE sessions.last_error END`,
-			rec.SessionID, rec.AgentID, rec.WorkspaceID, rec.Repo, branch, "",
+			rec.SessionID, rec.AgentID, rec.WorkspaceID, rec.Repo, sanitizedBranch, "",
 			tsStr, tsStr, cmdInc, fileInc, prInc, lastErr); err != nil {
 			return err
 		}
 	}
 
-	return tx.Commit()
+	return nil
 }
 
-func upsertPullRequestTx(ctx context.Context, tx *sql.Tx, rec OperationRecord, pr *PullRequestMeta, tsStr string, sanitize func(string, int) string) error {
+func upsertPullRequestTx(ctx context.Context, tx *sql.Tx, rec OperationRecord, pr *PullRequestMeta, tsStr string, sanitize func(string, int) string) (int, error) {
 	provider := firstNonEmpty(strings.ToLower(pr.Provider), "github")
 	repo := firstNonEmpty(sanitize(pr.Repo, 256), rec.Repo)
 	branch := sanitize(pr.Branch, 256)
@@ -618,37 +750,55 @@ func upsertPullRequestTx(ctx context.Context, tx *sql.Tx, rec OperationRecord, p
 	title := sanitize(pr.Title, 512)
 	headSHA := sanitize(pr.HeadSHA, 128)
 	status := firstNonEmpty(strings.ToLower(pr.Status), "submitted")
-	prID := "pr_" + strings.TrimPrefix(rec.ID, "op_")
+	prID := "pr_" + rec.ID
 
 	if pr.PRNumber > 0 && repo != "" {
-		_, err := tx.ExecContext(ctx, `
+		tag, err := tx.ExecContext(ctx, `
 INSERT INTO pull_requests (
     id, operation_id, session_id, workspace_id, repo, provider, branch, base_branch,
     pr_number, pr_url, title, head_sha, status, created_at, updated_at
 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT (repo, provider, pr_number) WHERE pr_number > 0 DO UPDATE SET
-    operation_id = EXCLUDED.operation_id,
+    operation_id = CASE WHEN EXCLUDED.updated_at >= pull_requests.updated_at THEN EXCLUDED.operation_id ELSE pull_requests.operation_id END,
     session_id = CASE WHEN EXCLUDED.session_id != '' THEN EXCLUDED.session_id ELSE pull_requests.session_id END,
     workspace_id = CASE WHEN EXCLUDED.workspace_id != '' THEN EXCLUDED.workspace_id ELSE pull_requests.workspace_id END,
     branch = CASE WHEN EXCLUDED.branch != '' THEN EXCLUDED.branch ELSE pull_requests.branch END,
     base_branch = CASE WHEN EXCLUDED.base_branch != '' THEN EXCLUDED.base_branch ELSE pull_requests.base_branch END,
     pr_url = CASE WHEN EXCLUDED.pr_url != '' THEN EXCLUDED.pr_url ELSE pull_requests.pr_url END,
     title = CASE WHEN EXCLUDED.title != '' THEN EXCLUDED.title ELSE pull_requests.title END,
-    head_sha = CASE WHEN EXCLUDED.head_sha != '' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
-    status = EXCLUDED.status,
-    updated_at = EXCLUDED.updated_at`,
+    head_sha = CASE WHEN EXCLUDED.updated_at >= pull_requests.updated_at AND EXCLUDED.head_sha != '' THEN EXCLUDED.head_sha ELSE pull_requests.head_sha END,
+    status = CASE
+        WHEN EXCLUDED.updated_at < pull_requests.updated_at THEN pull_requests.status
+        WHEN EXCLUDED.status = 'failed' AND pull_requests.status != 'failed' THEN pull_requests.status
+        ELSE EXCLUDED.status
+    END,
+    updated_at = CASE WHEN EXCLUDED.updated_at >= pull_requests.updated_at THEN EXCLUDED.updated_at ELSE pull_requests.updated_at END`,
 			prID, rec.ID, rec.SessionID, rec.WorkspaceID, repo, provider, branch, baseBranch,
 			pr.PRNumber, prURL, title, headSHA, status, tsStr, tsStr)
-		return err
+		if err != nil {
+			return 0, err
+		}
+		aff, err := tag.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		return int(aff), nil
 	}
-	_, err := tx.ExecContext(ctx, `
+	tag, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO pull_requests (
     id, operation_id, session_id, workspace_id, repo, provider, branch, base_branch,
     pr_number, pr_url, title, head_sha, status, created_at, updated_at
 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		prID, rec.ID, rec.SessionID, rec.WorkspaceID, repo, provider, branch, baseBranch,
 		pr.PRNumber, prURL, title, headSHA, status, tsStr, tsStr)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	aff, err := tag.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(aff), nil
 }
 
 func (s *ActivityStore) pruneExpiredSQLite() {
@@ -656,44 +806,124 @@ func (s *ActivityStore) pruneExpiredSQLite() {
 		return
 	}
 	cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
-	_, _ = s.db.ExecContext(ctx, "DELETE FROM operations WHERE created_at < ?", cutoff)
-	_, _ = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE last_active_at < ? AND op_count = 0", cutoff)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		slog.Warn("agent: failed to begin sqlite prune tx", "error", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	tag, err := tx.ExecContext(ctx, "DELETE FROM operations WHERE created_at < ?", cutoff)
+	if err != nil {
+		slog.Warn("agent: failed to prune expired operations", "error", err)
+		return
+	}
+	deleted, _ := tag.RowsAffected()
+	if deleted > 0 {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE sessions SET
+    op_count = (SELECT COUNT(*) FROM operations o WHERE o.session_id = sessions.session_id),
+    cmd_count = (SELECT COUNT(*) FROM command_runs c WHERE c.session_id = sessions.session_id),
+    file_count = (SELECT COUNT(*) FROM file_accesses f WHERE f.session_id = sessions.session_id),
+    pr_count = (SELECT COUNT(*) FROM pull_requests p WHERE p.session_id = sessions.session_id)`); err != nil {
+			slog.Warn("agent: failed to recompute session counters after prune", "error", err)
+			return
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM sessions
+WHERE last_active_at < ?
+  AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id = sessions.session_id)`, cutoff); err != nil {
+		slog.Warn("agent: failed to prune expired sessions", "error", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		slog.Warn("agent: failed to commit sqlite prune tx", "error", err)
+	}
 }
 
-// backfillLegacyOperations imports existing operations.jsonl (+ rotated backups) once when SQLite is empty.
+// backfillLegacyOperations imports existing operations.jsonl (+ rotated backups) once in a single tx.
 func (s *ActivityStore) backfillLegacyOperations() {
 	if s == nil || s.db == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	var existing int
-	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations").Scan(&existing)
-	cancel()
-	if err != nil || existing > 0 {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var doneVal string
+	err := s.db.QueryRowContext(ctx, "SELECT value FROM audit_meta WHERE key = ?", metaLegacyBackfill).Scan(&doneVal)
+	if err == nil && doneVal == "1" {
 		return
 	}
-	files := candidateFilesOrdered(s.opsPath)
-	// Import oldest-first so session start timestamps and PR updates converge naturally.
-	for i := len(files) - 1; i >= 0; i-- {
-		lines, err := readLinesReversed(files[i])
-		if err != nil {
-			continue
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		slog.Warn("agent: failed to read audit_meta backfill marker", "error", err)
+		return
+	}
+	var existing int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations").Scan(&existing); err != nil {
+		slog.Warn("agent: failed to count operations before backfill", "error", err)
+		return
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		slog.Warn("agent: failed to begin legacy backfill tx", "error", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if existing == 0 {
+		files := candidateFilesOrdered(s.opsPath)
+		skipped := 0
+		// Import oldest-first so session start timestamps and PR updates converge naturally.
+		for i := len(files) - 1; i >= 0; i-- {
+			lines, err := readLinesReversed(files[i])
+			if err != nil {
+				slog.Warn("agent: failed to read legacy operations file for backfill", "path", files[i], "error", err)
+				return
+			}
+			for j := len(lines) - 1; j >= 0; j-- {
+				var rec OperationRecord
+				if json.Unmarshal([]byte(lines[j]), &rec) != nil || strings.TrimSpace(rec.ID) == "" {
+					skipped++
+					continue
+				}
+				if rec.Timestamp.IsZero() {
+					rec.Timestamp = s.now()
+				}
+				rawArgs := rec.ArgsPreview
+				rawResult := rec.ResultPreview
+				argvJSON, cwd := extractCommandArgs(rawArgs, s.sanitizeString)
+				pr := extractPullRequestMeta(rec.Tool, rec.Repo, rawArgs, rawResult, rec.IsError)
+				rec = s.sanitizeOperationRecord(rec)
+				if err := s.recordOperationTx(ctx, tx, rec, argvJSON, cwd, pr); err != nil {
+					slog.Warn("agent: failed to backfill legacy operation", "op_id", rec.ID, "error", err)
+					return
+				}
+			}
 		}
-		for j := len(lines) - 1; j >= 0; j-- {
-			var rec OperationRecord
-			if json.Unmarshal([]byte(lines[j]), &rec) != nil || rec.ID == "" {
-				continue
-			}
-			if rec.Timestamp.IsZero() {
-				rec.Timestamp = s.now()
-			}
-			argvJSON, cwd := extractCommandArgs(rec.ArgsPreview)
-			pr := extractPullRequestMeta(rec.Tool, rec.Repo, rec.ResultPreview, rec.IsError)
-			_ = s.recordOperationSQLite(rec, argvJSON, cwd, pr)
+		if skipped > 0 {
+			slog.Warn("agent: skipped invalid legacy operations lines during backfill", "skipped", skipped)
 		}
 	}
+
+	if _, err := tx.ExecContext(ctx,
+		"INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, '1')", metaLegacyBackfill,
+	); err != nil {
+		slog.Warn("agent: failed to persist legacy backfill marker", "error", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		slog.Warn("agent: failed to commit legacy backfill tx", "error", err)
+	}
+}
+
+func likePattern(q string) string {
+	esc := strings.ReplaceAll(q, `\`, `\\`)
+	esc = strings.ReplaceAll(esc, `%`, `\%`)
+	esc = strings.ReplaceAll(esc, `_`, `\_`)
+	return "%" + esc + "%"
 }
 
 func (s *ActivityStore) queryOperationsSQLite(f OperationFilter) ([]OperationRecord, int, error) {
@@ -719,8 +949,8 @@ func (s *ActivityStore) queryOperationsSQLite(f OperationFilter) ([]OperationRec
 		args = append(args, sess)
 	}
 	if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {
-		like := "%" + q + "%"
-		conds = append(conds, "(LOWER(id) LIKE ? OR LOWER(event) LIKE ? OR LOWER(call_id) LIKE ? OR LOWER(session_id) LIKE ? OR LOWER(workspace_id) LIKE ? OR LOWER(repo) LIKE ? OR LOWER(tool) LIKE ? OR LOWER(action) LIKE ? OR LOWER(error_code) LIKE ? OR LOWER(argv_preview) LIKE ? OR LOWER(args_preview) LIKE ? OR LOWER(result_preview) LIKE ?)")
+		like := likePattern(q)
+		conds = append(conds, "(LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(event) LIKE ? ESCAPE '\\' OR LOWER(call_id) LIKE ? ESCAPE '\\' OR LOWER(session_id) LIKE ? ESCAPE '\\' OR LOWER(workspace_id) LIKE ? ESCAPE '\\' OR LOWER(repo) LIKE ? ESCAPE '\\' OR LOWER(tool) LIKE ? ESCAPE '\\' OR LOWER(action) LIKE ? ESCAPE '\\' OR LOWER(error_code) LIKE ? ESCAPE '\\' OR LOWER(argv_preview) LIKE ? ESCAPE '\\' OR LOWER(args_preview) LIKE ? ESCAPE '\\' OR LOWER(result_preview) LIKE ? ESCAPE '\\')")
 		for i := 0; i < 12; i++ {
 			args = append(args, like)
 		}
@@ -729,15 +959,20 @@ func (s *ActivityStore) queryOperationsSQLite(f OperationFilter) ([]OperationRec
 	if len(conds) > 0 {
 		where = " WHERE " + strings.Join(conds, " AND ")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
 
 	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations"+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	qArgs := append(append([]any(nil), args...), limit)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 SELECT id, session_id, call_id, agent_id, workspace_id, repo, event, tool, action,
        risk_tier, sandbox_tier, status, is_error, error_code, exit_code, duration_ms,
        argv_preview, args_preview, result_preview, accessed_paths_json, created_at
@@ -763,16 +998,26 @@ FROM operations`+where+" ORDER BY created_at DESC, id DESC LIMIT ?", qArgs...)
 		rec.IsError = isErr != 0
 		rec.Timestamp = parseSQLiteTime(createdStr)
 		if pathsJSON != "" && pathsJSON != "[]" {
-			_ = json.Unmarshal([]byte(pathsJSON), &rec.AccessedPaths)
+			if uErr := json.Unmarshal([]byte(pathsJSON), &rec.AccessedPaths); uErr != nil {
+				slog.Warn("agent: corrupt accessed_paths_json in sqlite", "op_id", rec.ID, "error", uErr)
+			}
 		}
 		matched = append(matched, rec)
 	}
-	return matched, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return matched, total, nil
 }
 
 // QuerySessions returns tracked local sessions ordered by most recent activity.
 func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, error) {
-	if s == nil || s.db == nil {
+	if s == nil {
+		return []SessionRecord{}, 0, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
 		return []SessionRecord{}, 0, nil
 	}
 	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
@@ -791,16 +1036,21 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 		args = append(args, st)
 	}
 	where := whereClause(conds)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
-	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions"+where, args...).Scan(&total); err != nil {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	var total int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `
 SELECT session_id, agent_id, workspace_id, repo, branch, mode, status,
        started_at, last_active_at, ended_at, op_count, cmd_count, file_count, pr_count, last_error
-FROM sessions`+where+" ORDER BY last_active_at DESC LIMIT ?", append(args, limit)...)
+FROM sessions`+where+" ORDER BY last_active_at DESC, session_id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -825,7 +1075,12 @@ FROM sessions`+where+" ORDER BY last_active_at DESC LIMIT ?", append(args, limit
 
 // QueryCommands returns executed command runs ordered newest-first.
 func (s *ActivityStore) QueryCommands(f CommandFilter) ([]CommandRunRecord, int, error) {
-	if s == nil || s.db == nil {
+	if s == nil {
+		return []CommandRunRecord{}, 0, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
 		return []CommandRunRecord{}, 0, nil
 	}
 	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
@@ -844,18 +1099,23 @@ func (s *ActivityStore) QueryCommands(f CommandFilter) ([]CommandRunRecord, int,
 		args = append(args, st)
 	}
 	if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {
-		like := "%" + q + "%"
-		conds = append(conds, "(LOWER(argv_preview) LIKE ? OR LOWER(stdout_preview) LIKE ? OR LOWER(cwd) LIKE ?)")
+		like := likePattern(q)
+		conds = append(conds, "(LOWER(argv_preview) LIKE ? ESCAPE '\\' OR LOWER(stdout_preview) LIKE ? ESCAPE '\\' OR LOWER(cwd) LIKE ? ESCAPE '\\')")
 		args = append(args, like, like, like)
 	}
 	where := whereClause(conds)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
-	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM command_runs"+where, args...).Scan(&total); err != nil {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	var total int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM command_runs"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `
 SELECT id, operation_id, session_id, workspace_id, repo, runner, argv_json, argv_preview,
        cwd, exit_code, duration_ms, stdout_preview, sandbox_tier, status, started_at, finished_at
 FROM command_runs`+where+" ORDER BY finished_at DESC, id DESC LIMIT ?", append(args, limit)...)
@@ -883,7 +1143,12 @@ FROM command_runs`+where+" ORDER BY finished_at DESC, id DESC LIMIT ?", append(a
 
 // QueryFileAccesses returns normalized file access records ordered newest-first.
 func (s *ActivityStore) QueryFileAccesses(f FileAccessFilter) ([]FileAccessRecord, int, error) {
-	if s == nil || s.db == nil {
+	if s == nil {
+		return []FileAccessRecord{}, 0, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
 		return []FileAccessRecord{}, 0, nil
 	}
 	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
@@ -898,21 +1163,26 @@ func (s *ActivityStore) QueryFileAccesses(f FileAccessFilter) ([]FileAccessRecor
 		args = append(args, ws)
 	}
 	if p := strings.ToLower(strings.TrimSpace(f.Path)); p != "" {
-		conds = append(conds, "LOWER(path) LIKE ?")
-		args = append(args, "%"+p+"%")
+		conds = append(conds, "LOWER(path) LIKE ? ESCAPE '\\'")
+		args = append(args, likePattern(p))
 	}
 	if k := strings.ToLower(strings.TrimSpace(f.AccessKind)); k != "" {
 		conds = append(conds, "LOWER(access_kind) = ?")
 		args = append(args, k)
 	}
 	where := whereClause(conds)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
-	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM file_accesses"+where, args...).Scan(&total); err != nil {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	var total int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM file_accesses"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `
 SELECT id, operation_id, session_id, workspace_id, repo, path, access_kind, created_at
 FROM file_accesses`+where+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
@@ -934,7 +1204,12 @@ FROM file_accesses`+where+" ORDER BY created_at DESC, id DESC LIMIT ?", append(a
 
 // QueryPullRequests returns tracked PR submissions, updates, and merges ordered newest-first.
 func (s *ActivityStore) QueryPullRequests(f PRFilter) ([]PullRequestRecord, int, error) {
-	if s == nil || s.db == nil {
+	if s == nil {
+		return []PullRequestRecord{}, 0, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
 		return []PullRequestRecord{}, 0, nil
 	}
 	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
@@ -957,13 +1232,18 @@ func (s *ActivityStore) QueryPullRequests(f PRFilter) ([]PullRequestRecord, int,
 		args = append(args, st)
 	}
 	where := whereClause(conds)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
-	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pull_requests"+where, args...).Scan(&total); err != nil {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	var total int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM pull_requests"+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `
 SELECT id, COALESCE(operation_id, ''), session_id, workspace_id, repo, provider, branch, base_branch,
        pr_number, pr_url, title, head_sha, status, created_at, updated_at
 FROM pull_requests`+where+" ORDER BY updated_at DESC, id DESC LIMIT ?", append(args, limit)...)
@@ -990,10 +1270,13 @@ FROM pull_requests`+where+" ORDER BY updated_at DESC, id DESC LIMIT ?", append(a
 }
 
 func (s *ActivityStore) clearSQLiteOperations() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if s.closed || s.db == nil {
+		return errAuditStoreClosed
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1009,7 +1292,21 @@ func (s *ActivityStore) clearSQLiteOperations() error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM pull_requests"); err != nil {
 		return err
 	}
-	return tx.Commit()
+	// Mark legacy backfill complete so clearing history never resurrects old operations.jsonl rows.
+	if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, '1')", metaLegacyBackfill); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		slog.Warn("agent: wal_checkpoint after clear failed", "error", err)
+	}
+	if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
+		slog.Warn("agent: vacuum after clear failed", "error", err)
+	}
+	tightenSQLitePermissions(s.dbPath)
+	return nil
 }
 
 func clampQueryLimit(limit, fallback int) int {
