@@ -262,13 +262,14 @@ wait "${AGENT_PID}" 2>/dev/null || true
 
 ### Session 套餐策略速查
 
-| 套餐 | 活跃 Session 上限 | 有效期 | 调用量 |
-|---|---|---|---|
-| **Free** | **1 个 session** | **7 天**（自首次建号/启用起算） | **不限量** |
-| **Pro** | **5 个 session** | 按订阅周期 | **不限量** |
-| **Ultra** | **不限量** | 按订阅周期 | **不限量** |
+| 套餐 | 活跃 Session 上限 | 月费 | 有效期 | 调用量 |
+|---|---|---|---|---|
+| **Free** | **1 个 session** | $0 | **7 天**（自首次建号/启用起算） | **不限量** |
+| **Starter** | **2 个 session** | $4.9 | 按订阅周期 | **不限量** |
+| **Pro** | **5 个 session** | $9.9 | 按订阅周期 | **不限量** |
+| **Ultra**（隐藏） | **不限量** | 按内部方案 | 按订阅周期 | **不限量** |
 
-超过套餐 Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的 `graft-agent` 接入并返回升级提示（不影响本机已存操作记录、日志与配置）。
+超过套餐 Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的 `graft-agent` 接入并返回升级提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。
 
 ---
 
@@ -277,7 +278,7 @@ wait "${AGENT_PID}" 2>/dev/null || true
 | 现象 | 排查方式 |
 |---|---|
 | `graft-agent ui` 提示 Electron 未安装 | 正常现象：CLI-only 可完全独立运行；如需 GUI，在 `desktop/` 执行 `pnpm install && pnpm run build` |
-| `graft-agent history` 为空 | 运行 `graft-agent doctor` 核对 `operations_file` 路径；确认 `run` 时使用相同的 `--config` |
+| `graft-agent history` 为空 | 运行 `graft-agent doctor` 核对 `agent.db`（兼容旧 `operations.jsonl`）路径；确认 `run` 时使用相同的 `--config` |
 | 日志过多占用空间 | 通过 `graft-agent config set --log-retention-days 7 --log-max-file-mb 5 --log-payload-mode metadata` 调整策略，或执行 `graft-agent logs --clear` / `history --clear` |
 | `ui-api` 返回 `refusing non-loopback bind` | 安全限制：`ui-api` 仅允许绑定 `127.0.0.1` 或 `localhost` |
 | `login` 报错 `non-loopback http://` | 远程控制台必须使用 `https://`；`http://` 仅放行回环演示地址 |
