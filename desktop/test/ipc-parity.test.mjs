@@ -23,11 +23,11 @@ test("every IPC route in electron/main.ts matches a registered LocalAPIServer ro
   assert.ok(registered.has("GET /local/v1/files"), "local_api.go must register GET /local/v1/files");
   assert.ok(registered.has("GET /local/v1/prs"), "local_api.go must register GET /local/v1/prs");
 
-  const calls = [...mainTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*([`"'])(\/local\/v1\/[^`"']+)\2/g)];
+  const calls = [...mainTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
   assert.ok(calls.length >= 15, `expected at least 15 local API calls in main.ts, found ${calls.length}`);
   for (const c of calls) {
     const method = c[1];
-    const rawRoute = c[3].replace(/\$\{query[^}]*\}$/, "").split("?")[0];
+    const rawRoute = c[2].replace(/\$\{query.*$/, "").split("?")[0].trim();
     const normalized = rawRoute.replaceAll(/\$\{[^}]+\}/g, ":param");
     assert.ok(registered.has(`${method} ${normalized}`), `IPC route ${method} ${normalized} missing from local_api.go`);
   }
