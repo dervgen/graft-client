@@ -1,0 +1,736 @@
+(function initWebAntigravityContentScript() {
+  "use strict";
+
+  const toolsMod = globalThis.WebAntigravityTools;
+  const modesMod = globalThis.WebAntigravityModes;
+  const matcherMod = globalThis.WebAntigravityMatcher;
+  if (!toolsMod || !modesMod || !matcherMod) {
+    console.warn("[web-antigravity] shared modules missing; aborting.");
+    return;
+  }
+
+  const { STORAGE_KEYS, normalizeSettings } = toolsMod;
+  const {
+    extractConversationId,
+    sanitizeConversationTitle,
+    normalizeConversations,
+    resolveEffectivePolicy,
+  } = modesMod;
+  const { MAX_CARD_TEXT_LENGTH, classifyButtonLabel, evaluatePrompt } = matcherMod;
+
+  const ACTIVE_ATTR = "data-web-antigravity-active";
+  const WAKEUP_EVENT = "web-antigravity:wakeup";
+
+  const DIALOG_SELECTOR =
+    '[role="dialog"], [role="alertdialog"], mat-dialog-container, dialog[open]';
+  const BUTTON_SELECTOR =
+    'button, [role="button"], input[type="button"], input[type="submit"]';
+  const EXCLUDED_SELECTOR = 'pre, code, textarea, input[type="text"], [contenteditable="true"]';
+  const MAX_SHADOW_DEPTH = 6;
+  const MAX_CARD_ANCESTOR_STEPS = 6;
+  const SCAN_THROTTLE_MS = 200;
+
+  const OBSERVE_OPTIONS = {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["open", "hidden", "disabled", "aria-disabled", "aria-hidden", "style", "class"],
+  };
+
+  let currentSettings = normalizeSettings(null);
+  let currentConversations = {};
+  let currentCid = extractConversationId(location.pathname);
+  let currentTitle = sanitizeConversationTitle(document.title);
+  let currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations);
+  let policyEpoch = 0;
+  let lastReportedMeta = "";
+
+  const observedRoots = new WeakSet();
+  const activeShadowRoots = new Set();
+  const actedButtons = new WeakSet();
+  const pendingButtons = new WeakSet();
+  const dryRunSeenButtons = new WeakMap(); // button -> policyEpoch
+  const skipSeenContainers = new WeakMap(); // container -> `${policyEpoch}:${reason}:${tools}`
+  let scanScheduled = false;
+  let lastDiagnostic = null;
+
+  function applyKeepaliveAttribute() {
+    const root = document.documentElement;
+    if (!root) return;
+    if (currentPolicy.shouldKeepalive) {
+      if (root.getAttribute(ACTIVE_ATTR) !== "1") {
+        root.setAttribute(ACTIVE_ATTR, "1");
+      }
+    } else if (root.hasAttribute(ACTIVE_ATTR)) {
+      root.removeAttribute(ACTIVE_ATTR);
+    }
+  }
+
+  function recomputePolicy() {
+    currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations);
+    applyKeepaliveAttribute();
+  }
+
+  async function reportConversationMeta(force = false) {
+    if (!currentCid) return;
+    const title = sanitizeConversationTitle(document.title);
+    if (title) currentTitle = title;
+    const sig = `${currentCid}|${currentTitle}|${location.pathname}`;
+    if (!force && sig === lastReportedMeta) return;
+    lastReportedMeta = sig;
+    try {
+      await chrome.runtime.sendMessage({
+        type: "SYNC_TAB_META",
+        cid: currentCid,
+        title: currentTitle,
+        url: location.origin + location.pathname,
+      });
+    } catch (_err) {
+      // Service worker may be restarting; next wakeup/scan retries cleanly.
+    }
+  }
+
+  function syncConversationContext(forceReport = false) {
+    const nextCid = extractConversationId(location.pathname);
+    const nextTitle = sanitizeConversationTitle(document.title);
+    const cidChanged = nextCid !== currentCid;
+    const titleChanged = nextTitle && nextTitle !== currentTitle;
+    if (cidChanged) {
+      currentCid = nextCid;
+      policyEpoch += 1;
+    }
+    if (titleChanged) {
+      currentTitle = nextTitle;
+    }
+    recomputePolicy();
+    if (cidChanged || titleChanged || forceReport) {
+      void reportConversationMeta(forceReport);
+    }
+  }
+
+  function composedParent(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode && node.getRootNode();
+    if (root && root !== document && root.host) {
+      return root.host;
+    }
+    return null;
+  }
+
+  function isHiddenInComposedTree(el) {
+    let cur = el;
+    for (let i = 0; i < 32 && cur; i += 1) {
+      if (cur.getAttribute && cur.getAttribute("aria-hidden") === "true") {
+        return true;
+      }
+      cur = composedParent(cur);
+    }
+    return false;
+  }
+
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.disabled === true) return false;
+    if (el.getAttribute && el.getAttribute("aria-disabled") === "true") return false;
+    if (isHiddenInComposedTree(el)) return false;
+
+    const style = globalThis.getComputedStyle ? globalThis.getComputedStyle(el) : null;
+    if (style) {
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      if (style.pointerEvents === "none") return false;
+      if (Number.parseFloat(style.opacity || "1") === 0) return false;
+    }
+    if (el.getBoundingClientRect) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+    }
+    return true;
+  }
+
+  function isExcludedElement(el) {
+    if (!el || !el.closest) return false;
+    return Boolean(el.closest(EXCLUDED_SELECTOR));
+  }
+
+  function isInExplicitDialog(el) {
+    let cur = el;
+    for (let i = 0; i < 12 && cur; i += 1) {
+      if (cur.matches && cur.matches(DIALOG_SELECTOR)) return cur;
+      cur = composedParent(cur);
+    }
+    return null;
+  }
+
+  function getButtonLabel(el) {
+    if (!el) return "";
+    if (el.tagName === "INPUT") {
+      return (el.value || el.getAttribute("aria-label") || "").trim();
+    }
+    const text = (el.innerText || el.textContent || "").trim();
+    if (text) return text;
+    return (el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+  }
+
+  function getContainerText(container) {
+    if (!container) return "";
+    // Walk visible elements only so display:none, aria-hidden, script/style, or <pre> text never leaks.
+    if (document.createTreeWalker && globalThis.NodeFilter) {
+      const styleCache = new Map();
+      const isHiddenElement = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.matches && el.matches('pre, script, style, noscript, template, [hidden], [aria-hidden="true"]')) {
+          return true;
+        }
+        if (globalThis.getComputedStyle) {
+          let st = styleCache.get(el);
+          if (st === undefined) {
+            st = globalThis.getComputedStyle(el) || null;
+            styleCache.set(el, st);
+          }
+          if (st && (st.display === "none" || st.visibility === "hidden")) {
+            return true;
+          }
+        }
+        return false;
+      };
+      if (isHiddenElement(container)) return "";
+      const chunks = [];
+      const walker = document.createTreeWalker(
+        container,
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+        {
+          acceptNode(node) {
+            if (node.nodeType === 1) {
+              return isHiddenElement(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+          },
+        },
+      );
+      while (walker.nextNode()) {
+        if (walker.currentNode.nodeValue) chunks.push(walker.currentNode.nodeValue);
+      }
+      return chunks.join(" ").replace(/\s+/g, " ").trim();
+    }
+    return (container.innerText || container.textContent || "").replace(/\s+/g, " ").trim();
+  }
+
+  function pruneShadowRoots() {
+    for (const sr of activeShadowRoots) {
+      if (!sr.host || !sr.host.isConnected) {
+        activeShadowRoots.delete(sr);
+      }
+    }
+  }
+
+  function discoverShadowRootsInSubtree(root, depth = 0) {
+    if (!root || !root.querySelectorAll || depth >= MAX_SHADOW_DEPTH) return;
+    if (root.nodeType === 1 && root.shadowRoot) {
+      observeRoot(root.shadowRoot);
+      discoverShadowRootsInSubtree(root.shadowRoot, depth + 1);
+    }
+    const all = root.querySelectorAll("*");
+    for (const node of all) {
+      if (node.shadowRoot) {
+        observeRoot(node.shadowRoot);
+        discoverShadowRootsInSubtree(node.shadowRoot, depth + 1);
+      }
+    }
+  }
+
+  function queryCachedRoots(selector) {
+    pruneShadowRoots();
+    const out = [];
+    if (document.querySelectorAll) {
+      for (const el of document.querySelectorAll(selector)) {
+        out.push(el);
+      }
+    }
+    for (const sr of activeShadowRoots) {
+      if (!sr.querySelectorAll) continue;
+      for (const el of sr.querySelectorAll(selector)) {
+        out.push(el);
+      }
+    }
+    return out;
+  }
+
+  function nodeContainsContainer(container, node) {
+    let cur = node;
+    for (let i = 0; i < 16 && cur; i += 1) {
+      if (cur === container) return true;
+      cur = composedParent(cur);
+    }
+    return false;
+  }
+
+  function observeRoot(root) {
+    if (!root || observedRoots.has(root)) return;
+    observedRoots.add(root);
+    if (root !== document && root !== document.documentElement && root.host) {
+      activeShadowRoots.add(root);
+    }
+    try {
+      observer.observe(root, OBSERVE_OPTIONS);
+    } catch (err) {
+      console.warn("[web-antigravity] observer attach failed:", err);
+    }
+  }
+
+  function collectButtons(container) {
+    const raw = [];
+    if (container && container.querySelectorAll) {
+      for (const el of container.querySelectorAll(BUTTON_SELECTOR)) {
+        raw.push(el);
+      }
+    }
+    pruneShadowRoots();
+    for (const sr of activeShadowRoots) {
+      if (!sr.host || !nodeContainsContainer(container, sr.host)) continue;
+      for (const el of sr.querySelectorAll(BUTTON_SELECTOR)) {
+        raw.push(el);
+      }
+    }
+    const seen = new Set();
+    const buttons = [];
+    for (const el of raw) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      if (isExcludedElement(el)) continue;
+      if (!isElementVisible(el)) continue;
+      const label = getButtonLabel(el);
+      if (!label) continue;
+      buttons.push({ label, ref: el });
+    }
+    return buttons;
+  }
+
+  function findInlineCardContainer(allowBtn) {
+    let cur = composedParent(allowBtn);
+    for (let step = 0; step < MAX_CARD_ANCESTOR_STEPS && cur; step += 1) {
+      const tag = cur.tagName ? cur.tagName.toLowerCase() : "";
+      if (tag === "body" || tag === "html" || tag === "main") return null;
+      if (cur.getAttribute && cur.getAttribute("role") === "main") return null;
+
+      const text = getContainerText(cur);
+      if (text.length > MAX_CARD_TEXT_LENGTH) return null;
+
+      const buttons = collectButtons(cur);
+      const hasNegative = buttons.some((b) => classifyButtonLabel(b.label) === "negative");
+      if (hasNegative) {
+        return { container: cur, text, buttons, isExplicitDialog: false };
+      }
+      cur = composedParent(cur);
+    }
+    return null;
+  }
+
+  function collectCandidates() {
+    const candidates = [];
+    const seenContainers = new Set();
+
+    const dialogs = queryCachedRoots(DIALOG_SELECTOR);
+    for (const dialog of dialogs) {
+      if (seenContainers.has(dialog)) continue;
+      if (!isElementVisible(dialog)) continue;
+      seenContainers.add(dialog);
+      candidates.push({
+        container: dialog,
+        text: getContainerText(dialog),
+        buttons: collectButtons(dialog),
+        isExplicitDialog: true,
+      });
+    }
+
+    const allButtons = queryCachedRoots(BUTTON_SELECTOR);
+    for (const btn of allButtons) {
+      if (isExcludedElement(btn)) continue;
+      if (isInExplicitDialog(btn)) continue;
+      if (!isElementVisible(btn)) continue;
+      const kind = classifyButtonLabel(getButtonLabel(btn));
+      if (kind !== "always" && kind !== "single") continue;
+
+      const card = findInlineCardContainer(btn);
+      if (!card || seenContainers.has(card.container)) continue;
+      seenContainers.add(card.container);
+      candidates.push(card);
+    }
+
+    return candidates;
+  }
+
+  function buildDiagnostic(candidate, decision) {
+    const c = candidate.container;
+    return {
+      ts: new Date().toISOString(),
+      cid: currentCid || null,
+      convTitle: currentTitle || null,
+      mode: decision.mode || currentPolicy.mode,
+      keepaliveActive: currentPolicy.shouldKeepalive,
+      tag: c.tagName ? c.tagName.toLowerCase() : "",
+      role: (c.getAttribute && c.getAttribute("role")) || "",
+      isExplicitDialog: candidate.isExplicitDialog,
+      textLength: candidate.text.length,
+      buttonLabels: candidate.buttons.map((b) => b.label).slice(0, 12),
+      action: decision.action,
+      reason: decision.reason || null,
+      buttonKind: decision.buttonKind || null,
+      riskTier: decision.riskTier || null,
+      matchedTools: decision.matchedTools || [],
+      matchedApps: decision.matchedApps || [],
+    };
+  }
+
+  async function recordOutcome(statField, logEntry, diagnostic) {
+    lastDiagnostic = diagnostic;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: "RECORD_OUTCOME",
+        statField,
+        logEntry,
+        diagnostic,
+      });
+      if (res && res.ok === false) {
+        console.warn("[web-antigravity] service worker rejected outcome:", res.error || res);
+      }
+    } catch (err) {
+      console.warn("[web-antigravity] failed to report outcome:", err);
+    }
+  }
+
+  function scheduleApprove(candidate, initialDecision) {
+    const targetBtn = initialDecision.button.ref;
+    if (!targetBtn || actedButtons.has(targetBtn) || pendingButtons.has(targetBtn)) {
+      return;
+    }
+
+    if (initialDecision.dryRun) {
+      if (dryRunSeenButtons.get(targetBtn) === policyEpoch) return;
+      dryRunSeenButtons.set(targetBtn, policyEpoch);
+      const diagnostic = buildDiagnostic(candidate, { ...initialDecision, action: "dry_run" });
+      void recordOutcome(
+        "dryRunHits",
+        {
+          ts: diagnostic.ts,
+          cid: currentCid || "",
+          convTitle: currentTitle || "",
+          mode: initialDecision.mode || currentPolicy.mode,
+          action: "dry_run",
+          buttonKind: initialDecision.buttonKind,
+          buttonText: initialDecision.button.label.slice(0, 40),
+          tools: initialDecision.matchedTools,
+          riskTier: initialDecision.riskTier,
+          reason: "dry_run",
+        },
+        diagnostic,
+      );
+      return;
+    }
+
+    pendingButtons.add(targetBtn);
+    const scheduledEpoch = policyEpoch;
+    const delay = currentSettings.clickDelayMs;
+
+    globalThis.setTimeout(() => {
+      pendingButtons.delete(targetBtn);
+      if (scheduledEpoch !== policyEpoch) return;
+      if (!currentSettings.enabled || currentSettings.dryRun || currentPolicy.reviewMode) return;
+      if (!candidate.container.isConnected || !targetBtn.isConnected) return;
+      if (!isElementVisible(targetBtn) || actedButtons.has(targetBtn)) return;
+
+      const freshCandidate = {
+        container: candidate.container,
+        text: getContainerText(candidate.container),
+        buttons: collectButtons(candidate.container),
+        isExplicitDialog: candidate.isExplicitDialog,
+      };
+      const freshDecision = evaluatePrompt({
+        text: freshCandidate.text,
+        buttons: freshCandidate.buttons,
+        isExplicitDialog: freshCandidate.isExplicitDialog,
+        settings: currentPolicy.effectiveSettings,
+        mode: currentPolicy.mode,
+      });
+      if (freshDecision.action !== "approve" || freshDecision.dryRun) return;
+
+      const freshBtn = freshDecision.button.ref;
+      if (!freshBtn || freshBtn !== targetBtn || actedButtons.has(freshBtn) || !isElementVisible(freshBtn)) return;
+
+      actedButtons.add(freshBtn);
+      const diagnostic = buildDiagnostic(freshCandidate, freshDecision);
+      try {
+        freshBtn.click();
+        void recordOutcome(
+          "approved",
+          {
+            ts: diagnostic.ts,
+            cid: currentCid || "",
+            convTitle: currentTitle || "",
+            mode: freshDecision.mode || currentPolicy.mode,
+            action: "approve",
+            buttonKind: freshDecision.buttonKind,
+            buttonText: freshDecision.button.label.slice(0, 40),
+            tools: freshDecision.matchedTools,
+            riskTier: freshDecision.riskTier,
+            reason: null,
+          },
+          diagnostic,
+        );
+      } catch (err) {
+        actedButtons.delete(freshBtn);
+        console.warn("[web-antigravity] click failed:", err);
+      }
+    }, delay);
+  }
+
+  function scanOnce() {
+    syncConversationContext(false);
+    if (!currentSettings.enabled) return { scanned: 0, matched: 0 };
+    const candidates = collectCandidates();
+    let matched = 0;
+
+    for (const candidate of candidates) {
+      const decision = evaluatePrompt({
+        text: candidate.text,
+        buttons: candidate.buttons,
+        isExplicitDialog: candidate.isExplicitDialog,
+        settings: currentPolicy.effectiveSettings,
+        mode: currentPolicy.mode,
+      });
+
+      if (decision.action === "ignore") continue;
+      matched += 1;
+
+      if (decision.action === "approve") {
+        scheduleApprove(candidate, decision);
+        continue;
+      }
+
+      if (decision.action === "skip") {
+        const sig = `${policyEpoch}:${decision.reason}:${(decision.matchedTools || []).join(",")}`;
+        if (skipSeenContainers.get(candidate.container) === sig) continue;
+        skipSeenContainers.set(candidate.container, sig);
+
+        const diagnostic = buildDiagnostic(candidate, decision);
+        void recordOutcome(
+          "skipped",
+          {
+            ts: diagnostic.ts,
+            cid: currentCid || "",
+            convTitle: currentTitle || "",
+            mode: decision.mode || currentPolicy.mode,
+            action: "skip",
+            buttonKind: null,
+            buttonText: null,
+            tools: decision.matchedTools || [],
+            riskTier: decision.riskTier || null,
+            reason: decision.reason || "skipped",
+            blockedTool: decision.blockedTool || null,
+          },
+          diagnostic,
+        );
+      }
+    }
+    return { scanned: candidates.length, matched };
+  }
+
+  function nodeIsRelevantForScan(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.shadowRoot) return true;
+    if (node.matches && (node.matches(DIALOG_SELECTOR) || node.matches(BUTTON_SELECTOR))) {
+      return true;
+    }
+    if (node.querySelector && (node.querySelector(DIALOG_SELECTOR) || node.querySelector(BUTTON_SELECTOR))) {
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    globalThis.setTimeout(() => {
+      scanScheduled = false;
+      scanOnce();
+    }, SCAN_THROTTLE_MS);
+  }
+
+  const observer = new MutationObserver((records) => {
+    let shouldScan = false;
+    for (const rec of records) {
+      if (rec.type === "attributes") {
+        if (
+          rec.attributeName === "open" ||
+          rec.attributeName === "hidden" ||
+          rec.attributeName === "aria-hidden" ||
+          rec.attributeName === "disabled" ||
+          rec.attributeName === "aria-disabled" ||
+          ((rec.attributeName === "style" || rec.attributeName === "class") &&
+            nodeIsRelevantForScan(rec.target))
+        ) {
+          shouldScan = true;
+        }
+        continue;
+      }
+      if (rec.type === "childList") {
+        for (const added of rec.addedNodes) {
+          if (added.nodeType !== 1) continue;
+          discoverShadowRootsInSubtree(added, 0);
+          if (!shouldScan && nodeIsRelevantForScan(added)) {
+            shouldScan = true;
+          }
+        }
+        if (!shouldScan) {
+          for (const removed of rec.removedNodes) {
+            if (nodeIsRelevantForScan(removed)) {
+              shouldScan = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (shouldScan) {
+      scheduleScan();
+    } else if (extractConversationId(location.pathname) !== currentCid) {
+      syncConversationContext(false);
+    }
+  });
+
+  async function bootstrap() {
+    const startEpoch = policyEpoch;
+    try {
+      const stored = await chrome.storage.local.get([
+        STORAGE_KEYS.settings,
+        STORAGE_KEYS.conversations,
+      ]);
+      if (policyEpoch === startEpoch) {
+        currentSettings = normalizeSettings(stored[STORAGE_KEYS.settings]);
+        currentConversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
+      }
+    } catch (err) {
+      console.warn("[web-antigravity] failed to load settings:", err);
+      if (policyEpoch === startEpoch) {
+        currentSettings = normalizeSettings(null);
+        currentConversations = {};
+      }
+    }
+
+    syncConversationContext(true);
+    const root = document.documentElement || document;
+    observeRoot(root);
+    discoverShadowRootsInSubtree(root, 0);
+
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("popstate", () => {
+        syncConversationContext(false);
+        scheduleScan();
+      });
+      window.addEventListener("hashchange", () => {
+        syncConversationContext(false);
+        scheduleScan();
+      });
+    }
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          syncConversationContext(false);
+          scheduleScan();
+        }
+      });
+    }
+    scheduleScan();
+  }
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local") return;
+    let changed = false;
+    if (changes[STORAGE_KEYS.settings]) {
+      currentSettings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
+      changed = true;
+    }
+    if (changes[STORAGE_KEYS.conversations]) {
+      currentConversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
+      changed = true;
+    }
+    if (changed) {
+      policyEpoch += 1;
+      recomputePolicy();
+      scheduleScan();
+    }
+  });
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!sender || sender.id !== chrome.runtime.id) return false;
+    if (!message || typeof message !== "object") return false;
+
+    if (message.type === "KEEPALIVE_WAKEUP") {
+      syncConversationContext(false);
+      if (currentPolicy.shouldKeepalive) {
+        window.dispatchEvent(new CustomEvent(WAKEUP_EVENT));
+      }
+      const summary = scanOnce();
+      sendResponse({ ok: true, cid: currentCid, mode: currentPolicy.mode, summary });
+      return false;
+    }
+
+    if (message.type === "GET_TAB_STATUS") {
+      syncConversationContext(false);
+      sendResponse({
+        ok: true,
+        cid: currentCid,
+        title: currentTitle,
+        url: location.origin + location.pathname,
+        mode: currentPolicy.mode,
+        keepaliveActive: currentPolicy.shouldKeepalive,
+        attached: true,
+      });
+      return false;
+    }
+
+    if (message.type === "RESCAN_NOW") {
+      discoverShadowRootsInSubtree(document.documentElement || document, 0);
+      const summary = scanOnce();
+      sendResponse({ ok: true, summary, lastDiagnostic });
+      return false;
+    }
+
+    if (message.type === "GET_DIAGNOSTIC") {
+      (async () => {
+        try {
+          syncConversationContext(false);
+          discoverShadowRootsInSubtree(document.documentElement || document, 0);
+          const candidates = collectCandidates().map((c) => {
+            const decision = evaluatePrompt({
+              text: c.text,
+              buttons: c.buttons,
+              isExplicitDialog: c.isExplicitDialog,
+              settings: currentPolicy.effectiveSettings,
+              mode: currentPolicy.mode,
+            });
+            return buildDiagnostic(c, decision);
+          });
+          sendResponse({
+            ok: true,
+            url: location.origin + location.pathname,
+            cid: currentCid || null,
+            mode: currentPolicy.mode,
+            keepaliveActive: currentPolicy.shouldKeepalive,
+            candidateCount: candidates.length,
+            candidates: candidates.slice(0, 8),
+            lastDiagnostic,
+            settings: currentSettings,
+          });
+        } catch (err) {
+          sendResponse({ ok: false, error: String(err) });
+        }
+      })();
+      return true;
+    }
+
+    return false;
+  });
+
+  void bootstrap();
+})();

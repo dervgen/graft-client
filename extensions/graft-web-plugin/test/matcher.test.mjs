@@ -1,0 +1,386 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test from "node:test";
+
+const require = createRequire(import.meta.url);
+const toolsMod = require("../shared/tools.js");
+const matcherMod = require("../shared/matcher.js");
+
+const { TOOLS, cloneDefaults, normalizeSettings } = toolsMod;
+const { classifyButtonLabel, matchTools, evaluatePrompt } = matcherMod;
+
+test("tool catalog contains 29 tools split into 22 A / 5 B / 2 C with bilingual summaries", () => {
+  assert.equal(TOOLS.length, 29);
+  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 22);
+  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 5);
+  assert.equal(TOOLS.filter((t) => t.tier === "C").length, 2);
+  for (const tool of TOOLS) {
+    assert.ok(tool.summaryZh && tool.summaryZh.trim().length > 0, `${tool.name} missing summaryZh`);
+    assert.ok(tool.summaryEn && tool.summaryEn.trim().length > 0, `${tool.name} missing summaryEn`);
+  }
+});
+
+test("classifyButtonLabel handles bilingual buttons and rejects negative labels", () => {
+  assert.equal(classifyButtonLabel("Always allow"), "always");
+  assert.equal(classifyButtonLabel("Always allow graft"), "always");
+  assert.equal(classifyButtonLabel("Always allow Read File"), "always");
+  assert.equal(classifyButtonLabel("始终允许"), "always");
+  assert.equal(classifyButtonLabel("始终允许此操作"), "always");
+
+  assert.equal(classifyButtonLabel("Allow"), "single");
+  assert.equal(classifyButtonLabel("Allow once"), "single");
+  assert.equal(classifyButtonLabel("Allow this time"), "single");
+  assert.equal(classifyButtonLabel("允许"), "single");
+  assert.equal(classifyButtonLabel("仅允许一次"), "single");
+  assert.equal(classifyButtonLabel("批准"), "single");
+
+  assert.equal(classifyButtonLabel("Deny"), "negative");
+  assert.equal(classifyButtonLabel("Don't allow"), "negative");
+  assert.equal(classifyButtonLabel("Do not allow"), "negative");
+  assert.equal(classifyButtonLabel("Disallow"), "negative");
+  assert.equal(classifyButtonLabel("Always deny"), "negative");
+  assert.equal(classifyButtonLabel("Never allow"), "negative");
+  assert.equal(classifyButtonLabel("Cancel"), "negative");
+  assert.equal(classifyButtonLabel("拒绝"), "negative");
+  assert.equal(classifyButtonLabel("不允许"), "negative");
+  assert.equal(classifyButtonLabel("取消"), "negative");
+
+  assert.equal(classifyButtonLabel("Confirm"), "none");
+  assert.equal(classifyButtonLabel("Delete"), "none");
+  assert.equal(classifyButtonLabel("确认"), "none");
+});
+
+test("all 29 tools match by snake_case name and by catalog Title", () => {
+  for (const tool of TOOLS) {
+    const byName = matchTools(`Allow graft to run ${tool.name} on workspace?`);
+    assert.ok(byName.some((m) => m.name === tool.name), `expected ${tool.name} to match by name`);
+    const byTitle = matchTools(`Allow graft: ${tool.title}?`);
+    assert.ok(byTitle.some((m) => m.name === tool.name), `expected ${tool.name} to match by Title`);
+  }
+});
+
+test("does not match partial identifiers", () => {
+  assert.deepEqual(matchTools("my_edit_file_helper"), []);
+  assert.deepEqual(matchTools("pre_read_file_cache"), []);
+  assert.deepEqual(matchTools("unregistered_graft_app"), []);
+});
+
+test("default Auto mode approves Tier A preferring Always allow and blocks Tier B/C", () => {
+  const settings = cloneDefaults();
+
+  for (const toolName of ["read_file", "edit_file", "run_command"]) {
+    const res = evaluatePrompt({
+      text: `Allow graft to call ${toolName}?`,
+      buttons: [
+        { label: "Deny", ref: "deny" },
+        { label: "Allow once", ref: "once" },
+        { label: "Always allow", ref: "always" },
+      ],
+      isExplicitDialog: true,
+      settings,
+    });
+    assert.equal(res.action, "approve", `expected ${toolName} to approve`);
+    assert.equal(res.buttonKind, "always");
+    assert.equal(res.mode, "auto");
+  }
+
+  for (const toolName of [
+    "github_submit_pr",
+    "github_pr_comment",
+    "ssh_exec",
+    "colab_exec",
+    "colab_release",
+    "github_merge_pr",
+    "colab_apply",
+  ]) {
+    const res = evaluatePrompt({
+      text: `Allow graft to call ${toolName}?`,
+      buttons: [
+        { label: "Deny", ref: "deny" },
+        { label: "Allow once", ref: "once" },
+        { label: "Always allow", ref: "always" },
+      ],
+      isExplicitDialog: true,
+      settings,
+    });
+    assert.equal(res.action, "skip", `expected ${toolName} skipped in Auto`);
+    assert.equal(res.reason, "blocked_by_policy");
+    assert.equal(res.blockedTool, toolName);
+  }
+});
+
+test("4-tier modes: Review blocks unconditionally, Ask forces single Allow, Turbo approves B but keeps C blocked", () => {
+  const settings = normalizeSettings({
+    defaultMode: "auto",
+    toolOverrides: { read_file: true },
+  });
+  const conversations = {
+    rev12345: { cid: "rev12345", mode: "review", watched: true },
+    ask12345: { cid: "ask12345", mode: "ask", watched: false },
+    trb12345: { cid: "trb12345", mode: "turbo", watched: true },
+  };
+  const buttons = [
+    { label: "Deny", ref: "deny" },
+    { label: "Allow once", ref: "once" },
+    { label: "Always allow", ref: "always" },
+  ];
+
+  const rev = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons,
+    isExplicitDialog: true,
+    settings,
+    cid: "rev12345",
+    conversations,
+  });
+  assert.equal(rev.action, "skip");
+  assert.equal(rev.reason, "review_mode");
+  assert.equal(rev.mode, "review");
+
+  // Unrelated prompts in Review mode remain ignored so history stays clean.
+  const revUnrelated = evaluatePrompt({
+    text: "Allow Calendar to send notifications?",
+    buttons,
+    isExplicitDialog: true,
+    settings,
+    cid: "rev12345",
+    conversations,
+  });
+  assert.equal(revUnrelated.action, "ignore");
+
+  const ask = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons,
+    isExplicitDialog: true,
+    settings,
+    cid: "ask12345",
+    conversations,
+  });
+  assert.equal(ask.action, "approve");
+  assert.equal(ask.buttonKind, "single");
+  assert.equal(ask.button.ref, "once");
+  assert.equal(ask.mode, "ask");
+
+  const turboB = evaluatePrompt({
+    text: "Allow graft to call ssh_exec?",
+    buttons,
+    isExplicitDialog: true,
+    settings,
+    cid: "trb12345",
+    conversations,
+  });
+  assert.equal(turboB.action, "approve");
+  assert.equal(turboB.buttonKind, "always");
+  assert.equal(turboB.mode, "turbo");
+
+  const turboC = evaluatePrompt({
+    text: "Allow graft to call github_merge_pr?",
+    buttons,
+    isExplicitDialog: true,
+    settings,
+    cid: "trb12345",
+    conversations,
+  });
+  assert.equal(turboC.action, "skip");
+  assert.equal(turboC.reason, "blocked_by_policy");
+  assert.equal(turboC.blockedTool, "github_merge_pr");
+  assert.equal(turboC.riskTier, "C");
+});
+
+test("default policy falls back to single Allow when Always allow button is absent", () => {
+  const res = evaluatePrompt({
+    text: "允许 graft 调用 run_command 吗？",
+    buttons: [
+      { label: "拒绝", ref: "deny" },
+      { label: "允许", ref: "allow" },
+    ],
+    isExplicitDialog: false,
+    settings: cloneDefaults(),
+  });
+  assert.equal(res.action, "approve");
+  assert.equal(res.buttonKind, "single");
+  assert.equal(res.button.ref, "allow");
+});
+
+test("multiple tools in one dialog use the highest risk tier", () => {
+  const res = evaluatePrompt({
+    text: "graft wants to run read_file and github_merge_pr",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Always allow", ref: "always" },
+    ],
+    isExplicitDialog: true,
+    settings: normalizeSettings({ defaultMode: "turbo" }),
+  });
+  assert.equal(res.action, "skip");
+  assert.equal(res.blockedTool, "github_merge_pr");
+  assert.equal(res.riskTier, "C");
+});
+
+test("per-tool and tier overrides take precedence cleanly", () => {
+  const settings = normalizeSettings({
+    defaultMode: "auto",
+    tierOverrides: { B: true },
+    toolOverrides: { colab_apply: true, ssh_exec: false },
+  });
+
+  const colab = evaluatePrompt({
+    text: "Allow graft to call colab_apply?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Allow", ref: "allow" },
+    ],
+    isExplicitDialog: true,
+    settings,
+  });
+  assert.equal(colab.action, "approve");
+
+  const ssh = evaluatePrompt({
+    text: "Allow graft to call ssh_exec?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Allow", ref: "allow" },
+    ],
+    isExplicitDialog: true,
+    settings,
+  });
+  assert.equal(ssh.action, "skip");
+  assert.equal(ssh.blockedTool, "ssh_exec");
+});
+
+test("singleAllowForNonA and allow_only never click Always allow on restricted tools", () => {
+  const nonASingle = normalizeSettings({
+    defaultMode: "turbo",
+    clickMode: "prefer_always",
+    singleAllowForNonA: true,
+  });
+  const resB = evaluatePrompt({
+    text: "Allow graft to run ssh_exec?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Allow", ref: "allow" },
+      { label: "Always allow", ref: "always" },
+    ],
+    isExplicitDialog: true,
+    settings: nonASingle,
+  });
+  assert.equal(resB.action, "approve");
+  assert.equal(resB.buttonKind, "single");
+  assert.equal(resB.button.ref, "allow");
+
+  const allowOnly = normalizeSettings({ clickMode: "allow_only" });
+  const onlyAlways = evaluatePrompt({
+    text: "Allow graft to run read_file?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Always allow", ref: "always" },
+    ],
+    isExplicitDialog: true,
+    settings: allowOnly,
+  });
+  assert.equal(onlyAlways.action, "skip");
+  assert.equal(onlyAlways.reason, "allow_only_no_single_button");
+});
+
+test("ignores non-graft prompts, repo paths, and unknown tools by default", () => {
+  const settings = cloneDefaults();
+  for (const text of [
+    "Allow Google Calendar to send reminders?",
+    "Allow Calendar app to Read File from Drive?",
+    "Allow OtherApp to read dervgen/graft/foo using read_file?",
+    "Allow OtherApp to edit graft.go via read_file?",
+    "Allow graft-dev to call read_file?",
+  ]) {
+    const res = evaluatePrompt({
+      text,
+      buttons: [
+        { label: "Deny", ref: "deny" },
+        { label: "Always allow", ref: "always" },
+      ],
+      isExplicitDialog: true,
+      settings,
+    });
+    assert.equal(res.action, "ignore", `expected ignore for: ${text}`);
+    assert.equal(res.reason, "not_graft_prompt");
+  }
+
+  const noNegative = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [{ label: "Allow", ref: "allow" }],
+    isExplicitDialog: false,
+    settings,
+  });
+  assert.equal(noNegative.action, "ignore");
+  assert.equal(noNegative.reason, "no_negative_sibling");
+
+  const unknownTool = evaluatePrompt({
+    text: "Allow graft to run this action?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Allow", ref: "allow" },
+    ],
+    isExplicitDialog: true,
+    settings,
+  });
+  assert.equal(unknownTool.action, "skip");
+  assert.equal(unknownTool.reason, "unknown_tool");
+});
+
+test("strips invisible/bidi chars and blocks overbroad always-allow suffixes", () => {
+  for (const toolText of [
+    "Allow graft to read_file and github\u200b_merge_pr?",
+    "Allow graft to read_file and github\u00ad_merge_pr?",
+    "Allow graft to read_file and github\u202e_merge_pr?",
+    "Allow graft to read_file and github\u061c_merge_pr?",
+    "Allow graft to read_file and github\u3164_merge_pr?",
+  ]) {
+    const res = evaluatePrompt({
+      text: toolText,
+      buttons: [
+        { label: "Deny", ref: "deny" },
+        { label: "Allow once", ref: "once" },
+      ],
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    });
+    assert.equal(res.action, "skip");
+    assert.equal(res.blockedTool, "github_merge_pr");
+  }
+
+  for (const label of [
+    "Always allow graft to run everything",
+    "Always allow graft and all apps",
+    "Always allow graft and github_merge_pr",
+    "始终允许全部graft",
+  ]) {
+    const res = evaluatePrompt({
+      text: "Allow graft to call read_file?",
+      buttons: [
+        { label: "Deny", ref: "deny" },
+        { label, ref: "broad" },
+      ],
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    });
+    assert.equal(res.action, "skip", `expected broad always-allow blocked: ${label}`);
+    assert.equal(res.reason, "always_allow_scope_too_broad");
+  }
+
+  for (const label of [
+    "Always allow read_file from graft",
+    "Always allow graft/read_file",
+    "始终允许graft的read_file",
+  ]) {
+    const res = evaluatePrompt({
+      text: "Allow graft to call read_file?",
+      buttons: [
+        { label: "Deny", ref: "deny" },
+        { label, ref: "scoped" },
+      ],
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    });
+    assert.equal(res.action, "approve", `expected scoped label approved: ${label}`);
+    assert.equal(res.buttonKind, "always");
+  }
+});

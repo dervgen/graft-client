@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "web-antigravity",
+    "description": "在 Chrome 工具栏与扩展管理页显示的扩展名称。"
+  },
+  "extDescription": {
+    "message": "面向 Gemini Web 上 graft MCP 的 Chrome 侧边栏插件：四档权限模式、后台防节流保活、标签组防休眠与中英双语审批时间线。",
+    "description": "扩展管理页描述。"
+  }
+}

@@ -1,0 +1,607 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-client/internal/workspace"
+)
+
+const (
+	defaultListFilesMax       = 200
+	hardListFilesMax          = 500
+	defaultReadLines          = 250
+	hardReadMaxLines          = 500
+	hardReadMaxBytes          = 48 * 1024
+	maxInspectFileBytes       = 16 * 1024 * 1024
+	maxEditableBytes          = 2 * 1024 * 1024
+	maxBatchEditFiles         = 8
+	defaultSearchMax          = 50
+	hardSearchMax             = 100
+	maxSearchLineRunes        = 300
+	defaultGitLogLimit        = 20
+	hardGitLogLimit           = 100
+	hardGitDiffBytes          = 48 * 1024
+	defaultCmdTimeout         = 60 * time.Second
+	hardCmdMaxSeconds         = 300
+	defaultExecSlots          = 2
+	defaultBaselineStaleAfter = 24 * time.Hour
+)
+
+var defaultIgnoredDirs = []string{
+	"node_modules",
+	"dist",
+	"build",
+	"target",
+	".venv",
+	"venv",
+	"__pycache__",
+	".pytest_cache",
+	".ruff_cache",
+	".mypy_cache",
+	".next",
+	".nuxt",
+	"coverage",
+}
+
+var defaultIgnoredDirNames = func() map[string]bool {
+	m := make(map[string]bool, len(defaultIgnoredDirs))
+	for _, d := range defaultIgnoredDirs {
+		m[d] = true
+	}
+	return m
+}()
+
+// ForkRequest configures creating a conversation-scoped session workspace.
+type ForkRequest struct {
+	SourceWorkspaceID string
+	Repo              string
+	Ref               string
+	Mode              workspace.PermissionMode
+	Purpose           string
+	RoDeps            []string
+	CallerMaxMode     workspace.PermissionMode
+	Fetch             bool
+}
+
+// WorkspaceForker creates isolated session workspaces from baselines or bare mirrors.
+type WorkspaceForker interface {
+	ForkWorkspace(ctx context.Context, req ForkRequest) (workspace.Workspace, error)
+}
+
+var (
+	// ErrForkInvalid marks malformed or unsatisfiable fork_workspace requests.
+	ErrForkInvalid = errors.New("tools: invalid fork request")
+	// ErrForkMirrorNotFound marks a fork_workspace call referencing a mirror that does not exist on the host.
+	ErrForkMirrorNotFound = errors.New("tools: repository mirror not found")
+	// ErrForkModeDenied marks privilege escalation attempts during fork_workspace.
+	ErrForkModeDenied = errors.New("tools: fork mode denied")
+	// ErrForkQuotaExceeded marks host workspace quota or rate limit exhaustion.
+	ErrForkQuotaExceeded = errors.New("tools: fork quota exceeded")
+	// ErrForkBusy marks an active async command blocking a source workspace fork.
+	ErrForkBusy = errors.New("tools: fork source workspace busy")
+)
+
+// ExecutorConfig configures the real tool executor backing MCP tools/call.
+type ExecutorConfig struct {
+	Registry                  *workspace.Registry
+	Notes                     *workspace.NotesStore
+	Fleets                    *workspace.FleetStore
+	Reviews                   *workspace.ReviewStore
+	Fleet                     FleetBridge
+	Forker                    WorkspaceForker
+	GitHub                    GitHubBridge
+	InitEnv                   InitEnvBridge
+	MirrorLister              func(ctx context.Context) []string
+	Capabilities              CapabilityPolicy
+	RemoteRunner              RemoteRunnerBridge
+	Logger                    *slog.Logger
+	Metrics                   *telemetry.Metrics
+	MaxMode                   workspace.PermissionMode
+	DataDir                   string
+	GomodCacheDir             string
+	ReadOnlyCaches            []CacheMount
+	ManagedToolchainProvider  func() (bindDirs []string, pathDirs []string)
+	AcquireCacheReadLock      func() func()
+	SandboxTmpfsBytes         int64
+	MaxExecConcurrency        int
+	DefaultCommandWaitSeconds int
+	TaskRetention             time.Duration
+	BaselineStaleAfter        time.Duration
+	MaxWorkspaceBytes         int64
+	UnsafeNoSandbox           bool
+	IsLoopbackListen          bool
+	ConsoleBaseURL            string
+	AllowedCommands           []string
+}
+
+// ImageContent carries a base64-encoded image returned by multimodal MCP tools (e.g. read_file mode='image').
+type ImageContent struct {
+	MIMEType string
+	Data     string
+}
+
+// CallResult represents an MCP tool execution output.
+// Business and validation errors populate IsError = true so Gemini Web can inspect and recover.
+type CallResult struct {
+	Text      string
+	Images    []ImageContent
+	IsError   bool
+	Telemetry CallTelemetry
+}
+
+// Executor runs the 29 graft tools (11 core, 8 GitHub, init_workspace_env, 2 SSH, 4 Colab, and 3 Fleet/Review) against isolated workspaces.
+type Executor struct {
+	cfg                ExecutorConfig
+	catalog            []ToolSpec
+	execSem            chan struct{}
+	remoteExecSem      chan struct{}
+	bgCtx              context.Context
+	bgCancel           context.CancelFunc
+	tasks              *taskManager
+	closeOnce          sync.Once
+	safeGitOutputLimit int
+}
+
+// NewExecutor constructs an Executor with validated bounds, concurrency semaphore,
+// and background task lifecycle management.
+func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
+	if cfg.Registry == nil {
+		return nil, errors.New("tools: registry is required")
+	}
+	if cfg.Notes == nil {
+		var nErr error
+		cfg.Notes, nErr = workspace.NewNotesStore("")
+		if nErr != nil {
+			return nil, nErr
+		}
+	}
+	if cfg.MaxMode == "" {
+		cfg.MaxMode = workspace.ModeExec
+	}
+	if !cfg.MaxMode.Valid() {
+		return nil, fmt.Errorf("tools: invalid max mode %q", cfg.MaxMode)
+	}
+	slots := cfg.MaxExecConcurrency
+	if slots <= 0 {
+		slots = defaultExecSlots
+	}
+	if len(cfg.AllowedCommands) == 0 {
+		cfg.AllowedCommands = DefaultAllowedCommands()
+	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	tm := newTaskManager(cfg.TaskRetention, maxStoredTasks)
+	cfg.Registry.RegisterEvictHook(tm.CancelWorkspace)
+	if cfg.Metrics != nil {
+		cfg.Metrics.ExecSlotsLimit.Set(int64(slots))
+		cfg.Metrics.ExecSlotsInUse.Set(0)
+	}
+
+	remoteSlots := max(4, slots*2)
+	return &Executor{
+		cfg:           cfg,
+		catalog:       CatalogWithCapabilityOptions(cfg.Capabilities),
+		execSem:       make(chan struct{}, slots),
+		remoteExecSem: make(chan struct{}, remoteSlots),
+		bgCtx:         bgCtx,
+		bgCancel:      bgCancel,
+		tasks:         tm,
+	}, nil
+}
+
+// GitHubCapabilities reports resolved read and write GitHub MCP permissions.
+func (c ExecutorConfig) GitHubCapabilities() (readAllowed, writeAllowed bool) {
+	return c.Capabilities.ResolveGitHub()
+}
+
+// Close cancels all running background commands and waits for their cleanup.
+func (e *Executor) Close() {
+	if e == nil {
+		return
+	}
+	e.closeOnce.Do(func() {
+		e.bgCancel()
+		if e.tasks != nil {
+			e.tasks.CancelAll()
+		}
+	})
+}
+
+// ExecSlots returns the current in-use and maximum concurrent sandbox execution slots.
+func (e *Executor) ExecSlots() (inUse, limit int) {
+	if e == nil {
+		return 0, 0
+	}
+	return len(e.execSem), cap(e.execSem)
+}
+
+// RunningTask returns the active background run_command task ID for wsID, if any.
+func (e *Executor) RunningTask(wsID string) string {
+	if e == nil || e.tasks == nil {
+		return ""
+	}
+	return e.tasks.RunningForWorkspace(wsID)
+}
+
+// Execute dispatches a tool call after checking global, token-scope, and workspace permission ceilings.
+func (e *Executor) Execute(ctx context.Context, name string, args map[string]any, callerCeiling workspace.PermissionMode) CallResult {
+	finalize := func(res CallResult, snap WorkspaceSnapshot) CallResult {
+		if res.Telemetry.Workspace.ID == "" && snap.ID != "" {
+			res.Telemetry.Workspace = snap
+		}
+		if res.Telemetry.ErrorCode == "" {
+			if res.IsError {
+				res.Telemetry.ErrorCode = ErrCodeInternal
+			} else {
+				res.Telemetry.ErrorCode = ErrCodeOK
+			}
+		}
+		if res.Telemetry.Outcome == "" {
+			res.Telemetry.Outcome = outcomeForErrorCode(res.Telemetry.ErrorCode)
+		}
+		if e.cfg.Metrics != nil {
+			if reason := SecurityDenialReason(res.Telemetry.ErrorCode); reason != "" {
+				e.cfg.Metrics.SecurityDenialsTotal.Inc(reason)
+			}
+		}
+		return res
+	}
+
+	spec, ok := FindSpec(e.catalog, name)
+	if !ok {
+		return finalize(errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name), WorkspaceSnapshot{})
+	}
+	if !callerCeiling.Valid() {
+		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: invalid caller permission mode %q", callerCeiling), WorkspaceSnapshot{})
+	}
+	ceiling := workspace.CapMode(e.cfg.MaxMode, callerCeiling)
+	if !ceiling.Allows(spec.RequiredMode) {
+		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: tool %q requires %q mode (server/token ceiling is %q)", name, spec.RequiredMode, ceiling), WorkspaceSnapshot{})
+	}
+
+	if name == "list_workspaces" {
+		return finalize(e.execListWorkspaces(ctx), WorkspaceSnapshot{})
+	}
+	if name == "fork_workspace" {
+		return finalize(e.execForkWorkspace(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "github_list_repos" {
+		return finalize(e.execGitHubListRepos(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "github_clone" {
+		return finalize(e.execGitHubClone(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "github_issue" {
+		return finalize(e.execGitHubIssue(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "task_status" {
+		return finalize(e.execTaskStatus(args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "ssh_list_targets" {
+		return finalize(e.execSSHListTargets(ctx), WorkspaceSnapshot{})
+	}
+	if name == "ssh_exec" {
+		return finalize(e.execSSHTool(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "colab_list" {
+		return finalize(e.execColabList(ctx), WorkspaceSnapshot{})
+	}
+	if name == "colab_apply" {
+		return finalize(e.execColabApply(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "colab_exec" {
+		return finalize(e.execColabExecTool(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "colab_release" {
+		return finalize(e.execColabRelease(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "fleet_manage" {
+		return finalize(e.execFleetManage(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "fleet_inspect" {
+		return finalize(e.execFleetInspect(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "review_ledger" {
+		return finalize(e.execReviewLedger(args, ceiling), WorkspaceSnapshot{})
+	}
+
+	wsID, err := requiredString(args, "workspace_id")
+	if err != nil {
+		return finalize(errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error()), WorkspaceSnapshot{})
+	}
+	ws, err := e.cfg.Registry.Get(wsID)
+	if err != nil {
+		return finalize(errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error()), WorkspaceSnapshot{ID: wsID})
+	}
+	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+	snap := WorkspaceSnapshot{
+		ID:            ws.ID,
+		Repo:          ws.Repo,
+		Branch:        ws.Branch,
+		BaseSHA:       ws.BaseSHA,
+		Mode:          string(ws.Mode),
+		EffectiveMode: string(effectiveMode),
+	}
+	if !effectiveMode.Allows(spec.RequiredMode) {
+		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow %q (%s)", ws.ID, ws.Mode, name, spec.RequiredMode), snap)
+	}
+	runCmdAction := strings.TrimSpace(optionalString(args, "action", "run"))
+	if runCmdAction == "" {
+		runCmdAction = "run"
+	}
+	notesAction := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "get")))
+	if notesAction == "" {
+		notesAction = "get"
+	}
+	if ws.Immutable && (name == "edit_file" || name == "init_workspace_env" || name == "github_submit_pr" || name == "github_merge_pr" || name == "github_rebase" || name == "github_pr_comment" || (name == "run_command" && runCmdAction == "run") || (name == "workspace_notes" && (notesAction == "set" || notesAction == "clear"))) {
+		return finalize(errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
+	}
+
+	var res CallResult
+	switch name {
+	case "workspace_context":
+		res = e.execWorkspaceContext(ctx, ws, args)
+	case "workspace_notes":
+		res = e.execWorkspaceNotes(ws, args, ceiling)
+	case "list_files":
+		res = e.execListFiles(ctx, ws, args)
+	case "read_file":
+		res = e.execReadFile(ws, args)
+	case "search_text":
+		res = e.execSearchText(ctx, ws, args)
+	case "git_inspect":
+		res = e.execGitInspect(ctx, ws, args)
+	case "edit_file":
+		res = e.execEditFileLocked(ctx, ws, args, ceiling)
+	case "run_command":
+		res = e.execRunCommand(ctx, ws, args, ceiling)
+	case "github_pr_status":
+		res = e.execGitHubPRStatus(ctx, ws, args)
+	case "github_submit_pr":
+		res = e.execGitHubSubmitPR(ctx, ws, args)
+	case "github_merge_pr":
+		res = e.execGitHubMergePR(ctx, ws, args)
+	case "github_rebase":
+		res = e.execGitHubRebase(ctx, ws, args)
+	case "github_pr_comment":
+		res = e.execGitHubPRComment(ctx, ws, args)
+	case "init_workspace_env":
+		res = e.execInitWorkspaceEnv(ctx, ws, args, effectiveMode)
+	default:
+		res = errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name)
+	}
+	if !res.IsError {
+		e.cfg.Registry.Touch(ws.ID)
+	}
+	return finalize(res, snap)
+}
+
+func (e *Executor) checkWorkspaceQuota(wsID, wsRoot string, addedBytes int64) (CallResult, bool) {
+	if e == nil || e.cfg.MaxWorkspaceBytes <= 0 {
+		return CallResult{}, false
+	}
+	cur, err := workspace.DirSizeBytesChecked(wsRoot)
+	if err != nil {
+		return errorResultWithCode(ErrCodeQuotaExceeded,
+			"workspace %q quota audit failed (unreadable path): %v", wsID, err), true
+	}
+	if cur+addedBytes > e.cfg.MaxWorkspaceBytes {
+		return errorResultWithCode(ErrCodeQuotaExceeded,
+			"workspace %q disk usage (%d bytes + %d bytes) exceeds per-workspace quota (%d bytes)",
+			wsID, cur, addedBytes, e.cfg.MaxWorkspaceBytes), true
+	}
+	return CallResult{}, false
+}
+
+type baselineWorkspaceView struct {
+	workspace.Workspace
+	AgeHours float64 `json:"age_hours"`
+	Stale    bool    `json:"stale,omitempty"`
+}
+
+func (e *Executor) baselineStaleAfter() time.Duration {
+	if e == nil || e.cfg.BaselineStaleAfter == 0 {
+		return defaultBaselineStaleAfter
+	}
+	if e.cfg.BaselineStaleAfter < 0 {
+		return 0
+	}
+	return e.cfg.BaselineStaleAfter
+}
+
+func computeBaselineAge(ws workspace.Workspace, now time.Time, threshold time.Duration) (float64, bool) {
+	ref := ws.SyncedAt
+	if ref.IsZero() {
+		ref = ws.CreatedAt
+	}
+	if ref.IsZero() {
+		return 0, false
+	}
+	age := now.Sub(ref)
+	if age < 0 {
+		age = 0
+	}
+	ageHours := math.Round(age.Hours()*10) / 10
+	stale := threshold > 0 && age >= threshold
+	return ageHours, stale
+}
+
+func (e *Executor) execListWorkspaces(ctx context.Context) CallResult {
+	baselines, sessionCount := e.cfg.Registry.ListBaselines()
+	now := time.Now().UTC()
+	threshold := e.baselineStaleAfter()
+	views := make([]baselineWorkspaceView, 0, len(baselines))
+	staleCount := 0
+	for _, ws := range baselines {
+		ageHours, stale := computeBaselineAge(ws, now, threshold)
+		if stale {
+			staleCount++
+		}
+		views = append(views, baselineWorkspaceView{
+			Workspace: ws,
+			AgeHours:  ageHours,
+			Stale:     stale,
+		})
+	}
+	var mirrors []string
+	if e.cfg.MirrorLister != nil {
+		mirrors = e.cfg.MirrorLister(ctx)
+	}
+	if mirrors == nil {
+		mirrors = []string{}
+	}
+	ghRead, _ := e.cfg.GitHubCapabilities()
+	payload := map[string]any{
+		"workspaces":           views,
+		"count":                len(views),
+		"active_session_count": sessionCount,
+		"mirrors":              mirrors,
+		"capabilities":         e.cfg.Capabilities.ToMap(),
+	}
+	if staleCount > 0 {
+		payload["stale_count"] = staleCount
+		payload["stale_hint"] = fmt.Sprintf("%d baseline(s) are older than %s; refresh with fork_workspace(fetch=true) or fleet_manage(action='sync') before cross-repo claims.", staleCount, threshold)
+	}
+	if len(baselines) == 0 && len(mirrors) == 0 {
+		if ghRead {
+			payload["hint"] = "No local baselines or mirrors yet. Call github_list_repos to discover accessible owner/repo names, then call github_clone directly (do not guess repo names or ask the user to run graft push)."
+		} else {
+			payload["hint"] = "No baselines or mirrors exist on the host and github_clone is disabled; ask the operator to clone a baseline in the Web Console or enable GRAFT_ALLOW_MCP_GITHUB=true / GRAFT_ALLOW_MCP_GITHUB_READ=true."
+		}
+	} else if e.cfg.Capabilities.AllowMCPFork {
+		if ghRead {
+			payload["hint"] = "Check base_sha and synced_at on baselines above; call fork_workspace(source_workspace_id or repo, purpose=..., fetch=true) to refresh from GitHub and fork in one step instead of calling github_clone on an already-mirrored repo."
+		} else {
+			payload["hint"] = "Check base_sha and synced_at on baselines above; pass source_workspace_id or repo to fork_workspace to start an isolated session workspace."
+		}
+	}
+	return jsonResult(payload)
+}
+
+func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if !e.cfg.Capabilities.AllowMCPFork {
+		return errorResultWithCode(ErrCodeModeDenied, "fork_workspace is disabled by server policy")
+	}
+	if e.cfg.Forker == nil {
+		return errorResultWithCode(ErrCodeModeDenied, "fork_workspace is unavailable: workspace forker is not configured")
+	}
+
+	purpose, err := requiredString(args, "purpose")
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	purpose = workspace.SanitizePurpose(purpose)
+	if purpose == "" {
+		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"purpose\" must not be empty")
+	}
+
+	srcID := strings.TrimSpace(optionalString(args, "source_workspace_id", ""))
+	repo := strings.TrimSpace(optionalString(args, "repo", ""))
+	ref := strings.TrimSpace(optionalString(args, "ref", ""))
+	if srcID == "" && repo == "" {
+		return errorResultWithCode(ErrCodeInvalidParams, "either source_workspace_id or repo is required")
+	}
+
+	var mode workspace.PermissionMode
+	if rawMode := strings.TrimSpace(optionalString(args, "mode", "")); rawMode != "" {
+		parsedMode, parseErr := workspace.ParseMode(rawMode)
+		if parseErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", parseErr.Error())
+		}
+		mode = parsedMode
+	}
+
+	roDeps, roDepsErr := parseOptionalStringSlice(args, "ro_deps")
+	if roDepsErr != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", roDepsErr.Error())
+	}
+	fetch, fetchErr := parseOptionalBool(args, "fetch", false)
+	if fetchErr != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", fetchErr.Error())
+	}
+
+	ws, err := e.cfg.Forker.ForkWorkspace(ctx, ForkRequest{
+		SourceWorkspaceID: srcID,
+		Repo:              repo,
+		Ref:               ref,
+		Mode:              mode,
+		Purpose:           purpose,
+		RoDeps:            roDeps,
+		CallerMaxMode:     ceiling,
+		Fetch:             fetch,
+	})
+	if err != nil {
+		code := classifyForkError(err)
+		if code == ErrCodeMirrorNotFound {
+			var mirrors []string
+			if e.cfg.MirrorLister != nil {
+				mirrors = e.cfg.MirrorLister(ctx)
+			}
+			var availMsg string
+			if len(mirrors) > 0 {
+				availMsg = fmt.Sprintf(" Available mirrors: %s.", strings.Join(mirrors, ", "))
+			} else {
+				availMsg = " No bare mirrors exist on the host."
+			}
+			if ghRead, _ := e.cfg.GitHubCapabilities(); ghRead {
+				return errorResultWithCode(code, "%s.%s Do not retry fork_workspace with guessed repo names; call github_list_repos to find the exact owner/repo and then call github_clone directly.", err.Error(), availMsg)
+			}
+			return errorResultWithCode(code, "%s.%s Do not retry fork_workspace with guessed repo names; ask the operator to clone the repository in the Web Console or enable GRAFT_ALLOW_MCP_GITHUB=true.", err.Error(), availMsg)
+		}
+		return errorResultWithCode(code, "%s", err.Error())
+	}
+
+	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+	respPayload := map[string]any{
+		"workspace":    ws,
+		"workspace_id": ws.ID,
+		"parent_id":    ws.ParentID,
+		"purpose":      ws.Purpose,
+		"pinned_hint":  fmt.Sprintf("Bind all subsequent tool calls in this conversation strictly to workspace_id=%q; call workspace_context(workspace_id=%q) next.", ws.ID, ws.ID),
+	}
+	if u := e.WorkspaceConsoleURL(ws.ID, "diff"); u != "" {
+		respPayload["console_url"] = u
+	}
+	if mounts := sandboxMountsPayload(ws); mounts != nil {
+		respPayload["sandbox_mounts"] = mounts
+	}
+	return jsonResultWithTelemetry(respPayload, CallTelemetry{
+		Workspace: WorkspaceSnapshot{
+			ID:            ws.ID,
+			Repo:          ws.Repo,
+			Branch:        ws.Branch,
+			BaseSHA:       ws.BaseSHA,
+			Mode:          string(ws.Mode),
+			EffectiveMode: string(effectiveMode),
+		},
+		Action: "fork",
+		Engine: "git",
+	})
+}
+
+func classifyForkError(err error) ErrorCode {
+	switch {
+	case errors.Is(err, workspace.ErrNotFound):
+		return ErrCodeWSNotFound
+	case errors.Is(err, ErrForkMirrorNotFound):
+		return ErrCodeMirrorNotFound
+	case errors.Is(err, workspace.ErrInvalidID), errors.Is(err, ErrForkInvalid):
+		return ErrCodeInvalidParams
+	case errors.Is(err, workspace.ErrPermissionDenied), errors.Is(err, ErrForkModeDenied):
+		return ErrCodeModeDenied
+	case errors.Is(err, ErrForkQuotaExceeded):
+		return ErrCodeQuotaExceeded
+	case errors.Is(err, ErrForkBusy):
+		return ErrCodeBusyTask
+	default:
+		return ErrCodeInternal
+	}
+}

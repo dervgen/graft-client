@@ -1,0 +1,32 @@
+# Binaries and build outputs
+/bin/
+/dist/
+/graft
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Web Console build & dependencies (RFC-0002)
+/web/node_modules/
+/web/dist/
+/internal/webui/dist/
+
+# Local runtime state & workspaces
+/.graft/
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Secrets & environment
+.env
+.env.*
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
+*.swp

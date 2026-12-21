@@ -1,0 +1,508 @@
+package tools
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	defaultTaskRetention = 15 * time.Minute
+	maxStoredTasks       = 64
+	taskStatusRunning    = "running"
+	taskStatusCompleted  = "completed"
+	taskStatusFailed     = "failed"
+	taskStatusTimedOut   = "timed_out"
+	taskStatusKilled     = "killed"
+	maxBusyTaskWait      = 5 * time.Second
+)
+
+type commandTask struct {
+	id            string
+	wsID          string
+	sourceWSID    string
+	roDeps        []string
+	argv          []string
+	startTreeHash string
+	startedAt     time.Time
+	done          chan struct{}
+	doneOnce      sync.Once
+	cancel        context.CancelFunc
+	outBuf        *taskOutputBuffer
+	wgPending     atomic.Bool
+	mu            sync.Mutex
+	status        string
+	exitCode      int
+	timedOut      bool
+	truncated     bool
+	detached      bool
+	durationMS    int64
+	finishedAt    time.Time
+	execErr       string
+}
+
+func (t *commandTask) markDetachedIfRunning() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.status == taskStatusRunning {
+		t.detached = true
+	}
+	t.mu.Unlock()
+}
+
+func (t *commandTask) wasDetached() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.detached
+}
+
+type taskSnapshot struct {
+	ID            string
+	Workspace     string
+	Argv          []string
+	StartTreeHash string
+	Status        string
+	ExitCode      int
+	TimedOut      bool
+	Truncated     bool
+	DurationMS    int64
+	ExecErr       string
+}
+
+func (t *commandTask) snapshot() taskSnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	dur := t.durationMS
+	if t.status == taskStatusRunning {
+		dur = time.Since(t.startedAt).Milliseconds()
+	}
+	argvCopy := append([]string(nil), t.argv...)
+	return taskSnapshot{
+		ID:            t.id,
+		Workspace:     t.wsID,
+		Argv:          argvCopy,
+		StartTreeHash: t.startTreeHash,
+		Status:        t.status,
+		ExitCode:      t.exitCode,
+		TimedOut:      t.timedOut,
+		Truncated:     t.truncated,
+		DurationMS:    dur,
+		ExecErr:       t.execErr,
+	}
+}
+
+type taskManager struct {
+	mu         sync.Mutex
+	closed     bool
+	wg         sync.WaitGroup
+	tasks      map[string]*commandTask
+	activeByWS map[string]string
+	retention  time.Duration
+	maxStored  int
+}
+
+func newTaskManager(retention time.Duration, maxStored int) *taskManager {
+	if retention <= 0 {
+		retention = defaultTaskRetention
+	}
+	if maxStored <= 0 {
+		maxStored = maxStoredTasks
+	}
+	return &taskManager{
+		tasks:      make(map[string]*commandTask),
+		activeByWS: make(map[string]string),
+		retention:  retention,
+		maxStored:  maxStored,
+	}
+}
+
+func (m *taskManager) RunningForWorkspace(wsID string) string {
+	id, _ := m.LookupRunningForWorkspace(wsID)
+	return id
+}
+
+func (m *taskManager) LookupRunningForWorkspace(wsID string) (string, *commandTask) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if id := m.activeByWS[wsID]; id != "" {
+		return id, m.tasks[id]
+	}
+	for _, id := range m.activeByWS {
+		t, ok := m.tasks[id]
+		if !ok {
+			continue
+		}
+		matched := t.sourceWSID == wsID
+		if !matched {
+			for _, dep := range t.roDeps {
+				if dep == wsID {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		t.mu.Lock()
+		running := t.status == taskStatusRunning
+		t.mu.Unlock()
+		if running {
+			return id, t
+		}
+	}
+	return "", nil
+}
+
+func (m *taskManager) Reserve(wsID string, argv []string, cancel context.CancelFunc) (*commandTask, string, error) {
+	return m.ReserveWithSource(wsID, wsID, argv, cancel)
+}
+
+func (m *taskManager) ReserveWithSource(taskKey, sourceWSID string, argv []string, cancel context.CancelFunc) (*commandTask, string, error) {
+	task, busyID, _, err := m.reserveWithConflict(taskKey, sourceWSID, argv, cancel, false)
+	return task, busyID, err
+}
+
+func (m *taskManager) reserveWithConflict(taskKey, sourceWSID string, argv []string, cancel context.CancelFunc, trackWG bool) (*commandTask, string, *commandTask, error) {
+	return m.reserveWithConflictAndDeps(taskKey, sourceWSID, nil, argv, cancel, trackWG)
+}
+
+func (m *taskManager) reserveWithConflictAndDeps(taskKey, sourceWSID string, roDepIDs []string, argv []string, cancel context.CancelFunc, trackWG bool) (*commandTask, string, *commandTask, error) {
+	taskID, err := newTaskID()
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, "", nil, errors.New("executor is shutting down")
+	}
+	m.pruneLocked(time.Now().UTC())
+	if existingID := m.activeByWS[taskKey]; existingID != "" {
+		return nil, existingID, m.tasks[existingID], nil
+	}
+	if sourceWSID != "" || len(roDepIDs) > 0 {
+		// Prevent local run_command and remote ssh_exec/colab_exec tasks from mutating or syncing
+		// either the primary workspace or any workspace mounted as an active ro_dep.
+		depSet := make(map[string]bool, len(roDepIDs))
+		for _, d := range roDepIDs {
+			if d != "" {
+				depSet[d] = true
+			}
+		}
+		for _, otherID := range m.activeByWS {
+			t, ok := m.tasks[otherID]
+			if !ok {
+				continue
+			}
+			if sourceWSID != "" {
+				if t.wsID == sourceWSID || t.sourceWSID == sourceWSID {
+					return nil, otherID, t, nil
+				}
+				for _, td := range t.roDeps {
+					if td == sourceWSID {
+						return nil, otherID, t, nil
+					}
+				}
+			}
+			if depSet[t.wsID] || depSet[t.sourceWSID] {
+				return nil, otherID, t, nil
+			}
+		}
+	}
+
+	task := &commandTask{
+		id:         taskID,
+		wsID:       taskKey,
+		sourceWSID: sourceWSID,
+		roDeps:     append([]string(nil), roDepIDs...),
+		argv:       append([]string(nil), argv...),
+		startedAt:  time.Now().UTC(),
+		done:       make(chan struct{}),
+		cancel:     cancel,
+		outBuf:     newTaskOutputBuffer(),
+		status:     taskStatusRunning,
+	}
+	m.tasks[taskID] = task
+	m.activeByWS[taskKey] = taskID
+	if trackWG {
+		// Increment WaitGroup under m.mu so CancelAll cannot race wg.Add against wg.Wait.
+		m.wg.Add(1)
+		task.wgPending.Store(true)
+	}
+	return task, "", nil, nil
+}
+
+func (m *taskManager) finishWG(task *commandTask) {
+	if m == nil || task == nil {
+		return
+	}
+	if task.wgPending.CompareAndSwap(true, false) {
+		m.wg.Done()
+	}
+}
+
+func busyTaskMessage(wsID, busyID string, busyTask *commandTask) string {
+	if busyTask != nil {
+		ownerWS := wsID
+		depNote := ""
+		isRoDepHolder := false
+		if busyTask.sourceWSID != "" && busyTask.sourceWSID != wsID {
+			ownerWS = busyTask.sourceWSID
+			if slices.Contains(busyTask.roDeps, wsID) {
+				isRoDepHolder = true
+				depNote = fmt.Sprintf(" (mounting %q as an active ro_dep)", wsID)
+			} else {
+				depNote = fmt.Sprintf(" (conflicts with requested ro_dep %q)", ownerWS)
+			}
+		}
+		switch {
+		case strings.HasPrefix(busyTask.wsID, "ssh:"):
+			return fmt.Sprintf("workspace %q already has running ssh_exec task %q%s; poll with task_status(workspace_id=%q, task_id=%q, runner='ssh') or cancel with ssh_exec(action='kill', workspace_id=%q, task_id=%q) first", ownerWS, busyID, depNote, ownerWS, busyID, ownerWS, busyID)
+		case strings.HasPrefix(busyTask.wsID, "colab:"):
+			return fmt.Sprintf("workspace %q already has running colab_exec task %q%s; poll with task_status(workspace_id=%q, task_id=%q, runner='colab') or cancel with colab_exec(action='kill', workspace_id=%q, task_id=%q) first", ownerWS, busyID, depNote, ownerWS, busyID, ownerWS, busyID)
+		}
+		if depNote != "" {
+			if isRoDepHolder {
+				return fmt.Sprintf("workspace %q is mounted as an active ro_dep by running task %q in workspace %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with run_command(action='kill', workspace_id=%q, task_id=%q) first", wsID, busyID, ownerWS, ownerWS, busyID, ownerWS, busyID)
+			}
+			return fmt.Sprintf("requested ro_dep %q already has running task %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with run_command(action='kill', workspace_id=%q, task_id=%q) first", ownerWS, busyID, ownerWS, busyID, ownerWS, busyID)
+		}
+	}
+	return fmt.Sprintf("workspace %q already has running task %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with run_command(action='kill', workspace_id=%q, task_id=%q) first", wsID, busyID, wsID, busyID, wsID, busyID)
+}
+
+func (t *commandTask) closeDone() {
+	if t != nil {
+		t.doneOnce.Do(func() { close(t.done) })
+	}
+}
+
+func (m *taskManager) Abort(task *commandTask) {
+	if m == nil || task == nil {
+		return
+	}
+	if task.cancel != nil {
+		task.cancel()
+	}
+	m.mu.Lock()
+	if m.activeByWS[task.wsID] == task.id {
+		delete(m.activeByWS, task.wsID)
+	}
+	delete(m.tasks, task.id)
+	m.mu.Unlock()
+	m.finishWG(task)
+	task.closeDone()
+}
+
+func (m *taskManager) Complete(task *commandTask, res commandExecResult, execErr error, onBeforeDone ...func()) {
+	now := time.Now().UTC()
+
+	task.mu.Lock()
+	task.timedOut = res.TimedOut
+	task.truncated = res.Truncated
+	if execErr != nil {
+		task.status = taskStatusFailed
+		task.exitCode = -1
+		task.execErr = execErr.Error()
+		task.durationMS = now.Sub(task.startedAt).Milliseconds()
+	} else {
+		task.exitCode = res.ExitCode
+		task.durationMS = res.DurationMS
+		switch {
+		case res.TimedOut:
+			task.status = taskStatusTimedOut
+		case res.Killed:
+			task.status = taskStatusKilled
+		case res.ExitCode != 0:
+			task.status = taskStatusFailed
+		default:
+			task.status = taskStatusCompleted
+		}
+	}
+	task.finishedAt = now
+	task.mu.Unlock()
+
+	m.mu.Lock()
+	if m.activeByWS[task.wsID] == task.id {
+		delete(m.activeByWS, task.wsID)
+	}
+	m.pruneLocked(now)
+	m.mu.Unlock()
+
+	for _, fn := range onBeforeDone {
+		if fn != nil {
+			fn()
+		}
+	}
+	task.closeDone()
+}
+
+func (m *taskManager) Get(wsID, taskID string) (*commandTask, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[taskID]
+	if !ok || t.wsID != wsID {
+		return nil, false
+	}
+	return t, true
+}
+
+func (m *taskManager) GetByPrefix(prefix, taskID string) (*commandTask, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.tasks[taskID]
+	if !ok || !strings.HasPrefix(t.wsID, prefix) {
+		return nil, false
+	}
+	return t, true
+}
+
+const cancelWaitTimeout = 10 * time.Second
+
+func waitTaskDoneBounded(done <-chan struct{}, timeout time.Duration) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func (m *taskManager) CancelWorkspace(wsID string) {
+	m.mu.Lock()
+	var toCancel []*commandTask
+	activeIDs := make(map[string]bool)
+	for _, activeID := range m.activeByWS {
+		if t, ok := m.tasks[activeID]; ok && (t.wsID == wsID || t.sourceWSID == wsID) {
+			toCancel = append(toCancel, t)
+			activeIDs[activeID] = true
+		}
+	}
+	for id, candidate := range m.tasks {
+		if (candidate.wsID == wsID || candidate.sourceWSID == wsID) && !activeIDs[id] {
+			delete(m.tasks, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, t := range toCancel {
+		t.cancel()
+	}
+	deadline := time.Now().Add(cancelWaitTimeout)
+	for _, t := range toCancel {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		waitTaskDoneBounded(t.done, rem)
+	}
+}
+
+func (m *taskManager) CancelAll() {
+	m.mu.Lock()
+	m.closed = true
+	running := make([]*commandTask, 0, len(m.activeByWS))
+	for _, id := range m.activeByWS {
+		if t, ok := m.tasks[id]; ok {
+			running = append(running, t)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, t := range running {
+		t.cancel()
+	}
+	if len(running) == 0 {
+		m.waitGroupBounded(cancelWaitTimeout)
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, t := range running {
+			<-t.done
+		}
+		m.wg.Wait()
+	}()
+	timer := time.NewTimer(cancelWaitTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func (m *taskManager) waitGroupBounded(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.wg.Wait()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func (m *taskManager) pruneLocked(now time.Time) {
+	for id, t := range m.tasks {
+		t.mu.Lock()
+		isRunning := t.status == taskStatusRunning
+		finishedAt := t.finishedAt
+		t.mu.Unlock()
+		if !isRunning && !finishedAt.IsZero() && now.Sub(finishedAt) >= m.retention {
+			delete(m.tasks, id)
+		}
+	}
+	for len(m.tasks) > m.maxStored {
+		var oldestID string
+		var oldestAt time.Time
+		for id, t := range m.tasks {
+			t.mu.Lock()
+			isRunning := t.status == taskStatusRunning
+			finishedAt := t.finishedAt
+			t.mu.Unlock()
+			if isRunning {
+				continue
+			}
+			if oldestID == "" || finishedAt.Before(oldestAt) {
+				oldestID = id
+				oldestAt = finishedAt
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(m.tasks, oldestID)
+	}
+}
+
+func newTaskID() (string, error) {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "task_" + hex.EncodeToString(buf), nil
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
+}

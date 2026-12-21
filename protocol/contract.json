@@ -1,0 +1,66 @@
+{
+  "protocol_version": "2026-12-21",
+  "token_prefixes": {
+    "agent": "gagt1_",
+    "plugin": "gplg1_"
+  },
+  "headers": {
+    "protocol_version": "X-Graft-Protocol",
+    "client_version": "X-Graft-Client-Version",
+    "last_event_id": "Last-Event-ID"
+  },
+  "endpoints": {
+    "meta": "GET /api/v1/meta",
+    "agent_device_code": "POST /api/v1/agent/device/code",
+    "agent_device_token": "POST /api/v1/agent/device/token",
+    "agent_stream": "GET /api/v1/agent/stream",
+    "agent_heartbeat": "POST /api/v1/agent/heartbeat",
+    "agent_call_ack": "POST /api/v1/agent/calls/{id}/ack",
+    "agent_call_chunk": "POST /api/v1/agent/calls/{id}/chunk",
+    "agent_call_result": "POST /api/v1/agent/calls/{id}/result",
+    "agent_logout": "POST /api/v1/agent/logout",
+    "plugin_device_code": "POST /api/v1/plugin/device/code",
+    "plugin_device_token": "POST /api/v1/plugin/device/token",
+    "plugin_stream": "GET /api/v1/plugin/stream",
+    "plugin_snapshot": "GET /api/v1/plugin/snapshot",
+    "plugin_call_cancel": "POST /api/v1/plugin/calls/{id}/cancel",
+    "plugin_approval_decide": "POST /api/v1/plugin/approvals/{id}/decide",
+    "plugin_policy_get": "GET /api/v1/plugin/policy",
+    "plugin_policy_put": "PUT /api/v1/plugin/policy",
+    "plugin_catalog": "GET /api/v1/plugin/catalog"
+  },
+  "sse_events": [
+    "ping",
+    "tool_call",
+    "call_cancel",
+    "task_kill",
+    "policy_sync",
+    "agent_status",
+    "call_started",
+    "call_chunk",
+    "call_finished",
+    "approval_request",
+    "approval_decided",
+    "policy_updated"
+  ],
+  "sandbox_tiers": {
+    "linux_bwrap": "A",
+    "windows_wsl2_bwrap": "A",
+    "macos_seatbelt": "B",
+    "windows_appcontainer_job": "B",
+    "windows_job_restricted": "B",
+    "unsandboxed_trusted": "C"
+  },
+  "error_codes": [
+    "E_AGENT_OFFLINE",
+    "E_AGENT_UNREACHABLE",
+    "E_AGENT_AMBIGUOUS",
+    "E_AGENT_DISCONNECTED",
+    "E_AGENT_DENIED",
+    "E_APPROVAL_DENIED",
+    "E_APPROVAL_TIMEOUT",
+    "E_SANDBOX_TIER_BLOCKED",
+    "E_KILLED",
+    "E_PLAN_QUOTA_EXCEEDED"
+  ]
+}

@@ -1,0 +1,170 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const extDir = path.resolve(__dirname, "..");
+const repoRoot = path.resolve(extDir, "../..");
+
+function readPngDimensions(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.subarray(0, 8).equals(sig), `${filePath} is not a valid PNG`);
+  assert.equal(buf.subarray(12, 16).toString("ascii"), "IHDR", `${filePath} missing IHDR`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+function assertFileExists(relPath) {
+  const abs = path.join(extDir, relPath);
+  assert.ok(fs.existsSync(abs), `missing referenced file: ${relPath}`);
+  return abs;
+}
+
+// 1. Manifest V3 structural checks.
+const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
+assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
+assert.equal(manifest.default_locale, "en", "default_locale must be en");
+assert.ok(manifest.side_panel && manifest.side_panel.default_path, "side_panel.default_path required");
+assertFileExists(manifest.side_panel.default_path);
+assert.ok(manifest.action && !manifest.action.default_popup, "action must not define default_popup when using openPanelOnActionClick");
+assert.ok(manifest.background && manifest.background.service_worker, "service_worker required");
+assertFileExists(manifest.background.service_worker);
+assert.deepEqual(
+  manifest.permissions,
+  ["storage", "sidePanel", "alarms", "tabGroups"],
+  "permissions must stay minimal",
+);
+assert.deepEqual(
+  manifest.host_permissions,
+  ["https://gemini.google.com/*"],
+  "host_permissions must stay scoped to gemini.google.com",
+);
+assertFileExists("_locales/en/messages.json");
+assertFileExists("_locales/zh_CN/messages.json");
+
+for (const [sizeStr, relPath] of Object.entries(manifest.icons || {})) {
+  const abs = assertFileExists(relPath);
+  const dims = readPngDimensions(abs);
+  const expected = Number.parseInt(sizeStr, 10);
+  assert.equal(dims.width, expected, `${relPath} width must be ${expected}`);
+  assert.equal(dims.height, expected, `${relPath} height must be ${expected}`);
+}
+for (const [sizeStr, relPath] of Object.entries(manifest.action.default_icon || {})) {
+  const abs = assertFileExists(relPath);
+  const dims = readPngDimensions(abs);
+  const expected = Number.parseInt(sizeStr, 10);
+  assert.equal(dims.width, expected, `${relPath} action icon width must be ${expected}`);
+  assert.equal(dims.height, expected, `${relPath} action icon height must be ${expected}`);
+}
+
+let hasMainWorldBridge = false;
+for (const cs of manifest.content_scripts || []) {
+  assert.deepEqual(cs.matches, ["https://gemini.google.com/*"]);
+  for (const js of cs.js || []) assertFileExists(js);
+  for (const css of cs.css || []) assertFileExists(css);
+  if (cs.world === "MAIN" && cs.run_at === "document_start") {
+    hasMainWorldBridge = true;
+  }
+}
+assert.ok(hasMainWorldBridge, "expected document_start MAIN-world page-bridge.js");
+
+// 2. Service worker Side Panel behavior check (catch Icon typo).
+const swText = fs.readFileSync(path.join(extDir, manifest.background.service_worker), "utf8");
+assert.ok(swText.includes("openPanelOnActionClick: true"), "service worker must set openPanelOnActionClick: true");
+assert.ok(!swText.includes("openPanelOnActionIconClick"), "invalid openPanelOnActionIconClick property found");
+
+// 3. Zero RPC interception check on content scripts.
+for (const rel of ["content/page-bridge.js", "content/content.js"]) {
+  const code = fs.readFileSync(path.join(extDir, rel), "utf8");
+  assert.ok(!/window\.fetch\s*=/.test(code), `${rel} must not patch window.fetch`);
+  assert.ok(!/XMLHttpRequest\.prototype/.test(code), `${rel} must not patch XMLHttpRequest.prototype`);
+  assert.ok(!/BardChatUi/.test(code), `${rel} must not inspect Gemini RPC endpoints`);
+}
+
+// 4. Encoding (UTF-8 no BOM, LF) and MV3 CSP safety across text files.
+function walk(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walk(abs));
+    else out.push(abs);
+  }
+  return out;
+}
+
+const i18n = require("../shared/i18n.js");
+const textExts = new Set([".js", ".mjs", ".html", ".css", ".json", ".md"]);
+for (const abs of walk(extDir)) {
+  const ext = path.extname(abs);
+  if (!textExts.has(ext)) continue;
+  const rel = path.relative(extDir, abs);
+  const buf = fs.readFileSync(abs);
+  assert.ok(
+    !(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf),
+    `${rel} must not have UTF-8 BOM`,
+  );
+  const text = buf.toString("utf8");
+  assert.ok(!text.includes("\r\n"), `${rel} must use LF line endings`);
+
+  if (ext === ".html") {
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(text), `${rel} contains inline <script>`);
+    assert.ok(!/\son[a-z]+\s*=/i.test(text), `${rel} contains inline event handler`);
+    for (const m of text.matchAll(/<script[^>]*\bsrc="([^"]+)"/gi)) {
+      const target = path.resolve(path.dirname(abs), m[1]);
+      assert.ok(fs.existsSync(target), `${rel} references missing script ${m[1]}`);
+    }
+    for (const m of text.matchAll(/<link[^>]*\bhref="([^"]+)"/gi)) {
+      const target = path.resolve(path.dirname(abs), m[1]);
+      assert.ok(fs.existsSync(target), `${rel} references missing asset ${m[1]}`);
+    }
+    for (const m of text.matchAll(/\bdata-i18n="([^"]+)"/g)) {
+      const key = m[1];
+      assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES["zh-CN"], key), `missing zh-CN i18n key: ${key}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `missing en i18n key: ${key}`);
+    }
+  }
+  if ((ext === ".js" || ext === ".mjs") && !rel.startsWith(`test${path.sep}`)) {
+    assert.ok(!/\beval\s*\(/.test(text), `${rel} must not call eval()`);
+    assert.ok(!/\bnew\s+Function\s*\(/.test(text), `${rel} must not call new Function()`);
+    assert.ok(!/\.innerHTML\s*=/.test(text), `${rel} must not assign innerHTML`);
+    assert.ok(!/\.then\s*\(/.test(text), `${rel} should use async/await instead of .then()`);
+  }
+}
+
+// 5. Zero-drift cross-check against internal/tools/catalog.go.
+const catalogPath = path.join(repoRoot, "internal/tools/catalog.go");
+const catalogText = fs.readFileSync(catalogPath, "utf8");
+const catalogTools = new Map();
+const nameLines = [...catalogText.matchAll(/^\s*Name:\s*"([^"]+)"/gm)];
+for (let i = 0; i < nameLines.length; i += 1) {
+  const start = nameLines[i].index ?? 0;
+  const end = i + 1 < nameLines.length ? (nameLines[i + 1].index ?? catalogText.length) : catalogText.length;
+  const block = catalogText.slice(start, end);
+  const titleMatch = block.match(/(?:Title:\s*"([^"]+)"|(?:readOnly|destructive)(?:ToolAnnotations|Ann)\("([^"]+)"\))/);
+  assert.ok(titleMatch, `catalog.go entry ${nameLines[i][1]} is missing Title/Annotations`);
+  catalogTools.set(nameLines[i][1], titleMatch[1] || titleMatch[2]);
+}
+assert.equal(catalogTools.size, nameLines.length);
+
+const { TOOLS } = require("../shared/tools.js");
+assert.equal(
+  TOOLS.length,
+  catalogTools.size,
+  `tool count mismatch: extension has ${TOOLS.length}, catalog.go has ${catalogTools.size}`,
+);
+for (const tool of TOOLS) {
+  assert.ok(catalogTools.has(tool.name), `extension tool ${tool.name} missing in catalog.go`);
+  assert.equal(
+    tool.title,
+    catalogTools.get(tool.name),
+    `title mismatch for ${tool.name}: "${tool.title}" !== "${catalogTools.get(tool.name)}"`,
+  );
+}
+
+console.log(`validate OK: ${TOOLS.length} tools synced with catalog.go, MV3 + i18n + zero-RPC + icons + LF verified.`);

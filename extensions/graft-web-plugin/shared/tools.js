@@ -1,0 +1,202 @@
+(function initWebAntigravityTools(root) {
+  "use strict";
+
+  // Canonical 29 MCP tools mirrored from internal/tools/catalog.go.
+  // Tiers reflect local sandbox blast radius:
+  //   A (22): read-only inspection & isolated/local workspace operations
+  //   B  (5): allowlisted remote execution & non-default-branch external actions
+  //   C  (2): irreversible merges & paid GPU VM allocation
+  const TOOLS = Object.freeze([
+    // Tier A — Read-only & local/isolated (22)
+    Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", summaryZh: "列出基线工作区与能力", summaryEn: "List baseline workspaces and capabilities" }),
+    Object.freeze({ name: "fork_workspace", title: "Fork Workspace", tier: "A", summaryZh: "派生隔离会话工作区", summaryEn: "Fork isolated session workspace" }),
+    Object.freeze({ name: "workspace_context", title: "Workspace Context", tier: "A", summaryZh: "读取规则、技能与工具链", summaryEn: "Read rules, skills, and toolchains" }),
+    Object.freeze({ name: "list_files", title: "List Files", tier: "A", summaryZh: "列出目录文件", summaryEn: "List files in directory" }),
+    Object.freeze({ name: "read_file", title: "Read File", tier: "A", summaryZh: "读取文件或图片", summaryEn: "Read text file or image" }),
+    Object.freeze({ name: "search_text", title: "Search Text", tier: "A", summaryZh: "搜索代码与文档", summaryEn: "Search code and documentation" }),
+    Object.freeze({ name: "git_inspect", title: "Inspect Git", tier: "A", summaryZh: "查看 Git 状态与 Diff", summaryEn: "Inspect Git status and diffs" }),
+    Object.freeze({ name: "edit_file", title: "Edit File", tier: "A", summaryZh: "编辑隔离工作区文件", summaryEn: "Edit files in isolated workspace" }),
+    Object.freeze({ name: "run_command", title: "Run Command", tier: "A", summaryZh: "断网 bwrap 沙箱执行命令", summaryEn: "Run command in offline bwrap sandbox" }),
+    Object.freeze({ name: "task_status", title: "Poll Task Status", tier: "A", summaryZh: "只读轮询异步任务状态与日志", summaryEn: "Poll async task status and logs" }),
+    Object.freeze({ name: "workspace_notes", title: "Workspace Notes", tier: "A", summaryZh: "读写工作区外挂便签", summaryEn: "Read or write workspace notes" }),
+    Object.freeze({ name: "github_list_repos", title: "List GitHub Repos", tier: "A", summaryZh: "列出可访问 GitHub 仓库", summaryEn: "List accessible GitHub repositories" }),
+    Object.freeze({ name: "github_clone", title: "Clone GitHub Repo", tier: "A", summaryZh: "克隆仓库到隔离工作区", summaryEn: "Clone repo into isolated workspace" }),
+    Object.freeze({ name: "github_pr_status", title: "GitHub PR Status", tier: "A", summaryZh: "查询 PR 状态与 CI", summaryEn: "Query PR status and checks" }),
+    Object.freeze({ name: "github_issue", title: "Inspect GitHub Issues", tier: "A", summaryZh: "查看 Issue 与评论", summaryEn: "Inspect GitHub issues and comments" }),
+    Object.freeze({ name: "github_rebase", title: "Rebase Workspace Branch", tier: "A", summaryZh: "在隔离分支执行 rebase", summaryEn: "Rebase isolated workspace branch" }),
+    Object.freeze({ name: "init_workspace_env", title: "Initialize Workspace Dev Env", tier: "A", summaryZh: "绑定共享缓存与锁文件预热", summaryEn: "Attach shared caches and prewarm lockfiles" }),
+    Object.freeze({ name: "ssh_list_targets", title: "List SSH Targets", tier: "A", summaryZh: "列出 SSH 靶机摘要", summaryEn: "List allowlisted SSH targets" }),
+    Object.freeze({ name: "colab_list", title: "List Colab Accounts & Leases", tier: "A", summaryZh: "列出 Colab 账号与租约", summaryEn: "List Colab accounts and active leases" }),
+    Object.freeze({ name: "fleet_manage", title: "Manage Repo Fleets", tier: "A", summaryZh: "管理 Fleet 与基线同步", summaryEn: "Manage repo fleets and baseline sync" }),
+    Object.freeze({ name: "fleet_inspect", title: "Inspect Repo Fleet", tier: "A", summaryZh: "跨仓只读总览与搜索", summaryEn: "Read-only cross-repo overview and search" }),
+    Object.freeze({ name: "review_ledger", title: "Cross-Repo Review Ledger", tier: "A", summaryZh: "读写跨仓审查账本", summaryEn: "Read or update cross-repo review ledger" }),
+
+    // Tier B — Allowlisted remote execution & non-default-branch external ops (5)
+    Object.freeze({ name: "github_submit_pr", title: "Submit GitHub PR", tier: "B", summaryZh: "推送特性分支并创建/更新 PR", summaryEn: "Push feature branch and create/update PR" }),
+    Object.freeze({ name: "github_pr_comment", title: "Comment on GitHub PR", tier: "B", summaryZh: "发表或回复 PR 评论", summaryEn: "Post or reply to PR comments" }),
+    Object.freeze({ name: "ssh_exec", title: "Run Test via SSH Target", tier: "B", summaryZh: "在白名单 SSH 靶机执行命令", summaryEn: "Execute command on allowlisted SSH target" }),
+    Object.freeze({ name: "colab_exec", title: "Run Test on Colab Lease", tier: "B", summaryZh: "在已租用 Colab VM 执行命令", summaryEn: "Execute command on leased Colab VM" }),
+    Object.freeze({ name: "colab_release", title: "Release Colab Lease", tier: "B", summaryZh: "停止并释放 Colab VM", summaryEn: "Stop and release Colab VM lease" }),
+
+    // Tier C — Irreversible merges & paid compute allocation (2)
+    Object.freeze({ name: "github_merge_pr", title: "Merge GitHub PR", tier: "C", summaryZh: "不可逆合入目标分支", summaryEn: "Irreversibly merge PR into target branch" }),
+    Object.freeze({ name: "colab_apply", title: "Apply Colab Runtime Lease", tier: "C", summaryZh: "申请计费 Colab VM（含高价 GPU）", summaryEn: "Allocate billed Colab VM (incl. GPUs)" }),
+  ]);
+
+  const TOOLS_BY_NAME = Object.freeze(
+    TOOLS.reduce((acc, tool) => {
+      acc[tool.name] = tool;
+      return acc;
+    }, Object.create(null)),
+  );
+
+  const TIER_RANK = Object.freeze({ A: 1, B: 2, C: 3 });
+  const VALID_TIERS = Object.freeze(["A", "B", "C"]);
+  const VALID_MODES = Object.freeze(["review", "ask", "auto", "turbo"]);
+  const VALID_LANGUAGES = Object.freeze(["auto", "zh-CN", "en"]);
+  const MAX_LOGS = 200;
+
+  const DEFAULT_SETTINGS = Object.freeze({
+    enabled: true,
+    dryRun: false,
+    language: "auto",
+    defaultMode: "auto",
+    clickMode: "prefer_always", // "prefer_always" | "allow_only"
+    singleAllowForNonA: false,
+    allowUnknownTools: false,
+    clickDelayMs: 200,
+    appNames: ["graft"],
+    backgroundKeepalive: true,
+    autoTabGroup: true,
+    tabGroupTitle: "Web Antigravity",
+    preventTabDiscard: true,
+    tierOverrides: {},
+    toolOverrides: {},
+  });
+
+  const DEFAULT_STATS = Object.freeze({
+    approved: 0,
+    alwaysAllowed: 0,
+    singleAllowed: 0,
+    skipped: 0,
+    dryRunHits: 0,
+  });
+
+  const STORAGE_KEYS = Object.freeze({
+    settings: "settings",
+    conversations: "conversations",
+    stats: "stats",
+    logs: "logs",
+    lastDiagnostic: "lastDiagnostic",
+  });
+
+  function cloneDefaults() {
+    return {
+      enabled: DEFAULT_SETTINGS.enabled,
+      dryRun: DEFAULT_SETTINGS.dryRun,
+      language: DEFAULT_SETTINGS.language,
+      defaultMode: DEFAULT_SETTINGS.defaultMode,
+      clickMode: DEFAULT_SETTINGS.clickMode,
+      singleAllowForNonA: DEFAULT_SETTINGS.singleAllowForNonA,
+      allowUnknownTools: DEFAULT_SETTINGS.allowUnknownTools,
+      clickDelayMs: DEFAULT_SETTINGS.clickDelayMs,
+      appNames: [...DEFAULT_SETTINGS.appNames],
+      backgroundKeepalive: DEFAULT_SETTINGS.backgroundKeepalive,
+      autoTabGroup: DEFAULT_SETTINGS.autoTabGroup,
+      tabGroupTitle: DEFAULT_SETTINGS.tabGroupTitle,
+      preventTabDiscard: DEFAULT_SETTINGS.preventTabDiscard,
+      tierOverrides: {},
+      toolOverrides: {},
+    };
+  }
+
+  function normalizeSettings(raw) {
+    const base = cloneDefaults();
+    if (!raw || typeof raw !== "object") {
+      return base;
+    }
+    if (typeof raw.enabled === "boolean") base.enabled = raw.enabled;
+    if (typeof raw.dryRun === "boolean") base.dryRun = raw.dryRun;
+    if (VALID_LANGUAGES.includes(raw.language)) base.language = raw.language;
+    if (VALID_MODES.includes(raw.defaultMode)) base.defaultMode = raw.defaultMode;
+    if (raw.clickMode === "prefer_always" || raw.clickMode === "allow_only") {
+      base.clickMode = raw.clickMode;
+    }
+    if (typeof raw.singleAllowForNonA === "boolean") {
+      base.singleAllowForNonA = raw.singleAllowForNonA;
+    }
+    if (typeof raw.allowUnknownTools === "boolean") {
+      base.allowUnknownTools = raw.allowUnknownTools;
+    }
+    if (typeof raw.clickDelayMs === "number" && Number.isFinite(raw.clickDelayMs)) {
+      base.clickDelayMs = Math.max(0, Math.min(2000, Math.round(raw.clickDelayMs)));
+    }
+    if (Array.isArray(raw.appNames)) {
+      const cleaned = raw.appNames
+        .filter((s) => typeof s === "string")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      base.appNames = cleaned.length > 0 ? [...new Set(cleaned)] : ["graft"];
+    }
+    if (typeof raw.backgroundKeepalive === "boolean") {
+      base.backgroundKeepalive = raw.backgroundKeepalive;
+    }
+    if (typeof raw.autoTabGroup === "boolean") {
+      base.autoTabGroup = raw.autoTabGroup;
+    }
+    if (typeof raw.tabGroupTitle === "string") {
+      const cleanTitle = raw.tabGroupTitle.trim().slice(0, 40);
+      if (cleanTitle) base.tabGroupTitle = cleanTitle;
+    }
+    if (typeof raw.preventTabDiscard === "boolean") {
+      base.preventTabDiscard = raw.preventTabDiscard;
+    }
+    if (raw.tierOverrides && typeof raw.tierOverrides === "object") {
+      for (const tier of VALID_TIERS) {
+        if (typeof raw.tierOverrides[tier] === "boolean") {
+          base.tierOverrides[tier] = raw.tierOverrides[tier];
+        }
+      }
+    }
+    if (raw.toolOverrides && typeof raw.toolOverrides === "object") {
+      for (const [name, value] of Object.entries(raw.toolOverrides)) {
+        if (TOOLS_BY_NAME[name] && typeof value === "boolean") {
+          base.toolOverrides[name] = value;
+        }
+      }
+    }
+    return base;
+  }
+
+  function normalizeStats(raw) {
+    const out = { ...DEFAULT_STATS };
+    if (!raw || typeof raw !== "object") return out;
+    for (const key of Object.keys(DEFAULT_STATS)) {
+      if (typeof raw[key] === "number" && Number.isFinite(raw[key]) && raw[key] >= 0) {
+        out[key] = Math.floor(raw[key]);
+      }
+    }
+    return out;
+  }
+
+  const exported = Object.freeze({
+    TOOLS,
+    TOOLS_BY_NAME,
+    TIER_RANK,
+    VALID_TIERS,
+    VALID_MODES,
+    VALID_LANGUAGES,
+    MAX_LOGS,
+    DEFAULT_SETTINGS,
+    DEFAULT_STATS,
+    STORAGE_KEYS,
+    cloneDefaults,
+    normalizeSettings,
+    normalizeStats,
+  });
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = exported;
+  }
+  root.WebAntigravityTools = exported;
+})(typeof globalThis !== "undefined" ? globalThis : self);

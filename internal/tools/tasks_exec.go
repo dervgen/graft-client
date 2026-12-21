@@ -1,0 +1,895 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"runtime"
+	"runtime/debug"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/workspace"
+)
+
+func (e *Executor) execRunCommand(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	action := strings.TrimSpace(optionalString(args, "action", "run"))
+	if action == "" {
+		action = "run"
+	}
+	var res CallResult
+	switch action {
+	case "run":
+		res = e.execRunCommandStart(ctx, ws, args, ceiling)
+	case "status":
+		res = e.execRunCommandStatus(ws, args)
+	case "kill":
+		res = e.execRunCommandKill(ctx, ws, args)
+	default:
+		return errorResultWithCode(ErrCodeInvalidParams, "unsupported run_command action %q: expected run, status, or kill", action)
+	}
+	res.Telemetry.Action = action
+	if res.Telemetry.Engine == "" {
+		res.Telemetry.Engine = e.commandEngine()
+	}
+	return res
+}
+
+func (e *Executor) commandEngine() string {
+	if runtime.GOOS == "linux" {
+		if _, err := exec.LookPath("bwrap"); err == nil {
+			return "bwrap"
+		}
+	}
+	return "unsandboxed"
+}
+
+func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	argv, err := parseArgv(args["argv"])
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	if err := ValidateCommandArgv(argv, e.cfg.AllowedCommands); err != nil {
+		return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
+	}
+
+	waitSec, timeoutSec := e.resolveWaitAndTimeout(args, int(defaultCmdTimeout.Seconds()), hardCmdMaxSeconds)
+
+	queueStart := time.Now()
+	queueDeadline := queueStart.Add(time.Duration(waitSec) * time.Second)
+	var busyWaitDeadline time.Time
+	if waitSec > 0 {
+		busyWaitDeadline = queueStart.Add(minDuration(time.Duration(waitSec)*time.Second, maxBusyTaskWait))
+	}
+
+	res, errRes, ok := e.reserveRunCommandTask(ctx, ws.ID, args, argv, ceiling, waitSec, timeoutSec, queueDeadline, busyWaitDeadline)
+	if !ok {
+		return errRes
+	}
+
+	queueWaitMS := time.Since(queueStart).Milliseconds()
+	engine := e.commandEngine()
+	remWait := time.Duration(0)
+	if waitSec > 0 {
+		remWait = time.Until(queueDeadline)
+		if remWait < 0 {
+			remWait = 0
+		}
+	}
+	if waitSec == 0 {
+		res.task.markDetachedIfRunning()
+	}
+	go func() {
+		defer e.tasks.finishWG(res.task)
+		completed := false
+		defer func() {
+			if r := recover(); r != nil && !completed {
+				if e.cfg.Metrics != nil {
+					e.cfg.Metrics.PanicsTotal.Inc("run_command")
+				}
+				if e.cfg.Logger != nil {
+					e.cfg.Logger.Error("panic in sandbox command runner", "workspace_id", ws.ID, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+				}
+				e.tasks.Complete(res.task, commandExecResult{}, fmt.Errorf("internal panic in sandbox command runner: %v", r), res.releaseSlot)
+			}
+			res.taskCancel()
+			res.releaseSlot()
+		}()
+		cmdRes, runErr := runSandboxedCommand(res.taskCtx, e.cfg, res.wsRoot, res.primaryMount, res.roDeps, argv, res.task.outBuf)
+		if runErr == nil && e.cfg.MaxWorkspaceBytes > 0 {
+			used, sizeErr := workspace.DirSizeBytesChecked(res.wsRoot)
+			if sizeErr != nil {
+				runErr = fmt.Errorf("workspace %q quota audit failed (unreadable path): %w", ws.ID, sizeErr)
+			} else if used > e.cfg.MaxWorkspaceBytes {
+				runErr = fmt.Errorf("workspace %q reached %d bytes, exceeding per-workspace quota (%d bytes)", ws.ID, used, e.cfg.MaxWorkspaceBytes)
+			}
+		}
+		e.tasks.Complete(res.task, cmdRes, runErr, res.releaseSlot)
+		completed = true
+		if e.cfg.Metrics != nil {
+			finalSnap := res.task.snapshot()
+			e.cfg.Metrics.ExecTasksTotal.Inc(finalSnap.Status, strconv.FormatBool(res.task.wasDetached()))
+		}
+	}()
+
+	return e.awaitOrDetachTaskDuration(ctx, ws.ID, res.task, res.taskCancel, "run_command", remWait, timeoutSec, engine, queueWaitMS, waitSec >= timeoutSec && remWait > 0)
+}
+
+type reservedRunCommand struct {
+	task         *commandTask
+	taskCtx      context.Context
+	taskCancel   context.CancelFunc
+	wsRoot       string
+	roDeps       []ReadOnlyDepMount
+	primaryMount string
+	releaseSlot  func()
+}
+
+func (e *Executor) checkExecWorkspaceState(ws workspace.Workspace, getErr error, ceiling workspace.PermissionMode, args map[string]any) ([]ReadOnlyDepMount, string, CallResult, bool) {
+	if getErr != nil {
+		return nil, "", errorResultWithCode(classifyWorkspaceOrPathError(getErr), "%s", getErr.Error()), false
+	}
+	if ws.Immutable {
+		return nil, "", errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), false
+	}
+	if !workspace.CapMode(ceiling, ws.Mode).Allows(workspace.ModeExec) {
+		return nil, "", errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"run_command\" (exec)", ws.ID, ws.Mode), false
+	}
+	roDeps, primaryMnt, depErrCode, depErr := e.resolveReadOnlyDeps(ws, args)
+	if depErr != nil {
+		return nil, "", errorResultWithCode(depErrCode, "%s", depErr.Error()), false
+	}
+	return roDeps, primaryMnt, CallResult{}, true
+}
+
+func (e *Executor) reserveRunCommandTask(
+	ctx context.Context,
+	wsID string,
+	args map[string]any,
+	argv []string,
+	ceiling workspace.PermissionMode,
+	waitSec, timeoutSec int,
+	queueDeadline, busyWaitDeadline time.Time,
+) (reservedRunCommand, CallResult, bool) {
+	waitForBusyTask := func(busyID string, busyTask *commandTask) (CallResult, bool) {
+		remWait := time.Until(busyWaitDeadline)
+		if waitSec <= 0 || remWait <= 0 || busyTask == nil {
+			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
+		}
+		timer := time.NewTimer(remWait)
+		defer timer.Stop()
+		select {
+		case <-busyTask.done:
+			return CallResult{}, true
+		case <-ctx.Done():
+			return errorResultWithCode(ErrCodeInternal, "run_command cancelled while waiting for running task %q: %v", busyID, ctx.Err()), false
+		case <-timer.C:
+			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
+		}
+	}
+
+	for {
+		// Fail fast on missing workspace, insufficient permissions, or an already-running task
+		// before blocking on the global execution semaphore.
+		preUnlock := e.cfg.Registry.Lock(wsID)
+		preWS, preErr := e.cfg.Registry.Get(wsID)
+		busyID := ""
+		var busyTask *commandTask
+		if preErr == nil && !preWS.Immutable && workspace.CapMode(ceiling, preWS.Mode).Allows(workspace.ModeExec) {
+			busyID, busyTask = e.tasks.LookupRunningForWorkspace(wsID)
+		}
+		preUnlock()
+		if busyID != "" {
+			if busyRes, retry := waitForBusyTask(busyID, busyTask); !retry {
+				return reservedRunCommand{}, busyRes, false
+			}
+			continue
+		}
+		if _, _, errRes, ok := e.checkExecWorkspaceState(preWS, preErr, ceiling, args); !ok {
+			return reservedRunCommand{}, errRes, false
+		}
+
+		slotWaitBudget := time.Duration(0)
+		if waitSec > 0 {
+			slotWaitBudget = time.Until(queueDeadline)
+			if slotWaitBudget <= 0 {
+				return reservedRunCommand{}, errorResultWithCode(ErrCodeExecSlotsFull, "run_command timed out waiting for execution slot"), false
+			}
+		}
+		release, _, slotErrRes, ok := e.acquireExecSlotBounded(ctx, slotWaitBudget, "run_command")
+		if !ok {
+			return reservedRunCommand{}, slotErrRes, false
+		}
+
+		// Re-check workspace existence, permission, ro_deps, and active task under sorted locks
+		// so concurrent mutations/deletes cannot race between ro_dep resolution and reservation.
+		unlock := e.cfg.Registry.Lock(wsID)
+		freshWS, err := e.cfg.Registry.Get(wsID)
+		roDeps, primaryMnt, stateErrRes, stateOK := e.checkExecWorkspaceState(freshWS, err, ceiling, args)
+		if !stateOK {
+			unlock()
+			release()
+			return reservedRunCommand{}, stateErrRes, false
+		}
+		depIDs := make([]string, 0, len(roDeps))
+		for _, dep := range roDeps {
+			if dep.WorkspaceID != "" {
+				depIDs = append(depIDs, dep.WorkspaceID)
+			}
+		}
+		if len(depIDs) > 0 {
+			unlock()
+			allIDs := append([]string{wsID}, depIDs...)
+			unlockAll := lockWorkspacesSorted(e.cfg.Registry, allIDs)
+			freshWS, err = e.cfg.Registry.Get(wsID)
+			roDeps, primaryMnt, stateErrRes, stateOK = e.checkExecWorkspaceState(freshWS, err, ceiling, args)
+			if !stateOK {
+				unlockAll()
+				release()
+				return reservedRunCommand{}, stateErrRes, false
+			}
+			newDepIDs := make([]string, 0, len(roDeps))
+			for _, dep := range roDeps {
+				if dep.WorkspaceID != "" {
+					newDepIDs = append(newDepIDs, dep.WorkspaceID)
+				}
+			}
+			if !sameStringSet(depIDs, newDepIDs) {
+				unlockAll()
+				release()
+				continue
+			}
+			unlock = unlockAll
+		}
+		reqCtx, cancelFn := context.WithTimeout(e.bgCtx, time.Duration(timeoutSec)*time.Second)
+		reservedTask, resBusyID, resBusyTask, resErr := e.tasks.reserveWithConflictAndDeps(wsID, wsID, depIDs, argv, cancelFn, true)
+		wsRoot := freshWS.Root
+		if resErr == nil && resBusyID == "" && reservedTask != nil {
+			if h, ok, _ := ComputeWorktreeFingerprint(ctx, wsRoot); ok {
+				reservedTask.mu.Lock()
+				reservedTask.startTreeHash = h
+				reservedTask.mu.Unlock()
+			}
+		}
+		unlock()
+
+		if resErr != nil {
+			cancelFn()
+			release()
+			return reservedRunCommand{}, errorResultWithCode(ErrCodeInternal, "reserve task failed: %v", resErr), false
+		}
+		if resBusyID != "" {
+			cancelFn()
+			// Release execSem before waiting on the competing workspace task to avoid slot starvation/deadlock.
+			release()
+			if busyRes, retry := waitForBusyTask(resBusyID, resBusyTask); !retry {
+				return reservedRunCommand{}, busyRes, false
+			}
+			continue
+		}
+		if qRes, exceeded := e.checkWorkspaceQuota(freshWS.ID, wsRoot, 0); exceeded {
+			e.tasks.Abort(reservedTask)
+			release()
+			return reservedRunCommand{}, qRes, false
+		}
+
+		return reservedRunCommand{
+			task:         reservedTask,
+			taskCtx:      reqCtx,
+			taskCancel:   cancelFn,
+			wsRoot:       wsRoot,
+			roDeps:       roDeps,
+			primaryMount: primaryMnt,
+			releaseSlot:  release,
+		}, CallResult{}, true
+	}
+}
+
+func (e *Executor) resolveWaitAndTimeout(args map[string]any, defaultTimeoutSec, maxTimeoutSec int) (waitSec, timeoutSec int) {
+	timeoutSec = clampInt(optionalInt(args, "timeout_seconds", defaultTimeoutSec), 1, maxTimeoutSec)
+	waitSec = e.cfg.DefaultCommandWaitSeconds
+	if rawWait, exists := args["wait_seconds"]; exists && rawWait != nil {
+		waitSec = clampInt(optionalInt(args, "wait_seconds", waitSec), 0, maxTimeoutSec)
+	} else if waitSec <= 0 {
+		waitSec = timeoutSec
+	} else {
+		waitSec = clampInt(waitSec, 0, maxTimeoutSec)
+	}
+	if waitSec > timeoutSec {
+		waitSec = timeoutSec
+	}
+	return waitSec, timeoutSec
+}
+
+func (e *Executor) acquireExecSlotBounded(ctx context.Context, maxWait time.Duration, toolLabel string) (func(), int64, CallResult, bool) {
+	return e.acquireSemSlotBounded(ctx, e.execSem, maxWait, toolLabel, true)
+}
+
+func (e *Executor) acquireRemoteExecSlot(ctx context.Context, waitSec int, toolLabel string) (func(), int64, CallResult, bool) {
+	sem := e.remoteExecSem
+	if sem == nil {
+		sem = e.execSem
+	}
+	return e.acquireSemSlotBounded(ctx, sem, time.Duration(waitSec)*time.Second, toolLabel, false)
+}
+
+func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem chan struct{}, maxWait time.Duration, toolLabel string, trackLocalMetric bool) (func(), int64, CallResult, bool) {
+	waitStart := time.Now()
+	if maxWait <= 0 {
+		select {
+		case sem <- struct{}{}:
+		default:
+			return nil, 0, errorResultWithCode(ErrCodeExecSlotsFull, "%s concurrency limit reached (%d active slots); retry shortly", toolLabel, cap(sem)), false
+		}
+	} else {
+		slotWait := minDuration(maxWait, 10*time.Second)
+		slotCtx, slotCancel := context.WithTimeout(ctx, slotWait)
+		select {
+		case sem <- struct{}{}:
+			slotCancel()
+		case <-slotCtx.Done():
+			slotCancel()
+			if ctx.Err() != nil {
+				return nil, 0, errorResultWithCode(ErrCodeInternal, "%s cancelled while waiting for execution slot: %v", toolLabel, ctx.Err()), false
+			}
+			return nil, 0, errorResultWithCode(ErrCodeExecSlotsFull, "%s timed out waiting for execution slot", toolLabel), false
+		}
+	}
+	queueWaitMS := time.Since(waitStart).Milliseconds()
+	if trackLocalMetric && e.cfg.Metrics != nil {
+		e.cfg.Metrics.ExecSlotsInUse.Add(1)
+	}
+
+	var releaseOnce sync.Once
+	releaseSlot := func() {
+		releaseOnce.Do(func() {
+			<-sem
+			if trackLocalMetric && e.cfg.Metrics != nil {
+				e.cfg.Metrics.ExecSlotsInUse.Add(-1)
+			}
+		})
+	}
+	return releaseSlot, queueWaitMS, CallResult{}, true
+}
+
+func (e *Executor) awaitOrDetachTask(ctx context.Context, displayWSID string, task *commandTask, taskCancel context.CancelFunc, pollTool string, waitSec, timeoutSec int, engine string, queueWaitMS int64) CallResult {
+	return e.awaitOrDetachTaskDuration(ctx, displayWSID, task, taskCancel, pollTool, time.Duration(waitSec)*time.Second, timeoutSec, engine, queueWaitMS, waitSec >= timeoutSec)
+}
+
+func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID string, task *commandTask, taskCancel context.CancelFunc, pollTool string, waitDur time.Duration, timeoutSec int, engine string, queueWaitMS int64, waitUntilDone bool) CallResult {
+	consoleURL := e.WorkspaceConsoleURL(task.sourceWSID, "diff")
+	if waitDur <= 0 {
+		detached := queueWaitMS > 0
+		if detached {
+			task.markDetachedIfRunning()
+		}
+		snap := task.snapshot()
+		res := taskStatusResult(displayWSID, task, snap, detached, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+		res.Telemetry.QueueWaitMS = queueWaitMS
+		res.Telemetry.Engine = engine
+		return res
+	}
+
+	if waitUntilDone || waitDur >= time.Duration(timeoutSec)*time.Second {
+		select {
+		case <-task.done:
+			snap := task.snapshot()
+			return taskCompletionResult(displayWSID, task, snap, engine, queueWaitMS, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+		case <-ctx.Done():
+			taskCancel()
+			waitTaskDoneBounded(task.done, cancelWaitTimeout)
+			r := errorResultWithCode(ErrCodeInternal, "%s cancelled: %v", pollTool, ctx.Err())
+			r.Telemetry.QueueWaitMS = queueWaitMS
+			r.Telemetry.Engine = engine
+			return r
+		}
+	}
+
+	waitTimer := time.NewTimer(waitDur)
+	defer waitTimer.Stop()
+
+	select {
+	case <-task.done:
+		snap := task.snapshot()
+		return taskCompletionResult(displayWSID, task, snap, engine, queueWaitMS, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+	case <-waitTimer.C:
+		task.markDetachedIfRunning()
+		snap := task.snapshot()
+		res := taskStatusResult(displayWSID, task, snap, true, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+		res.Telemetry.QueueWaitMS = queueWaitMS
+		res.Telemetry.Engine = engine
+		return res
+	case <-ctx.Done():
+		taskCancel()
+		waitTaskDoneBounded(task.done, cancelWaitTimeout)
+		r := errorResultWithCode(ErrCodeInternal, "%s cancelled: %v", pollTool, ctx.Err())
+		r.Telemetry.QueueWaitMS = queueWaitMS
+		r.Telemetry.Engine = engine
+		return r
+	}
+}
+
+func sandboxMountName(repo, fallbackID string) string {
+	clean := strings.TrimSpace(repo)
+	clean = strings.TrimSuffix(clean, ".git")
+	clean = strings.ReplaceAll(clean, `\`, "/")
+	base := path.Base(strings.Trim(clean, "/"))
+	if base != "" && base != "." && base != "/" && workspace.ValidateRoDepMountName(base) == nil {
+		return base
+	}
+	fallback := strings.TrimSpace(fallbackID)
+	if fallback != "" && workspace.ValidateRoDepMountName(fallback) == nil {
+		return fallback
+	}
+	return "main"
+}
+
+func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[string]any) ([]ReadOnlyDepMount, string, ErrorCode, error) {
+	var specs []workspace.RoDepSpec
+	rawDeps, hasExplicit := args["ro_deps"]
+	if hasExplicit && rawDeps != nil {
+		depStrs, err := parseOptionalStringSlice(args, "ro_deps")
+		if err != nil {
+			return nil, "", ErrCodeInvalidParams, err
+		}
+		if len(depStrs) > 4 {
+			return nil, "", ErrCodeInvalidParams, fmt.Errorf("ro_deps supports at most 4 sibling dependencies (got %d)", len(depStrs))
+		}
+		specs = make([]workspace.RoDepSpec, 0, len(depStrs))
+		for _, raw := range depStrs {
+			spec, parseErr := workspace.ParseRoDepSpec(raw)
+			if parseErr != nil {
+				return nil, "", ErrCodeInvalidParams, parseErr
+			}
+			specs = append(specs, spec)
+		}
+	} else if len(primaryWS.RoDeps) > 0 {
+		specs = primaryWS.RoDeps
+	}
+	if len(specs) == 0 {
+		return nil, "", ErrCodeOK, nil
+	}
+	if len(specs) > 4 {
+		return nil, "", ErrCodeInvalidParams, fmt.Errorf("ro_deps supports at most 4 sibling dependencies (got %d)", len(specs))
+	}
+
+	primaryMount := sandboxMountName(primaryWS.Repo, primaryWS.ID)
+	seenIDs := map[string]bool{primaryWS.ID: true}
+	seenMounts := map[string]bool{strings.ToLower(primaryMount): true}
+	deps := make([]ReadOnlyDepMount, 0, len(specs))
+
+	for _, spec := range specs {
+		depID := strings.TrimSpace(spec.WorkspaceID)
+		if seenIDs[depID] {
+			return nil, "", ErrCodeInvalidParams, fmt.Errorf("duplicate or self-referencing ro_dep %q", depID)
+		}
+		depWS, getErr := e.cfg.Registry.Get(depID)
+		if getErr != nil {
+			return nil, "", classifyWorkspaceOrPathError(getErr), fmt.Errorf("read-only dependency workspace %q for %q unavailable: %w", depID, primaryWS.ID, getErr)
+		}
+		info, statErr := os.Stat(depWS.Root)
+		if statErr != nil || !info.IsDir() {
+			return nil, "", ErrCodeWSNotFound, fmt.Errorf("read-only dependency workspace %q directory unavailable", depID)
+		}
+		seenIDs[depID] = true
+		depMount := strings.TrimSpace(spec.MountName)
+		if depMount == "" {
+			depMount = sandboxMountName(depWS.Repo, depWS.ID)
+		}
+		if err := workspace.ValidateRoDepMountName(depMount); err != nil {
+			return nil, "", ErrCodeInvalidParams, err
+		}
+		key := strings.ToLower(depMount)
+		if seenMounts[key] {
+			return nil, "", ErrCodeInvalidParams, fmt.Errorf("duplicate multi-repo mount name %q for ro_dep %q", depMount, depID)
+		}
+		seenMounts[key] = true
+		deps = append(deps, ReadOnlyDepMount{
+			WorkspaceID: depWS.ID,
+			MountName:   depMount,
+			HostRoot:    depWS.Root,
+		})
+	}
+	return deps, primaryMount, ErrCodeOK, nil
+}
+
+func lockWorkspacesSorted(reg *workspace.Registry, ids []string) func() {
+	seen := make(map[string]bool, len(ids))
+	uniq := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		uniq = append(uniq, id)
+	}
+	sort.Strings(uniq)
+	unlocks := make([]func(), 0, len(uniq))
+	for _, id := range uniq {
+		unlocks = append(unlocks, reg.Lock(id))
+	}
+	return func() {
+		for i := len(unlocks) - 1; i >= 0; i-- {
+			unlocks[i]()
+		}
+	}
+}
+
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	m := make(map[string]int, len(a))
+	for _, s := range a {
+		m[s]++
+	}
+	for _, s := range b {
+		m[s]--
+		if m[s] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func taskCompletionResult(wsID string, task *commandTask, snap taskSnapshot, engine string, queueWaitMS int64, offsetBytes, maxBytes int, pollTool, consoleURL string) CallResult {
+	if snap.ExecErr != "" {
+		code := ErrCodeInternal
+		switch {
+		case isSandboxUnavailableErr(snap.ExecErr):
+			code = ErrCodeSandboxUnavailable
+		case strings.Contains(snap.ExecErr, "per-workspace quota"):
+			code = ErrCodeQuotaExceeded
+		}
+		r := errorResultWithCode(code, "%s", snap.ExecErr)
+		r.Telemetry.QueueWaitMS = queueWaitMS
+		r.Telemetry.Engine = engine
+		r.Telemetry.TaskID = snap.ID
+		r.Telemetry.TaskStatus = snap.Status
+		return r
+	}
+	res := taskStatusResult(wsID, task, snap, false, offsetBytes, maxBytes, pollTool, consoleURL)
+	res.Telemetry.QueueWaitMS = queueWaitMS
+	res.Telemetry.Engine = engine
+	return res
+}
+
+func (e *Executor) execRunCommandStatus(ws workspace.Workspace, args map[string]any) CallResult {
+	return e.execTaskStatusByLookup(args, ws.ID, "run_command", func(taskID string) (*commandTask, bool) {
+		return e.tasks.Get(ws.ID, taskID)
+	})
+}
+
+func (e *Executor) execTaskStatus(args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	runner := strings.ToLower(strings.TrimSpace(optionalString(args, "runner", "auto")))
+	if runner == "" {
+		runner = "auto"
+	}
+	if runner != "auto" && runner != "local" && runner != "ssh" && runner != "colab" {
+		return errorResultWithCode(ErrCodeInvalidParams, "unsupported runner %q: expected auto, local, ssh, or colab", runner)
+	}
+	if runner == "local" && wsID == "" {
+		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"workspace_id\" is required when runner='local'")
+	}
+
+	var snap WorkspaceSnapshot
+	if wsID != "" {
+		ws, err := e.cfg.Registry.Get(wsID)
+		if err != nil {
+			res := errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			res.Telemetry.Workspace = WorkspaceSnapshot{ID: wsID}
+			res.Telemetry.Action = "task_status"
+			return res
+		}
+		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+		snap = WorkspaceSnapshot{
+			ID:            ws.ID,
+			Repo:          ws.Repo,
+			Branch:        ws.Branch,
+			BaseSHA:       ws.BaseSHA,
+			Mode:          string(ws.Mode),
+			EffectiveMode: string(effectiveMode),
+		}
+		if !effectiveMode.Allows(workspace.ModeExec) {
+			res := errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow task_status (exec)", ws.ID, ws.Mode)
+			res.Telemetry.Workspace = snap
+			res.Telemetry.Action = "task_status"
+			return res
+		}
+	}
+
+	var matchedEngine string
+	res := e.execTaskStatusByLookup(args, wsID, "task_status", func(taskID string) (*commandTask, bool) {
+		switch runner {
+		case "local":
+			t, ok := e.tasks.Get(wsID, taskID)
+			if ok {
+				matchedEngine = "sandbox"
+			}
+			return t, ok
+		case "ssh":
+			t, ok := e.tasks.GetByPrefix("ssh:", taskID)
+			if !ok || t.sourceWSID != wsID {
+				return nil, false
+			}
+			matchedEngine = "ssh"
+			return t, true
+		case "colab":
+			t, ok := e.tasks.GetByPrefix("colab:", taskID)
+			if !ok || t.sourceWSID != wsID {
+				return nil, false
+			}
+			matchedEngine = "colab"
+			return t, true
+		default:
+			if wsID != "" {
+				if t, ok := e.tasks.Get(wsID, taskID); ok {
+					matchedEngine = "sandbox"
+					return t, true
+				}
+			}
+			if t, ok := e.tasks.GetByPrefix("ssh:", taskID); ok && t.sourceWSID == wsID {
+				matchedEngine = "ssh"
+				return t, true
+			}
+			if t, ok := e.tasks.GetByPrefix("colab:", taskID); ok && t.sourceWSID == wsID {
+				matchedEngine = "colab"
+				return t, true
+			}
+			return nil, false
+		}
+	})
+	if wsID != "" {
+		res.Telemetry.Workspace = snap
+		if !res.IsError {
+			e.cfg.Registry.Touch(wsID)
+		}
+	}
+	res.Telemetry.Action = "task_status"
+	if matchedEngine != "" {
+		res.Telemetry.Engine = matchedEngine
+	}
+	return res
+}
+
+func (e *Executor) execTaskStatusByLookup(args map[string]any, displayWSID, pollTool string, lookup func(taskID string) (*commandTask, bool)) CallResult {
+	taskID, err := requiredString(args, "task_id")
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	task, ok := lookup(taskID)
+	if !ok {
+		return errorResultWithCode(ErrCodeNotFound, "task %q not found", taskID)
+	}
+
+	offsetBytes := -1
+	if rawOff, exists := args["offset_bytes"]; exists && rawOff != nil {
+		offsetBytes = optionalInt(args, "offset_bytes", 0)
+		if offsetBytes < 0 {
+			return errorResultWithCode(ErrCodeInvalidParams, "offset_bytes must be >= 0")
+		}
+	}
+	maxBytes := clampInt(optionalInt(args, "max_bytes", maxTaskOutputPageLen), minDiffPageBytes, maxTaskOutputPageLen)
+
+	snap := task.snapshot()
+	if displayWSID == "" {
+		displayWSID = snap.Workspace
+	}
+	return taskCompletionResult(displayWSID, task, snap, "", 0, offsetBytes, maxBytes, pollTool, e.WorkspaceConsoleURL(task.sourceWSID, "diff"))
+}
+
+func (e *Executor) execRunCommandKill(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
+	return e.execTaskKillByLookup(ctx, args, ws.ID, func(taskID string) (*commandTask, bool) {
+		return e.tasks.Get(ws.ID, taskID)
+	})
+}
+
+func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any, displayWSID string, lookup func(taskID string) (*commandTask, bool)) CallResult {
+	taskID, err := requiredString(args, "task_id")
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	task, ok := lookup(taskID)
+	if !ok {
+		return errorResultWithCode(ErrCodeNotFound, "task %q not found", taskID)
+	}
+
+	task.cancel()
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case <-task.done:
+	case <-waitCtx.Done():
+	}
+
+	snap := task.snapshot()
+	if snap.ExecErr != "" {
+		code := ErrCodeInternal
+		if isSandboxUnavailableErr(snap.ExecErr) {
+			code = ErrCodeSandboxUnavailable
+		}
+		r := errorResultWithCode(code, "%s", snap.ExecErr)
+		r.Telemetry.TaskID = snap.ID
+		r.Telemetry.TaskStatus = snap.Status
+		return r
+	}
+	output, truncated := task.outBuf.RenderHeadTail()
+	if snap.Truncated {
+		truncated = true
+	}
+
+	if displayWSID == "" {
+		displayWSID = snap.Workspace
+	}
+	payloadMap := map[string]any{
+		"workspace_id": displayWSID,
+		"task_id":      snap.ID,
+		"argv":         snap.Argv,
+		"status":       snap.Status,
+		"exit_code":    snap.ExitCode,
+		"duration_ms":  snap.DurationMS,
+		"timed_out":    snap.TimedOut,
+		"truncated":    truncated,
+		"output":       output,
+	}
+	if snap.Status == taskStatusRunning {
+		payloadMap["cancellation_pending"] = true
+		payloadMap["message"] = "termination signal sent; process group did not exit within 5s and shutdown remains in progress"
+	}
+	payload, _ := json.MarshalIndent(payloadMap, "", "  ")
+	return CallResult{
+		Text:    string(payload),
+		IsError: false,
+		Telemetry: CallTelemetry{
+			Action:     "kill",
+			ErrorCode:  ErrCodeOK,
+			Outcome:    "ok",
+			TaskID:     snap.ID,
+			TaskStatus: snap.Status,
+			ExitCode:   snap.ExitCode,
+			Truncated:  truncated,
+		},
+	}
+}
+
+func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detached bool, offsetBytes, maxBytes int, pollTool, consoleURL string) CallResult {
+	var output string
+	var truncated bool
+	var nextOffset int
+	var totalBytes int64
+	var capturedLen int
+	var pagedCap bool
+
+	if offsetBytes >= 0 {
+		rawBytes, total, pagedOv := task.outBuf.PagedSnapshot()
+		totalBytes = total
+		capturedLen = len(rawBytes)
+		pagedCap = pagedOv
+		s := string(rawBytes)
+		if offsetBytes >= capturedLen {
+			output = ""
+			nextOffset = capturedLen
+			truncated = pagedOv
+		} else {
+			start := adjustUTF8OffsetStart(s, offsetBytes)
+			end := minInt(start+maxBytes, capturedLen)
+			end = adjustUTF8OffsetEnd(s, start, end)
+			output = s[start:end]
+			nextOffset = end
+			truncated = end < capturedLen || pagedOv
+		}
+	} else {
+		totalBytes = task.outBuf.TotalBytes()
+		output, truncated = task.outBuf.RenderHeadTail()
+		if snap.Truncated {
+			truncated = true
+		}
+	}
+
+	body := map[string]any{
+		"workspace_id": wsID,
+		"task_id":      snap.ID,
+		"argv":         snap.Argv,
+		"status":       snap.Status,
+		"duration_ms":  snap.DurationMS,
+		"timed_out":    snap.TimedOut,
+		"truncated":    truncated,
+		"total_bytes":  totalBytes,
+	}
+	if snap.Status == taskStatusRunning {
+		body["elapsed_ms"] = snap.DurationMS
+		body["output_preview"] = output
+		if detached {
+			if pollTool == "" {
+				pollTool = "run_command"
+			}
+			var pollHint string
+			switch pollTool {
+			case "ssh_exec":
+				if task != nil && task.sourceWSID != "" {
+					pollHint = fmt.Sprintf("task_status(workspace_id=%q, task_id=%q, runner='ssh')", task.sourceWSID, snap.ID)
+				} else {
+					pollHint = fmt.Sprintf("task_status(task_id=%q, runner='ssh')", snap.ID)
+				}
+			case "colab_exec":
+				if task != nil && task.sourceWSID != "" {
+					pollHint = fmt.Sprintf("task_status(workspace_id=%q, task_id=%q, runner='colab')", task.sourceWSID, snap.ID)
+				} else {
+					pollHint = fmt.Sprintf("task_status(task_id=%q, runner='colab')", snap.ID)
+				}
+			default:
+				if wsID != "" {
+					pollHint = fmt.Sprintf("task_status(workspace_id=%q, task_id=%q)", wsID, snap.ID)
+				} else {
+					pollHint = fmt.Sprintf("task_status(task_id=%q)", snap.ID)
+				}
+			}
+			body["message"] = fmt.Sprintf("command exceeded wait window and continues running in background; poll read-only %s (or %s with action='status') until completion", pollHint, pollTool)
+		}
+	} else {
+		body["exit_code"] = snap.ExitCode
+		body["output"] = output
+		if offsetBytes < 0 && (snap.Status == taskStatusFailed || snap.Status == taskStatusTimedOut) {
+			rawFull, totalSnap, pagedOv := task.outBuf.PagedSnapshot()
+			var summary *FailureSummary
+			if pagedOv || totalSnap > int64(len(rawFull)) {
+				// Prefer the tail-preserving truncated output when the 2 MiB paged prefix dropped the final failure.
+				summary = ExtractFailureSummary(output, snap.Argv)
+				if summary == nil {
+					summary = ExtractFailureSummary(string(rawFull), snap.Argv)
+				}
+			} else {
+				summary = ExtractFailureSummary(string(rawFull), snap.Argv)
+			}
+			if summary != nil {
+				body["error_summary"] = summary
+			}
+		}
+	}
+	if offsetBytes >= 0 {
+		body["offset_bytes"] = minInt(offsetBytes, capturedLen)
+		body["next_offset"] = nextOffset
+		body["output"] = output
+		if pagedCap {
+			body["paging_capped"] = true
+		}
+	}
+	if consoleURL != "" {
+		body["console_url"] = consoleURL
+	}
+
+	payload, _ := json.MarshalIndent(body, "", "  ")
+	isErr := snap.Status == taskStatusFailed || snap.Status == taskStatusTimedOut
+	errCode := ErrCodeOK
+	switch snap.Status {
+	case taskStatusTimedOut:
+		errCode = ErrCodeCmdTimeout
+	case taskStatusFailed:
+		errCode = ErrCodeCmdNonZeroExit
+	}
+	return CallResult{
+		Text:    string(payload),
+		IsError: isErr,
+		Telemetry: CallTelemetry{
+			ErrorCode:        errCode,
+			Outcome:          outcomeForErrorCode(errCode),
+			TaskID:           snap.ID,
+			TaskStatus:       snap.Status,
+			ExitCode:         snap.ExitCode,
+			TotalBytes:       totalBytes,
+			Truncated:        truncated,
+			Paginated:        offsetBytes > 0,
+			Detached:         detached,
+			ExecutedArgv:     append([]string(nil), snap.Argv...),
+			VerifiedTreeHash: snap.StartTreeHash,
+		},
+	}
+}

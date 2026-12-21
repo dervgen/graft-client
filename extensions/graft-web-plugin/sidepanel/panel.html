@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>web-antigravity</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <img src="../icons/icon-48.png" alt="" width="20" height="20" class="brand-icon">
+      <h1>web-antigravity</h1>
+      <span id="status-pill" class="pill pill-on">Active</span>
+    </div>
+    <div class="header-controls">
+      <button id="btn-lang-toggle" type="button" class="chip-btn" title="Switch language">中文</button>
+      <label class="master-toggle" for="opt-enabled">
+        <input id="opt-enabled" type="checkbox">
+        <span data-i18n="masterEnable">Enable</span>
+      </label>
+    </div>
+  </header>
+
+  <nav class="tab-bar" role="tablist" aria-label="Panels">
+    <button type="button" class="tab-btn active" role="tab" id="tab-btn-tasks" data-tab="tasks" aria-selected="true" aria-controls="tab-tasks" data-i18n="tabTasks">Tasks</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-policy" data-tab="policy" aria-selected="false" aria-controls="tab-policy" tabindex="-1" data-i18n="tabPolicy">Policy</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-history" data-tab="history" aria-selected="false" aria-controls="tab-history" tabindex="-1" data-i18n="tabHistory">History</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-settings" data-tab="settings" aria-selected="false" aria-controls="tab-settings" tabindex="-1" data-i18n="tabSettings">Settings</button>
+  </nav>
+
+  <main class="content">
+    <!-- TAB 1: TASKS / CONVERSATIONS -->
+    <section id="tab-tasks" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-tasks">
+      <article class="card">
+        <h2 data-i18n="currentConvHeading">Active Conversation</h2>
+        <div id="active-conv-body"></div>
+      </article>
+
+      <article class="card">
+        <div class="section-head">
+          <h2 id="watched-heading">Watched &amp; Tracked (0)</h2>
+        </div>
+        <ul id="conv-list" class="conv-list"></ul>
+      </article>
+
+      <details class="card accordion" id="manual-add-details">
+        <summary data-i18n="manualAddSummary">Add by URL or Conversation ID</summary>
+        <form id="manual-add-form" class="manual-form">
+          <input id="manual-conv-input" type="text" autocomplete="off" placeholder="Paste gemini.google.com/app/... or ID">
+          <div class="manual-row">
+            <label for="manual-conv-mode" class="sr-only" data-i18n="manualModeSelectLabel">Initial mode</label>
+            <select id="manual-conv-mode">
+              <option value="turbo">Turbo</option>
+              <option value="auto">Auto</option>
+              <option value="ask">Ask</option>
+              <option value="review">Review</option>
+            </select>
+            <button type="submit" class="primary-btn" data-i18n="manualAddBtn">Add</button>
+          </div>
+        </form>
+      </details>
+    </section>
+
+    <!-- TAB 2: POLICY / PERMISSIONS -->
+    <section id="tab-policy" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-policy" hidden>
+      <article class="card">
+        <h2 data-i18n="globalModeHeading">Global Default Mode</h2>
+        <div id="global-mode-grid" class="mode-grid"></div>
+      </article>
+
+      <article class="card">
+        <h2 data-i18n="clickPolicyHeading">Click &amp; Matching Policy</h2>
+        <div class="field">
+          <label for="opt-click-mode" data-i18n="clickModeLabel">Default button action</label>
+          <select id="opt-click-mode">
+            <option value="prefer_always" data-i18n="clickModePreferAlways">Prefer 'Always allow', else 'Allow'</option>
+            <option value="allow_only" data-i18n="clickModeAllowOnly">Click 'Allow' once only (no persist)</option>
+          </select>
+        </div>
+        <label class="check-row" for="opt-single-non-a">
+          <input id="opt-single-non-a" type="checkbox">
+          <span data-i18n="singleNonALabel">Use single 'Allow' for Tier B/C (never Always allow)</span>
+        </label>
+        <label class="check-row" for="opt-dry-run">
+          <input id="opt-dry-run" type="checkbox">
+          <span data-i18n="dryRunLabel">Dry-Run mode (log matches without clicking)</span>
+        </label>
+        <label class="check-row" for="opt-unknown">
+          <input id="opt-unknown" type="checkbox">
+          <span data-i18n="allowUnknownLabel">Approve unknown tool names when app matches</span>
+        </label>
+        <div class="field-row">
+          <div class="field field-narrow">
+            <label for="opt-delay" data-i18n="delayLabel">Click delay (ms)</label>
+            <input id="opt-delay" type="number" min="0" max="2000" step="50">
+          </div>
+          <div class="field field-grow">
+            <label for="opt-app-names" data-i18n="appNamesLabel">App identifiers (comma-separated)</label>
+            <input id="opt-app-names" type="text" placeholder="graft">
+          </div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="section-head">
+          <h2 id="tiers-heading">Permission Tiers (29 tools)</h2>
+        </div>
+        <input id="tool-filter" type="search" class="tool-filter" placeholder="Filter tool name or description…">
+        <div id="tiers-container" class="tiers-list"></div>
+      </article>
+    </section>
+
+    <!-- TAB 3: HISTORY / TIMELINE -->
+    <section id="tab-history" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-history" hidden>
+      <div class="stats-grid">
+        <div class="stat-card">
+          <span class="stat-value" id="stat-approved">0</span>
+          <span class="stat-label" data-i18n="statApproved">Approved</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="stat-always">0</span>
+          <span class="stat-label" data-i18n="statAlways">Always</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="stat-single">0</span>
+          <span class="stat-label" data-i18n="statSingle">Single</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="stat-skipped">0</span>
+          <span class="stat-label" data-i18n="statSkipped">Skipped</span>
+        </div>
+      </div>
+
+      <article class="card">
+        <div class="section-head">
+          <h2 id="history-heading">Approval Timeline (max 200)</h2>
+          <span id="dryrun-count" class="muted"></span>
+        </div>
+        <div class="filter-bar">
+          <select id="filter-scope">
+            <option value="all" data-i18n="filterScopeAll">All chats</option>
+            <option value="current" data-i18n="filterScopeCurrent">Active chat</option>
+          </select>
+          <select id="filter-action">
+            <option value="all" data-i18n="filterActionAll">All actions</option>
+            <option value="approve" data-i18n="filterActionApprove">Approved</option>
+            <option value="skip" data-i18n="filterActionSkip">Skipped</option>
+            <option value="dry_run" data-i18n="filterActionDryRun">Dry-Run</option>
+          </select>
+          <select id="filter-tier">
+            <option value="all" data-i18n="filterTierAll">All tiers</option>
+            <option value="A">Tier A</option>
+            <option value="B">Tier B</option>
+            <option value="C">Tier C</option>
+            <option value="unknown">Unknown</option>
+          </select>
+        </div>
+        <ul id="logs-list" class="logs-list"></ul>
+        <div class="actions">
+          <button id="btn-rescan" type="button" data-i18n="btnRescan">Rescan now</button>
+          <button id="btn-diag" type="button" data-i18n="btnDiag">Copy diagnostics</button>
+          <button id="btn-clear" type="button" class="danger-link" data-i18n="btnClear">Clear history</button>
+        </div>
+      </article>
+    </section>
+
+    <!-- TAB 4: SETTINGS -->
+    <section id="tab-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
+      <article class="card">
+        <h2 data-i18n="settingsLangHeading">Language</h2>
+        <div class="field">
+          <label for="opt-language" data-i18n="langPrefLabel">Display language</label>
+          <select id="opt-language">
+            <option value="auto" data-i18n="langAuto">Follow browser</option>
+            <option value="zh-CN" data-i18n="langZh">简体中文</option>
+            <option value="en" data-i18n="langEn">English</option>
+          </select>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2 data-i18n="settingsRuntimeHeading">Background Keepalive &amp; Tab Groups</h2>
+        <label class="check-row" for="opt-keepalive">
+          <input id="opt-keepalive" type="checkbox">
+          <span data-i18n="keepaliveLabel">Background tab anti-throttle keepalive</span>
+        </label>
+        <p class="hint" data-i18n="keepaliveHint">Uses scoped visibility/rAF/Web Lock only when active and not in Review (zero RPC hooks).</p>
+        <label class="check-row" for="opt-auto-group">
+          <input id="opt-auto-group" type="checkbox">
+          <span data-i18n="autoTabGroupLabel">Auto-group watched &amp; Turbo conversations</span>
+        </label>
+        <div class="field">
+          <label for="opt-group-title" data-i18n="tabGroupTitleLabel">Tab group title</label>
+          <input id="opt-group-title" type="text" maxlength="40" placeholder="Web Antigravity">
+        </div>
+        <label class="check-row" for="opt-prevent-discard">
+          <input id="opt-prevent-discard" type="checkbox">
+          <span data-i18n="preventDiscardLabel">Prevent Memory Saver from discarding watched tabs</span>
+        </label>
+      </article>
+
+      <article class="card">
+        <h2 data-i18n="settingsDangerHeading">Data &amp; Privacy</h2>
+        <p class="hint" data-i18n="privacyNote">100% local: scoped to gemini.google.com only, zero external network calls, zero RPC interception, zero telemetry.</p>
+        <div class="actions">
+          <button id="btn-reset" type="button" class="danger-link" data-i18n="btnReset">Reset defaults</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="feedback-bar">
+    <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
+  </footer>
+
+  <script src="../shared/i18n.js"></script>
+  <script src="../shared/tools.js"></script>
+  <script src="../shared/modes.js"></script>
+  <script src="../shared/matcher.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

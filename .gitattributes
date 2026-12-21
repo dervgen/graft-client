@@ -1,0 +1,31 @@
+* text=auto eol=lf
+
+*.go text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+justfile text eol=lf
+Caddyfile text eol=lf
+*.env.example text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.woff2 binary
+*.tar.gz binary
+*.zip binary
+*.bundle binary

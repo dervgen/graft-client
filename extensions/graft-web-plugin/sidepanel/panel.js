@@ -1,0 +1,1045 @@
+(function initWebAntigravitySidePanel() {
+  "use strict";
+
+  const i18nMod = globalThis.WebAntigravityI18n;
+  const toolsMod = globalThis.WebAntigravityTools;
+  const modesMod = globalThis.WebAntigravityModes;
+
+  const { resolveLocale, t, toolSummary } = i18nMod;
+  const {
+    TOOLS,
+    VALID_TIERS,
+    VALID_MODES,
+    MAX_LOGS,
+    STORAGE_KEYS,
+    cloneDefaults,
+    normalizeSettings,
+    normalizeStats,
+  } = toolsMod;
+  const {
+    CONV_MODES,
+    MODE_PRESETS,
+    extractConversationInfo,
+    sanitizeConversationTitle,
+    normalizeConversations,
+    resolveEffectivePolicy,
+    isTierEnabledForMode,
+  } = modesMod;
+
+  const TAB_IDS = ["tasks", "policy", "history", "settings"];
+
+  const state = {
+    activeTab: "tasks",
+    settings: cloneDefaults(),
+    conversations: {},
+    stats: normalizeStats(null),
+    logs: [],
+    lastDiagnostic: null,
+    activeTabInfo: null, // { tabId, cid, title, url, attached }
+    toolFilter: "",
+    historyScope: "all",
+    historyAction: "all",
+    historyTier: "all",
+  };
+
+  const els = {
+    statusPill: document.getElementById("status-pill"),
+    langToggleBtn: document.getElementById("btn-lang-toggle"),
+    enabled: document.getElementById("opt-enabled"),
+    tabBtns: Array.from(document.querySelectorAll(".tab-btn")),
+    tabPanels: TAB_IDS.reduce((acc, id) => {
+      acc[id] = document.getElementById(`tab-${id}`);
+      return acc;
+    }, {}),
+
+    activeConvBody: document.getElementById("active-conv-body"),
+    watchedHeading: document.getElementById("watched-heading"),
+    convList: document.getElementById("conv-list"),
+    manualForm: document.getElementById("manual-add-form"),
+    manualInput: document.getElementById("manual-conv-input"),
+    manualMode: document.getElementById("manual-conv-mode"),
+
+    globalModeGrid: document.getElementById("global-mode-grid"),
+    clickMode: document.getElementById("opt-click-mode"),
+    singleNonA: document.getElementById("opt-single-non-a"),
+    dryRun: document.getElementById("opt-dry-run"),
+    unknown: document.getElementById("opt-unknown"),
+    delay: document.getElementById("opt-delay"),
+    appNames: document.getElementById("opt-app-names"),
+    tiersHeading: document.getElementById("tiers-heading"),
+    toolFilter: document.getElementById("tool-filter"),
+    tiersContainer: document.getElementById("tiers-container"),
+
+    statApproved: document.getElementById("stat-approved"),
+    statAlways: document.getElementById("stat-always"),
+    statSingle: document.getElementById("stat-single"),
+    statSkipped: document.getElementById("stat-skipped"),
+    historyHeading: document.getElementById("history-heading"),
+    dryRunCount: document.getElementById("dryrun-count"),
+    filterScope: document.getElementById("filter-scope"),
+    filterAction: document.getElementById("filter-action"),
+    filterTier: document.getElementById("filter-tier"),
+    logsList: document.getElementById("logs-list"),
+    btnRescan: document.getElementById("btn-rescan"),
+    btnDiag: document.getElementById("btn-diag"),
+    btnClear: document.getElementById("btn-clear"),
+
+    language: document.getElementById("opt-language"),
+    keepalive: document.getElementById("opt-keepalive"),
+    autoGroup: document.getElementById("opt-auto-group"),
+    groupTitle: document.getElementById("opt-group-title"),
+    preventDiscard: document.getElementById("opt-prevent-discard"),
+    btnReset: document.getElementById("btn-reset"),
+    feedback: document.getElementById("feedback"),
+  };
+
+  let saveQueue = Promise.resolve();
+
+  function locale() {
+    return resolveLocale(state.settings.language);
+  }
+
+  function tr(key, params) {
+    return t(locale(), key, params);
+  }
+
+  function modeShortLabel(mode) {
+    const map = {
+      inherit: "modeInherit",
+      review: "modeReview",
+      ask: "modeAsk",
+      auto: "modeAuto",
+      turbo: "modeTurbo",
+    };
+    return tr(map[mode] || "modeAuto");
+  }
+
+  function modeLongLabel(mode) {
+    const map = {
+      review: "modeReviewLong",
+      ask: "modeAskLong",
+      auto: "modeAutoLong",
+      turbo: "modeTurboLong",
+    };
+    return tr(map[mode] || "modeAutoLong");
+  }
+
+  function modeDescLabel(mode) {
+    const map = {
+      review: "modeReviewDesc",
+      ask: "modeAskDesc",
+      auto: "modeAutoDesc",
+      turbo: "modeTurboDesc",
+    };
+    return tr(map[mode] || "modeAutoDesc");
+  }
+
+  function setFeedback(msg) {
+    els.feedback.textContent = msg;
+  }
+
+  function updateSettings(mutator) {
+    const run = async (prev) => {
+      try {
+        await prev;
+      } catch (_err) {
+        // Prior save error already surfaced.
+      }
+      const next = normalizeSettings(mutator(normalizeSettings(state.settings)));
+      try {
+        await chrome.storage.local.set({ [STORAGE_KEYS.settings]: next });
+        state.settings = next;
+        render();
+        return true;
+      } catch (err) {
+        setFeedback(tr("saveFailed", { error: String(err) }));
+        render();
+        return false;
+      }
+    };
+    const p = run(saveQueue);
+    saveQueue = p.catch(() => false);
+    return p;
+  }
+
+  async function refreshActiveTabInfo() {
+    try {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = tabs && tabs[0];
+      if (!tab || typeof tab.id !== "number") {
+        state.activeTabInfo = null;
+        return;
+      }
+      const info = extractConversationInfo(tab.url || "");
+      if (!info) {
+        state.activeTabInfo = null;
+        return;
+      }
+      let attached = false;
+      let liveTitle = sanitizeConversationTitle(tab.title || "");
+      try {
+        const reply = await chrome.tabs.sendMessage(tab.id, { type: "GET_TAB_STATUS" });
+        if (reply && reply.ok) {
+          attached = true;
+          if (reply.title) liveTitle = sanitizeConversationTitle(reply.title);
+        }
+      } catch (_err) {
+        attached = false;
+      }
+      state.activeTabInfo = {
+        tabId: tab.id,
+        cid: info.cid,
+        url: info.url,
+        title: liveTitle,
+        attached,
+      };
+    } catch (_err) {
+      state.activeTabInfo = null;
+    }
+  }
+
+  function applyStaticI18n() {
+    const loc = locale();
+    document.documentElement.lang = loc;
+    for (const el of document.querySelectorAll("[data-i18n]")) {
+      const key = el.getAttribute("data-i18n");
+      if (key) el.textContent = tr(key);
+    }
+    els.langToggleBtn.textContent = tr("langToggleShort");
+    els.langToggleBtn.title = tr("langToggleTitle");
+    els.manualInput.placeholder = tr("manualInputPlaceholder");
+    els.toolFilter.placeholder = tr("toolFilterPlaceholder");
+    els.tiersHeading.textContent = tr("tiersHeading", { count: TOOLS.length });
+    els.historyHeading.textContent = tr("historyHeading", { max: MAX_LOGS });
+    for (const opt of els.manualMode.options) {
+      opt.textContent = modeLongLabel(opt.value);
+    }
+  }
+
+  function renderHeader() {
+    els.enabled.checked = state.settings.enabled;
+    els.statusPill.className = "pill";
+    if (!state.settings.enabled) {
+      els.statusPill.textContent = tr("statusOff");
+      els.statusPill.classList.add("pill-off");
+    } else if (state.settings.dryRun) {
+      els.statusPill.textContent = tr("statusDry");
+      els.statusPill.classList.add("pill-dry");
+    } else {
+      els.statusPill.textContent = tr("statusOn");
+      els.statusPill.classList.add("pill-on");
+    }
+  }
+
+  function switchTab(nextTab) {
+    if (!TAB_IDS.includes(nextTab)) return;
+    state.activeTab = nextTab;
+    for (const btn of els.tabBtns) {
+      const active = btn.dataset.tab === nextTab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.tabIndex = active ? 0 : -1;
+    }
+    for (const id of TAB_IDS) {
+      els.tabPanels[id].hidden = id !== nextTab;
+    }
+  }
+
+  function createModeButtonClass(mode, isActive, baseClass) {
+    if (!isActive) return baseClass;
+    if (mode === "turbo") return `${baseClass} active active-turbo`;
+    if (mode === "review") return `${baseClass} active active-review`;
+    return `${baseClass} active`;
+  }
+
+  function renderActiveConversation() {
+    els.activeConvBody.replaceChildren();
+    const active = state.activeTabInfo;
+    if (!active) {
+      const empty = document.createElement("p");
+      empty.className = "conv-title muted";
+      empty.textContent = tr("noActiveGeminiTab");
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = tr("noActiveGeminiHint");
+      els.activeConvBody.append(empty, hint);
+      return;
+    }
+
+    const stored = state.conversations[active.cid];
+    const policy = resolveEffectivePolicy(state.settings, active.cid, state.conversations);
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "conv-title";
+    titleEl.textContent = active.title || (stored && stored.title) || tr("convUntitled");
+
+    const meta = document.createElement("div");
+    meta.className = "conv-meta";
+    const cidSpan = document.createElement("span");
+    cidSpan.className = "mono";
+    cidSpan.textContent = active.cid.slice(0, 16);
+    const attachSpan = document.createElement("span");
+    attachSpan.className = active.attached ? "badge-ok" : "badge-warn";
+    attachSpan.textContent = active.attached ? tr("convAttachReady") : tr("convAttachMissing");
+    meta.append(cidSpan, attachSpan);
+
+    if (policy.watched) {
+      const watchBadge = document.createElement("span");
+      watchBadge.className = "badge-turbo";
+      watchBadge.textContent = tr("watchedBadge");
+      meta.append(watchBadge);
+    }
+
+    const modeLabel = document.createElement("div");
+    modeLabel.className = "muted";
+    modeLabel.textContent = tr("convModeLabel");
+
+    const seg = document.createElement("div");
+    seg.className = "segmented";
+    for (const mode of VALID_MODES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isSelected = policy.mode === mode;
+      btn.className = createModeButtonClass(mode, isSelected, "seg-btn");
+      btn.textContent = modeShortLabel(mode);
+      btn.addEventListener("click", async () => {
+        const res = await chrome.runtime.sendMessage({
+          type: "SET_CONVERSATION_MODE",
+          cid: active.cid,
+          url: active.url,
+          title: active.title || (stored && stored.title) || "",
+          mode,
+          watched: mode === "turbo" ? true : stored ? stored.watched : false,
+        });
+        if (res && res.ok) {
+          setFeedback(tr("convModeSaved", { cid: active.cid.slice(0, 8), mode: modeShortLabel(mode) }));
+        } else {
+          setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
+        }
+      });
+      seg.append(btn);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "conv-actions";
+
+    const watchLabel = document.createElement("label");
+    watchLabel.className = "check-row";
+    const watchCb = document.createElement("input");
+    watchCb.type = "checkbox";
+    watchCb.checked = Boolean(stored && stored.watched);
+    watchCb.addEventListener("change", async () => {
+      await chrome.runtime.sendMessage({
+        type: "SET_CONVERSATION_MODE",
+        cid: active.cid,
+        url: active.url,
+        title: active.title || (stored && stored.title) || "",
+        mode: stored ? stored.mode : "inherit",
+        watched: watchCb.checked,
+      });
+    });
+    const watchText = document.createElement("span");
+    watchText.textContent = tr("watchToggle");
+    watchLabel.append(watchCb, watchText);
+
+    const groupBtn = document.createElement("button");
+    groupBtn.type = "button";
+    groupBtn.className = "small-btn";
+    groupBtn.textContent = tr("groupNowBtn");
+    groupBtn.addEventListener("click", async () => {
+      const res = await chrome.runtime.sendMessage({ type: "GROUP_TAB_NOW", tabId: active.tabId });
+      if (res && res.ok) {
+        setFeedback(tr("tabGroupedOk", { title: res.title || state.settings.tabGroupTitle }));
+      } else {
+        setFeedback(tr("tabGroupFailed", { error: (res && res.error) || "error" }));
+      }
+    });
+
+    actions.append(watchLabel, groupBtn);
+    els.activeConvBody.append(titleEl, meta, modeLabel, seg, actions);
+  }
+
+  function renderConversationsList() {
+    const entries = Object.values(state.conversations).sort((a, b) => {
+      const aPin = a.watched || a.mode !== "inherit" ? 1 : 0;
+      const bPin = b.watched || b.mode !== "inherit" ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      return String(b.updatedAt || "").localeCompare(String(a.updatedAt || ""));
+    });
+    els.watchedHeading.textContent = tr("watchedListHeading", { count: entries.length });
+    els.convList.replaceChildren();
+
+    if (entries.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "muted";
+      empty.textContent = tr("watchedListEmpty");
+      els.convList.append(empty);
+      return;
+    }
+
+    for (const entry of entries) {
+      const policy = resolveEffectivePolicy(state.settings, entry.cid, state.conversations);
+      const li = document.createElement("li");
+      li.className = "conv-item";
+
+      const top = document.createElement("div");
+      top.className = "conv-item-top";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "conv-item-title";
+      titleSpan.textContent = entry.title || `${tr("convUntitled")} (${entry.cid.slice(0, 8)})`;
+      titleSpan.title = `${entry.title || entry.cid}\n${entry.url}`;
+
+      const badge = document.createElement("span");
+      badge.className = policy.mode === "turbo" ? "badge-turbo" : "badge-mode";
+      badge.textContent = modeShortLabel(policy.mode);
+      top.append(titleSpan, badge);
+
+      const controls = document.createElement("div");
+      controls.className = "conv-item-controls";
+
+      const modeSelect = document.createElement("select");
+      for (const m of CONV_MODES) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = modeShortLabel(m);
+        opt.selected = entry.mode === m;
+        modeSelect.append(opt);
+      }
+      modeSelect.addEventListener("change", async () => {
+        const nextMode = modeSelect.value;
+        const res = await chrome.runtime.sendMessage({
+          type: "SET_CONVERSATION_MODE",
+          cid: entry.cid,
+          url: entry.url,
+          title: entry.title,
+          mode: nextMode,
+          watched: nextMode === "turbo" ? true : entry.watched,
+        });
+        if (res && res.ok) {
+          setFeedback(tr("convModeSaved", { cid: entry.cid.slice(0, 8), mode: modeShortLabel(nextMode) }));
+        }
+      });
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "small-btn";
+      openBtn.textContent = tr("openTabBtn");
+      openBtn.addEventListener("click", async () => {
+        const res = await chrome.runtime.sendMessage({
+          type: "FOCUS_OR_OPEN_CONVERSATION",
+          cid: entry.cid,
+          url: entry.url,
+        });
+        if (res && res.ok) {
+          setFeedback(tr("tabOpenedOk", { cid: entry.cid.slice(0, 8) }));
+        }
+      });
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "small-btn danger-link";
+      rmBtn.textContent = tr("unwatchBtn");
+      rmBtn.addEventListener("click", async () => {
+        const res = await chrome.runtime.sendMessage({
+          type: "REMOVE_CONVERSATION",
+          cid: entry.cid,
+          ungroup: true,
+        });
+        if (res && res.ok) {
+          setFeedback(tr("convRemoved", { cid: entry.cid.slice(0, 8) }));
+        }
+      });
+
+      controls.append(modeSelect, openBtn, rmBtn);
+      li.append(top, controls);
+      els.convList.append(li);
+    }
+  }
+
+  function renderPolicy() {
+    els.globalModeGrid.replaceChildren();
+    for (const mode of VALID_MODES) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = createModeButtonClass(mode, state.settings.defaultMode === mode, "mode-card");
+      const strong = document.createElement("strong");
+      strong.textContent = modeLongLabel(mode);
+      const desc = document.createElement("span");
+      desc.textContent = modeDescLabel(mode);
+      card.append(strong, desc);
+      card.addEventListener("click", async () => {
+        if (await updateSettings((cur) => ({ ...cur, defaultMode: mode }))) {
+          setFeedback(tr("modeDefaultSaved", { mode: modeLongLabel(mode) }));
+        }
+      });
+      els.globalModeGrid.append(card);
+    }
+
+    els.clickMode.value = state.settings.clickMode;
+    els.singleNonA.checked = state.settings.singleAllowForNonA;
+    els.dryRun.checked = state.settings.dryRun;
+    els.unknown.checked = state.settings.allowUnknownTools;
+    if (document.activeElement !== els.delay) {
+      els.delay.value = String(state.settings.clickDelayMs);
+    }
+    if (document.activeElement !== els.appNames) {
+      els.appNames.value = state.settings.appNames.join(", ");
+    }
+
+    renderTiers();
+  }
+
+  function renderTiers() {
+    const openState = new Map();
+    for (const d of els.tiersContainer.querySelectorAll("details[data-tier]")) {
+      openState.set(d.dataset.tier, d.open);
+    }
+    const activeEl = document.activeElement;
+    const focusedKey =
+      activeEl && els.tiersContainer.contains(activeEl) && activeEl.dataset
+        ? activeEl.dataset.focusKey || ""
+        : "";
+
+    const loc = locale();
+    const filter = state.toolFilter.trim().toLowerCase();
+    const tierMeta = {
+      A: { label: tr("tierALabel"), desc: tr("tierADesc") },
+      B: { label: tr("tierBLabel"), desc: tr("tierBDesc") },
+      C: { label: tr("tierCLabel"), desc: tr("tierCDesc") },
+    };
+
+    els.tiersContainer.replaceChildren();
+    let totalRendered = 0;
+
+    for (const tier of VALID_TIERS) {
+      const meta = tierMeta[tier];
+      const allTierTools = TOOLS.filter((tool) => tool.tier === tier);
+      const tierTools = filter
+        ? allTierTools.filter((tool) => {
+            const sum = toolSummary(loc, tool).toLowerCase();
+            return (
+              tool.name.toLowerCase().includes(filter) ||
+              tool.title.toLowerCase().includes(filter) ||
+              sum.includes(filter)
+            );
+          })
+        : allTierTools;
+
+      if (filter && tierTools.length === 0) continue;
+      totalRendered += tierTools.length;
+
+      const tierEnabled = isTierEnabledForMode(state.settings, state.settings.defaultMode, tier);
+
+      const box = document.createElement("div");
+      box.className = "tier-box";
+
+      const header = document.createElement("div");
+      header.className = "tier-header";
+
+      const toggleLabel = document.createElement("label");
+      toggleLabel.className = "tier-toggle";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.focusKey = `tier:${tier}`;
+      checkbox.checked = tierEnabled;
+      checkbox.disabled = state.settings.defaultMode === "review";
+      checkbox.addEventListener("change", async () => {
+        const checked = checkbox.checked;
+        const ok = await updateSettings((cur) => {
+          const preset = MODE_PRESETS[cur.defaultMode] || MODE_PRESETS.auto;
+          const nextTierOverrides = { ...cur.tierOverrides };
+          if (checked === preset.tiers[tier]) {
+            delete nextTierOverrides[tier];
+          } else {
+            nextTierOverrides[tier] = checked;
+          }
+          return { ...cur, tierOverrides: nextTierOverrides };
+        });
+        if (ok) {
+          setFeedback(tr("tierToggled", { tier, state: checked ? tr("stateAuto") : tr("stateManual") }));
+        }
+      });
+
+      const textWrap = document.createElement("span");
+      const title = document.createElement("span");
+      title.className = "tier-title";
+      title.textContent = `${meta.label} (${allTierTools.length})`;
+      const desc = document.createElement("span");
+      desc.className = "tier-desc";
+      desc.textContent = meta.desc;
+      textWrap.append(title, desc);
+      toggleLabel.append(checkbox, textWrap);
+
+      const tag = document.createElement("span");
+      tag.className = tier === "C" ? "tier-tag tier-tag-c" : "tier-tag";
+      tag.textContent = tierEnabled ? tr("tierStatusAuto") : tr("tierStatusManual");
+      header.append(toggleLabel, tag);
+      box.append(header);
+
+      const details = document.createElement("details");
+      details.className = "tier-details";
+      details.dataset.tier = tier;
+      details.open = filter ? true : openState.has(tier) ? openState.get(tier) : tier === "C";
+
+      const summary = document.createElement("summary");
+      const overrideCount = allTierTools.filter((tool) =>
+        Object.prototype.hasOwnProperty.call(state.settings.toolOverrides, tool.name),
+      ).length;
+      summary.textContent =
+        overrideCount > 0
+          ? tr("tierExpandOverride", { count: overrideCount })
+          : tr("tierExpand");
+      details.append(summary);
+
+      const grid = document.createElement("div");
+      grid.className = "tool-grid";
+
+      for (const tool of tierTools) {
+        const hasOverride = Object.prototype.hasOwnProperty.call(state.settings.toolOverrides, tool.name);
+        const effective =
+          state.settings.defaultMode === "review"
+            ? false
+            : hasOverride
+              ? state.settings.toolOverrides[tool.name]
+              : tierEnabled;
+
+        const row = document.createElement("label");
+        row.className = "tool-item";
+        row.title = `${tool.title} — ${toolSummary(loc, tool)}`;
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.dataset.focusKey = `tool:${tool.name}`;
+        cb.checked = effective;
+        cb.disabled = state.settings.defaultMode === "review";
+        cb.addEventListener("change", async () => {
+          const checked = cb.checked;
+          const ok = await updateSettings((cur) => {
+            const overrides = { ...cur.toolOverrides };
+            const baseEnabled = isTierEnabledForMode(cur, cur.defaultMode, tier);
+            if (checked === baseEnabled) {
+              delete overrides[tool.name];
+            } else {
+              overrides[tool.name] = checked;
+            }
+            return { ...cur, toolOverrides: overrides };
+          });
+          if (ok) {
+            setFeedback(
+              tr("toolToggled", {
+                tool: tool.name,
+                state: checked ? tr("stateAuto") : tr("stateManual"),
+              }),
+            );
+          }
+        });
+
+        const textCol = document.createElement("span");
+        textCol.className = "tool-text";
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "tool-name";
+        nameSpan.textContent = tool.name;
+        const sumSpan = document.createElement("span");
+        sumSpan.className = "tool-summary";
+        sumSpan.textContent = toolSummary(loc, tool);
+        textCol.append(nameSpan, sumSpan);
+
+        row.append(cb, textCol);
+        if (hasOverride) {
+          const badge = document.createElement("span");
+          badge.className = "tool-override";
+          badge.textContent = tr("tierOverrideTag");
+          row.append(badge);
+        }
+        grid.append(row);
+      }
+
+      details.append(grid);
+      box.append(details);
+      els.tiersContainer.append(box);
+    }
+
+    if (totalRendered === 0 && filter) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = tr("noToolsMatchFilter");
+      els.tiersContainer.append(empty);
+    }
+
+    if (focusedKey) {
+      const target = els.tiersContainer.querySelector(`[data-focus-key="${focusedKey}"]`);
+      if (target && typeof target.focus === "function") target.focus();
+    }
+  }
+
+  function formatTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function renderHistory() {
+    els.statApproved.textContent = String(state.stats.approved);
+    els.statAlways.textContent = String(state.stats.alwaysAllowed);
+    els.statSingle.textContent = String(state.stats.singleAllowed);
+    els.statSkipped.textContent = String(state.stats.skipped);
+    els.dryRunCount.textContent =
+      state.stats.dryRunHits > 0 ? tr("dryRunStat", { count: state.stats.dryRunHits }) : "";
+
+    const activeCid = state.activeTabInfo ? state.activeTabInfo.cid : "";
+    const filtered = state.logs.filter((entry) => {
+      if (state.historyScope === "current" && (!activeCid || entry.cid !== activeCid)) return false;
+      if (state.historyAction !== "all" && entry.action !== state.historyAction) return false;
+      if (state.historyTier !== "all" && (entry.riskTier || "unknown") !== state.historyTier) return false;
+      return true;
+    });
+
+    els.logsList.replaceChildren();
+    if (filtered.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "muted";
+      empty.textContent = tr("historyEmpty");
+      els.logsList.append(empty);
+      return;
+    }
+
+    for (const entry of filtered) {
+      const item = document.createElement("li");
+      item.className = `log-item kind-${entry.action || "skip"}`;
+
+      const top = document.createElement("div");
+      top.className = "log-top";
+
+      const actionLabel = document.createElement("span");
+      actionLabel.className = `log-${entry.action || "skip"}`;
+      if (entry.action === "approve") {
+        actionLabel.textContent =
+          entry.buttonKind === "always" ? tr("actionApproveAlways") : tr("actionApproveSingle");
+      } else if (entry.action === "dry_run") {
+        actionLabel.textContent =
+          entry.buttonKind === "always" ? tr("actionDryAlways") : tr("actionDrySingle");
+      } else {
+        actionLabel.textContent = tr("actionSkip");
+      }
+
+      const ts = document.createElement("span");
+      ts.className = "muted";
+      const modeTag = entry.mode ? `${modeShortLabel(entry.mode)} · ` : "";
+      ts.textContent = `${modeTag}${formatTime(entry.ts)}`;
+      top.append(actionLabel, ts);
+
+      const meta = document.createElement("div");
+      meta.className = "log-meta";
+      const toolsText =
+        Array.isArray(entry.tools) && entry.tools.length > 0
+          ? entry.tools.join(", ")
+          : tr("unknownToolName");
+      const tierText = entry.riskTier ? `[${entry.riskTier}] ` : "";
+      const reasonKey = `reason_${entry.reason || "skipped"}`;
+      const extra =
+        entry.action === "skip"
+          ? ` — ${tr(reasonKey)}${entry.blockedTool ? ` (${entry.blockedTool})` : ""}`
+          : entry.buttonText
+            ? ` — ${tr("buttonPrefix", { label: entry.buttonText })}`
+            : "";
+      const convSuffix = entry.convTitle
+        ? ` · ${entry.convTitle}`
+        : entry.cid
+          ? ` · ${entry.cid.slice(0, 8)}`
+          : "";
+      meta.textContent = `${tierText}${toolsText}${extra}${convSuffix}`;
+
+      item.append(top, meta);
+      els.logsList.append(item);
+    }
+  }
+
+  function renderSettings() {
+    els.language.value = state.settings.language;
+    els.keepalive.checked = state.settings.backgroundKeepalive;
+    els.autoGroup.checked = state.settings.autoTabGroup;
+    if (document.activeElement !== els.groupTitle) {
+      els.groupTitle.value = state.settings.tabGroupTitle;
+    }
+    els.preventDiscard.checked = state.settings.preventTabDiscard;
+  }
+
+  function render() {
+    applyStaticI18n();
+    renderHeader();
+    renderActiveConversation();
+    renderConversationsList();
+    renderPolicy();
+    renderHistory();
+    renderSettings();
+  }
+
+  async function queryActiveTab() {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs && tabs[0];
+    return tab && typeof tab.id === "number" ? tab : null;
+  }
+
+  function bindEvents() {
+    for (const btn of els.tabBtns) {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      btn.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        const idx = TAB_IDS.indexOf(state.activeTab);
+        const nextIdx =
+          event.key === "ArrowRight"
+            ? (idx + 1) % TAB_IDS.length
+            : (idx - 1 + TAB_IDS.length) % TAB_IDS.length;
+        switchTab(TAB_IDS[nextIdx]);
+        els.tabBtns[nextIdx].focus();
+      });
+    }
+
+    els.langToggleBtn.addEventListener("click", async () => {
+      const nextLang = locale() === "zh-CN" ? "en" : "zh-CN";
+      if (await updateSettings((cur) => ({ ...cur, language: nextLang }))) {
+        setFeedback(tr("langSaved"));
+      }
+    });
+
+    els.enabled.addEventListener("change", async () => {
+      const checked = els.enabled.checked;
+      if (await updateSettings((cur) => ({ ...cur, enabled: checked }))) {
+        setFeedback(checked ? tr("enabledToast") : tr("disabledToast"));
+      }
+    });
+
+    els.manualForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const info = extractConversationInfo(els.manualInput.value);
+      if (!info) {
+        setFeedback(tr("manualAddInvalid"));
+        return;
+      }
+      const mode = els.manualMode.value;
+      const res = await chrome.runtime.sendMessage({
+        type: "SET_CONVERSATION_MODE",
+        cid: info.cid,
+        url: info.url,
+        mode,
+        watched: true,
+      });
+      if (res && res.ok) {
+        els.manualInput.value = "";
+        setFeedback(tr("manualAddOk", { cid: info.cid.slice(0, 8) }));
+      } else {
+        setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
+      }
+    });
+
+    els.clickMode.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, clickMode: els.clickMode.value }))) {
+        setFeedback(tr("policyUpdated"));
+      }
+    });
+    els.singleNonA.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, singleAllowForNonA: els.singleNonA.checked }))) {
+        setFeedback(tr("policyUpdated"));
+      }
+    });
+    els.dryRun.addEventListener("change", async () => {
+      const checked = els.dryRun.checked;
+      if (await updateSettings((cur) => ({ ...cur, dryRun: checked }))) {
+        setFeedback(checked ? tr("dryRunEnabled") : tr("dryRunDisabled"));
+      }
+    });
+    els.unknown.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, allowUnknownTools: els.unknown.checked }))) {
+        setFeedback(tr("policyUpdated"));
+      }
+    });
+    els.delay.addEventListener("change", async () => {
+      const parsed = Number.parseInt(els.delay.value, 10);
+      const clickDelayMs = Number.isFinite(parsed) ? parsed : 200;
+      if (await updateSettings((cur) => ({ ...cur, clickDelayMs }))) {
+        setFeedback(tr("delaySaved", { ms: state.settings.clickDelayMs }));
+      }
+    });
+    els.appNames.addEventListener("change", async () => {
+      const appNames = els.appNames.value
+        .split(/[,，\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (await updateSettings((cur) => ({ ...cur, appNames }))) {
+        setFeedback(tr("appNamesSaved", { names: state.settings.appNames.join(", ") }));
+      }
+    });
+    els.toolFilter.addEventListener("input", () => {
+      state.toolFilter = els.toolFilter.value;
+      renderTiers();
+    });
+
+    els.filterScope.addEventListener("change", () => {
+      state.historyScope = els.filterScope.value;
+      renderHistory();
+    });
+    els.filterAction.addEventListener("change", () => {
+      state.historyAction = els.filterAction.value;
+      renderHistory();
+    });
+    els.filterTier.addEventListener("change", () => {
+      state.historyTier = els.filterTier.value;
+      renderHistory();
+    });
+
+    els.btnRescan.addEventListener("click", async () => {
+      try {
+        const tab = await queryActiveTab();
+        if (!tab) {
+          setFeedback(tr("rescanNoTab"));
+          return;
+        }
+        const res = await chrome.tabs.sendMessage(tab.id, { type: "RESCAN_NOW" });
+        if (res && res.ok) {
+          setFeedback(tr("rescanOk", { scanned: res.summary.scanned, matched: res.summary.matched }));
+        } else {
+          setFeedback(tr("rescanNoTab"));
+        }
+      } catch (_err) {
+        setFeedback(tr("rescanNoTab"));
+      }
+    });
+
+    els.btnDiag.addEventListener("click", async () => {
+      let payload = { lastDiagnostic: state.lastDiagnostic, settings: state.settings };
+      try {
+        const tab = await queryActiveTab();
+        if (tab) {
+          const live = await chrome.tabs.sendMessage(tab.id, { type: "GET_DIAGNOSTIC" });
+          if (live && live.ok) payload = live;
+        }
+      } catch (_err) {
+        // Fallback to persisted diagnostic snapshot.
+      }
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+        setFeedback(tr("diagCopied"));
+      } catch (_err) {
+        setFeedback(tr("diagFailed"));
+      }
+    });
+
+    els.btnClear.addEventListener("click", async () => {
+      try {
+        const res = await chrome.runtime.sendMessage({ type: "CLEAR_HISTORY" });
+        if (!res || !res.ok) {
+          throw new Error((res && res.error) || "clear rejected");
+        }
+        state.stats = normalizeStats(res.stats);
+        state.logs = [];
+        state.lastDiagnostic = null;
+        renderHistory();
+        setFeedback(tr("clearedOk"));
+      } catch (err) {
+        setFeedback(tr("clearFailed", { error: String(err) }));
+      }
+    });
+
+    els.language.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, language: els.language.value }))) {
+        setFeedback(tr("langSaved"));
+      }
+    });
+    els.keepalive.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, backgroundKeepalive: els.keepalive.checked }))) {
+        setFeedback(tr("settingsSaved"));
+      }
+    });
+    els.autoGroup.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, autoTabGroup: els.autoGroup.checked }))) {
+        setFeedback(tr("settingsSaved"));
+      }
+    });
+    els.groupTitle.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, tabGroupTitle: els.groupTitle.value }))) {
+        setFeedback(tr("settingsSaved"));
+      }
+    });
+    els.preventDiscard.addEventListener("change", async () => {
+      if (await updateSettings((cur) => ({ ...cur, preventTabDiscard: els.preventDiscard.checked }))) {
+        setFeedback(tr("settingsSaved"));
+      }
+    });
+
+    els.btnReset.addEventListener("click", async () => {
+      if (await updateSettings(() => cloneDefaults())) {
+        setFeedback(tr("resetOk"));
+      }
+    });
+  }
+
+  async function init() {
+    try {
+      const stored = await chrome.storage.local.get([
+        STORAGE_KEYS.settings,
+        STORAGE_KEYS.conversations,
+        STORAGE_KEYS.stats,
+        STORAGE_KEYS.logs,
+        STORAGE_KEYS.lastDiagnostic,
+      ]);
+      state.settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
+      state.conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
+      state.stats = normalizeStats(stored[STORAGE_KEYS.stats]);
+      state.logs = Array.isArray(stored[STORAGE_KEYS.logs]) ? stored[STORAGE_KEYS.logs] : [];
+      state.lastDiagnostic = stored[STORAGE_KEYS.lastDiagnostic] || null;
+    } catch (err) {
+      setFeedback(tr("loadFailed", { error: String(err) }));
+    }
+
+    await refreshActiveTabInfo();
+
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local") return;
+      if (changes[STORAGE_KEYS.settings]) {
+        state.settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
+      }
+      if (changes[STORAGE_KEYS.conversations]) {
+        state.conversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
+      }
+      if (changes[STORAGE_KEYS.stats]) {
+        state.stats = normalizeStats(changes[STORAGE_KEYS.stats].newValue);
+      }
+      if (changes[STORAGE_KEYS.logs]) {
+        const nextLogs = changes[STORAGE_KEYS.logs].newValue;
+        state.logs = Array.isArray(nextLogs) ? nextLogs : [];
+      }
+      if (changes[STORAGE_KEYS.lastDiagnostic]) {
+        state.lastDiagnostic = changes[STORAGE_KEYS.lastDiagnostic].newValue || null;
+      }
+      render();
+    });
+
+    if (chrome.tabs) {
+      chrome.tabs.onActivated.addListener(() => {
+        void (async () => {
+          await refreshActiveTabInfo();
+          renderActiveConversation();
+          renderHistory();
+        })();
+      });
+      chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+        if (changeInfo.url || changeInfo.title || changeInfo.status === "complete") {
+          if (!state.activeTabInfo || state.activeTabInfo.tabId === tabId) {
+            void (async () => {
+              await refreshActiveTabInfo();
+              renderActiveConversation();
+              renderHistory();
+            })();
+          }
+        }
+      });
+    }
+
+    bindEvents();
+    render();
+  }
+
+  void init();
+})();

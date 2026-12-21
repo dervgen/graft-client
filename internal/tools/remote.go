@@ -1,0 +1,666 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-client/internal/workspace"
+)
+
+const (
+	hardRemoteCmdMaxSeconds  = 1800
+	maxRemoteSyncWaitSeconds = 300 // keep below http.Server.WriteTimeout (6m)
+)
+
+// RemoteRunnerBridge connects MCP tool calls to the host-side encrypted SSH target & Colab runner store.
+type RemoteRunnerBridge interface {
+	SSHBinary() string
+	ColabBinary() string
+	ListSSHTargets() ([]remoterun.SSHTargetSummary, string)
+	ValidateSSHExec(targetID string, argv []string) (remoterun.SSHTargetSummary, error)
+	SyncWorkspaceToSSH(ctx context.Context, targetID, wsID string, sources []remoterun.SyncSource, multiRepoLayout bool) (string, remoterun.SyncManifest, error)
+	PrepareSSHExecCmd(ctx context.Context, targetID, wsID, subdir, multiRepoPrimary string, argv []string) (*exec.Cmd, func(), error)
+
+	ListColab() remoterun.ListColabResult
+	ApplyColabLease(ctx context.Context, in remoterun.ApplyColabInput) (remoterun.ColabLease, error)
+	ReleaseColabLease(ctx context.Context, leaseID string) (remoterun.ReleaseColabResult, error)
+	SyncAndPrepareColabExec(ctx context.Context, leaseID string, sources []remoterun.SyncSource, multiRepoLayout bool, subdir, pythonEnv string, argv []string, timeout time.Duration) (*exec.Cmd, func(), error)
+}
+
+type sshWorkspaceLocker interface {
+	TryLockSSHTargetWS(targetID, wsID string) (unlock func(), ok bool)
+}
+
+type colabArtifactCleaner interface {
+	CleanupColabRunArtifacts(ctx context.Context, leaseID, runID string)
+}
+
+func classifyRemoteRunnerErr(err error) ErrorCode {
+	switch {
+	case errors.Is(err, remoterun.ErrUnavailable):
+		return ErrCodeRemoteUnavailable
+	case errors.Is(err, remoterun.ErrConfirmRequired):
+		return ErrCodeConfirmRequired
+	case errors.Is(err, remoterun.ErrQuotaExceeded):
+		return ErrCodeQuotaExceeded
+	case errors.Is(err, remoterun.ErrForbidden):
+		return ErrCodeCmdAllowlist
+	case errors.Is(err, remoterun.ErrNotFound):
+		return ErrCodeNotFound
+	case errors.Is(err, remoterun.ErrBusy):
+		return ErrCodeBusyTask
+	case errors.Is(err, remoterun.ErrInvalidInput), errors.Is(err, remoterun.ErrMasterKeyRequired):
+		return ErrCodeInvalidParams
+	default:
+		return ErrCodeInternal
+	}
+}
+
+func (e *Executor) execSSHListTargets(_ context.Context) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
+	}
+	targets, keySource := e.cfg.RemoteRunner.ListSSHTargets()
+	payload := map[string]any{
+		"ssh_available":    e.cfg.RemoteRunner.SSHBinary() != "",
+		"ssh_binary":       e.cfg.RemoteRunner.SSHBinary(),
+		"key_source":       keySource,
+		"targets":          targets,
+		"allowed_commands": remoterun.DefaultRemoteAllowedCommands(),
+	}
+	if len(targets) == 0 {
+		payload["hint"] = "No SSH targets registered yet; ask an operator to add targets (with Headscale/host IP and encrypted Ed25519 key) in Console -> SSH & Colab."
+	}
+	return jsonResultWithTelemetry(payload, CallTelemetry{
+		Action: "ssh_list_targets",
+		Engine: "ssh",
+	})
+}
+
+func (e *Executor) execSSHTool(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
+	}
+	action := strings.TrimSpace(optionalString(args, "action", "run"))
+	if action == "" {
+		action = "run"
+	}
+	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	targetID := strings.TrimSpace(optionalString(args, "target_id", ""))
+
+	var res CallResult
+	switch action {
+	case "run":
+		res = e.execSSHRunStart(ctx, targetID, wsID, args, ceiling)
+	case "status":
+		res = e.execTaskStatusByLookup(args, wsID, "ssh_exec", func(taskID string) (*commandTask, bool) {
+			prefix := "ssh:"
+			if targetID != "" {
+				prefix = "ssh:" + targetID + ":"
+			}
+			t, ok := e.tasks.GetByPrefix(prefix, taskID)
+			if !ok || t.sourceWSID != wsID {
+				return nil, false
+			}
+			return t, true
+		})
+	case "kill":
+		res = e.execTaskKillByLookup(ctx, args, wsID, func(taskID string) (*commandTask, bool) {
+			prefix := "ssh:"
+			if targetID != "" {
+				prefix = "ssh:" + targetID + ":"
+			}
+			t, ok := e.tasks.GetByPrefix(prefix, taskID)
+			if !ok || t.sourceWSID != wsID {
+				return nil, false
+			}
+			return t, true
+		})
+	default:
+		return errorResultWithCode(ErrCodeInvalidParams, "unsupported ssh_exec action %q: expected run, status, or kill", action)
+	}
+	res.Telemetry.Action = "ssh_" + action
+	if res.Telemetry.Engine == "" {
+		res.Telemetry.Engine = "ssh"
+	}
+	return res
+}
+
+func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	argv, err := parseArgv(args["argv"])
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	tgt, err := e.cfg.RemoteRunner.ValidateSSHExec(targetID, argv)
+	if err != nil {
+		return errorResultWithCode(classifyRemoteRunnerErr(err), "%s", err.Error())
+	}
+
+	sources, multiRepo, primaryMount, effectiveWSID, snap, errRes, ok := e.prepareRemoteSources(wsID, args, ceiling)
+	if !ok {
+		return errRes
+	}
+	if effectiveWSID == "" {
+		effectiveWSID = "standalone"
+	}
+
+	syncEnabled := true
+	if rawSync, exists := args["sync"]; exists && rawSync != nil {
+		b, ok := rawSync.(bool)
+		if !ok {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"sync\" must be a boolean")
+		}
+		syncEnabled = b
+	}
+	subdir := strings.TrimSpace(optionalString(args, "subdir", "."))
+	waitSec, timeoutSec := e.resolveWaitAndTimeout(args, 120, hardRemoteCmdMaxSeconds)
+	if waitSec > maxRemoteSyncWaitSeconds {
+		waitSec = maxRemoteSyncWaitSeconds
+	}
+
+	taskKey := fmt.Sprintf("ssh:%s:%s", tgt.ID, effectiveWSID)
+	taskCtx, taskCancel := context.WithTimeout(e.bgCtx, time.Duration(timeoutSec)*time.Second)
+	var (
+		task     *commandTask
+		busyID   string
+		busyTask *commandTask
+		resErr   error
+	)
+	if snap.ID != "" {
+		depIDs := syncSourceDepIDs(sources)
+		unlockWS := lockWorkspacesSorted(e.cfg.Registry, append([]string{snap.ID}, depIDs...))
+		if _, gErr := e.cfg.Registry.Get(snap.ID); gErr != nil {
+			unlockWS()
+			taskCancel()
+			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+		}
+		for _, dID := range depIDs {
+			if _, dErr := e.cfg.Registry.Get(dID); dErr != nil {
+				unlockWS()
+				taskCancel()
+				return errorResultWithCode(classifyWorkspaceOrPathError(dErr), "read-only dependency workspace %q unavailable: %s", dID, dErr.Error())
+			}
+		}
+		task, busyID, busyTask, resErr = e.tasks.reserveWithConflictAndDeps(taskKey, snap.ID, depIDs, argv, taskCancel, true)
+		unlockWS()
+		if resErr == nil && busyID == "" {
+			e.cfg.Registry.Touch(snap.ID)
+		}
+	} else {
+		task, busyID, busyTask, resErr = e.tasks.reserveWithConflict(taskKey, "", argv, taskCancel, true)
+	}
+	if resErr != nil {
+		taskCancel()
+		return errorResultWithCode(ErrCodeInternal, "reserve ssh task failed: %v", resErr)
+	}
+	if busyID != "" {
+		taskCancel()
+		if snap.ID != "" {
+			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
+		}
+		return errorResultWithCode(ErrCodeBusyTask, "SSH target %q (%s) already has running task %q; poll with task_status(task_id=%q, runner='ssh') or cancel with ssh_exec(action='kill', task_id=%q) first", tgt.ID, effectiveWSID, busyID, busyID, busyID)
+	}
+
+	releaseSlot, queueWaitMS, slotErrRes, ok := e.acquireRemoteExecSlot(ctx, waitSec, "ssh_exec")
+	if !ok {
+		taskCancel()
+		e.tasks.Abort(task)
+		return slotErrRes
+	}
+	slotOwned := true
+	defer func() {
+		if slotOwned {
+			releaseSlot()
+		}
+	}()
+
+	if waitSec == 0 {
+		task.markDetachedIfRunning()
+	}
+	slotOwned = false
+	go func() {
+		defer e.tasks.finishWG(task)
+		if e.cfg.Metrics != nil && e.cfg.Metrics.SSHExecInFlight != nil {
+			e.cfg.Metrics.SSHExecInFlight.Add(1)
+			defer e.cfg.Metrics.SSHExecInFlight.Add(-1)
+		}
+		completed := false
+		defer func() {
+			if r := recover(); r != nil && !completed {
+				if e.cfg.Metrics != nil {
+					e.cfg.Metrics.PanicsTotal.Inc("ssh_exec")
+				}
+				if e.cfg.Logger != nil {
+					e.cfg.Logger.Error("panic in ssh_exec runner", "target_id", tgt.ID, "workspace_id", effectiveWSID, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+				}
+				e.tasks.Complete(task, commandExecResult{}, fmt.Errorf("internal panic in ssh_exec runner: %v", r), releaseSlot)
+			}
+			taskCancel()
+			releaseSlot()
+		}()
+		var res commandExecResult
+		var runErr error
+		var unlockRemoteWS func()
+		if locker, ok := e.cfg.RemoteRunner.(sshWorkspaceLocker); ok {
+			var locked bool
+			unlockRemoteWS, locked = locker.TryLockSSHTargetWS(tgt.ID, effectiveWSID)
+			if !locked {
+				runErr = fmt.Errorf("%w: SSH target %q (%s) is busy with another remote job", remoterun.ErrBusy, tgt.ID, effectiveWSID)
+			}
+		}
+		if unlockRemoteWS != nil {
+			defer unlockRemoteWS()
+		}
+		if runErr == nil && syncEnabled && len(sources) > 0 {
+			if _, _, sErr := e.cfg.RemoteRunner.SyncWorkspaceToSSH(taskCtx, tgt.ID, effectiveWSID, sources, multiRepo); sErr != nil {
+				runErr = sErr
+			}
+		}
+		if runErr == nil {
+			cmd, cleanup, prepErr := e.cfg.RemoteRunner.PrepareSSHExecCmd(taskCtx, tgt.ID, effectiveWSID, subdir, primaryMount, argv)
+			if prepErr != nil {
+				runErr = prepErr
+			} else {
+				defer cleanup()
+				res, runErr = runCapturedCommand(taskCtx, cmd, argv[0], task.outBuf)
+			}
+		}
+		e.tasks.Complete(task, res, runErr, releaseSlot)
+		completed = true
+		if e.cfg.Metrics != nil {
+			finalSnap := task.snapshot()
+			e.cfg.Metrics.ExecTasksTotal.Inc(finalSnap.Status, strconv.FormatBool(task.wasDetached()))
+		}
+	}()
+
+	res := e.awaitOrDetachTask(ctx, effectiveWSID, task, taskCancel, "ssh_exec", waitSec, timeoutSec, "ssh", queueWaitMS)
+	if snap.ID != "" {
+		res.Telemetry.Workspace = snap
+	}
+	return res
+}
+
+func (e *Executor) execColabList(_ context.Context) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+	}
+	res := e.cfg.RemoteRunner.ListColab()
+	payload := map[string]any{
+		"colab_available": res.ColabAvailable,
+		"colab_binary":    res.ColabBinary,
+		"accounts":        res.Accounts,
+		"leases":          res.Leases,
+	}
+	if len(res.Accounts) == 0 {
+		payload["hint"] = "No Colab accounts enrolled yet; ask an operator to add ADC credentials in Console -> SSH & Colab."
+	}
+	return jsonResultWithTelemetry(payload, CallTelemetry{
+		Action: "colab_list",
+		Engine: "colab",
+	})
+}
+
+func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+	}
+	fallbacks, err := parseOptionalStringSlice(args, "fallback_gpus")
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	var snap WorkspaceSnapshot
+	if wsID != "" {
+		if e.cfg.Registry == nil {
+			return errorResultWithCode(ErrCodeWSNotFound, "workspace registry unavailable for %q", wsID)
+		}
+		ws, gErr := e.cfg.Registry.Get(wsID)
+		if gErr != nil {
+			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+		}
+		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+		snap = WorkspaceSnapshot{
+			ID:            ws.ID,
+			Repo:          ws.Repo,
+			Branch:        ws.Branch,
+			BaseSHA:       ws.BaseSHA,
+			Mode:          string(ws.Mode),
+			EffectiveMode: string(effectiveMode),
+		}
+		if !effectiveMode.Allows(workspace.ModeExec) {
+			return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow colab_apply", ws.ID, ws.Mode)
+		}
+		e.cfg.Registry.Touch(ws.ID)
+	}
+	confirm := optionalBool(args, "confirm", false)
+	lease, err := e.cfg.RemoteRunner.ApplyColabLease(ctx, remoterun.ApplyColabInput{
+		AccountID:    strings.TrimSpace(optionalString(args, "account_id", "")),
+		Accelerator:  strings.TrimSpace(optionalString(args, "accelerator", "")),
+		FallbackGPUs: fallbacks,
+		Purpose:      strings.TrimSpace(optionalString(args, "purpose", "")),
+		WorkspaceID:  wsID,
+		TTL:          strings.TrimSpace(optionalString(args, "ttl", "")),
+		IdleTTL:      strings.TrimSpace(optionalString(args, "idle_ttl", "")),
+		Confirm:      confirm,
+	})
+	if err != nil {
+		return errorResultWithCode(classifyRemoteRunnerErr(err), "%s", err.Error())
+	}
+	return jsonResultWithTelemetry(map[string]any{
+		"lease":    lease,
+		"lease_id": lease.ID,
+		"note":     fmt.Sprintf("Colab VM %s (%s) leased until %s; call colab_exec(lease_id=%q, ...) and ALWAYS call colab_release(lease_id=%q) when finished.", lease.SessionName, lease.Accelerator, lease.ExpiresAt.Format(time.RFC3339), lease.ID, lease.ID),
+	}, CallTelemetry{
+		Workspace: snap,
+		Action:    "colab_apply",
+		Engine:    "colab",
+	})
+}
+
+func (e *Executor) execColabRelease(ctx context.Context, args map[string]any) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+	}
+	leaseID, err := requiredString(args, "lease_id")
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	res, err := e.cfg.RemoteRunner.ReleaseColabLease(ctx, leaseID)
+	if err != nil {
+		return errorResultWithCode(classifyRemoteRunnerErr(err), "%s", err.Error())
+	}
+	return jsonResultWithTelemetry(res, CallTelemetry{
+		Action: "colab_release",
+		Engine: "colab",
+	})
+}
+
+func (e *Executor) execColabExecTool(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+	}
+	action := strings.TrimSpace(optionalString(args, "action", "run"))
+	if action == "" {
+		action = "run"
+	}
+	leaseID := strings.TrimSpace(optionalString(args, "lease_id", ""))
+	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+
+	var res CallResult
+	switch action {
+	case "run":
+		res = e.execColabRunStart(ctx, leaseID, wsID, args, ceiling)
+	case "status":
+		res = e.execTaskStatusByLookup(args, wsID, "colab_exec", func(taskID string) (*commandTask, bool) {
+			prefix := "colab:"
+			if leaseID != "" {
+				prefix = "colab:" + leaseID + ":"
+			}
+			t, ok := e.tasks.GetByPrefix(prefix, taskID)
+			if !ok || t.sourceWSID != wsID {
+				return nil, false
+			}
+			return t, true
+		})
+	case "kill":
+		res = e.execTaskKillByLookup(ctx, args, wsID, func(taskID string) (*commandTask, bool) {
+			prefix := "colab:"
+			if leaseID != "" {
+				prefix = "colab:" + leaseID + ":"
+			}
+			t, ok := e.tasks.GetByPrefix(prefix, taskID)
+			if !ok || t.sourceWSID != wsID {
+				return nil, false
+			}
+			return t, true
+		})
+	default:
+		return errorResultWithCode(ErrCodeInvalidParams, "unsupported colab_exec action %q: expected run, status, or kill", action)
+	}
+	res.Telemetry.Action = "colab_" + action
+	if res.Telemetry.Engine == "" {
+		res.Telemetry.Engine = "colab"
+	}
+	return res
+}
+
+func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if leaseID == "" {
+		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"lease_id\" is required for action='run'")
+	}
+	argv, err := parseArgv(args["argv"])
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	if err := remoterun.ValidateRemoteCommandArgv(argv, nil); err != nil {
+		return errorResultWithCode(classifyRemoteRunnerErr(err), "%s", err.Error())
+	}
+
+	sources, multiRepo, _, effectiveWSID, snap, errRes, ok := e.prepareRemoteSources(wsID, args, ceiling)
+	if !ok {
+		return errRes
+	}
+	if effectiveWSID == "" {
+		effectiveWSID = leaseID
+	}
+
+	subdir := strings.TrimSpace(optionalString(args, "subdir", "."))
+	pythonEnv := "auto"
+	if rawPy, exists := args["python_env"]; exists && rawPy != nil {
+		s, ok := rawPy.(string)
+		if !ok {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"python_env\" must be a string")
+		}
+		pythonEnv = strings.ToLower(strings.TrimSpace(s))
+	}
+	switch pythonEnv {
+	case "", "auto", "venv312", "system":
+	default:
+		return errorResultWithCode(ErrCodeInvalidParams, "invalid python_env %q (expected auto, venv312, or system)", pythonEnv)
+	}
+	waitSec, timeoutSec := e.resolveWaitAndTimeout(args, 300, hardRemoteCmdMaxSeconds)
+	if waitSec > maxRemoteSyncWaitSeconds {
+		waitSec = maxRemoteSyncWaitSeconds
+	}
+
+	taskKey := fmt.Sprintf("colab:%s:%s", leaseID, effectiveWSID)
+	taskCtx, taskCancel := context.WithTimeout(e.bgCtx, time.Duration(timeoutSec)*time.Second)
+	var (
+		task     *commandTask
+		busyID   string
+		busyTask *commandTask
+		resErr   error
+	)
+	if snap.ID != "" {
+		depIDs := syncSourceDepIDs(sources)
+		unlockWS := lockWorkspacesSorted(e.cfg.Registry, append([]string{snap.ID}, depIDs...))
+		if _, gErr := e.cfg.Registry.Get(snap.ID); gErr != nil {
+			unlockWS()
+			taskCancel()
+			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+		}
+		for _, dID := range depIDs {
+			if _, dErr := e.cfg.Registry.Get(dID); dErr != nil {
+				unlockWS()
+				taskCancel()
+				return errorResultWithCode(classifyWorkspaceOrPathError(dErr), "read-only dependency workspace %q unavailable: %s", dID, dErr.Error())
+			}
+		}
+		task, busyID, busyTask, resErr = e.tasks.reserveWithConflictAndDeps(taskKey, snap.ID, depIDs, argv, taskCancel, true)
+		unlockWS()
+		if resErr == nil && busyID == "" {
+			e.cfg.Registry.Touch(snap.ID)
+		}
+	} else {
+		task, busyID, busyTask, resErr = e.tasks.reserveWithConflict(taskKey, "", argv, taskCancel, true)
+	}
+	if resErr != nil {
+		taskCancel()
+		return errorResultWithCode(ErrCodeInternal, "reserve colab task failed: %v", resErr)
+	}
+	if busyID != "" {
+		taskCancel()
+		if snap.ID != "" {
+			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
+		}
+		return errorResultWithCode(ErrCodeBusyTask, "Colab lease %q already has running task %q; poll with task_status(task_id=%q, runner='colab') or cancel with colab_exec(action='kill', task_id=%q) first", leaseID, busyID, busyID, busyID)
+	}
+
+	releaseSlot, queueWaitMS, slotErrRes, ok := e.acquireRemoteExecSlot(ctx, waitSec, "colab_exec")
+	if !ok {
+		taskCancel()
+		e.tasks.Abort(task)
+		return slotErrRes
+	}
+	slotOwned := true
+	defer func() {
+		if slotOwned {
+			releaseSlot()
+		}
+	}()
+
+	if waitSec == 0 {
+		task.markDetachedIfRunning()
+	}
+	slotOwned = false
+	go func() {
+		defer e.tasks.finishWG(task)
+		completed := false
+		defer func() {
+			if r := recover(); r != nil && !completed {
+				if e.cfg.Metrics != nil {
+					e.cfg.Metrics.PanicsTotal.Inc("colab_exec")
+				}
+				if e.cfg.Logger != nil {
+					e.cfg.Logger.Error("panic in colab_exec runner", "lease_id", leaseID, "workspace_id", effectiveWSID, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+				}
+				e.tasks.Complete(task, commandExecResult{}, fmt.Errorf("internal panic in colab_exec runner: %v", r), releaseSlot)
+			}
+			taskCancel()
+			releaseSlot()
+		}()
+		var res commandExecResult
+		var runErr error
+		cmd, cleanup, prepErr := e.cfg.RemoteRunner.SyncAndPrepareColabExec(
+			taskCtx, leaseID, sources, multiRepo, subdir, pythonEnv, argv, time.Duration(timeoutSec)*time.Second,
+		)
+		if prepErr != nil {
+			runErr = prepErr
+		} else {
+			defer cleanup()
+			res, runErr = runCapturedCommand(taskCtx, cmd, argv[0], task.outBuf)
+			runID := remoterun.ExtractColabRunIDFromCmd(cmd)
+			if runErr != nil || res.Killed || res.TimedOut {
+				if cleaner, ok := e.cfg.RemoteRunner.(colabArtifactCleaner); ok && runID != "" {
+					cleaner.CleanupColabRunArtifacts(e.bgCtx, leaseID, runID)
+				}
+			} else {
+				if runID == "" {
+					runErr = errors.New("colab_exec finished without verifiable per-run sentinel ID (fail-closed)")
+				} else {
+					// Always check tail-preserving res.Output FIRST so outputs > 2 MiB never drop the trailing sentinel.
+					sentinelCode, found := remoterun.ParseColabExitSentinelForRun(res.Output, runID)
+					if !found {
+						fullBytes, _, _ := task.outBuf.PagedSnapshot()
+						sentinelCode, found = remoterun.ParseColabExitSentinelForRun(string(fullBytes), runID)
+					}
+					if !found {
+						if cleaner, ok := e.cfg.RemoteRunner.(colabArtifactCleaner); ok {
+							cleaner.CleanupColabRunArtifacts(e.bgCtx, leaseID, runID)
+						}
+						runErr = fmt.Errorf("colab_exec finished without required %s<rc> sentinel (exit masked)", remoterun.ColabExitSentinelPrefixForRun(runID))
+					} else {
+						res.ExitCode = sentinelCode
+					}
+				}
+			}
+		}
+		e.tasks.Complete(task, res, runErr, releaseSlot)
+		completed = true
+		if e.cfg.Metrics != nil {
+			finalSnap := task.snapshot()
+			e.cfg.Metrics.ExecTasksTotal.Inc(finalSnap.Status, strconv.FormatBool(task.wasDetached()))
+		}
+	}()
+
+	res := e.awaitOrDetachTask(ctx, effectiveWSID, task, taskCancel, "colab_exec", waitSec, timeoutSec, "colab", queueWaitMS)
+	if snap.ID != "" {
+		res.Telemetry.Workspace = snap
+	}
+	return res
+}
+
+func (e *Executor) prepareRemoteSources(wsID string, args map[string]any, ceiling workspace.PermissionMode) (sources []remoterun.SyncSource, multiRepo bool, primaryMount string, resolvedWSID string, snap WorkspaceSnapshot, errRes CallResult, ok bool) {
+	trimmedID := strings.TrimSpace(wsID)
+	if trimmedID == "" {
+		if rawDeps, exists := args["ro_deps"]; exists && rawDeps != nil {
+			return nil, false, "", "", WorkspaceSnapshot{}, errorResultWithCode(ErrCodeInvalidParams, "ro_deps requires workspace_id"), false
+		}
+		return nil, false, "", "", WorkspaceSnapshot{}, CallResult{}, true
+	}
+
+	ws, err := e.cfg.Registry.Get(trimmedID)
+	if err != nil {
+		return nil, false, "", "", WorkspaceSnapshot{}, errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error()), false
+	}
+	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+	snap = WorkspaceSnapshot{
+		ID:            ws.ID,
+		Repo:          ws.Repo,
+		Branch:        ws.Branch,
+		BaseSHA:       ws.BaseSHA,
+		Mode:          string(ws.Mode),
+		EffectiveMode: string(effectiveMode),
+	}
+	if !effectiveMode.Allows(workspace.ModeExec) {
+		return nil, false, "", "", snap, errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow remote exec", ws.ID, ws.Mode), false
+	}
+
+	roDeps, pMount, depCode, depErr := e.resolveReadOnlyDeps(ws, args)
+	if depErr != nil {
+		return nil, false, "", "", snap, errorResultWithCode(depCode, "%s", depErr.Error()), false
+	}
+
+	if len(roDeps) == 0 {
+		return []remoterun.SyncSource{{
+			WorkspaceID: ws.ID,
+			MountName:   sandboxMountName(ws.Repo, ws.ID),
+			Root:        ws.Root,
+		}}, false, "", ws.ID, snap, CallResult{}, true
+	}
+
+	sources = make([]remoterun.SyncSource, 0, 1+len(roDeps))
+	sources = append(sources, remoterun.SyncSource{
+		WorkspaceID: ws.ID,
+		MountName:   pMount,
+		Root:        ws.Root,
+	})
+	for _, dep := range roDeps {
+		sources = append(sources, remoterun.SyncSource{
+			WorkspaceID: dep.WorkspaceID,
+			MountName:   dep.MountName,
+			Root:        dep.HostRoot,
+		})
+	}
+	return sources, true, pMount, ws.ID, snap, CallResult{}, true
+}
+
+func syncSourceDepIDs(sources []remoterun.SyncSource) []string {
+	if len(sources) <= 1 {
+		return nil
+	}
+	out := make([]string, 0, len(sources)-1)
+	for _, src := range sources[1:] {
+		if src.WorkspaceID != "" {
+			out = append(out, src.WorkspaceID)
+		}
+	}
+	return out
+}

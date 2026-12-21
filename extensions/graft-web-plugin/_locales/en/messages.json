@@ -1,0 +1,10 @@
+{
+  "extName": {
+    "message": "web-antigravity",
+    "description": "Extension name shown in Chrome toolbar and extensions page."
+  },
+  "extDescription": {
+    "message": "Chrome Side Panel for graft MCP 4-tier permissions, background auto-approval keepalive, tab groups, and bilingual timeline on Gemini Web.",
+    "description": "Extension description for Chrome extensions page."
+  }
+}
