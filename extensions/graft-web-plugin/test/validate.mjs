@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -146,8 +147,14 @@ for (const abs of walk(extDir)) {
   }
 }
 
-// 5. Zero-drift cross-check against internal/toolspec/catalog.go.
-const catalogPath = path.join(repoRoot, "internal/toolspec/catalog.go");
+// 5. Zero-drift cross-check against github.com/dervgen/graft-common/toolspec/catalog.go.
+const commonDir = execFileSync(
+  "go",
+  ["list", "-m", "-f", "{{.Dir}}", "github.com/dervgen/graft-common"],
+  { cwd: repoRoot, encoding: "utf8" },
+).trim();
+assert.ok(commonDir, "failed to resolve github.com/dervgen/graft-common via go list -m");
+const catalogPath = path.join(commonDir, "toolspec/catalog.go");
 const catalogText = fs.readFileSync(catalogPath, "utf8");
 const catalogTools = new Map();
 const nameLines = [...catalogText.matchAll(/^\s*Name:\s*"([^"]+)"/gm)];
