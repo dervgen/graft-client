@@ -233,6 +233,14 @@ func (e *Executor) RunningTask(wsID string) string {
 	return e.tasks.RunningForWorkspace(wsID)
 }
 
+// RunningTaskIDs returns the sorted IDs of all active background run_command tasks.
+func (e *Executor) RunningTaskIDs() []string {
+	if e == nil || e.tasks == nil {
+		return nil
+	}
+	return e.tasks.RunningIDs()
+}
+
 // Execute dispatches a tool call after checking global, token-scope, and workspace permission ceilings.
 func (e *Executor) Execute(ctx context.Context, name string, args map[string]any, callerCeiling workspace.PermissionMode) CallResult {
 	finalize := func(res CallResult, snap WorkspaceSnapshot) CallResult {

@@ -317,14 +317,25 @@ func cmdRun(args []string) error {
 	if len(effectiveAllowed) == 0 {
 		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
 	}
+	bridges, err := agent.BuildRuntimeBridges(cfg, stateDir, reg, logger)
+	if err != nil {
+		return err
+	}
+	if len(bridges.UnwiredCaps) > 0 {
+		logger.Warn("some configured capabilities lack wired runtime bridges and will be reported disabled", "unwired", bridges.UnwiredCaps)
+	}
 	var ghRead, ghWrite *bool
-	if cfg.Capabilities.AllowGitHub {
-		r, w := cfg.Capabilities.AllowGitHubRead, cfg.Capabilities.AllowGitHubWrite
+	if bridges.EffectiveCaps.AllowGitHub {
+		r, w := bridges.EffectiveCaps.AllowGitHubRead, bridges.EffectiveCaps.AllowGitHubWrite
 		ghRead, ghWrite = &r, &w
 	}
 
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
 		Registry:           reg,
+		Notes:              bridges.Notes,
+		Fleets:             bridges.Fleets,
+		Reviews:            bridges.Reviews,
+		InitEnv:            bridges.InitEnv,
 		MaxMode:            maxMode,
 		DataDir:            cfg.DataDir,
 		MaxExecConcurrency: cfg.MaxExecConcurrency,
@@ -336,14 +347,14 @@ func cmdRun(args []string) error {
 		CommandProfiles:    effectiveProfiles,
 		CustomCommands:     cfg.CustomCommands,
 		Capabilities: tools.CapabilityPolicy{
-			AllowMCPFork:        cfg.Capabilities.AllowFork,
-			AllowMCPGitHub:      cfg.Capabilities.AllowGitHub,
+			AllowMCPFork:        bridges.EffectiveCaps.AllowFork,
+			AllowMCPGitHub:      bridges.EffectiveCaps.AllowGitHub,
 			AllowMCPGitHubRead:  ghRead,
 			AllowMCPGitHubWrite: ghWrite,
-			AllowMCPInitEnv:     cfg.Capabilities.AllowInitEnv,
-			AllowMCPSSH:         cfg.Capabilities.AllowSSH,
-			AllowMCPColab:       cfg.Capabilities.AllowColab,
-			AllowMCPFleet:       cfg.Capabilities.AllowFleet,
+			AllowMCPInitEnv:     bridges.EffectiveCaps.AllowInitEnv,
+			AllowMCPSSH:         bridges.EffectiveCaps.AllowSSH,
+			AllowMCPColab:       bridges.EffectiveCaps.AllowColab,
+			AllowMCPFleet:       bridges.EffectiveCaps.AllowFleet,
 		},
 		Logger: logger,
 	})
@@ -381,7 +392,9 @@ func cmdRun(args []string) error {
 		Permissions: cfg.Permissions,
 		SandboxKind: tier,
 	}
-	runner, err := agent.NewRunner(cfg, tok, version, adapter, logger)
+	runnerCfg := cfg
+	runnerCfg.Capabilities = bridges.EffectiveCaps
+	runner, err := agent.NewRunner(runnerCfg, tok, version, adapter, logger)
 	if err != nil {
 		return err
 	}
@@ -527,6 +540,16 @@ func cmdDoctor(args []string) error {
 		profiles = tools.DefaultEnabledProfileIDs()
 	}
 	fmt.Printf("command_profiles=%s\n", strings.Join(profiles, ","))
+	unwired := agent.UnwiredCapabilities(cfg.Capabilities, agent.WiredBridges{
+		HasInitEnv:    true,
+		HasFleetStore: true,
+		HasReviews:    true,
+	})
+	if len(unwired) > 0 {
+		fmt.Printf("unwired_capabilities=%s\n", strings.Join(unwired, ","))
+	} else {
+		fmt.Println("unwired_capabilities=none")
+	}
 	fmt.Printf("permissions_rules=%d\n", len(cfg.Permissions))
 	fmt.Printf("plugins_configured=%d\n", len(cfg.Plugins))
 	fmt.Printf("global_rules=%s (%s)\n", agent.DefaultGlobalRulesPath(cfg), globalRulesStatus)

@@ -196,7 +196,10 @@ func (a *ToolsExecutorAdapter) Workspaces() []protocol.WorkspaceBrief {
 	return out
 }
 
-// RunningTaskIDs reports active background tasks across workspaces (extended in Phase 2).
+// RunningTaskIDs reports active background run_command task IDs across workspaces.
 func (a *ToolsExecutorAdapter) RunningTaskIDs() []string {
-	return nil
+	if a == nil || a.Executor == nil {
+		return nil
+	}
+	return a.Executor.RunningTaskIDs()
 }
