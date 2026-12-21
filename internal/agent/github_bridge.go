@@ -755,8 +755,15 @@ func (b *localGitHubBridge) Rebase(ctx context.Context, req tools.GitHubRebaseRe
 			Dir:      ws.Root,
 			ExtraEnv: []string{"GIT_EDITOR=true"},
 		}, "rebase", "--continue"); err != nil {
-			res.Status = "conflict"
-			return res, fmt.Errorf("%w: %w", tools.ErrGitHubRebaseConflict, err)
+			conflictFiles, unresolvedFiles := detectRebaseConflicts(ctx, ws.Root)
+			res.ConflictFiles = conflictFiles
+			res.UnresolvedFiles = unresolvedFiles
+			if len(conflictFiles) > 0 || len(unresolvedFiles) > 0 {
+				res.Status = "conflict"
+				return res, fmt.Errorf("%w: %w", tools.ErrGitHubRebaseConflict, err)
+			}
+			res.Status = "error"
+			return res, fmt.Errorf("%w: git rebase --continue: %w", tools.ErrGitHubAPI, err)
 		}
 		res.Status = "continued"
 		return res, nil
@@ -769,14 +776,94 @@ func (b *localGitHubBridge) Rebase(ctx context.Context, req tools.GitHubRebaseRe
 			return res, fmt.Errorf("%w: unsafe onto ref %q", tools.ErrGitHubInvalid, onto)
 		}
 		if _, err := gitx.Run(ctx, gitx.Options{Dir: ws.Root}, "rebase", onto); err != nil {
-			res.Status = "conflict"
-			return res, fmt.Errorf("%w: %w", tools.ErrGitHubRebaseConflict, err)
+			conflictFiles, unresolvedFiles := detectRebaseConflicts(ctx, ws.Root)
+			res.ConflictFiles = conflictFiles
+			res.UnresolvedFiles = unresolvedFiles
+			if len(conflictFiles) > 0 || len(unresolvedFiles) > 0 {
+				res.Status = "conflict"
+				return res, fmt.Errorf("%w: %w", tools.ErrGitHubRebaseConflict, err)
+			}
+			res.Status = "error"
+			return res, fmt.Errorf("%w: git rebase %s: %w", tools.ErrGitHubAPI, onto, err)
 		}
 		res.Status = "clean"
 		return res, nil
 	default:
 		return res, fmt.Errorf("%w: unsupported rebase action %q", tools.ErrGitHubInvalid, req.Action)
 	}
+}
+
+func detectRebaseConflicts(ctx context.Context, wsRoot string) ([]string, []string) {
+	stRes, err := gitx.Run(ctx, gitx.Options{
+		Dir:         wsRoot,
+		StdoutLimit: gitOutputLimitBytes,
+	}, "status", "--porcelain=v1", "-z")
+	if err != nil {
+		return nil, nil
+	}
+	recs, _ := workspace.ParseUnmergedStatusEntries(stRes.Stdout)
+	if len(recs) == 0 {
+		return nil, nil
+	}
+	conflictFiles := make([]string, 0, len(recs))
+	var unresolvedFiles []string
+	for _, rec := range recs {
+		conflictFiles = append(conflictFiles, rec.Path)
+		if rep, scanErr := workspace.ScanFileConflictMarkersFull(wsRoot, rec.Path); scanErr == nil && rep.MarkerCount > 0 {
+			unresolvedFiles = append(unresolvedFiles, rec.Path)
+		}
+	}
+	return conflictFiles, unresolvedFiles
+}
+
+func (b *localGitHubBridge) fetchBaseline(ctx context.Context, ws workspace.Workspace, ref, keyID string) (prevSHA, newSHA string, err error) {
+	if b.registry == nil {
+		return "", "", tools.ErrGitHubUnavailable
+	}
+	ref = strings.TrimSpace(ref)
+	if ref != "" && !gitx.IsSafeRef(ref) {
+		return "", "", fmt.Errorf("%w: unsafe git ref %q", tools.ErrGitHubInvalid, ref)
+	}
+	ws, acc, _, _, _, err := b.resolveWorkspaceAndAccount(ws.ID, ws.RepoURL, keyID)
+	if err != nil {
+		return "", "", err
+	}
+	unlock := b.registry.Lock(ws.ID)
+	defer unlock()
+
+	if prevRes, pErr := gitx.Run(ctx, gitx.Options{Dir: ws.Root, StdoutLimit: gitOutputLimitBytes}, "rev-parse", "HEAD"); pErr == nil {
+		prevSHA = strings.TrimSpace(prevRes.Stdout)
+	} else {
+		prevSHA = ws.BaseSHA
+	}
+
+	targetRef := ref
+	if targetRef == "" && ws.Branch != "" && ws.Branch != "HEAD" && gitx.IsSafeRef(ws.Branch) {
+		targetRef = ws.Branch
+	}
+	fetchArgs := []string{"fetch", "--depth", "50", "origin"}
+	if targetRef != "" {
+		fetchArgs = append(fetchArgs, targetRef)
+	}
+	if _, err := gitx.Run(ctx, gitx.Options{
+		Dir:         ws.Root,
+		ExtraEnv:    gitAuthExtraEnv(acc.Summary.Host, acc.Token),
+		StdoutLimit: gitOutputLimitBytes,
+		StderrLimit: gitOutputLimitBytes,
+	}, fetchArgs...); err != nil {
+		return prevSHA, "", fmt.Errorf("%w: git fetch failed: %w", tools.ErrGitHubAPI, err)
+	}
+	shaRes, err := gitx.Run(ctx, gitx.Options{Dir: ws.Root, StdoutLimit: gitOutputLimitBytes}, "rev-parse", "FETCH_HEAD")
+	if err != nil {
+		return prevSHA, "", fmt.Errorf("%w: git rev-parse FETCH_HEAD failed: %w", tools.ErrGitHubAPI, err)
+	}
+	newSHA = strings.TrimSpace(shaRes.Stdout)
+	if newSHA != prevSHA {
+		if _, err := gitx.Run(ctx, gitx.Options{Dir: ws.Root, StdoutLimit: gitOutputLimitBytes, StderrLimit: gitOutputLimitBytes}, "checkout", "--detach", newSHA); err != nil {
+			return prevSHA, "", fmt.Errorf("%w: git checkout --detach failed: %w", tools.ErrGitHubAPI, err)
+		}
+	}
+	return prevSHA, newSHA, nil
 }
 
 func (b *localGitHubBridge) Issues(ctx context.Context, req tools.GitHubIssuesRequest) (tools.GitHubIssuesResult, error) {

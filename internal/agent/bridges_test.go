@@ -76,14 +76,12 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntimeBridges: %v", err)
 	}
-	if !b1.Wired.HasForker || !b1.Wired.HasGitHub || !b1.Wired.HasInitEnv || !b1.Wired.HasRemoteRunner || !b1.Wired.HasFleetStore || !b1.Wired.HasReviews {
+	defer b1.Close()
+	if !b1.Wired.HasForker || !b1.Wired.HasGitHub || !b1.Wired.HasInitEnv || !b1.Wired.HasRemoteRunner || !b1.Wired.HasFleetStore || !b1.Wired.HasFleetSync || !b1.Wired.HasReviews {
 		t.Fatalf("unexpected wired flags: %+v", b1.Wired)
 	}
-	if b1.Wired.HasFleetSync {
-		t.Fatalf("unimplemented bridges must remain false: %+v", b1.Wired)
-	}
-	if b1.Forker == nil || b1.MirrorLister == nil || b1.GitHub == nil {
-		t.Fatalf("expected non-nil Forker, MirrorLister, and GitHub bridges")
+	if b1.Forker == nil || b1.MirrorLister == nil || b1.GitHub == nil || b1.Fleet == nil {
+		t.Fatalf("expected non-nil Forker, MirrorLister, GitHub, and Fleet bridges")
 	}
 	if b1.RemoteRunner == nil {
 		t.Fatal("expected non-nil RemoteRunner bridge")
@@ -130,6 +128,7 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen BuildRuntimeBridges: %v", err)
 	}
+	defer b2.Close()
 	gotNote, ok, err := b2.Notes.Get("ws_sess")
 	if err != nil || !ok || gotNote.Goal != goal {
 		t.Fatalf("reopened note = (%+v, %v, %v)", gotNote, ok, err)
@@ -170,6 +169,7 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 		Registry:     reg,
 		Notes:        b1.Notes,
 		Fleets:       b1.Fleets,
+		Fleet:        b1.Fleet,
 		Reviews:      b1.Reviews,
 		Forker:       b1.Forker,
 		MirrorLister: b1.MirrorLister,

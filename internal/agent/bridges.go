@@ -35,6 +35,7 @@ func DefaultWiredBridges() WiredBridges {
 		HasInitEnv:      true,
 		HasRemoteRunner: true,
 		HasFleetStore:   true,
+		HasFleetSync:    true,
 		HasReviews:      true,
 	}
 }
@@ -119,6 +120,7 @@ func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.I
 type RuntimeBridges struct {
 	Notes         *workspace.NotesStore
 	Fleets        *workspace.FleetStore
+	Fleet         tools.FleetBridge
 	Reviews       *workspace.ReviewStore
 	Forker        tools.WorkspaceForker
 	MirrorLister  func(ctx context.Context) []string
@@ -129,6 +131,14 @@ type RuntimeBridges struct {
 	Wired         WiredBridges
 	EffectiveCaps protocol.AgentCapabilities
 	UnwiredCaps   []string
+	closeFn       func()
+}
+
+// Close stops background workers owned by runtime bridges.
+func (b *RuntimeBridges) Close() {
+	if b != nil && b.closeFn != nil {
+		b.closeFn()
+	}
 }
 
 // BuildRuntimeBridges constructs all persistent local stores and ready-to-use adapters
@@ -165,6 +175,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		mirrorLister = forker.listMirrors
 	}
 	var gitHosts *GitHostStore
+	var ghLocal *localGitHubBridge
 	var ghBridge tools.GitHubBridge
 	if stateDir != "" {
 		gitHosts, err = NewGitHostStore(stateDir)
@@ -172,8 +183,13 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 			return RuntimeBridges{}, fmt.Errorf("agent: open git host store: %w", err)
 		}
 		if reg != nil && cfg.DataDir != "" {
-			ghBridge = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
+			ghLocal = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
+			ghBridge = ghLocal
 		}
+	}
+	var fleetBridge *localFleetSyncBridge
+	if fleets != nil && reg != nil {
+		fleetBridge = newLocalFleetSyncBridge(cfg.DataDir, fleets, reg, ghBridge, ghLocal)
 	}
 	var rrStore *remoterun.Store
 	if cfg.DataDir != "" {
@@ -192,14 +208,22 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	wired.HasInitEnv = initEnv != nil
 	wired.HasRemoteRunner = rrStore != nil
 	wired.HasFleetStore = fleets != nil
+	wired.HasFleetSync = fleetBridge != nil
 	wired.HasReviews = reviews != nil
 	var forkerIface tools.WorkspaceForker
 	if forker != nil {
 		forkerIface = forker
 	}
+	var fleetIface tools.FleetBridge
+	var closeFn func()
+	if fleetBridge != nil {
+		fleetIface = fleetBridge
+		closeFn = fleetBridge.Close
+	}
 	return RuntimeBridges{
 		Notes:         notes,
 		Fleets:        fleets,
+		Fleet:         fleetIface,
 		Reviews:       reviews,
 		Forker:        forkerIface,
 		MirrorLister:  mirrorLister,
@@ -210,5 +234,6 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		Wired:         wired,
 		EffectiveCaps: EffectiveCapabilities(cfg.Capabilities, wired),
 		UnwiredCaps:   UnwiredCapabilities(cfg.Capabilities, wired),
+		closeFn:       closeFn,
 	}, nil
 }

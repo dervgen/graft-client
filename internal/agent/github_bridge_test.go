@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,4 +239,74 @@ func TestLocalGitHubBridgeAPIAllowlistAndGuards(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(repoDir, "main2.txt")); err != nil {
 		t.Fatalf("expected main2.txt after clean rebase: %v", err)
 	}
+
+	// 9. Non-conflict rebase failure (missing ref) returns ErrGitHubAPI, not ErrGitHubRebaseConflict.
+	badRes, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_gh",
+		Action:      "start",
+		Onto:        "nonexistent-branch",
+	})
+	if !errors.Is(err, tools.ErrGitHubAPI) || errors.Is(err, tools.ErrGitHubRebaseConflict) || badRes.Status != "error" {
+		t.Fatalf("expected ErrGitHubAPI status=error for missing onto ref, got res=%+v err=%v", badRes, err)
+	}
+
+	// 10. Real conflict populates ConflictFiles and UnresolvedFiles and aborts cleanly.
+	runGit("checkout", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "conflict.txt"), []byte("main line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "conflict.txt")
+	runGit("commit", "-m", "main conflict")
+	runGit("checkout", "-b", "feat/cf", "HEAD~1")
+	if err := os.WriteFile(filepath.Join(repoDir, "conflict.txt"), []byte("feat line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "conflict.txt")
+	runGit("commit", "-m", "feat conflict")
+
+	cfRes, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_gh",
+		Action:      "start",
+		Onto:        "main",
+	})
+	if !errors.Is(err, tools.ErrGitHubRebaseConflict) || cfRes.Status != "conflict" {
+		t.Fatalf("expected ErrGitHubRebaseConflict status=conflict, got res=%+v err=%v", cfRes, err)
+	}
+	if !slices.Contains(cfRes.ConflictFiles, "conflict.txt") || !slices.Contains(cfRes.UnresolvedFiles, "conflict.txt") {
+		t.Fatalf("expected conflict.txt in ConflictFiles & UnresolvedFiles, got %+v", cfRes)
+	}
+	abRes, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_gh",
+		Action:      "abort",
+	})
+	if err != nil || abRes.Status != "aborted" {
+		t.Fatalf("expected rebase abort ok, got res=%+v err=%v", abRes, err)
+	}
+
+	// 11. Non-conflict rebase failure caused by missing git identity returns ErrGitHubAPI.
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_COMMITTER_NAME", "")
+	t.Setenv("GIT_COMMITTER_EMAIL", "")
+	t.Setenv("EMAIL", "")
+	runGit("config", "--unset", "user.name")
+	runGit("config", "--unset", "user.email")
+	runGit("checkout", "-b", "feat/noid", "feat/rb")
+	if err := os.WriteFile(filepath.Join(repoDir, "noid.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "noid.txt")
+	runGit("commit", "-m", "noid")
+	noIDRes, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_gh",
+		Action:      "start",
+		Onto:        "main",
+	})
+	if !errors.Is(err, tools.ErrGitHubAPI) || errors.Is(err, tools.ErrGitHubRebaseConflict) || noIDRes.Status != "error" {
+		t.Fatalf("expected ErrGitHubAPI status=error for missing committer identity, got res=%+v err=%v", noIDRes, err)
+	}
+	_, _ = br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_gh",
+		Action:      "abort",
+	})
 }
