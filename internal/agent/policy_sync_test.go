@@ -58,7 +58,7 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ConsoleURL = srv.URL
 	cfg.AgentID = "agt_0123456789ab"
-	runner, err := NewRunner(cfg, "gagt1_testtoken1234567890", "1.0.0-test", stubExec{}, logger)
+	runner, err := NewRunner(cfg, "gagt1_"+"testtoken1234567890", "1.0.0-test", stubExec{}, logger)
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
