@@ -199,6 +199,7 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	if act, _, aErr := openActivity(cfg, tok.Token); aErr == nil {
+		defer func() { _ = act.Close() }()
 		_ = act.RecordOperation(agent.OperationRecord{
 			Event:       "pair",
 			AgentID:     cfg.AgentID,
@@ -235,6 +236,7 @@ func cmdLogout(args []string) error {
 		return err
 	}
 	if act, _, aErr := openActivity(cfg, tok); aErr == nil {
+		defer func() { _ = act.Close() }()
 		status := "ok"
 		if revokeErr != nil {
 			status = "error"
@@ -296,6 +298,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = act.Close() }()
 	logger := slog.New(act.NewLogHandler(os.Stdout))
 
 	effectiveProfiles := cfg.CommandProfiles
@@ -426,6 +429,7 @@ func cmdStatus(args []string) error {
 	if act, _, aErr := openActivity(cfg); aErr == nil {
 		opsCount, logsCount = act.Stats()
 		logsDir = act.Dir()
+		_ = act.Close()
 	}
 	profiles := cfg.CommandProfiles
 	if len(profiles) == 0 {
@@ -625,6 +629,7 @@ func cmdConfig(args []string) error {
 				Action:  "cli",
 				Status:  "ok",
 			})
+			_ = act.Close()
 		}
 		fmt.Printf("Saved config to %s\n", *cfgPath)
 		return nil
@@ -637,9 +642,14 @@ func cmdHistory(args []string) error {
 	fs := flag.NewFlagSet("history", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
 	limit := fs.Int("limit", 50, "Max operation records to return")
+	view := fs.String("view", "ops", "Audit view (ops|sessions|commands|files|prs)")
 	tool := fs.String("tool", "", "Filter by tool or event name")
-	status := fs.String("status", "", "Filter by status (ok|completed|error|killed)")
+	status := fs.String("status", "", "Filter by status (ok|completed|error|killed|submitted|updated|merged)")
 	sessionID := fs.String("session", "", "Filter by session_id")
+	workspaceID := fs.String("workspace", "", "Filter by workspace_id")
+	repo := fs.String("repo", "", "Filter by repo")
+	pathFilter := fs.String("path", "", "Filter file accesses by path substring")
+	accessKind := fs.String("kind", "", "Filter file accesses by kind (read|write|edit|move|delete|search|git)")
 	query := fs.String("q", "", "Substring search query")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	clear := fs.Bool("clear", false, "Clear local operation history")
@@ -654,12 +664,90 @@ func cmdHistory(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = act.Close() }()
 	if *clear {
 		if err := act.ClearOperations(); err != nil {
 			return err
 		}
-		fmt.Printf("Cleared local operation history in %s\n", act.OperationsPath())
+		fmt.Printf("Cleared local operation history in %s\n", act.DBPath())
 		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(*view)) {
+	case "sessions":
+		items, total, err := act.QuerySessions(agent.SessionFilter{
+			Limit: *limit, WorkspaceID: *workspaceID, Repo: *repo, Status: *status,
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(map[string]any{"sessions": items, "total": total, "db_path": act.DBPath()})
+		}
+		for _, s := range items {
+			fmt.Printf("%s  %-16s  %-16s  ops=%-3d cmd=%-3d files=%-3d prs=%-2d  %s\n",
+				s.LastActiveAt.UTC().Format(time.RFC3339), s.SessionID, s.Repo, s.OpCount, s.CmdCount, s.FileCount, s.PRCount, s.Branch)
+		}
+		fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.DBPath())
+		return nil
+	case "commands":
+		items, total, err := act.QueryCommands(agent.CommandFilter{
+			Limit: *limit, SessionID: *sessionID, WorkspaceID: *workspaceID, Status: *status, Query: *query,
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(map[string]any{"commands": items, "total": total, "db_path": act.DBPath()})
+		}
+		for _, c := range items {
+			fmt.Printf("%s  %-8s  exit=%-3d  %4dms  %-10s  %s\n",
+				c.FinishedAt.UTC().Format(time.RFC3339), c.Status, c.ExitCode, c.DurationMS, c.Runner, c.ArgvPreview)
+		}
+		fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.DBPath())
+		return nil
+	case "files":
+		items, total, err := act.QueryFileAccesses(agent.FileAccessFilter{
+			Limit: *limit, SessionID: *sessionID, WorkspaceID: *workspaceID, Path: *pathFilter, AccessKind: *accessKind,
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(map[string]any{"files": items, "total": total, "db_path": act.DBPath()})
+		}
+		for _, f := range items {
+			fmt.Printf("%s  %-6s  %-16s  %s\n",
+				f.CreatedAt.UTC().Format(time.RFC3339), f.AccessKind, f.SessionID, f.Path)
+		}
+		fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.DBPath())
+		return nil
+	case "prs":
+		items, total, err := act.QueryPullRequests(agent.PRFilter{
+			Limit: *limit, SessionID: *sessionID, WorkspaceID: *workspaceID, Repo: *repo, Status: *status,
+		})
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(map[string]any{"pull_requests": items, "total": total, "db_path": act.DBPath()})
+		}
+		for _, pr := range items {
+			fmt.Printf("%s  %-9s  #%-4d  %-20s  %s  %s\n",
+				pr.UpdatedAt.UTC().Format(time.RFC3339), pr.Status, pr.PRNumber, pr.Repo, pr.Branch, pr.PRURL)
+		}
+		fmt.Printf("(%d shown / %d total — %s)\n", len(items), total, act.DBPath())
+		return nil
+	case "ops", "":
+	default:
+		return fmt.Errorf("unknown --view %q (expected ops|sessions|commands|files|prs)", *view)
 	}
 	items, total, err := act.QueryOperations(agent.OperationFilter{
 		Limit:     *limit,
@@ -678,6 +766,7 @@ func cmdHistory(args []string) error {
 			"operations": items,
 			"total":      total,
 			"path":       act.OperationsPath(),
+			"db_path":    act.DBPath(),
 		})
 	}
 	if len(items) == 0 {
@@ -740,6 +829,7 @@ func cmdLogs(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = act.Close() }()
 	if *clear {
 		if err := act.ClearLogs(); err != nil {
 			return err
@@ -880,6 +970,7 @@ func cmdUIAPI(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = act.Close() }()
 	api, err := agent.NewLocalAPIServer(*cfgPath, token, version, hasBinary("bwrap"), gitStore)
 	if err != nil {
 		return err

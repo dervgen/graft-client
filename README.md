@@ -2,7 +2,7 @@
 
 **`graft` 开源客户端组件仓（Apache-2.0）** — Open-core client components for **graft**:
 
-- **`cmd/graft-agent/`（CLI，必需，可独立运行）** — 跨平台仅出站本地执行器（`linux` / `darwin` / `windows` × `amd64` / `arm64`，零 CGO、零第三方 Go 运行时依赖）。**无需安装 Electron，仅凭 CLI 即可完整完成配对、运行、配置管理、操作记录与日志查看。**
+- **`cmd/graft-agent/`（CLI，必需，可独立运行）** — 跨平台仅出站本地执行器（`linux` / `darwin` / `windows` × `amd64` / `arm64`，零 CGO、纯 Go 内嵌 SQLite WAL 审计库 `modernc.org/sqlite`）。**无需安装 Electron，仅凭 CLI 即可完整完成配对、运行、配置管理、会话/命令/文件/PR 审计与日志查看。**
 - **`desktop/`（Electron 桌面端，可选）** — 独立零 Tecton 的 Electron 本地管理与日志查看界面（**零 `@dervgen/tecton-*` 依赖**，强制 `contextIsolation` + `sandbox` + 严格 CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理资源上限、日志保留策略、目录白名单、GitHub/GitLab 加密凭证，并实时查看/检索/清理本地操作记录与日志。
 - **`extensions/graft-web-plugin/`（Chrome MV3 Side Panel，可选）** — 零构建伴生扩展，用于 Gemini Web 确认弹窗与风险策略（零 RPC/`fetch`/`XHR` 拦截）。
 - **`plugins/playwright/`（可选本地 MCP stdio 插件）** — 独立 Node/Playwright 可选插件（ARIA 快照、≤ 2 MiB 截图、`credential_ref` 注入、永久硬拦截 `gemini.google.com` 与云元数据地址），与零 CGO 主二进制解耦。
@@ -27,7 +27,8 @@ graft-agent = CLI (核心必需，可独立运行) + Electron Desktop (可选本
 | `<ConfigDir>/agent.json` | 控制台 URL、资源上限、`allowed_roots`、日志轮转与保留策略 | `0600` 原子写入 |
 | `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌 | `0600` 原子写入 |
 | `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT | AES-256-GCM，`0600` |
-| `<DataDir>/logs/operations.jsonl` | **本地操作记录**（`tool_call`、`call_cancel`、`pair`、`logout`、`config_update`、本地 Git 凭证变更；落盘前自动脱敏与按体积轮转） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
+| `<DataDir>/logs/agent.db` | **本地 SQLite (WAL) 结构化审计库**（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；落盘前双侧脱敏，启动自动幂等回填旧 `operations.jsonl`） | `0600`，按 `retention_days` 自动级联清理 |
+| `<DataDir>/logs/operations.jsonl` | 兼容保留的旧版 JSONL 操作记录（自动导入至 `agent.db`） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
 | `<DataDir>/logs/agent.log` | **本地结构化运行日志**（JSONL；同时镜像可读文本至 stdout，落盘与输出双侧脱敏） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
 
 ---
@@ -99,7 +100,7 @@ cd ..
 | `status [--json]` | 查看配对状态、沙箱档位、本地操作记录/日志条数与路径 |
 | `doctor` | 检查 OS、`git`、`rg`、`bwrap`、沙箱档位、日志目录与可选 Electron 状态 |
 | `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
-| `history [--limit N] [--tool T] [--status S] [--session ID] [--q Q] [--json] [--clear]` | 查询、筛选或清空本地 `operations.jsonl` |
+| `history [--view ops\|sessions\|commands\|files\|prs] [--limit N] [--tool T] [--status S] [--session ID] [--workspace WS] [--repo R] [--path P] [--kind K] [--q Q] [--json] [--clear]` | 按视图查询、筛选或清空本地 SQLite 审计库（`agent.db`） |
 | `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |
 | `plugin <catalog\|list\|add\|enable\|disable\|remove\|doctor>` | 浏览并管理 `stdio` / `app_bridge` / `streamable_http` MCP 插件预设（默认全关，Windows 需避免 `.cmd` shim） |
 | `ui [--desktop-dir <dir>]` | 启动可选 Electron 桌面端（缺失时提示 CLI 独立可用） |

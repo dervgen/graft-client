@@ -93,6 +93,10 @@ func (s *LocalAPIServer) Handler() http.Handler {
 	mux.HandleFunc("DELETE /local/v1/git-accounts/{id}", s.withAuth(s.handleDeleteGit))
 	mux.HandleFunc("GET /local/v1/operations", s.withAuth(s.handleListOperations))
 	mux.HandleFunc("DELETE /local/v1/operations", s.withAuth(s.handleClearOperations))
+	mux.HandleFunc("GET /local/v1/sessions", s.withAuth(s.handleListSessions))
+	mux.HandleFunc("GET /local/v1/commands", s.withAuth(s.handleListCommands))
+	mux.HandleFunc("GET /local/v1/files", s.withAuth(s.handleListFileAccesses))
+	mux.HandleFunc("GET /local/v1/prs", s.withAuth(s.handleListPullRequests))
 	mux.HandleFunc("GET /local/v1/logs", s.withAuth(s.handleListLogs))
 	mux.HandleFunc("DELETE /local/v1/logs", s.withAuth(s.handleClearLogs))
 	return mux
@@ -447,7 +451,91 @@ func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Req
 		"operations": items,
 		"total":      total,
 		"path":       act.OperationsPath(),
+		"db_path":    act.DBPath(),
 	})
+}
+
+func (s *LocalAPIServer) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	act := s.getActivity()
+	if act == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": []SessionRecord{}, "total": 0, "db_path": ""})
+		return
+	}
+	q := r.URL.Query()
+	items, total, err := act.QuerySessions(SessionFilter{
+		Limit:       parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		WorkspaceID: q.Get("workspace_id"),
+		Repo:        q.Get("repo"),
+		Status:      q.Get("status"),
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "sessions_read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": items, "total": total, "db_path": act.DBPath()})
+}
+
+func (s *LocalAPIServer) handleListCommands(w http.ResponseWriter, r *http.Request) {
+	act := s.getActivity()
+	if act == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"commands": []CommandRunRecord{}, "total": 0, "db_path": ""})
+		return
+	}
+	q := r.URL.Query()
+	items, total, err := act.QueryCommands(CommandFilter{
+		Limit:       parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		SessionID:   q.Get("session_id"),
+		WorkspaceID: q.Get("workspace_id"),
+		Status:      q.Get("status"),
+		Query:       q.Get("q"),
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "commands_read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"commands": items, "total": total, "db_path": act.DBPath()})
+}
+
+func (s *LocalAPIServer) handleListFileAccesses(w http.ResponseWriter, r *http.Request) {
+	act := s.getActivity()
+	if act == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"files": []FileAccessRecord{}, "total": 0, "db_path": ""})
+		return
+	}
+	q := r.URL.Query()
+	items, total, err := act.QueryFileAccesses(FileAccessFilter{
+		Limit:       parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		SessionID:   q.Get("session_id"),
+		WorkspaceID: q.Get("workspace_id"),
+		Path:        q.Get("path"),
+		AccessKind:  q.Get("kind"),
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "files_read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"files": items, "total": total, "db_path": act.DBPath()})
+}
+
+func (s *LocalAPIServer) handleListPullRequests(w http.ResponseWriter, r *http.Request) {
+	act := s.getActivity()
+	if act == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"pull_requests": []PullRequestRecord{}, "total": 0, "db_path": ""})
+		return
+	}
+	q := r.URL.Query()
+	items, total, err := act.QueryPullRequests(PRFilter{
+		Limit:       parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		SessionID:   q.Get("session_id"),
+		WorkspaceID: q.Get("workspace_id"),
+		Repo:        q.Get("repo"),
+		Status:      q.Get("status"),
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "prs_read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pull_requests": items, "total": total, "db_path": act.DBPath()})
 }
 
 func (s *LocalAPIServer) handleClearOperations(w http.ResponseWriter, _ *http.Request) {

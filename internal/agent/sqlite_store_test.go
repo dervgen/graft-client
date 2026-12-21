@@ -1,0 +1,226 @@
+package agent
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/telemetry"
+)
+
+func TestActivitySQLiteSessionsCommandsFilesPRs(t *testing.T) {
+	dir := t.TempDir()
+	red := telemetry.NewRedactor()
+	red.RegisterSecret("super_secret_sqlite_token")
+
+	st, err := NewActivityStore(dir, LoggingConfig{
+		Level:         "info",
+		PayloadMode:   "preview",
+		RetentionDays: 30,
+		MaxFileMB:     10,
+	}, red)
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if st.DBPath() == "" {
+		t.Fatal("expected non-empty SQLite DBPath")
+	}
+	if _, err := os.Stat(st.DBPath()); err != nil {
+		t.Fatalf("expected agent.db to exist: %v", err)
+	}
+
+	// Verify WAL journal mode is active.
+	var mode string
+	if err := st.db.QueryRow("PRAGMA journal_mode;").Scan(&mode); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		t.Fatalf("expected WAL journal mode, got %q", mode)
+	}
+
+	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	if err := st.RecordOperation(OperationRecord{
+		Timestamp:     t0,
+		Event:         "tool_call",
+		CallID:        "call_1",
+		SessionID:     "sess_alpha",
+		WorkspaceID:   "ws_demo",
+		Repo:          "acme/app",
+		Tool:          "edit_file",
+		Action:        "replace",
+		Status:        "ok",
+		DurationMS:    42,
+		AccessedPaths: []string{"internal/auth/oauth.go", "internal/auth/oauth_test.go"},
+		ArgsPreview:   `{"path":"internal/auth/oauth.go"}`,
+		ResultPreview: "updated with super_secret_sqlite_token",
+	}); err != nil {
+		t.Fatalf("RecordOperation edit_file: %v", err)
+	}
+	if err := st.RecordOperation(OperationRecord{
+		Timestamp:     t0.Add(time.Second),
+		Event:         "tool_call",
+		CallID:        "call_2",
+		SessionID:     "sess_alpha",
+		WorkspaceID:   "ws_demo",
+		Repo:          "acme/app",
+		Tool:          "run_command",
+		Action:        "run",
+		Status:        "ok",
+		ExitCode:      0,
+		DurationMS:    1200,
+		ArgvPreview:   "go test ./internal/auth/... super_secret_sqlite_token",
+		ArgsPreview:   `{"argv":["go","test","./internal/auth/..."],"cwd":"."}`,
+		ResultPreview: "PASS ok",
+	}); err != nil {
+		t.Fatalf("RecordOperation run_command: %v", err)
+	}
+	prSubmitJSON := `{"pushed":true,"branch":"feat/pg","head_sha":"abc123","pr_existed":false,"pr":{"number":42,"url":"https://github.com/acme/app/pull/42","title":"feat: postgres storage","base_branch":"main","head":"feat/pg"}}`
+	if err := st.RecordOperation(OperationRecord{
+		Timestamp:     t0.Add(2 * time.Second),
+		Event:         "tool_call",
+		CallID:        "call_3",
+		SessionID:     "sess_alpha",
+		WorkspaceID:   "ws_demo",
+		Repo:          "acme/app",
+		Tool:          "github_submit_pr",
+		Action:        "submit_pr",
+		Status:        "ok",
+		DurationMS:    800,
+		ResultPreview: prSubmitJSON,
+	}); err != nil {
+		t.Fatalf("RecordOperation github_submit_pr: %v", err)
+	}
+	// Duplicate push updates existing PR #42 rather than inserting a duplicate row.
+	prUpdateJSON := `{"pushed":true,"branch":"feat/pg","head_sha":"def456","pr_existed":true,"pr":{"number":42,"url":"https://github.com/acme/app/pull/42","title":"feat: postgres storage","base_branch":"main","head":"feat/pg"}}`
+	if err := st.RecordOperation(OperationRecord{
+		Timestamp:     t0.Add(3 * time.Second),
+		Event:         "tool_call",
+		CallID:        "call_4",
+		SessionID:     "sess_alpha",
+		WorkspaceID:   "ws_demo",
+		Repo:          "acme/app",
+		Tool:          "github_submit_pr",
+		Action:        "submit_pr",
+		Status:        "ok",
+		DurationMS:    600,
+		ResultPreview: prUpdateJSON,
+	}); err != nil {
+		t.Fatalf("RecordOperation github_submit_pr update: %v", err)
+	}
+
+	// Verify session summary counters.
+	sessions, sessTotal, err := st.QuerySessions(SessionFilter{Limit: 10})
+	if err != nil || sessTotal != 1 || len(sessions) != 1 {
+		t.Fatalf("QuerySessions: total=%d len=%d err=%v", sessTotal, len(sessions), err)
+	}
+	if sessions[0].OpCount != 4 || sessions[0].CmdCount != 1 || sessions[0].FileCount != 2 || sessions[0].PRCount != 2 || sessions[0].Branch != "feat/pg" {
+		t.Fatalf("unexpected session summary: %+v", sessions[0])
+	}
+
+	// Verify command runs and secret redaction.
+	cmds, cmdTotal, err := st.QueryCommands(CommandFilter{SessionID: "sess_alpha"})
+	if err != nil || cmdTotal != 1 || len(cmds) != 1 {
+		t.Fatalf("QueryCommands: total=%d len=%d err=%v", cmdTotal, len(cmds), err)
+	}
+	if strings.Contains(cmds[0].ArgvPreview, "super_secret_sqlite_token") {
+		t.Fatalf("secret leaked into command_runs: %q", cmds[0].ArgvPreview)
+	}
+
+	// Verify file accesses and access_kind classification.
+	files, fTotal, err := st.QueryFileAccesses(FileAccessFilter{Path: "oauth.go", AccessKind: "edit"})
+	if err != nil || fTotal != 1 || len(files) != 1 {
+		t.Fatalf("QueryFileAccesses: total=%d len=%d err=%v", fTotal, len(files), err)
+	}
+
+	// Verify PR dedup & updated head_sha/status.
+	prs, prTotal, err := st.QueryPullRequests(PRFilter{Repo: "acme/app"})
+	if err != nil || prTotal != 1 || len(prs) != 1 {
+		t.Fatalf("QueryPullRequests: total=%d len=%d err=%v", prTotal, len(prs), err)
+	}
+	if prs[0].PRNumber != 42 || prs[0].HeadSHA != "def456" || prs[0].Status != "updated" {
+		t.Fatalf("unexpected PR record: %+v", prs[0])
+	}
+
+	// Verify concurrent writes + reads under WAL.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = st.RecordOperation(OperationRecord{
+				Event:     "tool_call",
+				SessionID: "sess_conc",
+				Tool:      "read_file",
+				Status:    "ok",
+				AccessedPaths: []string{
+					"README.md",
+				},
+			})
+			_, _, _ = st.QueryOperations(OperationFilter{Limit: 10})
+		}()
+	}
+	wg.Wait()
+
+	// Verify metadata PayloadMode still extracts PR details before truncating ResultPreview.
+	metaDir := t.TempDir()
+	metaSt, err := NewActivityStore(metaDir, LoggingConfig{PayloadMode: "metadata"}, red)
+	if err != nil {
+		t.Fatalf("NewActivityStore metadata: %v", err)
+	}
+	defer func() { _ = metaSt.Close() }()
+	_ = metaSt.RecordOperation(OperationRecord{
+		Event:         "tool_call",
+		SessionID:     "sess_meta",
+		Repo:          "acme/meta",
+		Tool:          "github_submit_pr",
+		Status:        "ok",
+		ResultPreview: prSubmitJSON,
+	})
+	metaOps, _, _ := metaSt.QueryOperations(OperationFilter{Limit: 5})
+	if len(metaOps) == 1 && metaOps[0].ResultPreview != "" {
+		t.Fatalf("expected empty ResultPreview in metadata mode, got %q", metaOps[0].ResultPreview)
+	}
+	metaPRs, metaPRTotal, err := metaSt.QueryPullRequests(PRFilter{SessionID: "sess_meta"})
+	if err != nil || metaPRTotal != 1 || metaPRs[0].PRNumber != 42 {
+		t.Fatalf("expected PR metadata captured even in metadata mode: total=%d prs=%+v err=%v", metaPRTotal, metaPRs, err)
+	}
+}
+
+func TestActivitySQLiteBackfillLegacyJSONL(t *testing.T) {
+	dir := t.TempDir()
+	legacy := OperationRecord{
+		ID:            "op_legacy1",
+		Timestamp:     time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC),
+		Event:         "tool_call",
+		SessionID:     "sess_legacy",
+		WorkspaceID:   "ws_old",
+		Repo:          "acme/legacy",
+		Tool:          "read_file",
+		Status:        "ok",
+		AccessedPaths: []string{"go.mod"},
+	}
+	raw, _ := json.Marshal(legacy)
+	if err := os.WriteFile(filepath.Join(dir, operationsFileName), append(raw, '\n'), 0o600); err != nil {
+		t.Fatalf("write legacy operations.jsonl: %v", err)
+	}
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	if err != nil {
+		t.Fatalf("NewActivityStore backfill: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ops, total, err := st.QueryOperations(OperationFilter{SessionID: "sess_legacy"})
+	if err != nil || total != 1 || ops[0].ID != "op_legacy1" {
+		t.Fatalf("expected backfilled op_legacy1, total=%d ops=%+v err=%v", total, ops, err)
+	}
+	files, fTotal, err := st.QueryFileAccesses(FileAccessFilter{Path: "go.mod"})
+	if err != nil || fTotal != 1 || files[0].AccessKind != "read" {
+		t.Fatalf("expected backfilled file access, total=%d files=%+v err=%v", fTotal, files, err)
+	}
+}

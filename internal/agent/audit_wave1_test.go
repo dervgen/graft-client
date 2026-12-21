@@ -546,6 +546,7 @@ func TestActivityMirrorSanitizesGroupsAndFollowLogsIncompleteLine(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = st.Close() }()
 	var mirror bytes.Buffer
 	logger := slog.New(st.NewLogHandler(&mirror))
 	logger.With(slog.Group("auth", slog.String("detail", "leak=secret_xyz_123456"))).
