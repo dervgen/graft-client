@@ -64,8 +64,9 @@ func main() {
 			"protocol_version": protocol.ProtocolVersion,
 			"plans": []map[string]any{
 				{"id": "free", "name": "Free", "max_sessions": 1, "trial_duration_days": 7, "monthly_call_limit": 0},
-				{"id": "pro", "name": "Pro", "max_sessions": 5, "trial_duration_days": 0, "monthly_call_limit": 0},
-				{"id": "ultra", "name": "Ultra", "max_sessions": 0, "trial_duration_days": 0, "monthly_call_limit": 0},
+				{"id": "starter", "name": "Starter", "max_sessions": 2, "price_monthly_cents": 490, "trial_duration_days": 0, "monthly_call_limit": 0},
+				{"id": "pro", "name": "Pro", "max_sessions": 5, "price_monthly_cents": 990, "trial_duration_days": 0, "monthly_call_limit": 0},
+				{"id": "ultra", "name": "Ultra", "max_sessions": 0, "trial_duration_days": 0, "monthly_call_limit": 0, "hidden": true},
 			},
 		})
 	})
