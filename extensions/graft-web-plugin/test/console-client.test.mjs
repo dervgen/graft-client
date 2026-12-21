@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const {
+  PROTOCOL_VERSION,
+  validateConsoleOrigin,
+  effectiveRiskTierForAgent,
+  createConsoleClient,
+} = require("../background/console-client.js");
+
+test("validateConsoleOrigin accepts https and loopback http, rejects unsafe URLs", () => {
+  assert.equal(validateConsoleOrigin("https://graft.example.com/"), "https://graft.example.com");
+  assert.equal(validateConsoleOrigin("http://127.0.0.1:8790/"), "http://127.0.0.1:8790");
+  assert.equal(validateConsoleOrigin("http://localhost:8790"), "http://localhost:8790");
+  assert.throws(() => validateConsoleOrigin("http://graft.example.com"));
+  assert.throws(() => validateConsoleOrigin("https://user:pass@graft.example.com"));
+  assert.throws(() => validateConsoleOrigin("https://graft.example.com?x=1"));
+  assert.throws(() => validateConsoleOrigin("ftp://graft.example.com"));
+});
+
+test("effectiveRiskTierForAgent escalates run_command based on real sandbox_tier", () => {
+  assert.equal(effectiveRiskTierForAgent("run_command", "A", "linux_bwrap"), "A");
+  assert.equal(effectiveRiskTierForAgent("run_command", "A", "windows_wsl2_bwrap"), "A");
+  assert.equal(effectiveRiskTierForAgent("run_command", "A", "macos_seatbelt"), "B");
+  assert.equal(effectiveRiskTierForAgent("run_command", "A", "windows_job_restricted"), "B");
+  assert.equal(effectiveRiskTierForAgent("run_command", "A", "unsandboxed_trusted"), "C");
+  assert.equal(effectiveRiskTierForAgent("run_command", "A", "unknown_tier"), "C");
+  assert.equal(effectiveRiskTierForAgent("github_merge_pr", "C", "linux_bwrap"), "C");
+  assert.equal(effectiveRiskTierForAgent("read_file", "A", "unsandboxed_trusted"), "A");
+});
+
+test("createConsoleClient sends X-Graft-Protocol and Bearer token for pairing/monitor/control", async () => {
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true }),
+    };
+  };
+  const client = createConsoleClient(mockFetch);
+  await client.startDevicePairing("https://graft.example.com", "chrome-sidepanel");
+  await client.fetchSnapshot("https://graft.example.com", "gplg1_tok");
+  await client.cancelCall("https://graft.example.com", "gplg1_tok", "call_abc", "stop");
+  await client.decideApproval("https://graft.example.com", "gplg1_tok", "apr_1", "allow", "ok");
+  await client.putPolicy("https://graft.example.com", "gplg1_tok", 1, { default_mode: "auto" });
+
+  assert.equal(calls.length, 5);
+  assert.equal(calls[0].url, "https://graft.example.com/api/v1/plugin/device/code");
+  assert.equal(calls[0].init.headers["X-Graft-Protocol"], PROTOCOL_VERSION);
+  assert.equal(calls[1].init.headers.Authorization, "Bearer gplg1_tok");
+  assert.equal(calls[2].url, "https://graft.example.com/api/v1/plugin/calls/call_abc/cancel");
+  assert.equal(calls[3].url, "https://graft.example.com/api/v1/plugin/approvals/apr_1/decide");
+  assert.equal(calls[4].init.method, "PUT");
+});
