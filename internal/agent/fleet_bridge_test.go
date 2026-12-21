@@ -3,12 +3,14 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,10 +73,54 @@ func runGitAt(t *testing.T, dir string, args ...string) string {
 }
 
 func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+	// Build a local bare remote + initial baseline clone + working pusher clone.
+	tmp := t.TempDir()
+	bareDir := filepath.Join(tmp, "alpha.git")
+	workDir := filepath.Join(tmp, "work")
+	baseDir := filepath.Join(tmp, "base")
+	if err := os.MkdirAll(bareDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGitAt(t, bareDir, "init", "--bare", "-b", "main")
+	initFixtureGitRepo(t, workDir, "v1\n")
+	runGitAt(t, workDir, "remote", "add", "origin", bareDir)
+	runGitAt(t, workDir, "push", "-u", "origin", "main")
+	runGitAt(t, tmp, "clone", bareDir, baseDir)
+	sha1 := runGitAt(t, baseDir, "rev-parse", "HEAD")
+
+	// Serve bareDir over smart HTTP so gitx's protocol.file.allow=never stays enforced
+	// and we verify transient Basic Authorization header injection on git fetch.
+	var sawBasicAuth atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Header.Get("Authorization"), "Basic ") {
+			sawBasicAuth.Store(true)
+		}
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info/refs") && r.URL.Query().Get("service") == "git-upload-pack":
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			header := "# service=git-upload-pack\n"
+			if _, wErr := fmt.Fprintf(w, "%04x%s0000", len(header)+4, header); wErr != nil {
+				return
+			}
+			cmd := exec.Command("git", "upload-pack", "--stateless-rpc", "--advertise-refs", bareDir)
+			cmd.Stdout = w
+			if err := cmd.Run(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack"):
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			cmd := exec.Command("git", "upload-pack", "--stateless-rpc", bareDir)
+			cmd.Stdin = r.Body
+			cmd.Stdout = w
+			if err := cmd.Run(); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
+	runGitAt(t, baseDir, "remote", "set-url", "origin", srv.URL+"/acme/alpha")
 
 	stateDir := t.TempDir()
 	store, err := NewGitHostStore(stateDir)
@@ -92,21 +138,6 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Build a local bare remote + initial baseline clone + working pusher clone.
-	tmp := t.TempDir()
-	bareDir := filepath.Join(tmp, "alpha.git")
-	workDir := filepath.Join(tmp, "work")
-	baseDir := filepath.Join(tmp, "base")
-	if err := os.MkdirAll(bareDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runGitAt(t, bareDir, "init", "--bare", "-b", "main")
-	initFixtureGitRepo(t, workDir, "v1\n")
-	runGitAt(t, workDir, "remote", "add", "origin", bareDir)
-	runGitAt(t, workDir, "push", "-u", "origin", "main")
-	runGitAt(t, tmp, "clone", bareDir, baseDir)
-	sha1 := runGitAt(t, baseDir, "rev-parse", "HEAD")
 
 	// Advance remote to v2 so the first sync fetches a new commit.
 	if err := os.WriteFile(filepath.Join(workDir, "README.md"), []byte("v2\n"), 0o600); err != nil {
@@ -219,6 +250,9 @@ func TestLocalFleetSyncBridgeFetchCloneRefreshAndGuards(t *testing.T) {
 	}
 	if gotSHA := runGitAt(t, baseDir, "rev-parse", "HEAD"); gotSHA != sha2 {
 		t.Fatalf("expected alpha baseline at %s, got %s", sha2, gotSHA)
+	}
+	if !sawBasicAuth.Load() {
+		t.Fatal("expected git fetch to send Basic Authorization header")
 	}
 
 	// GetSyncStatus returns latest job for fleet.
