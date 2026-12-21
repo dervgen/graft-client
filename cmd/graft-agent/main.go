@@ -62,6 +62,8 @@ func main() {
 		err = cmdHistory(args)
 	case "logs":
 		err = cmdLogs(args)
+	case "plugin":
+		err = cmdPlugin(args)
 	case "ui":
 		err = cmdUI(args)
 	case "ui-api":
@@ -79,7 +81,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|config|history|logs|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|config|history|logs|plugin|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -508,6 +510,7 @@ func cmdDoctor(args []string) error {
 	}
 	fmt.Printf("command_profiles=%s\n", strings.Join(profiles, ","))
 	fmt.Printf("permissions_rules=%d\n", len(cfg.Permissions))
+	fmt.Printf("plugins_configured=%d\n", len(cfg.Plugins))
 	fmt.Printf("global_rules=%s (%s)\n", agent.DefaultGlobalRulesPath(cfg), globalRulesStatus)
 	fmt.Printf("electron_ui=%s\n", electronStatus)
 	return nil

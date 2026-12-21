@@ -1,0 +1,304 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-client/protocol"
+)
+
+func TestPluginCatalogSyncAndPresets(t *testing.T) {
+	repoCatalog, err := os.ReadFile(filepath.Join("..", "..", "plugins", "catalog.json"))
+	if err != nil {
+		t.Fatalf("read plugins/catalog.json: %v", err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(repoCatalog), bytes.TrimSpace(embeddedPluginCatalogJSON)) {
+		t.Fatal("plugins/catalog.json drifted from internal/agent/plugin_catalog.json")
+	}
+
+	doc, err := LoadPluginCatalog()
+	if err != nil {
+		t.Fatalf("LoadPluginCatalog: %v", err)
+	}
+	want := []string{
+		"playwright", "chrome-devtools", "blender", "unity", "unreal",
+		"godot", "houdini", "comfyui", "context7", "postgres", "sqlite",
+	}
+	seen := make(map[string]PluginPreset, len(doc.Presets))
+	for _, p := range doc.Presets {
+		seen[p.ID] = p
+		cfg := BuildPluginConfigFromPreset(p)
+		if err := ValidatePluginConfig(p.ID, cfg); err != nil {
+			t.Fatalf("preset %q generated invalid PluginConfig: %v", p.ID, err)
+		}
+		if cfg.Enabled {
+			t.Fatalf("preset %q must default to enabled=false", p.ID)
+		}
+		if p.ID == "playwright" {
+			if p.VerifiedLevel != "bundled" {
+				t.Fatalf("expected playwright verified_level=bundled, got %q", p.VerifiedLevel)
+			}
+		} else if p.VerifiedLevel != "preset" {
+			t.Fatalf("expected community preset %q verified_level=preset, got %q", p.ID, p.VerifiedLevel)
+		}
+	}
+	for _, id := range want {
+		if _, ok := seen[id]; !ok {
+			t.Fatalf("missing expected preset %q", id)
+		}
+	}
+	if got := seen["blender"].ToolTierOverrides["execute_blender_code"]; got != "C" {
+		t.Fatalf("blender execute_blender_code must be locked to Tier C, got %q", got)
+	}
+	if len(seen["houdini"].RecommendedInclude) == 0 {
+		t.Fatal("houdini preset should ship recommended_include to guard context budget")
+	}
+}
+
+func TestBuildPluginEnvAndSecretRedaction(t *testing.T) {
+	t.Setenv("GRAFT_TEST_SECRET_TOKEN", "super_secret_token_987654")
+	red := telemetry.NewRedactor()
+	cfg := PluginConfig{
+		Env: map[string]string{
+			"BLENDER_HOST": "127.0.0.1",
+			"BLENDER_PORT": "9876",
+		},
+		SecretEnv: map[string]string{
+			"POSTGRES_CONNECTION_STRING": "GRAFT_TEST_SECRET_TOKEN",
+		},
+	}
+	env, err := BuildPluginEnv([]string{"PATH=/bin", "GITHUB_TOKEN=should_drop"}, "blender", cfg, red)
+	if err != nil {
+		t.Fatalf("BuildPluginEnv: %v", err)
+	}
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "GITHUB_TOKEN=") {
+		t.Fatal("GITHUB_TOKEN must be stripped")
+	}
+	if !strings.Contains(joined, "BLENDER_PORT=9876") || !strings.Contains(joined, "POSTGRES_CONNECTION_STRING=super_secret_token_987654") {
+		t.Fatalf("expected env and secret_env injected, got %q", joined)
+	}
+	if got := red.RedactString("leak super_secret_token_987654 end"); strings.Contains(got, "super_secret_token_987654") {
+		t.Fatalf("secret_env value must be registered with redactor, got %q", got)
+	}
+	for _, badKey := range []string{"PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "GRAFT_AGENT_TOKEN", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"} {
+		badCfg := PluginConfig{Env: map[string]string{badKey: "evil"}}
+		if _, err := BuildPluginEnv(nil, "blender", badCfg, red); err == nil {
+			t.Fatalf("protected env key %q must be rejected", badKey)
+		}
+	}
+}
+
+func TestNormalizeFilterAndMonotonicTierOverrides(t *testing.T) {
+	used := map[string]bool{}
+	n1 := NormalizeRemoteToolName("GetSceneInfo", used)
+	n2 := NormalizeRemoteToolName("get_scene_info", used)
+	if n1 != "getsceneinfo" || n2 != "get_scene_info" {
+		t.Fatalf("unexpected normalized names: %q, %q", n1, n2)
+	}
+	longA := strings.Repeat("scene_node_inspector_", 4) + "a"
+	longB := strings.Repeat("scene_node_inspector_", 4) + "b"
+	lnA := NormalizeRemoteToolName(longA, used)
+	lnB := NormalizeRemoteToolName(longB, used)
+	if len(lnA) > 48 || len(lnB) > 48 || lnA == lnB {
+		t.Fatalf("expected unique <=48 normalized names, got %q (%d) and %q (%d)", lnA, len(lnA), lnB, len(lnB))
+	}
+	if !shouldExposePluginTool("get_object", "get_object", []string{"get_*"}, []string{"get_secret*"}) {
+		t.Fatal("get_object should pass include/exclude filter")
+	}
+	if shouldExposePluginTool("get_secret_key", "get_secret_key", []string{"get_*"}, []string{"get_secret*"}) {
+		t.Fatal("exclude must win over include")
+	}
+	if got := applyToolTierOverrides("execute_blender_code", "execute_blender_code", "A", map[string]string{"execute_*": "C"}); got != "C" {
+		t.Fatalf("override should raise A->C, got %q", got)
+	}
+	if got := applyToolTierOverrides("delete_scene", "delete_scene", "C", map[string]string{"delete_*": "A"}); got != "C" {
+		t.Fatalf("override must NEVER lower C->A, got %q", got)
+	}
+}
+
+func TestValidatePluginURLAndBlockedHosts(t *testing.T) {
+	if _, err := ValidatePluginURL("https://mcp.example.com/mcp", nil); err != nil {
+		t.Fatalf("expected valid https URL: %v", err)
+	}
+	if _, err := ValidatePluginURL("http://127.0.0.1:8188/mcp", []string{"http://127.0.0.1:8188"}); err != nil {
+		t.Fatalf("expected valid loopback http URL: %v", err)
+	}
+	blocked := []struct {
+		url     string
+		origins []string
+	}{
+		{"http://mcp.example.com/mcp", nil},
+		{"http://169.254.169.254/latest/meta-data", []string{"http://169.254.169.254"}},
+		{"https://metadata.google.internal/computeMetadata/v1", []string{"https://metadata.google.internal"}},
+		{"https://gemini.google.com/mcp", []string{"https://gemini.google.com"}},
+		{"https://oauth-redirect-sandbox.googleusercontent.com/cb", []string{"https://oauth-redirect-sandbox.googleusercontent.com"}},
+		{"http://0.0.0.0:9000/mcp", nil},
+		{"https://other.example.com/mcp", []string{"https://allowed.example.com"}},
+		{"https://user:pass@mcp.example.com/mcp", nil},
+	}
+	for _, tc := range blocked {
+		if _, err := ValidatePluginURL(tc.url, tc.origins); err == nil {
+			t.Fatalf("expected URL %q (origins=%v) to be blocked", tc.url, tc.origins)
+		}
+	}
+}
+
+func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
+	t.Setenv("GRAFT_TEST_HTTP_BEARER", "Bearer http_plugin_secret_123456")
+	var gotAuth, gotSession string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redir" {
+			http.Redirect(w, r, "https://other.example.com/mcp", http.StatusFound)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		var req struct {
+			ID     *int64         `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method == "initialize" {
+			w.Header().Set("Mcp-Session-Id", "sess-blender-1")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": pluginProtocolVersion},
+			})
+			return
+		}
+		gotSession = r.Header.Get("Mcp-Session-Id")
+		switch req.Method {
+		case "tools/list":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{
+							"name":        "GetSceneInfo",
+							"description": "Read scene graph",
+							"annotations": map[string]any{"readOnlyHint": true},
+							"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+						},
+						{
+							"name":        "execute_blender_code",
+							"description": "Run bpy script",
+							"annotations": map[string]any{"destructiveHint": true},
+						},
+						{
+							"name":        "skip_me",
+							"description": "Excluded tool",
+							"annotations": map[string]any{"readOnlyHint": true},
+						},
+					},
+				},
+			})
+		case "tools/call":
+			// Return SSE framing with an interleaved notification before the real result.
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n")
+			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok secret=http_plugin_secret_123456 remote=%s\"}]}}\n\n", *req.ID, req.Params["name"])
+		}
+	}))
+	defer srv.Close()
+
+	red := telemetry.NewRedactor()
+	host := NewPluginHost(red)
+	defer host.Close()
+
+	descs, err := host.Start(context.Background(), "blender", PluginConfig{
+		Enabled:         true,
+		Transport:       TransportStreamableHTTP,
+		URL:             srv.URL + "/mcp",
+		AllowedOrigins:  []string{srv.URL},
+		SecretHeaderEnv: map[string]string{"Authorization": "GRAFT_TEST_HTTP_BEARER"},
+		ExcludeTools:    []string{"skip_*"},
+		MaxTier:         "C",
+		TimeoutSeconds:  10,
+	})
+	if err != nil {
+		t.Fatalf("Start streamable_http: %v", err)
+	}
+	if gotAuth != "Bearer http_plugin_secret_123456" {
+		t.Fatalf("expected secret header injected, got %q", gotAuth)
+	}
+	if len(descs) != 2 {
+		t.Fatalf("expected 2 tools (skip_me excluded), got %d: %+v", len(descs), descs)
+	}
+
+	summaries := host.ToolsSummary()
+	if len(summaries) != 2 {
+		t.Fatalf("expected 2 ToolSummaries, got %d", len(summaries))
+	}
+	if summaries[0].Name != "ext_blender_execute_blender_code" || summaries[0].RiskTier != "C" || summaries[0].RequiredMode != "exec" {
+		t.Fatalf("unexpected destructive tool summary: %+v", summaries[0])
+	}
+	if summaries[1].Name != "ext_blender_getsceneinfo" || summaries[1].RiskTier != "A" || summaries[1].RequiredMode != "read" {
+		t.Fatalf("unexpected readOnly tool summary: %+v", summaries[1])
+	}
+
+	callRes := host.Call(context.Background(), "ext_blender_getsceneinfo", nil)
+	if callRes.IsError {
+		t.Fatalf("Call SSE failed: %+v", callRes)
+	}
+	if gotSession != "sess-blender-1" {
+		t.Fatalf("expected Mcp-Session-Id forwarded, got %q", gotSession)
+	}
+	if !strings.Contains(callRes.Text, "remote=GetSceneInfo") {
+		t.Fatalf("expected original RemoteName sent to server, got %q", callRes.Text)
+	}
+	if strings.Contains(callRes.Text, "http_plugin_secret_123456") {
+		t.Fatalf("expected secret_header_env value redacted, got %q", callRes.Text)
+	}
+
+	// Cross-origin redirect must fail closed.
+	_, redirErr := host.Start(context.Background(), "redir", PluginConfig{
+		Enabled:        true,
+		Transport:      TransportStreamableHTTP,
+		URL:            srv.URL + "/redir",
+		MaxTier:        "B",
+		TimeoutSeconds: 10,
+	})
+	if redirErr == nil {
+		t.Fatal("expected cross-origin redirect to be blocked")
+	}
+	_ = protocol.MaxPluginToolsPerAgent
+}
+
+func TestProbePluginBridge(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	defer func() { _ = ln.Close() }()
+
+	if err := ProbePluginBridge(context.Background(), &PluginBridgeConfig{Protocol: "tcp", Host: "127.0.0.1", Port: port}); err != nil {
+		t.Fatalf("expected open bridge to pass probe: %v", err)
+	}
+	_ = ln.Close()
+	if err := ProbePluginBridge(context.Background(), &PluginBridgeConfig{Protocol: "tcp", Host: "127.0.0.1", Port: port}); err == nil {
+		t.Fatal("expected closed bridge port to fail probe")
+	}
+}

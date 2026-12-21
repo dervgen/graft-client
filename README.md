@@ -6,6 +6,7 @@
 - **`desktop/`（Electron 桌面端，可选）** — 独立零 Tecton 的 Electron 本地管理与日志查看界面（**零 `@dervgen/tecton-*` 依赖**，强制 `contextIsolation` + `sandbox` + 严格 CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理资源上限、日志保留策略、目录白名单、GitHub/GitLab 加密凭证，并实时查看/检索/清理本地操作记录与日志。
 - **`extensions/graft-web-plugin/`（Chrome MV3 Side Panel，可选）** — 零构建伴生扩展，用于 Gemini Web 确认弹窗与风险策略（零 RPC/`fetch`/`XHR` 拦截）。
 - **`plugins/playwright/`（可选本地 MCP stdio 插件）** — 独立 Node/Playwright 可选插件（ARIA 快照、≤ 2 MiB 截图、`credential_ref` 注入、永久硬拦截 `gemini.google.com` 与云元数据地址），与零 CGO 主二进制解耦。
+- **`plugins/catalog.json`（MCP 插件预设目录）** — 11 项公开开源 MCP 预设（`playwright` 为 `bundled`，另含 `chrome-devtools`、`blender`、`unity`、`unreal`、`godot`、`houdini`、`comfyui`、`context7`、`postgres`、`sqlite` 社区预设），通过 `graft-agent plugin` CLI 管理，支持 `stdio` / `app_bridge` / `streamable_http` 三种传输。
 - **`protocol/`** — 开放线协议规范（`contract.json`、`tools.json`）与 Go DTO / SSE 辅助库（`X-Graft-Protocol: 2026-12-21`）。
 - **`scripts/demo_mock_console.go`** — 零外部依赖的回环模拟 `graft-console`，供开发者与 **Antigravity** 本地一键完成端到端安装与演示。
 
@@ -100,6 +101,7 @@ cd ..
 | `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
 | `history [--limit N] [--tool T] [--status S] [--session ID] [--q Q] [--json] [--clear]` | 查询、筛选或清空本地 `operations.jsonl` |
 | `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |
+| `plugin <catalog\|list\|add\|enable\|disable\|remove\|doctor>` | 浏览并管理 `stdio` / `app_bridge` / `streamable_http` MCP 插件预设（默认全关，Windows 需避免 `.cmd` shim） |
 | `ui [--desktop-dir <dir>]` | 启动可选 Electron 桌面端（缺失时提示 CLI 独立可用） |
 | `ui-api --listen 127.0.0.1:0 --token-stdin` | 启动仅回环 + Bearer 鉴权的本地 HTTP API（供 Electron 调用） |
 | `version` | 打印版本与平台信息 |
@@ -114,6 +116,7 @@ cd ..
 4. **加固零 Tecton Electron**：`desktop/` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP `connect-src 'none'`，禁止 `dangerouslySetInnerHTML`。
 5. **诚实沙箱档位**：如实上报 `linux_bwrap`、`windows_wsl2_bwrap`、`macos_seatbelt`、`windows_appcontainer_job`、`windows_job_restricted` 或 `unsandboxed_trusted`。
 6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。
+7. **插件最小权限与 SSRF 护栏**：MCP 插件默认关闭，工具风险档位与 `tool_tier_overrides` 只允许单调收紧；`env` 禁止覆盖系统/加载器/`GRAFT_*`/云与 Git 令牌，`secret_env` / `secret_header_env` 仅引用宿主环境变量名并自动脱敏；`streamable_http` 远端强制 HTTPS、拦截元数据 IP 与 `gemini.google.com` 等域名且限制同源重定向。
 
 ---
 
