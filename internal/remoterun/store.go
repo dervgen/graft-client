@@ -26,7 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/internal/atomicfile"
-	"github.com/dervgen/graft-client/internal/keyring"
+	"github.com/dervgen/graft-client/internal/envelope"
 	"github.com/dervgen/graft-client/internal/workspace"
 )
 
@@ -178,9 +178,9 @@ func NewStore(cfg StoreConfig) (*Store, error) {
 		keyFile = filepath.Join(filepath.Dir(vaultPath), "master.key")
 	}
 
-	masterKey, keySource, err := keyring.ResolveMasterKey(cfg.MasterKey, keyFile, cfg.AllowAutoKeyFile)
+	masterKey, keySource, err := envelope.ResolveMasterKey(cfg.MasterKey, keyFile, cfg.AllowAutoKeyFile)
 	if err != nil {
-		if errors.Is(err, keyring.ErrInvalidMasterKey) {
+		if errors.Is(err, envelope.ErrInvalidMasterKey) {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		return nil, err
@@ -247,7 +247,7 @@ func NewStore(cfg StoreConfig) (*Store, error) {
 	}
 
 	if prevRaw := strings.TrimSpace(cfg.PrevMasterKey); prevRaw != "" {
-		prevKey, pErr := keyring.DecodeMasterKey(prevRaw)
+		prevKey, pErr := envelope.DecodeMasterKey(prevRaw)
 		if pErr != nil {
 			clear(masterKey)
 			return nil, fmt.Errorf("%w: invalid prev master key: %w", ErrInvalidInput, pErr)
@@ -373,9 +373,9 @@ func (s *Store) ensureMasterKeyLocked() error {
 	if len(s.masterKey) == 32 {
 		return nil
 	}
-	raw, src, err := keyring.EnsureAutoMasterKey(s.masterKeyFilePath, s.allowAutoKeyFile)
+	raw, src, err := envelope.EnsureAutoMasterKey(s.masterKeyFilePath, s.allowAutoKeyFile)
 	if err != nil {
-		if errors.Is(err, keyring.ErrMasterKeyRequired) {
+		if errors.Is(err, envelope.ErrMasterKeyRequired) {
 			return ErrMasterKeyRequired
 		}
 		return err
@@ -396,9 +396,9 @@ func (s *Store) loadVaultIfExists() error {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return atomicfile.ErrEmptyStateFile(s.vaultPath)
 	}
-	plain, usedPrev, err := keyring.OpenEnvelopeWithPrev(s.masterKey, s.prevMasterKey, remoteVaultHKDFInfo, raw)
+	plain, usedPrev, err := envelope.OpenEnvelopeWithPrev(s.masterKey, s.prevMasterKey, remoteVaultHKDFInfo, raw)
 	if err != nil {
-		if errors.Is(err, keyring.ErrMasterKeyRequired) {
+		if errors.Is(err, envelope.ErrMasterKeyRequired) {
 			return ErrMasterKeyRequired
 		}
 		return err
@@ -419,7 +419,7 @@ func (s *Store) loadVaultIfExists() error {
 		s.colabAccounts[a.Summary.ID] = a
 	}
 	if usedPrev {
-		s.prevKeyID = keyring.KeyID(s.prevMasterKey)
+		s.prevKeyID = envelope.KeyID(s.prevMasterKey)
 		s.rotationPending = true
 	}
 	return nil
@@ -442,7 +442,7 @@ func (s *Store) RotationKeyIDs() (oldKeyID, newKeyID string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.prevKeyID, keyring.KeyID(s.masterKey)
+	return s.prevKeyID, envelope.KeyID(s.masterKey)
 }
 
 // CommitKeyRotation re-encrypts the remote runner vault with the active MasterKey.
@@ -488,11 +488,11 @@ func (s *Store) saveVaultLocked() error {
 	}
 	defer clear(plain)
 
-	envBytes, err := keyring.SealEnvelope(s.masterKey, remoteVaultHKDFInfo, plain)
+	envBytes, err := envelope.SealEnvelope(s.masterKey, remoteVaultHKDFInfo, plain)
 	if err != nil {
 		return err
 	}
-	return keyring.WriteAtomic0600(s.vaultPath, envBytes)
+	return envelope.WriteAtomic0600(s.vaultPath, envBytes)
 }
 
 func (s *Store) loadLeasesIfExists() error {
@@ -533,7 +533,7 @@ func (s *Store) saveLeasesLocked() error {
 		return fmt.Errorf("marshal colab leases: %w", err)
 	}
 	raw = append(raw, '\n')
-	return keyring.WriteAtomic0600(s.leasesPath, raw)
+	return envelope.WriteAtomic0600(s.leasesPath, raw)
 }
 
 func (s *Store) registerAllSecrets() {
@@ -859,7 +859,7 @@ func validateTargetIP(ip net.IP, allowLoopback bool) error {
 	if ip == nil {
 		return fmt.Errorf("%w: nil IP", ErrInvalidInput)
 	}
-	if keyring.IsMetadataOrSpecialIP(ip) {
+	if envelope.IsMetadataOrSpecialIP(ip) {
 		return fmt.Errorf("%w: target IP %s is restricted (metadata/multicast/unspecified)", ErrForbidden, ip.String())
 	}
 	if ip.IsLoopback() && !allowLoopback {

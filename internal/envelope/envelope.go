@@ -1,4 +1,6 @@
-package keyring
+// Package envelope provides shared AES-256-GCM + HKDF-SHA256 encrypted JSON persistence
+// primitives and SSRF-hardened outbound HTTP clients.
+package envelope
 
 import (
 	"crypto/aes"
@@ -17,6 +19,24 @@ import (
 	"strings"
 
 	"github.com/dervgen/graft-client/internal/atomicfile"
+)
+
+const (
+	// KeySourceEnv indicates encryption uses GRAFT_KEY_ENCRYPTION_KEY.
+	KeySourceEnv = "env"
+	// KeySourceLocalFile indicates encryption uses an auto-generated local master.key file.
+	KeySourceLocalFile = "local_file"
+	// KeySourceUnconfigured indicates non-loopback mode lacks GRAFT_KEY_ENCRYPTION_KEY.
+	KeySourceUnconfigured = "unconfigured"
+
+	envelopeVersion = 1
+)
+
+var (
+	// ErrMasterKeyRequired is returned when non-loopback mode attempts writes without GRAFT_KEY_ENCRYPTION_KEY.
+	ErrMasterKeyRequired = errors.New("keyring: GRAFT_KEY_ENCRYPTION_KEY is required in non-loopback mode")
+	// ErrInvalidMasterKey is returned when the configured encryption key cannot decode to 32 bytes.
+	ErrInvalidMasterKey = errors.New("keyring: master key must decode to 32 bytes (64 hex chars or base64)")
 )
 
 // Envelope represents an AES-256-GCM + HKDF-SHA256 encrypted JSON persistence file.

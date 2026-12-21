@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/keyring"
+	"github.com/dervgen/graft-client/internal/envelope"
 	"github.com/dervgen/graft-client/internal/workspace"
 )
 
@@ -462,7 +462,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		if cfg.AllowLoopbackURL {
 			cfg.HTTPClient = &http.Client{Timeout: 10 * time.Minute}
 		} else {
-			cfg.HTTPClient = keyring.NewSafeHTTPClient(10 * time.Minute)
+			cfg.HTTPClient = envelope.NewSafeHTTPClient(10 * time.Minute)
 		}
 	}
 	if cfg.Now == nil {
