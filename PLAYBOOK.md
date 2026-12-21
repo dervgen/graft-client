@@ -282,3 +282,34 @@ wait "${AGENT_PID}" 2>/dev/null || true
 | `ui-api` 返回 `refusing non-loopback bind` | 安全限制：`ui-api` 仅允许绑定 `127.0.0.1` 或 `localhost` |
 | `login` 报错 `non-loopback http://` | 远程控制台必须使用 `https://`；`http://` 仅放行回环演示地址 |
 | Windows 测试 `sandbox_profiles_test` | 确保运行最新代码（已统一使用 POSIX `path.Clean` 生成 macOS SBPL 路径） |
+
+---
+
+## 7. 使用 Antigravity 联调本地 `stdio` 插件（可选）
+
+可将 **Antigravity** 作为快速联调客户端，先单独验证本机 MCP `stdio` 插件（如 `plugins/playwright`）的工具描述与报错边界，再接入目标远程 Web 客户端做最终完整验收（Antigravity 与远程 Web 客户端在 OAuth 回调域名、指令注入与确认弹窗粒度上存在差异，联调通过后仍须在目标 Web 客户端实测一次）。
+
+### 7.1 在 `~/.gemini/config/mcp_config.json` 直连 `plugins/playwright`
+
+> **Windows 注意**：请直接指向 `node.exe` 与 JS 入口文件，避免使用 `.cmd` / `.bat` shim；所有诊断日志必须写入 `stderr`，禁止污染 `stdout` JSON-RPC 流。
+
+```json
+{
+  "mcpServers": {
+    "graft-playwright-local": {
+      "command": "node",
+      "args": ["/absolute/path/to/graft-client/plugins/playwright/server.mjs"],
+      "timeoutSeconds": 60
+    }
+  }
+}
+```
+
+Windows 示例可将 `"command"` 设为 `"node.exe"` 并将入口路径改为绝对路径（如 `"C:/path/to/graft-client/plugins/playwright/server.mjs"`）。
+
+### 7.2 联调验证要点
+
+1. 先运行插件自带单测（`cd plugins/playwright && npm test`）确认策略护栏绿灯。
+2. 在 Antigravity 中确认工具列表可正常加载，调用 `navigate` 访问本地 `http://127.0.0.1:<port>` 测试页并通过 `snapshot` / `screenshot` 检查回传体积（`<= 2 MiB`）。
+3. 反向验证：对受限域名与云元数据地址（详见 `plugins/playwright/README.md`）必须被策略硬拦截。
+4. 联调结束后从 `~/.gemini/config/mcp_config.json` 移除临时条目，避免常驻拉起浏览器子进程。
