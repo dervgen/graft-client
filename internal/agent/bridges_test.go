@@ -76,11 +76,23 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildRuntimeBridges: %v", err)
 	}
-	if !b1.Wired.HasInitEnv || !b1.Wired.HasFleetStore || !b1.Wired.HasReviews {
+	if !b1.Wired.HasInitEnv || !b1.Wired.HasRemoteRunner || !b1.Wired.HasFleetStore || !b1.Wired.HasReviews {
 		t.Fatalf("unexpected wired flags: %+v", b1.Wired)
 	}
-	if b1.Wired.HasForker || b1.Wired.HasGitHub || b1.Wired.HasRemoteRunner || b1.Wired.HasFleetSync {
+	if b1.Wired.HasForker || b1.Wired.HasGitHub || b1.Wired.HasFleetSync {
 		t.Fatalf("unimplemented bridges must remain false: %+v", b1.Wired)
+	}
+	if b1.RemoteRunner == nil {
+		t.Fatal("expected non-nil RemoteRunner bridge")
+	}
+	if targets, _ := b1.RemoteRunner.ListSSHTargets(); len(targets) != 0 {
+		t.Fatalf("expected empty initial SSH targets, got %+v", targets)
+	}
+	if colab := b1.RemoteRunner.ListColab(); len(colab.Accounts) != 0 {
+		t.Fatalf("expected empty initial Colab accounts, got %+v", colab)
+	}
+	if slices.Contains(b1.UnwiredCaps, "allow_ssh") || slices.Contains(b1.UnwiredCaps, "allow_colab") {
+		t.Fatalf("allow_ssh and allow_colab must not appear in UnwiredCaps: %v", b1.UnwiredCaps)
 	}
 
 	// Verify directory layout uses plain store directory names, not *.json directories.
@@ -152,12 +164,13 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 
 	// ToolsExecutorAdapter.RunningTaskIDs delegates safely (empty when no task running).
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
-		Registry: reg,
-		Notes:    b1.Notes,
-		Fleets:   b1.Fleets,
-		Reviews:  b1.Reviews,
-		InitEnv:  b1.InitEnv,
-		MaxMode:  workspace.ModeExec,
+		Registry:     reg,
+		Notes:        b1.Notes,
+		Fleets:       b1.Fleets,
+		Reviews:      b1.Reviews,
+		InitEnv:      b1.InitEnv,
+		RemoteRunner: b1.RemoteRunner,
+		MaxMode:      workspace.ModeExec,
 	})
 	if err != nil {
 		t.Fatal(err)

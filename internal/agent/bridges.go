@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/dervgen/graft-client/internal/devenv"
+	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/internal/workspace"
 	"github.com/dervgen/graft-client/protocol"
@@ -23,13 +24,16 @@ type WiredBridges struct {
 	HasReviews      bool
 }
 
+var _ tools.RemoteRunnerBridge = (*remoterun.Store)(nil)
+
 // DefaultWiredBridges returns the bridge capabilities wired by graft-agent run
 // so cmdDoctor and runtime construction share a single source of truth.
 func DefaultWiredBridges() WiredBridges {
 	return WiredBridges{
-		HasInitEnv:    true,
-		HasFleetStore: true,
-		HasReviews:    true,
+		HasInitEnv:      true,
+		HasRemoteRunner: true,
+		HasFleetStore:   true,
+		HasReviews:      true,
 	}
 }
 
@@ -115,6 +119,7 @@ type RuntimeBridges struct {
 	Fleets        *workspace.FleetStore
 	Reviews       *workspace.ReviewStore
 	InitEnv       tools.InitEnvBridge
+	RemoteRunner  tools.RemoteRunnerBridge
 	Wired         WiredBridges
 	EffectiveCaps protocol.AgentCapabilities
 	UnwiredCaps   []string
@@ -147,8 +152,20 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if reg != nil {
 		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
 	}
+	var rrStore *remoterun.Store
+	if cfg.DataDir != "" {
+		rrStore, err = remoterun.NewStore(remoterun.StoreConfig{
+			DataDir:          cfg.DataDir,
+			AllowAutoKeyFile: true,
+			Logger:           logger,
+		})
+		if err != nil {
+			return RuntimeBridges{}, fmt.Errorf("agent: init remote runner store: %w", err)
+		}
+	}
 	wired := DefaultWiredBridges()
 	wired.HasInitEnv = initEnv != nil
+	wired.HasRemoteRunner = rrStore != nil
 	wired.HasFleetStore = fleets != nil
 	wired.HasReviews = reviews != nil
 	return RuntimeBridges{
@@ -156,6 +173,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		Fleets:        fleets,
 		Reviews:       reviews,
 		InitEnv:       initEnv,
+		RemoteRunner:  rrStore,
 		Wired:         wired,
 		EffectiveCaps: EffectiveCapabilities(cfg.Capabilities, wired),
 		UnwiredCaps:   UnwiredCapabilities(cfg.Capabilities, wired),
