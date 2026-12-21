@@ -7,8 +7,12 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
 
+function stripComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+}
+
 test("service-worker does not import console-client.js (zero external calls by default)", () => {
-  const sw = fs.readFileSync(path.join(extDir, "background/service-worker.js"), "utf8");
+  const sw = stripComments(fs.readFileSync(path.join(extDir, "background/service-worker.js"), "utf8"));
   assert.ok(!sw.includes("console-client"), "service-worker must not wire console-client.js by default");
   assert.ok(!/\bfetch\s*\(/.test(sw), "service-worker must not perform external fetch calls");
   assert.ok(!sw.includes("XMLHttpRequest"), "service-worker must not use XMLHttpRequest");
@@ -16,7 +20,7 @@ test("service-worker does not import console-client.js (zero external calls by d
 
 test("content and page-bridge scripts have zero fetch/XHR hooks", () => {
   for (const rel of ["content/content.js", "content/page-bridge.js"]) {
-    const src = fs.readFileSync(path.join(extDir, rel), "utf8");
+    const src = stripComments(fs.readFileSync(path.join(extDir, rel), "utf8"));
     assert.ok(!src.includes("XMLHttpRequest"), `${rel} must not reference XMLHttpRequest`);
     assert.ok(!src.includes("window.fetch"), `${rel} must not patch window.fetch`);
     assert.ok(!src.includes("globalThis.fetch"), `${rel} must not patch globalThis.fetch`);
