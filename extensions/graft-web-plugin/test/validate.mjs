@@ -167,4 +167,21 @@ for (const tool of TOOLS) {
   );
 }
 
-console.log(`validate OK: ${TOOLS.length} tools synced with catalog.go, MV3 + i18n + zero-RPC + icons + LF verified.`);
+// 6. Zero-drift cross-check against protocol/tools.json SSOT (including risk tiers).
+const toolsSSOT = JSON.parse(fs.readFileSync(path.join(repoRoot, "protocol/tools.json"), "utf8"));
+const ssotAgentTools = new Map(
+  (toolsSSOT.active_tools || []).filter((t) => t.scope === "agent").map((t) => [t.name, t]),
+);
+assert.equal(
+  TOOLS.length,
+  ssotAgentTools.size,
+  `tool count mismatch: extension has ${TOOLS.length}, protocol/tools.json has ${ssotAgentTools.size}`,
+);
+for (const tool of TOOLS) {
+  const ssot = ssotAgentTools.get(tool.name);
+  assert.ok(ssot, `extension tool ${tool.name} missing in protocol/tools.json`);
+  assert.equal(tool.title, ssot.title, `SSOT title mismatch for ${tool.name}`);
+  assert.equal(tool.tier, ssot.default_tier, `SSOT default_tier mismatch for ${tool.name}`);
+}
+
+console.log(`validate OK: ${TOOLS.length} tools synced with catalog.go & protocol/tools.json, MV3 + i18n + zero-RPC + icons + LF verified.`);

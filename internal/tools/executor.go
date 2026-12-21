@@ -120,6 +120,8 @@ type ExecutorConfig struct {
 	IsLoopbackListen          bool
 	ConsoleBaseURL            string
 	AllowedCommands           []string
+	CommandProfiles           []string
+	CustomCommands            []CustomCommandSpec
 }
 
 // ImageContent carries a base64-encoded image returned by multimodal MCP tools (e.g. read_file mode='image').

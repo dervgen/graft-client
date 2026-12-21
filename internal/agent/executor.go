@@ -13,10 +13,13 @@ import (
 // ToolsExecutorAdapter bridges internal/tools.Executor into agent.LocalExecutor,
 // ensuring local redaction before any output leaves the user's machine.
 type ToolsExecutorAdapter struct {
-	Executor    *tools.Executor
-	Registry    *workspace.Registry
-	Redactor    *telemetry.Redactor
-	SandboxKind protocol.SandboxTier
+	Executor        *tools.Executor
+	Registry        *workspace.Registry
+	Redactor        *telemetry.Redactor
+	PluginHost      *PluginHost
+	Permissions     []PermissionRule
+	ApprovalHandler func(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool
+	SandboxKind     protocol.SandboxTier
 }
 
 // DetectDefaultSandboxTier reports the real OS containment tier available on this host.
@@ -57,6 +60,38 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 	}
 	if emitChunk != nil {
 		emitChunk("status", "executing "+req.Tool)
+	}
+	if len(a.Permissions) > 0 {
+		eff, rule := EvaluateToolPermissions(a.Permissions, req.Tool, req.Arguments, EffectAllow)
+		if eff == EffectDeny {
+			msg := "permission denied by local agent rule"
+			if rule != nil {
+				msg = "permission denied by local agent rule (" + rule.Action + " " + rule.Resource + ")"
+			}
+			return protocol.CallResult{
+				Text:      msg,
+				IsError:   true,
+				ErrorCode: protocol.ErrCodeAgentDenied,
+			}
+		}
+		if eff == EffectAsk && (a.ApprovalHandler == nil || !a.ApprovalHandler(ctx, req, rule)) {
+			msg := "approval required by local agent rule"
+			if rule != nil {
+				msg = "approval required by local agent rule (" + rule.Action + " " + rule.Resource + ")"
+			}
+			return protocol.CallResult{
+				Text:      msg,
+				IsError:   true,
+				ErrorCode: protocol.ErrCodeApprovalDenied,
+			}
+		}
+	}
+	if a.PluginHost != nil && a.PluginHost.HasTool(req.Tool) {
+		res := a.PluginHost.Call(ctx, req.Tool, req.Arguments)
+		if a.Redactor != nil {
+			res.Text = a.Redactor.RedactString(res.Text)
+		}
+		return res
 	}
 	res := a.Executor.Execute(ctx, req.Tool, req.Arguments, callerMode)
 	text := res.Text

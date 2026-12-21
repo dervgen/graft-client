@@ -1,0 +1,204 @@
+package agent
+
+import (
+	"fmt"
+	"path"
+	"strings"
+)
+
+// PermissionEffect is the action outcome of an ordered permission rule.
+type PermissionEffect string
+
+const (
+	EffectAllow PermissionEffect = "allow"
+	EffectAsk   PermissionEffect = "ask"
+	EffectDeny  PermissionEffect = "deny"
+)
+
+// PermissionRule mirrors OpenCode-style ordered rules: rules are evaluated in order
+// and the last matching rule wins (broad catch-alls first, specific overrides last).
+// Rules can only tighten or gate local execution; they can never escalate past MaxMode.
+type PermissionRule struct {
+	Action   string           `json:"action"`   // e.g. "*", "read_file", "edit_file", "run_command", "ext_playwright_*"
+	Resource string           `json:"resource"` // glob pattern over path, argv string, or URL
+	Effect   PermissionEffect `json:"effect"`   // "allow" | "ask" | "deny"
+}
+
+// ValidatePermissionRules ensures all configured rules use valid effects and non-empty fields.
+func ValidatePermissionRules(rules []PermissionRule) error {
+	for i, r := range rules {
+		if strings.TrimSpace(r.Action) == "" {
+			return fmt.Errorf("agent: permissions[%d].action is required", i)
+		}
+		if strings.TrimSpace(r.Resource) == "" {
+			return fmt.Errorf("agent: permissions[%d].resource is required", i)
+		}
+		switch r.Effect {
+		case EffectAllow, EffectAsk, EffectDeny:
+		default:
+			return fmt.Errorf("agent: permissions[%d].effect %q must be allow, ask, or deny", i, r.Effect)
+		}
+	}
+	return nil
+}
+
+func effectSeverity(e PermissionEffect) int {
+	switch e {
+	case EffectDeny:
+		return 3
+	case EffectAsk:
+		return 2
+	case EffectAllow:
+		return 1
+	default:
+		return 3 // fail-closed
+	}
+}
+
+// EvaluatePermissions evaluates ordered rules against (action, resource) and returns the
+// winning effect (last match wins). When no rule matches, defaultEffect is returned.
+func EvaluatePermissions(rules []PermissionRule, action, resource string, defaultEffect PermissionEffect) (PermissionEffect, *PermissionRule) {
+	act := strings.ToLower(strings.TrimSpace(action))
+	res := strings.TrimSpace(resource)
+	effect := defaultEffect
+	var matched *PermissionRule
+	for i := range rules {
+		r := &rules[i]
+		if !wildcardMatch(strings.ToLower(strings.TrimSpace(r.Action)), act) {
+			continue
+		}
+		if !wildcardMatch(strings.TrimSpace(r.Resource), res) {
+			continue
+		}
+		effect = r.Effect
+		matched = r
+	}
+	return effect, matched
+}
+
+// EvaluateToolPermissions evaluates ordered rules across ALL candidate resources extracted
+// from tool args (including batch_edits[*].path, rename_to, and files[*].path) and returns
+// the strictest outcome (deny > ask > allow) so batch payloads cannot bypass path rules.
+func EvaluateToolPermissions(rules []PermissionRule, tool string, args map[string]any, defaultEffect PermissionEffect) (PermissionEffect, *PermissionRule) {
+	resources := ExtractPermissionResources(tool, args)
+	worst := defaultEffect
+	var worstRule *PermissionRule
+	first := true
+	for _, res := range resources {
+		eff, rule := EvaluatePermissions(rules, tool, res, defaultEffect)
+		if first || effectSeverity(eff) > effectSeverity(worst) {
+			worst = eff
+			worstRule = rule
+			first = false
+		}
+		if worst == EffectDeny {
+			return worst, worstRule
+		}
+	}
+	return worst, worstRule
+}
+
+// wildcardMatch supports '*' (any sequence including '/') and '?' (single byte),
+// matching case-insensitively so rules behave consistently across Windows and POSIX.
+func wildcardMatch(pattern, value string) bool {
+	if pattern == "*" {
+		return true
+	}
+	if !strings.ContainsAny(pattern, "*?") {
+		return strings.EqualFold(pattern, value)
+	}
+	return matchStar(strings.ToLower(pattern), strings.ToLower(value))
+}
+
+func matchStar(p, s string) bool {
+	pi, si := 0, 0
+	starIdx := -1
+	matchIdx := 0
+	for si < len(s) {
+		if pi < len(p) && (p[pi] == '?' || p[pi] == s[si]) {
+			pi++
+			si++
+		} else if pi < len(p) && p[pi] == '*' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(p) && p[pi] == '*' {
+		pi++
+	}
+	return pi == len(p)
+}
+
+func cleanRulePath(raw string) string {
+	return path.Clean(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"))
+}
+
+// ExtractPermissionResources returns every target resource referenced by a tool call
+// (argv, path, rename_to, batch_edits[*], files[*], url, repo_url, target_id).
+func ExtractPermissionResources(tool string, args map[string]any) []string {
+	var out []string
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	if rawArgv, ok := args["argv"]; ok {
+		if slice, ok := rawArgv.([]any); ok {
+			parts := make([]string, 0, len(slice))
+			for _, item := range slice {
+				if s, ok := item.(string); ok {
+					parts = append(parts, s)
+				}
+			}
+			if len(parts) > 0 {
+				add(strings.Join(parts, " "))
+			}
+		} else if slice, ok := rawArgv.([]string); ok && len(slice) > 0 {
+			add(strings.Join(slice, " "))
+		}
+	}
+	for _, key := range []string{"url", "path", "rename_to", "repo_url", "target_id"} {
+		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
+			if key == "path" || key == "rename_to" {
+				add(cleanRulePath(v))
+			} else {
+				add(v)
+			}
+		}
+	}
+	for _, listKey := range []string{"batch_edits", "files"} {
+		items, ok := args[listKey].([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if p, ok := m["path"].(string); ok && strings.TrimSpace(p) != "" {
+				add(cleanRulePath(p))
+			}
+			if rt, ok := m["rename_to"].(string); ok && strings.TrimSpace(rt) != "" {
+				add(cleanRulePath(rt))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{tool}
+	}
+	return out
+}
+
+// ExtractPermissionResource returns the primary target resource for backwards compatibility.
+func ExtractPermissionResource(tool string, args map[string]any) string {
+	return ExtractPermissionResources(tool, args)[0]
+}

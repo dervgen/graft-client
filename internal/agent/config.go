@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/dervgen/graft-client/internal/atomicfile"
+	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
 )
 
@@ -55,6 +56,11 @@ type Config struct {
 	AllowedRoots       []string                   `json:"allowed_roots,omitempty"`
 	Capabilities       protocol.AgentCapabilities `json:"capabilities"`
 	AllowedCommands    []string                   `json:"allowed_commands,omitempty"`
+	CommandProfiles    []string                   `json:"command_profiles,omitempty"`
+	CustomCommands     []tools.CustomCommandSpec  `json:"custom_commands,omitempty"`
+	Permissions        []PermissionRule           `json:"permissions,omitempty"`
+	Plugins            map[string]PluginConfig    `json:"plugins,omitempty"`
+	GlobalRulesPath    string                     `json:"global_rules_path,omitempty"`
 	Projects           []ProjectConfig            `json:"projects,omitempty"`
 	Labels             []string                   `json:"labels,omitempty"`
 	TokenFile          string                     `json:"token_file,omitempty"`
@@ -230,6 +236,20 @@ func ValidateConfig(cfg Config) error {
 	case "", "debug", "info", "warn", "warning", "error":
 	default:
 		return fmt.Errorf("agent: logging.level must be debug, info, warn, or error (got %q)", cfg.Logging.Level)
+	}
+	if err := tools.ValidateProfileIDs(cfg.CommandProfiles); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
+	if err := tools.ValidateCustomCommands(cfg.CustomCommands); err != nil {
+		return fmt.Errorf("agent: %w", err)
+	}
+	if err := ValidatePermissionRules(cfg.Permissions); err != nil {
+		return err
+	}
+	for id := range cfg.Plugins {
+		if err := ValidatePluginID(id); err != nil {
+			return err
+		}
 	}
 	seenAliases := make(map[string]bool, len(cfg.Projects))
 	for _, proj := range cfg.Projects {

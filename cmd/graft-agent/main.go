@@ -274,6 +274,15 @@ func cmdRun(args []string) error {
 	}
 	logger := slog.New(act.NewLogHandler(os.Stdout))
 
+	effectiveProfiles := cfg.CommandProfiles
+	if len(effectiveProfiles) == 0 {
+		effectiveProfiles = tools.DefaultEnabledProfileIDs()
+	}
+	effectiveAllowed := cfg.AllowedCommands
+	if len(effectiveAllowed) == 0 && (len(cfg.CommandProfiles) > 0 || len(cfg.CustomCommands) > 0) {
+		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
+	}
+
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
 		Registry:           reg,
 		MaxMode:            maxMode,
@@ -281,7 +290,9 @@ func cmdRun(args []string) error {
 		MaxExecConcurrency: cfg.MaxExecConcurrency,
 		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
 		IsLoopbackListen:   cfg.AllowUnsandboxed,
-		AllowedCommands:    cfg.AllowedCommands,
+		AllowedCommands:    effectiveAllowed,
+		CommandProfiles:    effectiveProfiles,
+		CustomCommands:     cfg.CustomCommands,
 		Capabilities: tools.CapabilityPolicy{
 			AllowMCPFork:        cfg.Capabilities.AllowFork,
 			AllowMCPGitHub:      cfg.Capabilities.AllowGitHub,
@@ -299,10 +310,28 @@ func cmdRun(args []string) error {
 	}
 	defer execSvc.Close()
 
+	pluginHost := agent.NewPluginHost(redactor)
+	defer pluginHost.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for id, pcfg := range cfg.Plugins {
+		if !pcfg.Enabled {
+			continue
+		}
+		descs, pErr := pluginHost.Start(ctx, id, pcfg)
+		if pErr != nil {
+			logger.Warn("failed to start optional plugin", "plugin", id, "error", pErr)
+			continue
+		}
+		logger.Info("started local MCP plugin", "plugin", id, "tools", len(descs))
+	}
+
 	adapter := &agent.ToolsExecutorAdapter{
 		Executor:    execSvc,
 		Registry:    reg,
 		Redactor:    redactor,
+		PluginHost:  pluginHost,
+		Permissions: cfg.Permissions,
 		SandboxKind: tier,
 	}
 	runner, err := agent.NewRunner(cfg, tok, version, adapter, logger)
@@ -310,9 +339,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	runner.SetActivityStore(act)
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	runner.SetPluginHost(pluginHost)
 	_ = act.RecordOperation(agent.OperationRecord{
 		Event:       "agent_start",
 		AgentID:     cfg.AgentID,
