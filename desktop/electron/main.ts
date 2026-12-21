@@ -236,33 +236,47 @@ app.whenReady().then(async () => {
 
 async function shutdownLocalAPI(): Promise<void> {
   const proc = agentProc;
-  if (!proc || proc.killed) {
-    agentProc = null;
+  const baseURL = localBaseURL;
+  const token = localToken;
+  agentProc = null;
+  localBaseURL = "";
+  localToken = "";
+  if (!proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
     return;
   }
   const exited = new Promise<void>((resolve) => {
     proc.once("exit", () => resolve());
   });
-  if (localBaseURL && localToken) {
-    try {
-      await fetch(`${localBaseURL}/local/v1/shutdown`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${localToken}` },
-        signal: AbortSignal.timeout(1500),
-      });
-    } catch {
-      // Fall back to SIGTERM below if shutdown RPC fails or times out.
+  let sigtermTimer: NodeJS.Timeout | undefined;
+  let waitTimer: NodeJS.Timeout | undefined;
+  try {
+    if (baseURL && token) {
+      try {
+        await fetch(`${baseURL}/local/v1/shutdown`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(1500),
+        });
+      } catch {
+        // Fall back to SIGTERM below if shutdown RPC fails or times out.
+      }
+      sigtermTimer = setTimeout(() => {
+        if (!proc.killed && proc.exitCode === null) proc.kill("SIGTERM");
+      }, 1500);
+      await Promise.race([
+        exited,
+        new Promise<void>((resolve) => {
+          waitTimer = setTimeout(resolve, 2000);
+        }),
+      ]);
     }
-    const timer = setTimeout(() => {
-      if (!proc.killed) proc.kill("SIGTERM");
-    }, 1500);
-    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 2000))]);
-    clearTimeout(timer);
+  } finally {
+    if (sigtermTimer) clearTimeout(sigtermTimer);
+    if (waitTimer) clearTimeout(waitTimer);
   }
-  if (!proc.killed && proc.exitCode === null) {
+  if (!proc.killed && proc.exitCode === null && proc.signalCode === null) {
     proc.kill("SIGTERM");
   }
-  agentProc = null;
 }
 
 app.on("before-quit", (ev) => {

@@ -23,6 +23,16 @@ type WiredBridges struct {
 	HasReviews      bool
 }
 
+// DefaultWiredBridges returns the bridge capabilities wired by graft-agent run
+// so cmdDoctor and runtime construction share a single source of truth.
+func DefaultWiredBridges() WiredBridges {
+	return WiredBridges{
+		HasInitEnv:    true,
+		HasFleetStore: true,
+		HasReviews:    true,
+	}
+}
+
 // EffectiveCapabilities intersects requested AgentCapabilities with actually wired bridges
 // so graft-agent never falsely advertises unavailable tools to graft-console.
 func EffectiveCapabilities(requested protocol.AgentCapabilities, wired WiredBridges) protocol.AgentCapabilities {
@@ -137,11 +147,10 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if reg != nil {
 		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
 	}
-	wired := WiredBridges{
-		HasInitEnv:    initEnv != nil,
-		HasFleetStore: fleets != nil,
-		HasReviews:    reviews != nil,
-	}
+	wired := DefaultWiredBridges()
+	wired.HasInitEnv = initEnv != nil
+	wired.HasFleetStore = fleets != nil
+	wired.HasReviews = reviews != nil
 	return RuntimeBridges{
 		Notes:         notes,
 		Fleets:        fleets,

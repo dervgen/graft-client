@@ -540,11 +540,7 @@ func cmdDoctor(args []string) error {
 		profiles = tools.DefaultEnabledProfileIDs()
 	}
 	fmt.Printf("command_profiles=%s\n", strings.Join(profiles, ","))
-	unwired := agent.UnwiredCapabilities(cfg.Capabilities, agent.WiredBridges{
-		HasInitEnv:    true,
-		HasFleetStore: true,
-		HasReviews:    true,
-	})
+	unwired := agent.UnwiredCapabilities(cfg.Capabilities, agent.DefaultWiredBridges())
 	if len(unwired) > 0 {
 		fmt.Printf("unwired_capabilities=%s\n", strings.Join(unwired, ","))
 	} else {

@@ -237,7 +237,7 @@ export function App(): React.JSX.Element {
   const loadActivity = useCallback(async () => {
     setLoadingActivity(true);
     try {
-      const [opsRes, sessRes, cmdRes, fileRes, prRes, logsRes] = await Promise.all([
+      const results = await Promise.allSettled([
         window.graftDesktop.listOperations({
           limit: 100,
           ...(opsStatus ? { status: opsStatus } : {}),
@@ -253,23 +253,50 @@ export function App(): React.JSX.Element {
           ...(logQuery.trim() ? { q: logQuery.trim() } : {}),
         }),
       ]);
-      setOperations(opsRes.operations ?? []);
-      setOpsTotal(opsRes.total ?? 0);
-      setOpsPath(opsRes.path ?? "");
-      setSessions(sessRes.sessions ?? []);
-      setSessionsTotal(sessRes.total ?? 0);
-      setCommands(cmdRes.commands ?? []);
-      setCommandsTotal(cmdRes.total ?? 0);
-      setFileAccesses(fileRes.files ?? []);
-      setFilesTotal(fileRes.total ?? 0);
-      setPullRequests(prRes.pull_requests ?? []);
-      setPrsTotal(prRes.total ?? 0);
-      setLogs(logsRes.logs ?? []);
-      setLogsTotal(logsRes.total ?? 0);
-      setLogsPath(logsRes.path ?? "");
+      const [opsR, sessR, cmdR, fileR, prR, logsR] = results;
+      const errors: string[] = [];
+      if (opsR.status === "fulfilled") {
+        setOperations(opsR.value.operations ?? []);
+        setOpsTotal(opsR.value.total ?? 0);
+        setOpsPath(opsR.value.path ?? "");
+      } else {
+        errors.push(`operations: ${errorMessage(opsR.reason)}`);
+      }
+      if (sessR.status === "fulfilled") {
+        setSessions(sessR.value.sessions ?? []);
+        setSessionsTotal(sessR.value.total ?? 0);
+      } else {
+        errors.push(`sessions: ${errorMessage(sessR.reason)}`);
+      }
+      if (cmdR.status === "fulfilled") {
+        setCommands(cmdR.value.commands ?? []);
+        setCommandsTotal(cmdR.value.total ?? 0);
+      } else {
+        errors.push(`commands: ${errorMessage(cmdR.reason)}`);
+      }
+      if (fileR.status === "fulfilled") {
+        setFileAccesses(fileR.value.files ?? []);
+        setFilesTotal(fileR.value.total ?? 0);
+      } else {
+        errors.push(`files: ${errorMessage(fileR.reason)}`);
+      }
+      if (prR.status === "fulfilled") {
+        setPullRequests(prR.value.pull_requests ?? []);
+        setPrsTotal(prR.value.total ?? 0);
+      } else {
+        errors.push(`prs: ${errorMessage(prR.reason)}`);
+      }
+      if (logsR.status === "fulfilled") {
+        setLogs(logsR.value.logs ?? []);
+        setLogsTotal(logsR.value.total ?? 0);
+        setLogsPath(logsR.value.path ?? "");
+      } else {
+        errors.push(`logs: ${errorMessage(logsR.reason)}`);
+      }
       setLastActivityAt(Date.now());
-    } catch (err) {
-      setError(errorMessage(err));
+      if (errors.length > 0) {
+        setError(errors.join("; "));
+      }
     } finally {
       setLoadingActivity(false);
     }

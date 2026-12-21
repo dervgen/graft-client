@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -118,14 +119,35 @@ func (r *Runner) PolicyRevision() int64 {
 	return r.policyRevision
 }
 
-// LastPolicy returns a copy of the latest synced PolicyDocument, if any.
+func clonePolicyDocument(doc protocol.PolicyDocument) protocol.PolicyDocument {
+	cp := doc
+	if doc.TierOverrides != nil {
+		cp.TierOverrides = maps.Clone(doc.TierOverrides)
+	}
+	if doc.ToolOverrides != nil {
+		cp.ToolOverrides = maps.Clone(doc.ToolOverrides)
+	}
+	if doc.CommandRules != nil {
+		cp.CommandRules = make([]protocol.CommandRule, len(doc.CommandRules))
+		for i, r := range doc.CommandRules {
+			rc := r
+			if r.Prefix != nil {
+				rc.Prefix = append([]string(nil), r.Prefix...)
+			}
+			cp.CommandRules[i] = rc
+		}
+	}
+	return cp
+}
+
+// LastPolicy returns a deep copy of the latest synced PolicyDocument, if any.
 func (r *Runner) LastPolicy() (protocol.PolicyDocument, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.lastPolicy == nil {
 		return protocol.PolicyDocument{}, false
 	}
-	return *r.lastPolicy, true
+	return clonePolicyDocument(*r.lastPolicy), true
 }
 
 func (r *Runner) getActivity() *ActivityStore {
@@ -493,13 +515,20 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 }
 
 func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocument) {
+	if doc.Revision <= 0 {
+		if r.logger != nil {
+			r.logger.WarnContext(ctx, "ignoring policy_sync with non-positive revision", "revision", doc.Revision)
+		}
+		return
+	}
 	r.mu.Lock()
-	if r.lastPolicy != nil && doc.Revision < r.policyRevision {
+	if r.lastPolicy != nil && doc.Revision <= r.policyRevision {
 		r.mu.Unlock()
 		return
 	}
-	cp := doc
-	r.lastPolicy = &cp
+	stored := clonePolicyDocument(doc)
+	callbackCopy := clonePolicyDocument(doc)
+	r.lastPolicy = &stored
 	r.policyRevision = doc.Revision
 	fn := r.onPolicySync
 	r.mu.Unlock()
@@ -518,7 +547,7 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 		r.logger.InfoContext(ctx, "synced policy document from console", "revision", doc.Revision, "default_mode", doc.DefaultMode)
 	}
 	if fn != nil {
-		fn(cp)
+		fn(callbackCopy)
 	}
 }
 

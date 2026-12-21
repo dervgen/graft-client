@@ -40,9 +40,11 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 			id  string
 			doc protocol.PolicyDocument
 		}{
-			{id: "10", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "ask"}},
-			{id: "11", doc: protocol.PolicyDocument{Revision: 3, DefaultMode: "turbo"}}, // stale, must be ignored
-			{id: "12", doc: protocol.PolicyDocument{Revision: 7, DefaultMode: "review"}},
+			{id: "9", doc: protocol.PolicyDocument{Revision: 0, DefaultMode: "turbo"}}, // non-positive, must be ignored
+			{id: "10", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "ask", TierOverrides: map[string]bool{"A": true}, CommandRules: []protocol.CommandRule{{Program: "git", Prefix: []string{"status"}}}}},
+			{id: "10b", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "turbo"}}, // duplicate revision, must be ignored
+			{id: "11", doc: protocol.PolicyDocument{Revision: 3, DefaultMode: "turbo"}},  // stale, must be ignored
+			{id: "12", doc: protocol.PolicyDocument{Revision: 7, DefaultMode: "review", TierOverrides: map[string]bool{"A": true}, CommandRules: []protocol.CommandRule{{Program: "go", Prefix: []string{"test"}}}}},
 		}
 		for _, ev := range events {
 			_ = protocol.WriteSSEJSON(w, ev.id, protocol.EventPolicySync, ev.doc)
@@ -72,6 +74,13 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 	// Calling runner.PolicyRevision() inside callback verifies runner mutex is released before invoking handler.
 	runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
 		cur := runner.PolicyRevision()
+		// Mutate callback copy to verify Runner's stored copy is isolated (deep-cloned).
+		if doc.TierOverrides != nil {
+			doc.TierOverrides["C"] = true
+		}
+		if len(doc.CommandRules) > 0 && len(doc.CommandRules[0].Prefix) > 0 {
+			doc.CommandRules[0].Prefix[0] = "MUTATED"
+		}
 		mu.Lock()
 		seenRevs = append(seenRevs, cur)
 		mu.Unlock()
@@ -104,6 +113,14 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 	doc, ok := runner.LastPolicy()
 	if !ok || doc.Revision != 7 || doc.DefaultMode != "review" {
 		t.Fatalf("LastPolicy() = (%+v, %v), want rev=7 mode=review", doc, ok)
+	}
+	if doc.TierOverrides["C"] || len(doc.CommandRules) != 1 || doc.CommandRules[0].Prefix[0] != "test" {
+		t.Fatalf("callback mutation leaked into stored policy: %+v", doc)
+	}
+	doc.TierOverrides["B"] = true
+	doc2, _ := runner.LastPolicy()
+	if doc2.TierOverrides["B"] {
+		t.Fatalf("LastPolicy() mutation leaked into stored policy: %+v", doc2)
 	}
 	mu.Lock()
 	gotSeen := append([]int64(nil), seenRevs...)
