@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Tray } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -9,7 +9,10 @@ let agentProc: ChildProcessWithoutNullStreams | null = null;
 let localBaseURL = "";
 let localToken = "";
 let mainWin: BrowserWindow | null = null;
+let tray: Tray | null = null;
 let isQuitting = false;
+let shutdownStarted = false;
+let agentRunning = false;
 
 function resolveAgentBinary(): string {
   if (process.env.GRAFT_AGENT_BIN && process.env.GRAFT_AGENT_BIN.trim()) {
@@ -63,11 +66,15 @@ async function startLocalAPI(): Promise<void> {
     child.once("exit", (code) => {
       clearTimeout(timer);
       rl.close();
+      agentRunning = false;
+      updateTrayMenu();
       if (!localBaseURL) {
         reject(new Error(`graft-agent ui-api exited early with code ${code ?? "null"}`));
       }
     });
   });
+  agentRunning = true;
+  updateTrayMenu();
 }
 
 async function callLocalAPI(method: string, route: string, body?: unknown): Promise<unknown> {
@@ -189,10 +196,77 @@ function registerIPC(): void {
   });
 }
 
-function resolveWindowIcon(): string | undefined {
-  const filename = process.platform === "win32" ? "icon.ico" : "icon.png";
+function resolveAssetPath(filename: string): string | undefined {
   const candidate = path.join(__dirname, "..", "assets", filename);
   return fs.existsSync(candidate) ? candidate : undefined;
+}
+
+function resolveWindowIcon(): string | undefined {
+  return resolveAssetPath(process.platform === "win32" ? "icon.ico" : "icon.png");
+}
+
+function resolveTrayImage(): Electron.NativeImage | undefined {
+  if (process.platform === "darwin") {
+    const templatePath = resolveAssetPath("tray-template.png");
+    if (templatePath) {
+      const img = nativeImage.createFromPath(templatePath);
+      if (!img.isEmpty()) {
+        img.setTemplateImage(true);
+        return img;
+      }
+    }
+  }
+  const primary = process.platform === "win32" ? "icon.ico" : "tray-color.png";
+  const fallback = process.platform === "win32" ? "tray-color.png" : "icon.png";
+  const iconPath = resolveAssetPath(primary) ?? resolveAssetPath(fallback);
+  if (!iconPath) return undefined;
+  const img = nativeImage.createFromPath(iconPath);
+  return img.isEmpty() ? undefined : img;
+}
+
+function showMainWindow(): void {
+  if (!mainWin || mainWin.isDestroyed()) {
+    void createWindow();
+    return;
+  }
+  if (mainWin.isMinimized()) {
+    mainWin.restore();
+  }
+  mainWin.show();
+  mainWin.focus();
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return;
+  const statusLabel = agentRunning ? "graft-agent · Running" : "graft-agent · Stopped";
+  tray.setToolTip(statusLabel);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: statusLabel, enabled: false },
+      { type: "separator" },
+      { label: "Open Local Settings", click: () => showMainWindow() },
+      { type: "separator" },
+      {
+        label: "Quit graft-agent",
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
+}
+
+function createTray(): void {
+  if (tray) return;
+  const image = resolveTrayImage();
+  if (!image) return;
+  tray = new Tray(image);
+  updateTrayMenu();
+  if (process.platform !== "darwin") {
+    tray.on("click", () => showMainWindow());
+    tray.on("double-click", () => showMainWindow());
+  }
 }
 
 async function createWindow(): Promise<void> {
@@ -212,6 +286,16 @@ async function createWindow(): Promise<void> {
       sandbox: true,
     },
   });
+  // Minimize to the system tray on window close while the tray icon is active.
+  mainWin.on("close", (ev) => {
+    if (!isQuitting && tray !== null) {
+      ev.preventDefault();
+      mainWin?.hide();
+    }
+  });
+  mainWin.on("closed", () => {
+    mainWin = null;
+  });
   // Block navigation away from bundled local assets.
   mainWin.webContents.on("will-navigate", (ev) => ev.preventDefault());
   mainWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -224,16 +308,6 @@ async function createWindow(): Promise<void> {
   }
 }
 
-app.whenReady().then(async () => {
-  registerIPC();
-  try {
-    await startLocalAPI();
-  } catch (err) {
-    dialog.showErrorBox("graft-agent startup error", err instanceof Error ? err.message : String(err));
-  }
-  await createWindow();
-});
-
 async function shutdownLocalAPI(): Promise<void> {
   const proc = agentProc;
   const baseURL = localBaseURL;
@@ -241,6 +315,8 @@ async function shutdownLocalAPI(): Promise<void> {
   agentProc = null;
   localBaseURL = "";
   localToken = "";
+  agentRunning = false;
+  updateTrayMenu();
   if (!proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
     return;
   }
@@ -279,16 +355,49 @@ async function shutdownLocalAPI(): Promise<void> {
   }
 }
 
-app.on("before-quit", (ev) => {
-  if (agentProc && !agentProc.killed && !isQuitting) {
-    ev.preventDefault();
-    isQuitting = true;
-    void shutdownLocalAPI().finally(() => {
-      app.quit();
-    });
-  }
-});
-
-app.on("window-all-closed", () => {
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
   app.quit();
-});
+} else {
+  app.on("second-instance", () => showMainWindow());
+
+  app.whenReady().then(async () => {
+    registerIPC();
+    createTray();
+    try {
+      await startLocalAPI();
+    } catch (err) {
+      dialog.showErrorBox("graft-agent startup error", err instanceof Error ? err.message : String(err));
+    }
+    await createWindow();
+  });
+
+  app.on("activate", () => showMainWindow());
+
+  app.on("before-quit", (ev) => {
+    isQuitting = true;
+    if (agentProc && !agentProc.killed && !shutdownStarted) {
+      ev.preventDefault();
+      shutdownStarted = true;
+      void shutdownLocalAPI().finally(() => {
+        if (tray) {
+          tray.destroy();
+          tray = null;
+        }
+        app.quit();
+      });
+      return;
+    }
+    agentRunning = false;
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    if (isQuitting || tray === null) {
+      app.quit();
+    }
+  });
+}
