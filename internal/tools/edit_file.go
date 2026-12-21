@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {

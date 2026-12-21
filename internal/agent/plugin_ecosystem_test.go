@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-client/internal/telemetry"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/telemetry"
 )
 
 func TestPluginCatalogSyncAndPresets(t *testing.T) {

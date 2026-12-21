@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func runToolTestGit(t *testing.T, dir string, args ...string) string {

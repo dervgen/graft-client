@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-common/telemetry"
 )
 
 func TestSQLiteConcurrentRaceStress(t *testing.T) {

@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/telemetry"
+	"github.com/dervgen/graft-common/telemetry"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func writeExecFile(t *testing.T, p, content string) {

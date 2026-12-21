@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func (e *Executor) execRunCommand(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {

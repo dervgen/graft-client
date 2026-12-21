@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func TestListFilesPaginationGitAndWalk(t *testing.T) {

@@ -114,7 +114,7 @@ cd ..
 
 1. **仅出站连接**：`graft-agent` 仅主动出站连接 HTTPS/443（回环地址允许 HTTP）。本地 `ui-api` 强制绑定 `127.0.0.1`/`localhost` 并校验 `>= 16` 字节一次性 Bearer 令牌。
 2. **核心安全数据 100% 本地化**：资源上限、`allowed_roots`、GitHub/GitLab PAT（`git-hosts.enc`）、SSH 私钥、源码、**操作记录（`agent.db`）与日志（`agent.log`）**均仅保存在本机。
-3. **落盘前双侧脱敏**：所有操作参数预览、argv、结果预览与结构化日志在写入磁盘及镜像 stdout 前均经过 `internal/telemetry.Redactor` 与敏感键名过滤。
+3. **落盘前双侧脱敏**：所有操作参数预览、argv、结果预览与结构化日志在写入磁盘及镜像 stdout 前均经过 `github.com/dervgen/graft-common/telemetry.Redactor` 与敏感键名过滤。
 4. **加固零 Tecton Electron**：`desktop/` 强制 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、CSP `connect-src 'none'`，禁止 `dangerouslySetInnerHTML`。
 5. **诚实沙箱档位与桥接能力**：当前实现仅在 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`，其余平台如实上报 `unsandboxed_trusted`（待原生 Seatbelt/JobObject runner 落地后再启用对应档位）。未接入宿主桥接的能力（当前为 `fork_workspace` / GitHub / SSH / Colab）会在心跳与 `doctor` 中如实屏蔽并告警。
 6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。

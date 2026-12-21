@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/atomicfile"
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 const (

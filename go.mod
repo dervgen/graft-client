@@ -2,7 +2,10 @@ module github.com/dervgen/graft-client
 
 go 1.27.4
 
-require modernc.org/sqlite v1.64.0
+require (
+	github.com/dervgen/graft-common v0.1.0
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

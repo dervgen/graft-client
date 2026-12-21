@@ -17,7 +17,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dervgen/graft-client/internal/httpx"
+	"github.com/dervgen/graft-common/httpx"
 )
 
 // LocalAPIServer serves the loopback-only authenticated HTTP API consumed by the

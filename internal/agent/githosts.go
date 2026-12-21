@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/internal/atomicfile"
+	"github.com/dervgen/graft-common/atomicfile"
 )
 
 // GitProvider identifies a supported Git hosting platform.

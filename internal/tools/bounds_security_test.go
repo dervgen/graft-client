@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-client/internal/telemetry"
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func TestOptionalIntBounds(t *testing.T) {

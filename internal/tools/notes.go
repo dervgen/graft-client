@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {

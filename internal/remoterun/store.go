@@ -25,9 +25,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dervgen/graft-client/internal/atomicfile"
-	"github.com/dervgen/graft-client/internal/envelope"
-	"github.com/dervgen/graft-client/internal/workspace"
+	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/envelope"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 var (

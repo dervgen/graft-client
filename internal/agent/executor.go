@@ -5,10 +5,10 @@ import (
 	"errors"
 	"runtime"
 
-	"github.com/dervgen/graft-client/internal/telemetry"
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/internal/workspace"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 // ToolsExecutorAdapter bridges internal/tools.Executor into agent.LocalExecutor,
