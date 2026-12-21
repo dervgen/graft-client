@@ -29,6 +29,7 @@
   let fallbackRafTimerId = null;
   let microtaskRafScheduled = false;
   let inSyntheticRafFlush = false;
+  let cancelledInBatch = null;
   let rafChainDepth = 0;
   const MAX_FAST_RAF_CHAIN = 6;
 
@@ -101,10 +102,15 @@
     }
     const batch = Array.from(pendingRaf.entries());
     pendingRaf.clear();
+    const cancelled = new Set();
+    cancelledInBatch = cancelled;
     const now = performance.now();
     inSyntheticRafFlush = true;
     try {
-      for (const [, entry] of batch) {
+      for (const [id, entry] of batch) {
+        if (cancelled.has(id)) {
+          continue;
+        }
         nativeCancelRaf(entry.nativeId);
         try {
           entry.callback(now);
@@ -116,6 +122,7 @@
       }
     } finally {
       inSyntheticRafFlush = false;
+      cancelledInBatch = null;
       if (pendingRaf.size === 0) {
         rafChainDepth = 0;
       }
@@ -165,6 +172,9 @@
     };
 
     window.cancelAnimationFrame = function patchedCancelAnimationFrame(id) {
+      if (cancelledInBatch && cancelledInBatch.has(id)) {
+        return;
+      }
       const entry = pendingRaf.get(id);
       if (entry) {
         pendingRaf.delete(id);
@@ -173,6 +183,10 @@
           clearTimeout(fallbackRafTimerId);
           fallbackRafTimerId = null;
         }
+        return;
+      }
+      if (cancelledInBatch) {
+        cancelledInBatch.add(id);
         return;
       }
       nativeCancelRaf(id);
@@ -198,7 +212,6 @@
           }
           this._callback(entries, this);
         }, options);
-        activeIOInstances.add(this);
       }
 
       get root() { return this._native.root; }
@@ -209,6 +222,7 @@
         this._disconnected = false;
         this._native.observe(target);
         this._targets.add(target);
+        activeIOInstances.add(this);
         if (isEmulationActive() && isNativelyHidden()) {
           this._scheduleFallbackFlush();
         }
@@ -217,12 +231,17 @@
       unobserve(target) {
         this._native.unobserve(target);
         this._targets.delete(target);
+        this._notifiedTargets.delete(target);
+        if (this._targets.size === 0) {
+          activeIOInstances.delete(this);
+        }
       }
 
       disconnect() {
         this._disconnected = true;
         this._native.disconnect();
         this._targets.clear();
+        this._notifiedTargets = new WeakSet();
         if (this._timer !== null) {
           clearTimeout(this._timer);
           this._timer = null;

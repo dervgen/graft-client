@@ -131,6 +131,7 @@
           ? src.accountPrefix
           : "";
     const url = `https://gemini.google.com${accountPrefix}/app/${cid}`;
+    const updatedMs = typeof src.updatedAt === "string" ? Date.parse(src.updatedAt) : Number.NaN;
     return {
       cid,
       title: sanitizeConversationTitle(src.title || ""),
@@ -138,10 +139,7 @@
       watched: src.watched === true,
       accountPrefix,
       url,
-      updatedAt:
-        typeof src.updatedAt === "string" && src.updatedAt
-          ? src.updatedAt
-          : new Date(0).toISOString(),
+      updatedAt: Number.isFinite(updatedMs) ? new Date(updatedMs).toISOString() : new Date(0).toISOString(),
     };
   }
 

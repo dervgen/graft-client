@@ -30,6 +30,10 @@ function assertFileExists(relPath) {
 const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
 assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
 assert.equal(manifest.default_locale, "en", "default_locale must be en");
+assert.ok(
+  Number.parseInt(String(manifest.minimum_chrome_version || "0"), 10) >= 114,
+  "minimum_chrome_version must be >= 114 for chrome.sidePanel",
+);
 assert.ok(manifest.side_panel && manifest.side_panel.default_path, "side_panel.default_path required");
 assertFileExists(manifest.side_panel.default_path);
 assert.ok(manifest.action && !manifest.action.default_popup, "action must not define default_popup when using openPanelOnActionClick");
@@ -189,4 +193,26 @@ for (const tool of TOOLS) {
   assert.equal(tool.tier, ssot.default_tier, `SSOT default_tier mismatch for ${tool.name}`);
 }
 
-console.log(`validate OK: ${TOOLS.length} tools synced with catalog.go & protocol/tools.json, MV3 + i18n + zero-RPC + icons + LF verified.`);
+// 7. Zero-drift cross-check for background/console-client.js against protocol/contract.json.
+const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, "protocol/contract.json"), "utf8"));
+const consoleClient = require("../background/console-client.js");
+assert.equal(
+  consoleClient.PROTOCOL_VERSION,
+  contract.protocol_version,
+  `console-client PROTOCOL_VERSION mismatch: ${consoleClient.PROTOCOL_VERSION} !== ${contract.protocol_version}`,
+);
+assert.deepEqual(
+  { ...consoleClient.SANDBOX_RUN_CMD_TIER },
+  contract.sandbox_tiers,
+  "console-client SANDBOX_RUN_CMD_TIER drifted from protocol/contract.json",
+);
+
+// 8. Static tr("...") keys in sidepanel/panel.js exist in both locales.
+const panelJs = fs.readFileSync(path.join(extDir, "sidepanel/panel.js"), "utf8");
+for (const m of panelJs.matchAll(/\btr\(\s*"([a-zA-Z0-9_]+)"/g)) {
+  const key = m[1];
+  assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES["zh-CN"], key), `panel.js missing zh-CN i18n key: ${key}`);
+  assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `panel.js missing en i18n key: ${key}`);
+}
+
+console.log(`validate OK: ${TOOLS.length} tools synced with catalog.go & protocol/tools.json, contract.json + MV3 + i18n + zero-RPC + icons + LF verified.`);

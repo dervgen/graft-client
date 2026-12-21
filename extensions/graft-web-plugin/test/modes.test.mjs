@@ -76,6 +76,18 @@ test("normalizeConversations preserves pinned/watched conversations ahead of evi
   const normalized = normalizeConversations(raw);
   assert.equal(Object.keys(normalized).length, MAX_CONVERSATIONS);
   assert.ok(normalized.pinned_one, "watched/explicit-mode conversation must never be evicted");
+
+  const withInvalidDate = {
+    bad_date: { mode: "inherit", watched: false, updatedAt: "zzz-not-a-date" },
+    ...Object.fromEntries(
+      Array.from({ length: MAX_CONVERSATIONS }, (_, i) => [
+        `real_${String(i).padStart(4, "0")}`,
+        { mode: "inherit", watched: false, updatedAt: "2026-06-01T00:00:00.000Z" },
+      ]),
+    ),
+  };
+  const cleaned = normalizeConversations(withInvalidDate);
+  assert.equal(Object.hasOwn(cleaned, "bad_date"), false, "invalid updatedAt must not outrank valid ISO timestamps");
 });
 
 test("resolveEffectivePolicy computes modes, keepalive, tab grouping, and C-tier safety", () => {

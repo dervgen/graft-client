@@ -33,6 +33,10 @@ test("effectiveRiskTierForAgent escalates run_command based on real sandbox_tier
   assert.equal(effectiveRiskTierForAgent("run_command", "A", "hasOwnProperty"), "C");
   assert.equal(effectiveRiskTierForAgent("github_merge_pr", "C", "linux_bwrap"), "C");
   assert.equal(effectiveRiskTierForAgent("read_file", "A", "unsandboxed_trusted"), "A");
+  assert.equal(effectiveRiskTierForAgent("unknown_tool", undefined, "linux_bwrap"), "C");
+  assert.equal(effectiveRiskTierForAgent("unknown_tool", "", "linux_bwrap"), "C");
+  assert.equal(effectiveRiskTierForAgent("unknown_tool", "D", "linux_bwrap"), "C");
+  assert.equal(effectiveRiskTierForAgent("unknown_tool", "toString", "linux_bwrap"), "C");
 });
 
 test("createConsoleClient sends X-Graft-Protocol and Bearer token for pairing/monitor/control", async () => {
@@ -45,7 +49,7 @@ test("createConsoleClient sends X-Graft-Protocol and Bearer token for pairing/mo
       text: async () => JSON.stringify({ ok: true }),
     };
   };
-  const client = createConsoleClient(mockFetch);
+  const client = createConsoleClient(mockFetch, { clientVersion: "0.1.0" });
   await client.startDevicePairing("https://graft.example.com", "chrome-sidepanel");
   await client.fetchSnapshot("https://graft.example.com", "gplg1_tok");
   await client.cancelCall("https://graft.example.com", "gplg1_tok", "call_abc", "stop");
@@ -55,8 +59,15 @@ test("createConsoleClient sends X-Graft-Protocol and Bearer token for pairing/mo
   assert.equal(calls.length, 5);
   assert.equal(calls[0].url, "https://graft.example.com/api/v1/plugin/device/code");
   assert.equal(calls[0].init.headers["X-Graft-Protocol"], PROTOCOL_VERSION);
+  assert.equal(calls[0].init.headers["X-Graft-Client-Version"], "0.1.0");
+  assert.equal(calls[0].init.redirect, "error");
+  assert.ok(calls[0].init.signal);
   assert.equal(calls[1].init.headers.Authorization, "Bearer gplg1_tok");
   assert.equal(calls[2].url, "https://graft.example.com/api/v1/plugin/calls/call_abc/cancel");
   assert.equal(calls[3].url, "https://graft.example.com/api/v1/plugin/approvals/apr_1/decide");
   assert.equal(calls[4].init.method, "PUT");
+
+  await assert.rejects(() => client.fetchSnapshot("https://graft.example.com", ""));
+  await assert.rejects(() => client.pollDeviceToken("https://graft.example.com", "   "));
+  await assert.rejects(() => client.decideApproval("https://graft.example.com", "gplg1_tok", "apr_1", "maybe", ""));
 });

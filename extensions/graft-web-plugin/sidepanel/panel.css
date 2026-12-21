@@ -25,6 +25,8 @@
   --turbo-bg-dark: #102a3c;
   --warn-light: #b45309;
   --warn-dark: #fbbf24;
+  --warn-bg-light: #fef3c7;
+  --warn-bg-dark: #332409;
   --danger-light: #b91c1c;
   --danger-dark: #f87171;
   --danger-bg-light: #fee2e2;
@@ -42,6 +44,7 @@
   --turbo: var(--turbo-light);
   --turbo-bg: var(--turbo-bg-light);
   --warn: var(--warn-light);
+  --warn-bg: var(--warn-bg-light);
   --danger: var(--danger-light);
   --danger-bg: var(--danger-bg-light);
 
@@ -62,6 +65,7 @@
     --turbo: var(--turbo-dark);
     --turbo-bg: var(--turbo-bg-dark);
     --warn: var(--warn-dark);
+    --warn-bg: var(--warn-bg-dark);
     --danger: var(--danger-dark);
     --danger-bg: var(--danger-bg-dark);
   }
@@ -81,6 +85,7 @@
     --turbo: light-dark(var(--turbo-light), var(--turbo-dark));
     --turbo-bg: light-dark(var(--turbo-bg-light), var(--turbo-bg-dark));
     --warn: light-dark(var(--warn-light), var(--warn-dark));
+    --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
     --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
   }
@@ -181,6 +186,7 @@ h2 {
 .pill-dry {
   color: var(--warn);
   border-color: var(--warn);
+  background: var(--warn-bg);
 }
 
 .pill-off {
@@ -333,6 +339,16 @@ h2 {
   font-weight: 600;
 }
 
+.badge-review {
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  background: var(--danger-bg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .badge-mode {
   padding: 1px 6px;
   border-radius: 4px;
@@ -416,6 +432,7 @@ h2 {
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
+  min-width: 0;
 }
 
 .conv-item-controls {
@@ -921,6 +938,7 @@ summary:focus-visible {
   .log-item,
   .pill,
   .badge-turbo,
+  .badge-review,
   .badge-mode,
   .tier-tag,
   .tier-count {
