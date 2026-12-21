@@ -53,7 +53,7 @@ func TestPrewarmBwrapArgs_IsolatesStateAndMasksSecrets(t *testing.T) {
 		"--bind " + mgr.CacheDir() + " " + mgr.CacheDir(),
 		"--bind " + wsDir + " " + wsDir,
 		"--ro-bind-try " + filepath.Join(wsDir, ".git") + " " + filepath.Join(wsDir, ".git"),
-		"--ro-bind /dev/null " + filepath.Join(wsDir, ".env"),
+		"--ro-bind /dev/null " + wsDir + "/.env",
 		"--chdir " + wsDir,
 	} {
 		if !strings.Contains(joined, want) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -677,6 +678,9 @@ func TestJobManagerEndToEndSSHBuildAndPrebuildColab(t *testing.T) {
 	})
 
 	// Executable mock ssh script exercising real os/exec + redactingLogWriter streaming.
+	if runtime.GOOS == "windows" {
+		t.Skip("mock-ssh helper uses a POSIX #!/bin/sh script")
+	}
 	mockSSH := filepath.Join(dir, "mock-ssh")
 	mockScript := `#!/bin/sh
 cmd=""

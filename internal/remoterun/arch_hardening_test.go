@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -201,7 +202,17 @@ func TestBuildRemoteSyncCommand_AtomicCleanSwapAndRollback(t *testing.T) {
 		t.Fatalf("unexpected decoded windows sync script: %s", decodedPS)
 	}
 
-	// Execute generated POSIX sync command against a real temp directory.
+	// Execute generated POSIX sync command against a real temp directory on POSIX hosts.
+	if runtime.GOOS == "windows" {
+		posixCmd, err := buildRemoteSyncCommand("linux", "/tmp/graft-runs", "/tmp/graft-runs/ws_1")
+		if err != nil {
+			t.Fatalf("buildRemoteSyncCommand linux: %v", err)
+		}
+		if !strings.Contains(posixCmd, ".graft-stage.") || !strings.Contains(posixCmd, "had_old") {
+			t.Fatalf("unexpected linux sync script: %s", posixCmd)
+		}
+		return
+	}
 	workRoot := filepath.Join(t.TempDir(), "runs")
 	remoteDir := filepath.Join(workRoot, "ws_1")
 	posixCmd, err := buildRemoteSyncCommand("linux", workRoot, remoteDir)
