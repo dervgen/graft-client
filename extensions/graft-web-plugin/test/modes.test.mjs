@@ -9,6 +9,7 @@ const modesMod = require("../shared/modes.js");
 const { cloneDefaults, normalizeSettings } = toolsMod;
 const {
   MAX_CONVERSATIONS,
+  isValidConversationId,
   extractConversationInfo,
   extractConversationId,
   sanitizeConversationTitle,
@@ -35,6 +36,17 @@ test("extractConversationInfo handles standard URLs, multi-account URLs, bare ID
   assert.equal(extractConversationId("/u/1/app/rel_cid_99"), "rel_cid_99");
   assert.equal(extractConversationId("raw_cid_1234"), "raw_cid_1234");
   assert.equal(extractConversationInfo("https://evil.example.com/app/abc12345"), null);
+  assert.equal(extractConversationInfo("//evil.com/app/abc12345"), null);
+  assert.equal(extractConversationInfo("//gemini.google.com/app/abc12345"), null);
+  assert.equal(extractConversationInfo("__proto__"), null);
+  assert.equal(extractConversationInfo("constructor"), null);
+  assert.equal(extractConversationInfo("prototype"), null);
+  assert.equal(extractConversationInfo("https://gemini.google.com/app/__proto__"), null);
+  assert.equal(extractConversationInfo("https://gemini.google.com/app/constructor"), null);
+  assert.equal(extractConversationInfo("https://gemini.google.com/app/prototype"), null);
+  assert.equal(isValidConversationId("__proto__"), false);
+  assert.equal(isValidConversationId("constructor"), false);
+  assert.equal(isValidConversationId("prototype"), false);
   assert.equal(extractConversationInfo("https://gemini.google.com/"), null);
   assert.equal(extractConversationInfo("ab"), null);
 });
@@ -124,4 +136,19 @@ test("resolveEffectivePolicy computes modes, keepalive, tab grouping, and C-tier
   const unlocked = normalizeSettings({ tierOverrides: { A: true, B: true, C: true } });
   assert.equal(isTierEnabledForMode(unlocked, "review", "A"), false);
   assert.equal(isTierEnabledForMode(unlocked, "turbo", "C"), true);
+
+  // Prototype keys must never be treated as valid modes, tiers, or conversations.
+  const protoResolved = resolveEffectivePolicy(base, "toString", {});
+  assert.equal(protoResolved.isOverride, false);
+  assert.equal(protoResolved.mode, "auto");
+  assert.equal(isTierEnabledForMode(base, "toString", "A"), true);
+  assert.equal(isTierEnabledForMode(base, "auto", "toString"), false);
+  const cleanedProto = normalizeConversations({
+    constructor: { mode: "turbo", watched: true },
+    prototype: { mode: "turbo", watched: true },
+    valid_conv_1: { mode: "ask", watched: false },
+  });
+  assert.equal(Object.hasOwn(cleanedProto, "constructor"), false);
+  assert.equal(Object.hasOwn(cleanedProto, "prototype"), false);
+  assert.equal(Object.hasOwn(cleanedProto, "valid_conv_1"), true);
 });

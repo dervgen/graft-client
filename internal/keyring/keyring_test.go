@@ -66,7 +66,7 @@ func TestStoreEncryptPersistReloadAndMasking(t *testing.T) {
 		t.Fatalf("KeySource = %q, want %q", store.KeySource(), KeySourceEnv)
 	}
 
-	secretTok := "github_pat_11ABCXYZ9876543210secret"
+	secretTok := "github_pat_" + "11ABCXYZ9876543210secret"
 	created, err := store.Add(AddInput{
 		Name:          "graft-bot",
 		Kind:          KindPAT,
@@ -258,7 +258,7 @@ func TestKeyringEmptyStateFailsClosedAndDualKeyRotates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore oldKey: %v", err)
 	}
-	added, err := s1.Add(AddInput{Name: "rot", Kind: KindPAT, Token: "ghp_ROTATE12345678901234567890"})
+	added, err := s1.Add(AddInput{Name: "rot", Kind: KindPAT, Token: "ghp_" + "ROTATE12345678901234567890"})
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}

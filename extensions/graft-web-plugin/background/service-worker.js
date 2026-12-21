@@ -4,6 +4,7 @@ const { STORAGE_KEYS, MAX_LOGS, cloneDefaults, normalizeSettings, normalizeStats
   self.WebAntigravityTools;
 const {
   CONV_MODES,
+  isValidConversationId,
   extractConversationInfo,
   sanitizeConversationTitle,
   normalizeConversations,
@@ -12,8 +13,77 @@ const {
 
 const KEEPALIVE_ALARM = "web-antigravity-keepalive";
 const VALID_STAT_FIELDS = new Set(["approved", "skipped", "dryRunHits"]);
+const VALID_LOG_ACTIONS = new Set(["approve", "skip", "dry_run"]);
+const VALID_DIAG_ACTIONS = new Set(["approve", "skip", "dry_run", "ignore"]);
+const VALID_BUTTON_KINDS = new Set(["always", "single"]);
+const VALID_RISK_TIERS = new Set(["A", "B", "C", "unknown"]);
+const CONTENT_SCRIPT_ALLOWED_TYPES = new Set(["RECORD_OUTCOME", "SYNC_TAB_META"]);
 const GEMINI_URL_PATTERNS = ["https://gemini.google.com/*"];
 let storageQueue = Promise.resolve();
+
+function capStringArray(raw, maxItems, maxLen) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => typeof item === "string")
+    .slice(0, maxItems)
+    .map((item) => item.slice(0, maxLen));
+}
+
+function sanitizeLogEntry(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (typeof raw.action !== "string" || !VALID_LOG_ACTIONS.has(raw.action)) return null;
+  return {
+    ts: typeof raw.ts === "string" ? raw.ts.slice(0, 40) : new Date().toISOString(),
+    cid: isValidConversationId(raw.cid) ? raw.cid : "",
+    convTitle: sanitizeConversationTitle(raw.convTitle || ""),
+    mode: typeof raw.mode === "string" && CONV_MODES.includes(raw.mode) ? raw.mode : "",
+    action: raw.action,
+    buttonKind:
+      typeof raw.buttonKind === "string" && VALID_BUTTON_KINDS.has(raw.buttonKind)
+        ? raw.buttonKind
+        : null,
+    buttonText: typeof raw.buttonText === "string" ? raw.buttonText.slice(0, 80) : null,
+    tools: capStringArray(raw.tools, 30, 64),
+    riskTier:
+      typeof raw.riskTier === "string" && VALID_RISK_TIERS.has(raw.riskTier)
+        ? raw.riskTier
+        : null,
+    reason: typeof raw.reason === "string" ? raw.reason.slice(0, 64) : null,
+    blockedTool: typeof raw.blockedTool === "string" ? raw.blockedTool.slice(0, 64) : null,
+  };
+}
+
+function sanitizeDiagnostic(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (typeof raw.action !== "string" || !VALID_DIAG_ACTIONS.has(raw.action)) return null;
+  return {
+    ts: typeof raw.ts === "string" ? raw.ts.slice(0, 40) : new Date().toISOString(),
+    cid: isValidConversationId(raw.cid) ? raw.cid : null,
+    convTitle: sanitizeConversationTitle(raw.convTitle || "") || null,
+    mode: typeof raw.mode === "string" && CONV_MODES.includes(raw.mode) ? raw.mode : "",
+    keepaliveActive: raw.keepaliveActive === true,
+    tag: typeof raw.tag === "string" ? raw.tag.slice(0, 32) : "",
+    role: typeof raw.role === "string" ? raw.role.slice(0, 32) : "",
+    isExplicitDialog: raw.isExplicitDialog === true,
+    textLength:
+      typeof raw.textLength === "number" && Number.isFinite(raw.textLength) && raw.textLength >= 0
+        ? Math.min(100000, Math.floor(raw.textLength))
+        : 0,
+    buttonLabels: capStringArray(raw.buttonLabels, 12, 80),
+    action: raw.action,
+    reason: typeof raw.reason === "string" ? raw.reason.slice(0, 64) : null,
+    buttonKind:
+      typeof raw.buttonKind === "string" && VALID_BUTTON_KINDS.has(raw.buttonKind)
+        ? raw.buttonKind
+        : null,
+    riskTier:
+      typeof raw.riskTier === "string" && VALID_RISK_TIERS.has(raw.riskTier)
+        ? raw.riskTier
+        : null,
+    matchedTools: capStringArray(raw.matchedTools, 30, 64),
+    matchedApps: capStringArray(raw.matchedApps, 20, 64),
+  };
+}
 
 function enqueueStorageWrite(fn) {
   const run = async (prev) => {
@@ -209,8 +279,8 @@ async function wakeKeepaliveTabs() {
 
 async function recordOutcome(message) {
   const statField = typeof message.statField === "string" ? message.statField : "";
-  const logEntry = message.logEntry && typeof message.logEntry === "object" ? message.logEntry : null;
-  const diagnostic = message.diagnostic && typeof message.diagnostic === "object" ? message.diagnostic : null;
+  const logEntry = sanitizeLogEntry(message.logEntry);
+  const diagnostic = sanitizeDiagnostic(message.diagnostic);
 
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get([STORAGE_KEYS.stats, STORAGE_KEYS.logs]);
@@ -247,7 +317,7 @@ async function syncTabMeta(message) {
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get(STORAGE_KEYS.conversations);
     const conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
-    const prev = conversations[info.cid];
+    const prev = Object.hasOwn(conversations, info.cid) ? conversations[info.cid] : null;
     conversations[info.cid] = {
       cid: info.cid,
       title: cleanTitle || (prev ? prev.title : ""),
@@ -275,7 +345,7 @@ async function setConversationMode(message) {
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get(STORAGE_KEYS.conversations);
     const conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
-    const prev = conversations[info.cid];
+    const prev = Object.hasOwn(conversations, info.cid) ? conversations[info.cid] : null;
     const nextMode = hasMode ? message.mode : prev ? prev.mode : "inherit";
     const nextWatched =
       typeof message.watched === "boolean"
@@ -365,6 +435,9 @@ async function groupTabNow(message) {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.settings);
   const settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
   const tab = await chrome.tabs.get(tabId);
+  if (!tab || typeof tab.url !== "string" || !tab.url.startsWith("https://gemini.google.com/")) {
+    return { ok: false, error: "unsupported_tab_origin" };
+  }
   const res = await groupTab(tab, settings.tabGroupTitle);
   return { ...res, title: settings.tabGroupTitle };
 }
@@ -450,8 +523,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     },
   };
 
+  if (typeof message.type !== "string" || !Object.hasOwn(handlers, message.type)) return false;
+  if (sender.tab && !CONTENT_SCRIPT_ALLOWED_TYPES.has(message.type)) {
+    sendResponse({ ok: false, error: "forbidden_sender" });
+    return false;
+  }
   const handler = handlers[message.type];
-  if (!handler) return false;
 
   void (async () => {
     try {

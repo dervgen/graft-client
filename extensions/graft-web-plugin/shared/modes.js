@@ -11,6 +11,7 @@
   }
 
   const CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+  const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const PATH_CID_RE = /^(?:(\/u\/\d+))?\/app\/([A-Za-z0-9_-]{4,128})(?:\/|$)/;
   const CONV_MODES = Object.freeze(["inherit", "review", "ask", "auto", "turbo"]);
   const MAX_CONVERSATIONS = 100;
@@ -53,7 +54,7 @@
   });
 
   function isValidConversationId(cid) {
-    return typeof cid === "string" && CID_RE.test(cid);
+    return typeof cid === "string" && CID_RE.test(cid) && !RESERVED_KEYS.has(cid);
   }
 
   function extractConversationInfo(rawUrlOrId) {
@@ -61,8 +62,11 @@
     const trimmed = rawUrlOrId.trim();
     if (!trimmed) return null;
 
-    if (CID_RE.test(trimmed)) {
+    if (isValidConversationId(trimmed)) {
       return { cid: trimmed, accountPrefix: "", url: `https://gemini.google.com/app/${trimmed}` };
+    }
+    if (trimmed.startsWith("//")) {
+      return null;
     }
 
     let parsed;
@@ -70,6 +74,9 @@
       try {
         parsed = new URL(trimmed, "https://gemini.google.com");
       } catch (_err) {
+        return null;
+      }
+      if (parsed.origin !== "https://gemini.google.com") {
         return null;
       }
     } else {
@@ -87,6 +94,7 @@
     if (!match) return null;
     const accountPrefix = match[1] || "";
     const cid = match[2];
+    if (!isValidConversationId(cid)) return null;
     return {
       cid,
       accountPrefix,
@@ -161,13 +169,17 @@
   function resolveEffectivePolicy(rawSettings, cid, rawConversations) {
     const settings = toolsMod.normalizeSettings(rawSettings);
     const conv =
-      cid && rawConversations && typeof rawConversations === "object" && rawConversations[cid]
+      cid &&
+      rawConversations &&
+      typeof rawConversations === "object" &&
+      Object.hasOwn(rawConversations, cid) &&
+      rawConversations[cid]
         ? normalizeConversationEntry(cid, rawConversations[cid])
         : null;
 
     const isOverride = Boolean(conv && conv.mode !== "inherit");
     const mode = isOverride ? conv.mode : settings.defaultMode;
-    const preset = MODE_PRESETS[mode] || MODE_PRESETS.auto;
+    const preset = Object.hasOwn(MODE_PRESETS, mode) ? MODE_PRESETS[mode] : MODE_PRESETS.auto;
     const watched = Boolean((conv && conv.watched) || preset.autoWatch);
 
     const tiers = {
@@ -179,7 +191,7 @@
     // Review mode is an unconditional per-conversation kill-switch.
     if (!preset.reviewMode) {
       for (const tier of toolsMod.VALID_TIERS) {
-        if (Object.prototype.hasOwnProperty.call(settings.tierOverrides, tier)) {
+        if (Object.hasOwn(settings.tierOverrides, tier)) {
           tiers[tier] = settings.tierOverrides[tier] === true;
         }
       }
@@ -215,13 +227,13 @@
   }
 
   function isTierEnabledForMode(settings, mode, tier) {
-    const preset = MODE_PRESETS[mode] || MODE_PRESETS.auto;
+    const preset = Object.hasOwn(MODE_PRESETS, mode) ? MODE_PRESETS[mode] : MODE_PRESETS.auto;
     if (preset.reviewMode) return false;
     const normalized = toolsMod.normalizeSettings(settings);
-    if (Object.prototype.hasOwnProperty.call(normalized.tierOverrides, tier)) {
+    if (Object.hasOwn(normalized.tierOverrides, tier)) {
       return normalized.tierOverrides[tier] === true;
     }
-    return Boolean(preset.tiers[tier]);
+    return Object.hasOwn(preset.tiers, tier) && Boolean(preset.tiers[tier]);
   }
 
   const exported = Object.freeze({

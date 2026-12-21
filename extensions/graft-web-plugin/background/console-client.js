@@ -52,7 +52,9 @@
     if (toolName !== "run_command") {
       return baseTier || "A";
     }
-    return SANDBOX_RUN_CMD_TIER[sandboxTier] || "C";
+    return typeof sandboxTier === "string" && Object.hasOwn(SANDBOX_RUN_CMD_TIER, sandboxTier)
+      ? SANDBOX_RUN_CMD_TIER[sandboxTier]
+      : "C";
   }
 
   async function requestJSON(fetchFn, baseURL, method, path, token, body) {

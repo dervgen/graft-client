@@ -213,6 +213,7 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 
 	ms.mu.Lock()
 	snap := ms.rec
+	snap.Argv = slices.Clone(snap.Argv)
 	ms.mu.Unlock()
 	return snap, nil
 }
@@ -252,7 +253,9 @@ func (t *ServiceTable) List(wsID string) []ServiceRecord {
 	for _, s := range t.services {
 		s.mu.Lock()
 		if wsID == "" || s.rec.WorkspaceID == wsID {
-			out = append(out, s.rec)
+			snap := s.rec
+			snap.Argv = slices.Clone(snap.Argv)
+			out = append(out, snap)
 		}
 		s.mu.Unlock()
 	}
@@ -300,6 +303,15 @@ func (t *ServiceTable) AllowedLoopbackOrigins(wsID string) []string {
 	return out
 }
 
+func waitServiceDone(done <-chan struct{}, timeout time.Duration) {
+	timer := time.NewTimer(timeout)
+	select {
+	case <-done:
+		timer.Stop()
+	case <-timer.C:
+	}
+}
+
 // ReapExpired stops services that have exceeded their idle TTL.
 func (t *ServiceTable) ReapExpired(now time.Time) int {
 	t.mu.Lock()
@@ -315,7 +327,7 @@ func (t *ServiceTable) ReapExpired(now time.Time) int {
 	t.mu.Unlock()
 	for _, s := range toStop {
 		s.cancel()
-		<-s.done
+		waitServiceDone(s.done, 5*time.Second)
 	}
 	return len(toStop)
 }
@@ -334,7 +346,7 @@ func (t *ServiceTable) Stop(id string) error {
 	}
 	s.mu.Unlock()
 	s.cancel()
-	<-s.done
+	waitServiceDone(s.done, 5*time.Second)
 	return nil
 }
 
@@ -343,11 +355,16 @@ func (t *ServiceTable) CloseAll() {
 	t.mu.Lock()
 	list := make([]*managedService, 0, len(t.services))
 	for _, s := range t.services {
+		s.mu.Lock()
+		if s.rec.Status == serviceStatusRunning {
+			s.rec.Status = serviceStatusStopped
+		}
+		s.mu.Unlock()
 		list = append(list, s)
 	}
 	t.mu.Unlock()
 	for _, s := range list {
 		s.cancel()
-		<-s.done
+		waitServiceDone(s.done, 5*time.Second)
 	}
 }

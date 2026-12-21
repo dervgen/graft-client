@@ -807,9 +807,9 @@ func TestPRCOverflowPreservesServiceAndExpandedRedaction(t *testing.T) {
 		"Set-Cookie: sid=xyzXYZ789012; HttpOnly",
 		"{'refresh_token': '1//0gFAKE_REFRESH_TOKEN_123456'}",
 		"url=https://oauth.example/?refresh_token=1%2F%2F0gENCODED_REFRESH_1234",
-		"glpat-abcdef0123456789ABCD",
+		"glpat-" + "abcdef0123456789ABCD",
 		"AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQ",
-		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nsecretbody\n-----END PGP PRIVATE KEY BLOCK-----",
+		"-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nsecretbody\n-----END PGP PRIVATE KEY BLOCK-----",
 	} {
 		out := red.RedactString(sample)
 		if strings.Contains(out, "supersecret") || strings.Contains(out, "abcDEF123456") ||

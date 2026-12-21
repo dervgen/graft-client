@@ -59,7 +59,7 @@ func BuiltinCommandProfiles() []CommandProfile {
 			ID:           "core-safe",
 			Description:  "Read-only text and file inspection utilities (no in-place edit or network).",
 			Categories:   []CommandCategory{CategoryDiag},
-			Commands:     []string{"jq", "yq", "diff", "wc", "stat", "file", "sha256sum", "echo", "pwd", "which", "env"},
+			Commands:     []string{"jq", "yq", "diff", "wc", "stat", "file", "sha256sum", "echo", "pwd", "which"},
 			NetworkClass: "offline",
 		},
 		{
@@ -337,7 +337,7 @@ func ValidateCustomCommands(custom []CustomCommandSpec) error {
 			return fmt.Errorf("custom_commands[%d].name %q must be a bare binary name", i, name)
 		}
 		ext := strings.ToLower(filepath.Ext(name))
-		if ext == ".cmd" || ext == ".bat" || ext == ".ps1" || ext == ".vbs" || ext == ".hta" {
+		if ext == ".cmd" || ext == ".bat" || ext == ".ps1" || ext == ".vbs" || ext == ".js" || ext == ".hta" {
 			return fmt.Errorf("custom_commands[%d].name %q uses unsafe Windows script shim", i, name)
 		}
 		for _, cat := range c.Categories {

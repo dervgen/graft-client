@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -167,8 +168,7 @@ func (s *SSEReader) Next() (SSEEvent, error) {
 			dataLines = append(dataLines, val)
 			hasField = true
 		case "retry":
-			var retry int
-			if _, scanErr := fmt.Sscanf(val, "%d", &retry); scanErr == nil && retry > 0 {
+			if retry, convErr := strconv.Atoi(val); convErr == nil && retry > 0 {
 				ev.Retry = retry
 				hasField = true
 			}

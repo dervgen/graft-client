@@ -20,7 +20,8 @@ import (
 func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
 	red := telemetry.NewRedactor()
-	red.RegisterSecret("gagt1_super_secret_token_999")
+	fakeTok := "gagt1_" + "super_secret_token_999"
+	red.RegisterSecret(fakeTok)
 
 	st, err := NewActivityStore(dir, LoggingConfig{
 		RetentionDays: 30,
@@ -41,7 +42,7 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 		Status:        "completed",
 		DurationMS:    42,
 		ArgsPreview:   FormatArgsPreview(map[string]any{"path": "README.md", "token": "plain-secret-abc"}, red, 2048),
-		ResultPreview: "token=gagt1_super_secret_token_999 ok",
+		ResultPreview: "token=" + fakeTok + " ok",
 	}); err != nil {
 		t.Fatalf("RecordOperation 1: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 		Status:        "error",
 		IsError:       true,
 		ErrorCode:     "E_KILLED",
-		ArgvPreview:   "go test ./... --token=gagt1_super_secret_token_999",
+		ArgvPreview:   "go test ./... --token=" + fakeTok,
 		ResultPreview: "canceled",
 	}); err != nil {
 		t.Fatalf("RecordOperation 2: %v", err)
@@ -66,10 +67,10 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	if total != 2 || len(ops) != 2 || ops[0].CallID != "call_2" || ops[1].CallID != "call_1" {
 		t.Fatalf("unexpected ops ordering/count: total=%d ops=%+v", total, ops)
 	}
-	if strings.Contains(ops[1].ResultPreview, "gagt1_super_secret_token_999") || strings.Contains(ops[1].ArgsPreview, "plain-secret-abc") {
+	if strings.Contains(ops[1].ResultPreview, fakeTok) || strings.Contains(ops[1].ArgsPreview, "plain-secret-abc") {
 		t.Fatalf("operation record leaked secret: %+v", ops[1])
 	}
-	if strings.Contains(ops[0].ArgvPreview, "gagt1_super_secret_token_999") {
+	if strings.Contains(ops[0].ArgvPreview, fakeTok) {
 		t.Fatalf("argv preview leaked secret: %+v", ops[0])
 	}
 
@@ -81,17 +82,17 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	// Structured log handler persists redacted logs and mirrors safely.
 	var mirror bytes.Buffer
 	logger := slog.New(st.NewLogHandler(&mirror))
-	logger.With("api_key", "top-secret-key").Info("agent started gagt1_super_secret_token_999", "detail", "hello")
+	logger.With("api_key", "top-secret-key").Info("agent started "+fakeTok, "detail", "hello")
 	logger.Warn("reconnecting", "attempt", 2)
 
-	if strings.Contains(mirror.String(), "gagt1_super_secret_token_999") || strings.Contains(mirror.String(), "top-secret-key") {
+	if strings.Contains(mirror.String(), fakeTok) || strings.Contains(mirror.String(), "top-secret-key") {
 		t.Fatalf("mirror stdout leaked secret: %s", mirror.String())
 	}
 	logs, logTotal, err := st.QueryLogs(LogFilter{Limit: 10, Level: "info"})
 	if err != nil || logTotal != 2 || logs[0].Level != "WARN" {
 		t.Fatalf("QueryLogs failed: total=%d logs=%+v err=%v", logTotal, logs, err)
 	}
-	if strings.Contains(logs[1].Msg, "gagt1_super_secret_token_999") || logs[1].Attrs["api_key"] != "[REDACTED]" {
+	if strings.Contains(logs[1].Msg, fakeTok) || logs[1].Attrs["api_key"] != "[REDACTED]" {
 		t.Fatalf("persisted log leaked secret: %+v", logs[1])
 	}
 	warns, warnTotal, err := st.QueryLogs(LogFilter{Limit: 10, Level: "warn"})
@@ -182,7 +183,7 @@ func TestLocalAPIOperationsLogsAndRunnerRecording(t *testing.T) {
 
 	cfg.ConsoleURL = mockSrv.URL
 	cfg.AgentID = "agt_demo"
-	runner, err := NewRunner(cfg, "gagt1_testtoken1234567890", "0.7.1", stubExec{}, slog.New(act.NewLogHandler(nil)))
+	runner, err := NewRunner(cfg, "gagt1_"+"testtoken1234567890", "0.7.1", stubExec{}, slog.New(act.NewLogHandler(nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

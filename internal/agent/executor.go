@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"runtime"
 
 	"github.com/dervgen/graft-client/internal/telemetry"
@@ -22,30 +23,14 @@ type ToolsExecutorAdapter struct {
 	SandboxKind     protocol.SandboxTier
 }
 
-// DetectDefaultSandboxTier reports the real OS containment tier available on this host.
-func DetectDefaultSandboxTier(allowUnsandboxed bool, hasBwrap bool) protocol.SandboxTier {
-	switch runtime.GOOS {
-	case "linux":
-		if hasBwrap {
-			return protocol.SandboxLinuxBwrap
-		}
-		if allowUnsandboxed {
-			return protocol.SandboxUnsandboxedTrusted
-		}
+// DetectDefaultSandboxTier reports the real OS containment tier implemented on this host.
+// Currently only Linux with bubblewrap provides kernel-enforced isolation; macOS/Windows/unknown
+// OSes report unsandboxed_trusted honestly until native Seatbelt/JobObject runners exist.
+func DetectDefaultSandboxTier(_ bool, hasBwrap bool) protocol.SandboxTier {
+	if runtime.GOOS == "linux" && hasBwrap {
 		return protocol.SandboxLinuxBwrap
-	case "darwin":
-		if allowUnsandboxed {
-			return protocol.SandboxUnsandboxedTrusted
-		}
-		return protocol.SandboxMacOSSeatbelt
-	case "windows":
-		if allowUnsandboxed {
-			return protocol.SandboxUnsandboxedTrusted
-		}
-		return protocol.SandboxWindowsJobRestricted
-	default:
-		return protocol.SandboxUnsandboxedTrusted
 	}
+	return protocol.SandboxUnsandboxedTrusted
 }
 
 // Execute invokes the local tools.Executor and returns a redacted protocol.CallResult.
@@ -63,7 +48,21 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 	}
 	if len(a.Permissions) > 0 {
 		eff, rule := EvaluateToolPermissions(a.Permissions, req.Tool, req.Arguments, EffectAllow)
-		if eff == EffectDeny {
+		switch eff {
+		case EffectAllow:
+		case EffectAsk:
+			if a.ApprovalHandler == nil || !a.ApprovalHandler(ctx, req, rule) {
+				msg := "approval required by local agent rule"
+				if rule != nil {
+					msg = "approval required by local agent rule (" + rule.Action + " " + rule.Resource + ")"
+				}
+				return protocol.CallResult{
+					Text:      msg,
+					IsError:   true,
+					ErrorCode: protocol.ErrCodeApprovalDenied,
+				}
+			}
+		default:
 			msg := "permission denied by local agent rule"
 			if rule != nil {
 				msg = "permission denied by local agent rule (" + rule.Action + " " + rule.Resource + ")"
@@ -72,17 +71,6 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 				Text:      msg,
 				IsError:   true,
 				ErrorCode: protocol.ErrCodeAgentDenied,
-			}
-		}
-		if eff == EffectAsk && (a.ApprovalHandler == nil || !a.ApprovalHandler(ctx, req, rule)) {
-			msg := "approval required by local agent rule"
-			if rule != nil {
-				msg = "approval required by local agent rule (" + rule.Action + " " + rule.Resource + ")"
-			}
-			return protocol.CallResult{
-				Text:      msg,
-				IsError:   true,
-				ErrorCode: protocol.ErrCodeApprovalDenied,
 			}
 		}
 	}
@@ -101,6 +89,13 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 				res.Telemetry.ErrorCode = "E_OK"
 			}
 		}
+		if res.IsError && res.ErrorCode == "" {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				res.ErrorCode = protocol.ErrCodeKilled
+			} else {
+				res.ErrorCode = protocol.ErrorCode(res.Telemetry.ErrorCode)
+			}
+		}
 		if res.Telemetry.Outcome == "" {
 			if res.IsError {
 				res.Telemetry.Outcome = "tool_is_error"
@@ -109,11 +104,7 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 			}
 		}
 		if emitChunk != nil && res.Text != "" {
-			preview := res.Text
-			if len(preview) > 2048 {
-				preview = preview[len(preview)-2048:]
-			}
-			emitChunk("stdout", preview)
+			emitChunk("stdout", truncateTailUTF8(res.Text, 2048))
 		}
 		return res
 	}
@@ -123,21 +114,26 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		text = a.Redactor.RedactString(text)
 	}
 	if emitChunk != nil && text != "" {
-		preview := text
-		if len(preview) > 2048 {
-			preview = preview[len(preview)-2048:]
-		}
-		emitChunk("stdout", preview)
+		emitChunk("stdout", truncateTailUTF8(text, 2048))
 	}
 	images := make([]protocol.CallImage, 0, len(res.Images))
 	for _, img := range res.Images {
 		images = append(images, protocol.CallImage{MIMEType: img.MIMEType, Data: img.Data})
 	}
 	meta := res.Telemetry
+	var topErrCode protocol.ErrorCode
+	if res.IsError {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			topErrCode = protocol.ErrCodeKilled
+		} else if meta.ErrorCode != "" {
+			topErrCode = protocol.ErrorCode(meta.ErrorCode)
+		}
+	}
 	return protocol.CallResult{
-		Text:    text,
-		Images:  images,
-		IsError: res.IsError,
+		Text:      text,
+		Images:    images,
+		IsError:   res.IsError,
+		ErrorCode: topErrCode,
 		Telemetry: protocol.CallTelemetry{
 			WorkspaceID:        meta.Workspace.ID,
 			Repo:               meta.Workspace.Repo,

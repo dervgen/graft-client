@@ -123,6 +123,7 @@ const (
 	ErrCodeApprovalTimeout    ErrorCode = "E_APPROVAL_TIMEOUT"
 	ErrCodeSandboxTierBlocked ErrorCode = "E_SANDBOX_TIER_BLOCKED"
 	ErrCodeKilled             ErrorCode = "E_KILLED"
+	ErrCodePlanQuotaExceeded  ErrorCode = "E_PLAN_QUOTA_EXCEEDED"
 )
 
 // SSE event names emitted by graft-console to graft-agent and graft-web-plugin.
@@ -444,9 +445,11 @@ func IsIdempotentTool(tool string) bool {
 		"github_list_repos",
 		"github_pr_status",
 		"github_issue",
+		"init_workspace_env",
 		"ssh_list_targets",
 		"colab_list",
-		"fleet_inspect":
+		"fleet_inspect",
+		"select_agent":
 		return true
 	default:
 		return false

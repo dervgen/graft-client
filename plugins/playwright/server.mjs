@@ -102,22 +102,64 @@ const TOOL_SPECS = [
   },
 ];
 
+const DEFAULT_ACTION_TIMEOUT_MS = 30000;
+const MAX_CONSOLE_ERRORS = 200;
+const MAX_SNAPSHOT_BYTES = 512 * 1024;
+
 function redact(txt) {
   return redactSensitiveText(txt, [...injectedSecrets]);
 }
 
-async function closeBrowser() {
-  try {
-    if (context) await context.close();
-  } catch { /* ignore shutdown errors */ }
-  try {
-    if (browser) await browser.close();
-  } catch { /* ignore shutdown errors */ }
+function pushConsoleError(msg) {
+  consoleErrors.push(redact(msg));
+  if (consoleErrors.length > MAX_CONSOLE_ERRORS) {
+    consoleErrors.splice(0, consoleErrors.length - MAX_CONSOLE_ERRORS);
+  }
+}
+
+function truncateUTF8(text, maxBytes) {
+  const str = String(text || "");
+  const buf = Buffer.from(str, "utf8");
+  if (buf.length <= maxBytes) return str;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return `${buf.subarray(0, end).toString("utf8")}\n... [snapshot truncated at ${maxBytes} bytes]`;
+}
+
+function resetBrowserState() {
   context = null;
   browser = null;
   page = null;
   consoleErrors.length = 0;
   injectedSecrets.clear();
+}
+
+function isBrowserConnected() {
+  return Boolean(browser && (typeof browser.isConnected !== "function" || browser.isConnected()));
+}
+
+function ensureActivePageAllowed() {
+  if (!page || !isBrowserConnected()) {
+    resetBrowserState();
+    return errText("no active page; call navigate first");
+  }
+  const check = validateTargetURL(page.url(), policy);
+  if (!check.ok) {
+    return errText(`active page blocked: ${check.reason}`);
+  }
+  return null;
+}
+
+async function closeBrowser() {
+  const oldContext = context;
+  const oldBrowser = browser;
+  resetBrowserState();
+  try {
+    if (oldContext) await oldContext.close();
+  } catch { /* ignore shutdown errors */ }
+  try {
+    if (oldBrowser) await oldBrowser.close();
+  } catch { /* ignore shutdown errors */ }
 }
 
 async function ensureBrowser(headless = true) {
@@ -128,38 +170,82 @@ async function ensureBrowser(headless = true) {
       throw new Error("playwright package is not installed. Run `npm install playwright && npx playwright install chromium` inside plugins/playwright/.");
     }
   }
+  if (browser && !isBrowserConnected()) {
+    resetBrowserState();
+  }
   if (!browser) {
-    browser = await playwrightMod.chromium.launch({ headless });
+    const launched = await playwrightMod.chromium.launch({ headless });
+    browser = launched;
+    if (typeof launched.on === "function") {
+      launched.on("disconnected", () => {
+        if (browser === launched) {
+          resetBrowserState();
+        }
+      });
+    }
   }
   if (!context) {
     const vp = policy.viewport || { width: 1280, height: 800 };
-    context = await browser.newContext({ viewport: { width: vp.width || 1280, height: vp.height || 800 } });
+    context = await browser.newContext({
+      viewport: { width: vp.width || 1280, height: vp.height || 800 },
+      acceptDownloads: false,
+    });
+    if (typeof context.setDefaultTimeout === "function") {
+      context.setDefaultTimeout(DEFAULT_ACTION_TIMEOUT_MS);
+    }
+    await context.route("**/*", async (route) => {
+      const reqUrl = route.request().url();
+      const check = validateTargetURL(reqUrl, policy);
+      if (!check.ok) {
+        pushConsoleError(`blocked request: ${check.reason}`);
+        try {
+          await route.abort("blockedbyclient");
+        } catch { /* ignore closed page race */ }
+        return;
+      }
+      try {
+        await route.continue();
+      } catch { /* ignore closed page race */ }
+    });
     page = await context.newPage();
-    page.on("pageerror", (err) => consoleErrors.push(redact(err.message)));
+    page.on("pageerror", (err) => pushConsoleError(err.message));
     page.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(redact(msg.text()));
+      if (msg.type() === "error") pushConsoleError(msg.text());
     });
   }
   return page;
 }
 
-async function handleToolCall(name, args = {}) {
+async function handleToolCall(name, rawArgs = {}) {
+  const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
   switch (name) {
     case "navigate": {
       const check = validateTargetURL(args.url, policy);
       if (!check.ok) return errText(`navigation blocked: ${check.reason}`);
       const p = await ensureBrowser(true);
       await p.goto(check.url, { waitUntil: args.wait_until || "domcontentloaded" });
+      const finalCheck = validateTargetURL(p.url(), policy);
+      if (!finalCheck.ok) {
+        try {
+          await p.goto("about:blank");
+        } catch { /* ignore reset errors */ }
+        return errText(`navigation blocked after redirect: ${finalCheck.reason}`);
+      }
       return okText(JSON.stringify({ url: redact(p.url()), title: redact(await p.title()) }));
     }
     case "snapshot": {
-      if (!page) return errText("no active page; call navigate first");
+      const guard = ensureActivePageAllowed();
+      if (guard) return guard;
       const snap = await page.locator("body").ariaSnapshot();
-      return okText(redact(snap));
+      return okText(truncateUTF8(redact(snap), MAX_SNAPSHOT_BYTES));
     }
     case "interact": {
-      if (!page) return errText("no active page; call navigate first");
-      const loc = page.locator(String(args.selector));
+      const guard = ensureActivePageAllowed();
+      if (guard) return guard;
+      if (typeof args.selector !== "string" || !args.selector.trim()) {
+        return errText("selector must be a non-empty string");
+      }
+      const loc = page.locator(args.selector);
       if (args.action === "click") await loc.click();
       else if (args.action === "fill") {
         let val = String(args.value || "");
@@ -177,13 +263,20 @@ async function handleToolCall(name, args = {}) {
       return okText(`ok:${args.action}`);
     }
     case "screenshot": {
-      if (!page) return errText("no active page; call navigate first");
+      const guard = ensureActivePageAllowed();
+      if (guard) return guard;
       const imgType = args.type === "png" ? "png" : "jpeg";
       const opts = { type: imgType, fullPage: Boolean(args.full_page) };
       if (imgType === "jpeg") opts.quality = 80;
-      const buf = args.selector
-        ? await page.locator(String(args.selector)).screenshot(opts)
-        : await page.screenshot(opts);
+      let buf;
+      if (args.selector !== undefined && args.selector !== null && args.selector !== "") {
+        if (typeof args.selector !== "string" || !args.selector.trim()) {
+          return errText("selector must be a non-empty string");
+        }
+        buf = await page.locator(args.selector).screenshot(opts);
+      } else {
+        buf = await page.screenshot(opts);
+      }
       const budget = checkImageBudget(buf.length, policy.max_image_bytes || DEFAULT_MAX_IMAGE_BYTES);
       if (!budget.ok) return errText(`${budget.reason}; crop via selector or switch to type="jpeg"`);
       return {

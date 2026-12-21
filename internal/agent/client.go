@@ -9,10 +9,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
@@ -39,9 +41,49 @@ type Runner struct {
 	activity *ActivityStore
 	plugins  *PluginHost
 
-	mu       sync.Mutex
-	inFlight map[string]context.CancelFunc
-	lastID   string
+	mu        sync.Mutex
+	inFlight  map[string]context.CancelFunc
+	callSem   chan struct{}
+	rejectSem chan struct{}
+	callWG    sync.WaitGroup
+	lastID    string
+}
+
+func newAgentHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func truncateTailUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+func truncateHeadWithSuffixUTF8(s string, maxBytes int, suffix string) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= len(suffix) {
+		return truncateTailUTF8(suffix, maxBytes)
+	}
+	cut := maxBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix
 }
 
 // SetActivityStore attaches a local ActivityStore so every tool call and cancel
@@ -82,15 +124,21 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		version = "0.7.1-dev"
 	}
 	cfg.ConsoleURL = consoleURL
+	slots := cfg.MaxExecConcurrency
+	if slots <= 0 {
+		slots = 2
+	}
 	return &Runner{
-		cfg:      cfg,
-		token:    strings.TrimSpace(token),
-		version:  version,
-		exec:     exec,
-		httpCli:  &http.Client{Timeout: 30 * time.Second},
-		sseCli:   &http.Client{Timeout: 0}, // streaming SSE connection
-		logger:   logger,
-		inFlight: make(map[string]context.CancelFunc),
+		cfg:       cfg,
+		token:     strings.TrimSpace(token),
+		version:   version,
+		exec:      exec,
+		httpCli:   newAgentHTTPClient(30 * time.Second),
+		sseCli:    newAgentHTTPClient(0), // streaming SSE connection
+		logger:    logger,
+		inFlight:  make(map[string]context.CancelFunc),
+		callSem:   make(chan struct{}, max(4, slots*2)),
+		rejectSem: make(chan struct{}, 2),
 	}, nil
 }
 
@@ -107,7 +155,7 @@ func StartDevicePairing(ctx context.Context, consoleURL string, req protocol.Dev
 		req.Arch = runtime.GOARCH
 	}
 	var resp protocol.DeviceCodeResponse
-	if err := doJSON(ctx, http.DefaultClient, http.MethodPost, base+"/api/v1/agent/device/code", "", req, &resp); err != nil {
+	if err := doJSON(ctx, newAgentHTTPClient(15*time.Second), http.MethodPost, base+"/api/v1/agent/device/code", "", req, &resp); err != nil {
 		return protocol.DeviceCodeResponse{}, err
 	}
 	return resp, nil
@@ -122,12 +170,13 @@ func PollDevicePairing(ctx context.Context, consoleURL, deviceCode string, inter
 	if interval <= 0 {
 		interval = protocol.DevicePollIntervalSeconds * time.Second
 	}
+	cli := newAgentHTTPClient(15 * time.Second)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
 		var tok protocol.DeviceTokenResponse
-		err := doJSON(ctx, http.DefaultClient, http.MethodPost, base+"/api/v1/agent/device/token", "", protocol.DeviceTokenRequest{DeviceCode: deviceCode}, &tok)
+		err := doJSON(ctx, cli, http.MethodPost, base+"/api/v1/agent/device/token", "", protocol.DeviceTokenRequest{DeviceCode: deviceCode}, &tok)
 		if err == nil {
 			return tok, nil
 		}
@@ -148,7 +197,7 @@ func RevokeSelf(ctx context.Context, consoleURL, token string) error {
 	if err != nil {
 		return err
 	}
-	return doJSON(ctx, http.DefaultClient, http.MethodPost, base+"/api/v1/agent/logout", token, map[string]any{}, nil)
+	return doJSON(ctx, newAgentHTTPClient(15*time.Second), http.MethodPost, base+"/api/v1/agent/logout", token, map[string]any{}, nil)
 }
 
 func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, body any, dst any) error {
@@ -176,7 +225,10 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return fmt.Errorf("agent read %s %s: %w", method, url, err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("agent http %s %s: status %d: %s", method, url, resp.StatusCode, strings.TrimSpace(string(data)))
 	}
@@ -198,6 +250,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	defer func() {
 		r.cancelAllInFlight()
 		<-hbDone
+		r.callWG.Wait()
 	}()
 
 	backoff := time.Second
@@ -342,7 +395,46 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 				}
 				continue
 			}
-			go r.handleToolCall(ctx, call)
+			if err := protocol.ValidateCallID(call.CallID); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "rejecting tool_call with invalid call_id", "error", err)
+				}
+				continue
+			}
+			if call.AgentID != "" && r.cfg.AgentID != "" && call.AgentID != r.cfg.AgentID {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "rejecting tool_call addressed to another agent", "call_id", call.CallID, "target_agent_id", call.AgentID)
+				}
+				continue
+			}
+			select {
+			case r.callSem <- struct{}{}:
+				r.callWG.Add(1)
+				go func(c protocol.CallRequest) {
+					defer r.callWG.Done()
+					defer func() { <-r.callSem }()
+					r.handleToolCall(ctx, c)
+				}(call)
+			default:
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "rejecting tool_call: concurrency limit reached", "call_id", call.CallID)
+				}
+				select {
+				case r.rejectSem <- struct{}{}:
+					r.callWG.Add(1)
+					go func(callID string) {
+						defer r.callWG.Done()
+						defer func() { <-r.rejectSem }()
+						escaped := url.PathEscape(callID)
+						_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escaped+"/result", r.token, protocol.CallResult{
+							Text:      "agent busy: maximum concurrent tool calls reached",
+							IsError:   true,
+							ErrorCode: protocol.ErrCodeAgentDenied,
+						}, nil)
+					}(call.CallID)
+				default:
+				}
+			}
 		case protocol.EventCallCancel:
 			var cancelEv protocol.CallCancelEvent
 			if err := json.Unmarshal([]byte(ev.Data), &cancelEv); err != nil {
@@ -357,6 +449,14 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 	started := time.Now()
 	callCtx, cancel := context.WithCancel(parentCtx)
 	r.mu.Lock()
+	if _, exists := r.inFlight[call.CallID]; exists {
+		r.mu.Unlock()
+		cancel()
+		if r.logger != nil {
+			r.logger.WarnContext(parentCtx, "ignoring duplicate in-flight call_id", "call_id", call.CallID)
+		}
+		return
+	}
 	r.inFlight[call.CallID] = cancel
 	r.mu.Unlock()
 	defer func() {
@@ -366,8 +466,10 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		r.mu.Unlock()
 	}()
 
+	escapedCallID := url.PathEscape(call.CallID)
+
 	// Fast ack before invoking tool logic.
-	_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+call.CallID+"/ack", r.token, protocol.CallAckRequest{
+	_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.token, protocol.CallAckRequest{
 		AcceptedAt: time.Now().UnixMilli(),
 	}, nil)
 
@@ -377,14 +479,12 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		if data == "" {
 			return
 		}
-		if len(data) > protocol.MaxChunkBytes {
-			data = data[len(data)-protocol.MaxChunkBytes:]
-		}
+		data = truncateTailUTF8(data, protocol.MaxChunkBytes)
 		chunkMu.Lock()
 		s := seq
 		seq++
 		chunkMu.Unlock()
-		_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+call.CallID+"/chunk", r.token, protocol.CallChunkRequest{
+		_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.token, protocol.CallChunkRequest{
 			Seq:    s,
 			Stream: stream,
 			Data:   data,
@@ -450,10 +550,15 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			"error_code", errCode,
 		)
 	}
-	if len(res.Text) > protocol.MaxResultTextBytes {
-		res.Text = res.Text[:protocol.MaxResultTextBytes] + "\n...[truncated by agent]"
+	res.Text = truncateHeadWithSuffixUTF8(res.Text, protocol.MaxResultTextBytes, "\n...[truncated by agent]")
+	if vErr := protocol.ValidateResult(res); vErr != nil {
+		res = protocol.CallResult{
+			Text:      truncateHeadWithSuffixUTF8("agent sanitized invalid tool result: "+vErr.Error(), protocol.MaxResultTextBytes, "..."),
+			IsError:   true,
+			ErrorCode: protocol.ErrCodeAgentDenied,
+		}
 	}
-	if err := doJSON(parentCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+call.CallID+"/result", r.token, res, nil); err != nil && r.logger != nil {
+	if err := doJSON(parentCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/result", r.token, res, nil); err != nil && r.logger != nil {
 		r.logger.WarnContext(parentCtx, "failed to submit call result", "call_id", call.CallID, "error", err)
 	}
 }

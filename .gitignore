@@ -11,6 +11,10 @@ coverage.txt
 /desktop/node_modules/
 /desktop/dist/
 /desktop/dist-electron/
+/plugins/playwright/node_modules/
+*.tsbuildinfo
+*.zip
+.eslintcache
 
 # Web Console build & dependencies (RFC-0002)
 /web/node_modules/
