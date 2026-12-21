@@ -6,7 +6,7 @@
 
   const MESSAGES = Object.freeze({
     "zh-CN": Object.freeze({
-      appName: "web-antigravity",
+      appName: "graft",
       statusOn: "已启用",
       statusDry: "模拟",
       statusOff: "已暂停",
@@ -125,6 +125,7 @@
       btnRescan: "立即重扫",
       btnDiag: "复制诊断",
       btnClear: "清空日志",
+      btnClearConfirm: "确认清空？",
       rescanOk: "已重扫：候选容器 {scanned}，命中 {matched}",
       rescanNoTab: "当前标签页未响应（请确认在 gemini.google.com 并刷新）",
       diagCopied: "已复制脱敏诊断快照到剪贴板",
@@ -157,6 +158,7 @@
       settingsDangerHeading: "数据与隐私",
       privacyNote: "100% 本地运行：仅请求 gemini.google.com 主机权限，零外部联网、零 RPC 拦截、零遥测上报。",
       btnReset: "恢复默认设置",
+      btnResetConfirm: "确认恢复默认？",
       resetOk: "已恢复默认设置（全局 Auto，仅 A 档自动，B/C 保留人工确认）",
       saveFailed: "保存失败：{error}",
       loadFailed: "读取配置失败：{error}",
@@ -164,7 +166,7 @@
       settingsSaved: "设置已保存",
     }),
     en: Object.freeze({
-      appName: "web-antigravity",
+      appName: "graft",
       statusOn: "Active",
       statusDry: "Dry-Run",
       statusOff: "Paused",
@@ -283,6 +285,7 @@
       btnRescan: "Rescan now",
       btnDiag: "Copy diagnostics",
       btnClear: "Clear history",
+      btnClearConfirm: "Confirm clear?",
       rescanOk: "Rescanned: {scanned} candidates, {matched} matched",
       rescanNoTab: "Active tab did not respond (open gemini.google.com and refresh)",
       diagCopied: "Copied sanitized diagnostics snapshot",
@@ -315,6 +318,7 @@
       settingsDangerHeading: "Data & Privacy",
       privacyNote: "100% local: scoped to gemini.google.com only, zero external network calls, zero RPC interception, zero telemetry.",
       btnReset: "Reset defaults",
+      btnResetConfirm: "Confirm reset?",
       resetOk: "Defaults restored (global Auto: Tier A auto, B/C manual)",
       saveFailed: "Save failed: {error}",
       loadFailed: "Load failed: {error}",

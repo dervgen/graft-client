@@ -94,6 +94,22 @@
   };
 
   let saveQueue = Promise.resolve();
+  let clearArmedTimer = null;
+  let resetArmedTimer = null;
+
+  function disarmConfirm(btn, labelKey, timerRefName) {
+    btn.dataset.confirmArmed = "0";
+    btn.classList.remove("confirm-armed");
+    btn.textContent = tr(labelKey);
+    if (timerRefName === "clear" && clearArmedTimer !== null) {
+      clearTimeout(clearArmedTimer);
+      clearArmedTimer = null;
+    }
+    if (timerRefName === "reset" && resetArmedTimer !== null) {
+      clearTimeout(resetArmedTimer);
+      resetArmedTimer = null;
+    }
+  }
 
   function locale() {
     return resolveLocale(state.settings.language);
@@ -561,13 +577,19 @@
       });
 
       const textWrap = document.createElement("span");
+      const titleRow = document.createElement("span");
+      titleRow.className = "tier-title-row";
       const title = document.createElement("span");
       title.className = "tier-title";
-      title.textContent = `${meta.label} (${allTierTools.length})`;
+      title.textContent = meta.label;
+      const countBadge = document.createElement("span");
+      countBadge.className = "tier-count";
+      countBadge.textContent = String(allTierTools.length);
+      titleRow.append(title, countBadge);
       const desc = document.createElement("span");
       desc.className = "tier-desc";
       desc.textContent = meta.desc;
-      textWrap.append(title, desc);
+      textWrap.append(titleRow, desc);
       toggleLabel.append(checkbox, textWrap);
 
       const tag = document.createElement("span");
@@ -927,6 +949,15 @@
     });
 
     els.btnClear.addEventListener("click", async () => {
+      if (els.btnClear.dataset.confirmArmed !== "1") {
+        els.btnClear.dataset.confirmArmed = "1";
+        els.btnClear.classList.add("confirm-armed");
+        els.btnClear.textContent = tr("btnClearConfirm");
+        if (clearArmedTimer !== null) clearTimeout(clearArmedTimer);
+        clearArmedTimer = setTimeout(() => disarmConfirm(els.btnClear, "btnClear", "clear"), 3000);
+        return;
+      }
+      disarmConfirm(els.btnClear, "btnClear", "clear");
       try {
         const res = await chrome.runtime.sendMessage({ type: "CLEAR_HISTORY" });
         if (!res || !res.ok) {
@@ -969,6 +1000,15 @@
     });
 
     els.btnReset.addEventListener("click", async () => {
+      if (els.btnReset.dataset.confirmArmed !== "1") {
+        els.btnReset.dataset.confirmArmed = "1";
+        els.btnReset.classList.add("confirm-armed");
+        els.btnReset.textContent = tr("btnResetConfirm");
+        if (resetArmedTimer !== null) clearTimeout(resetArmedTimer);
+        resetArmedTimer = setTimeout(() => disarmConfirm(els.btnReset, "btnReset", "reset"), 3000);
+        return;
+      }
+      disarmConfirm(els.btnReset, "btnReset", "reset");
       if (await updateSettings(() => cloneDefaults())) {
         setFeedback(tr("resetOk"));
       }

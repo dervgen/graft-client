@@ -95,6 +95,7 @@ export function App(): React.JSX.Element {
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
   const [error, setError] = useState<string>("");
   const [cfgErrors, setCfgErrors] = useState<Record<string, string>>({});
@@ -197,6 +198,14 @@ export function App(): React.JSX.Element {
       setRefreshing(true);
     }
     setError("");
+    if (typeof window === "undefined" || !window.graftDesktop) {
+      setBridgeMissing(true);
+      setError("Local desktop bridge unavailable. Launch this console from graft-agent desktop.");
+      setInitialLoading(false);
+      setRefreshing(false);
+      return;
+    }
+    setBridgeMissing(false);
     try {
       const [st, c, git] = await Promise.all([
         window.graftDesktop.getStatus() as Promise<AgentStatus>,
@@ -557,10 +566,18 @@ export function App(): React.JSX.Element {
           <div className="sidebar-status">
             <span className="status-dot-label">
               <span
-                className={`status-dot ${status?.paired ? "status-dot--ok" : "status-dot--warn"}`}
+                className={`status-dot ${status?.paired ? "status-dot--ok" : bridgeMissing ? "status-dot--warn" : "status-dot--warn"}`}
                 aria-hidden="true"
               />
-              <span>{status ? (status.paired ? "Paired" : "Unpaired") : "Connecting"}</span>
+              <span>
+                {status
+                  ? status.paired
+                    ? "Paired"
+                    : "Unpaired"
+                  : bridgeMissing
+                    ? "Unavailable"
+                    : "Connecting"}
+              </span>
             </span>
             {status?.version ? <span className="mono tabular">v{status.version}</span> : null}
           </div>
@@ -705,6 +722,20 @@ export function App(): React.JSX.Element {
               </div>
               <div className="skeleton skeleton-card" />
             </div>
+          ) : null}
+
+          {!initialLoading && !status && bridgeMissing ? (
+            <section className="card empty-state" aria-label="Desktop bridge unavailable">
+              <span className="empty-icon"><IconAlertCircle className="icon-lg" /></span>
+              <p className="empty-title">Desktop bridge unavailable</p>
+              <p className="empty-desc">
+                This UI communicates with your local <code className="inline-code">graft-agent</code> over an isolated Electron IPC bridge. Open it via the desktop app or use the CLI directly.
+              </p>
+              <button type="button" className="btn btn-sm" onClick={() => void loadAll(true)}>
+                <IconRefresh className="icon-sm" />
+                Retry connection
+              </button>
+            </section>
           ) : null}
 
           {/* ── OVERVIEW ──────────────────────────────────────────── */}
@@ -1583,7 +1614,7 @@ export function App(): React.JSX.Element {
                       )}
                     </div>
 
-                    <div className="field">
+                    <div className="field grid-span-2">
                       <label htmlFor="res-timeout" className="field-label">Command Timeout</label>
                       <div className="input-unit-wrap">
                         <input
@@ -1952,7 +1983,7 @@ export function App(): React.JSX.Element {
                         id="git-label"
                         name="label"
                         type="text"
-                        placeholder="Work GitLab"
+                        placeholder={newProvider === "gitlab" ? "Work GitLab" : "Work GitHub"}
                         value={newLabel}
                         onChange={(e) => setNewLabel(e.target.value)}
                       />
