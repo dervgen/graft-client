@@ -137,12 +137,20 @@ function registerIPC(): void {
   });
 }
 
+function resolveWindowIcon(): string | undefined {
+  const filename = process.platform === "win32" ? "icon.ico" : "icon.png";
+  const candidate = path.join(__dirname, "..", "assets", filename);
+  return fs.existsSync(candidate) ? candidate : undefined;
+}
+
 async function createWindow(): Promise<void> {
+  const icon = resolveWindowIcon();
   mainWin = new BrowserWindow({
     width: 1080,
     height: 740,
     minWidth: 680,
     minHeight: 520,
+    ...(icon ? { icon } : {}),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0d1117" : "#f3f5f8",
     title: "graft-agent Local Settings",
     webPreferences: {
