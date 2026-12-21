@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,7 +45,7 @@ func newLocalGitHubBridge(dataDir string, reg *workspace.Registry, store *GitHos
 		dataDir:    strings.TrimSpace(dataDir),
 		registry:   reg,
 		store:      store,
-		safeClient: envelope.NewSSRFGuardedClient(20 * time.Second),
+		safeClient: envelope.NewSafeHTTPClient(20 * time.Second),
 		loopClient: &http.Client{
 			Timeout: 20 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
