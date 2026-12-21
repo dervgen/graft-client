@@ -39,6 +39,43 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   assert.equal(i18n.t("zh-CN", "tiersHeading", { count: 29 }), "权限分档（29 个工具）");
   assert.equal(i18n.t("en", "tiersHeading", { count: 29 }), "Permission Tiers (29 tools)");
   assert.equal(i18n.t("en", "nonexistent_key"), "nonexistent_key");
+  assert.equal(i18n.t("unknown-locale", "statusOn"), "Active");
+  assert.equal(i18n.t("zh-CN", "nonexistent_key"), "nonexistent_key");
+  assert.equal(i18n.toolSummary("en", null), "");
+  assert.equal(i18n.toolSummary("zh-CN", { summaryEn: "Only English" }), "Only English");
+  assert.equal(i18n.toolSummary("en", { summaryZh: "仅中文" }), "仅中文");
+  assert.equal(i18n.toolSummary("en", {}), "");
+
+  const origChrome = globalThis.chrome;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    globalThis.chrome = { i18n: { getUILanguage: () => "zh-HK" } };
+    assert.equal(i18n.resolveLocale("auto"), "zh-CN");
+
+    globalThis.chrome = {
+      i18n: {
+        getUILanguage: () => {
+          throw new Error("boom");
+        },
+      },
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { language: "en-GB" },
+    });
+    assert.equal(i18n.resolveLocale("auto"), "en");
+
+    delete globalThis.chrome;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { language: "zh-SG" },
+    });
+    assert.equal(i18n.resolveLocale("auto"), "zh-CN");
+  } finally {
+    if (origChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = origChrome;
+    if (origNavDesc) Object.defineProperty(globalThis, "navigator", origNavDesc);
+  }
 });
 
 test("toolSummary returns localized text for all 29 tools", () => {

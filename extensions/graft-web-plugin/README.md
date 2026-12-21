@@ -65,6 +65,9 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 # 运行扩展单测与 MV3/CSP/i18n/零 RPC 校验（Node 22+）
 node --test extensions/graft-web-plugin/test/*.test.mjs
 node extensions/graft-web-plugin/test/validate.mjs
+
+# 可选：运行真实 Chrome MV3 端到端测试（零 npm 依赖，自动使用本机 Chrome 或 CHROME_PATH）
+node extensions/graft-web-plugin/test/e2e-chrome.mjs
 ```
 
 `validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `internal/toolspec/catalog.go`、`protocol/tools.json` 和 `protocol/contract.json` 的零漂移同步。

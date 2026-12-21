@@ -475,3 +475,186 @@ test("dismiss labels do not spoof negative siblings and unknown tools never clic
   assert.equal(capped.appNames.length, 20);
   assert.ok(capped.appNames.every((n) => n.length === 64));
 });
+
+test("evaluatePrompt handles disabled, oversized text, missing allow/context, non-ASCII apps, and always-allow fallback", () => {
+  const buttons = [
+    { label: "Deny", ref: "deny" },
+    { label: "Allow once", ref: "once" },
+  ];
+
+  // Disabled global toggle.
+  const disabled = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ enabled: false }),
+  });
+  assert.equal(disabled.action, "skip");
+  assert.equal(disabled.reason, "disabled");
+
+  // Overlong button label (> 64 chars) is rejected as "none".
+  assert.equal(classifyButtonLabel("Allow " + "x".repeat(70)), "none");
+  assert.equal(classifyButtonLabel(null), "none");
+
+  // Invalid / oversized container text (> 2500 chars) ignored.
+  assert.equal(
+    evaluatePrompt({ text: "", buttons, isExplicitDialog: true, settings: cloneDefaults() }).reason,
+    "invalid_container_text",
+  );
+  assert.equal(
+    evaluatePrompt({
+      text: "Allow graft to call read_file? " + "a".repeat(2500),
+      buttons,
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    }).reason,
+    "invalid_container_text",
+  );
+
+  // No allow button ignored.
+  assert.equal(
+    evaluatePrompt({
+      text: "Allow graft to call read_file?",
+      buttons: [{ label: "Deny", ref: "deny" }, { label: "Learn more", ref: "info" }],
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    }).reason,
+    "no_allow_button",
+  );
+
+  // Explicit dialog without negative sibling requires approval wording.
+  assert.equal(
+    evaluatePrompt({
+      text: "graft read_file summary",
+      buttons: [{ label: "Allow once", ref: "once" }],
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    }).reason,
+    "missing_approval_context",
+  );
+  assert.equal(
+    evaluatePrompt({
+      text: "Allow graft to call read_file?",
+      buttons: [{ label: "Allow once", ref: "once" }],
+      isExplicitDialog: true,
+      settings: cloneDefaults(),
+    }).action,
+    "approve",
+  );
+
+  // Broad always-allow falls back to single Allow when single button is present.
+  const fallbackSingle = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [
+      { label: "Deny", ref: "deny" },
+      { label: "Always allow graft", ref: "broad" },
+      { label: "Allow once", ref: "once" },
+    ],
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(fallbackSingle.action, "approve");
+  assert.equal(fallbackSingle.buttonKind, "single");
+  assert.equal(fallbackSingle.button.ref, "once");
+
+  // Non-ASCII and multi-app identifiers match cleanly.
+  const zhAppSettings = normalizeSettings({ appNames: ["graft", "工作区助手"] });
+  const zhAppRes = evaluatePrompt({
+    text: "允许 工作区助手 调用 读文件 read_file 吗？",
+    buttons: [
+      { label: "拒绝", ref: "deny" },
+      { label: "始终允许工作区助手的read_file", ref: "always" },
+    ],
+    isExplicitDialog: false,
+    settings: zhAppSettings,
+  });
+  assert.equal(zhAppRes.action, "approve");
+  assert.equal(zhAppRes.buttonKind, "always");
+  assert.deepEqual(zhAppRes.matchedApps, ["工作区助手"]);
+
+  // Multi-tool A+B allowed in Turbo, blocked in Auto; B+C blocked in Turbo.
+  const abText = "Allow graft to run read_file and ssh_exec?";
+  assert.equal(
+    evaluatePrompt({ text: abText, buttons, isExplicitDialog: true, settings: normalizeSettings({ defaultMode: "auto" }) }).blockedTool,
+    "ssh_exec",
+  );
+  assert.equal(
+    evaluatePrompt({ text: abText, buttons, isExplicitDialog: true, settings: normalizeSettings({ defaultMode: "turbo" }) }).action,
+    "approve",
+  );
+  const bcText = "Allow graft to run ssh_exec and colab_apply?";
+  const bcRes = evaluatePrompt({
+    text: bcText,
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ defaultMode: "turbo" }),
+  });
+  assert.equal(bcRes.action, "skip");
+  assert.equal(bcRes.blockedTool, "colab_apply");
+  assert.equal(bcRes.riskTier, "C");
+});
+
+test("golden regression corpus for Gemini confirmation dialogs and false-positive traps", () => {
+  const settings = cloneDefaults();
+  const cases = [
+    {
+      name: "English MCP dialog by Title",
+      text: "Allow graft to use Inspect Git in this conversation?",
+      buttons: [{ label: "Deny", ref: "d" }, { label: "Allow once", ref: "o" }, { label: "Always allow", ref: "a" }],
+      isExplicitDialog: true,
+      expectAction: "approve",
+      expectKind: "always",
+    },
+    {
+      name: "Chinese inline prompt for run_command",
+      text: "是否允许 graft 执行 run_command 工具？",
+      buttons: [{ label: "拒绝", ref: "d" }, { label: "仅允许一次", ref: "o" }],
+      isExplicitDialog: false,
+      expectAction: "approve",
+      expectKind: "single",
+    },
+    {
+      name: "Tier C merge prompt disguised with Tier A title",
+      text: "Allow graft: Read File and Merge GitHub PR?",
+      buttons: [{ label: "Cancel", ref: "d" }, { label: "Allow", ref: "o" }],
+      isExplicitDialog: true,
+      expectAction: "skip",
+      expectReason: "blocked_by_policy",
+    },
+    {
+      name: "Unrelated Google Drive permission dialog mentioning Read File",
+      text: "Allow Google Drive to Read File on your behalf?",
+      buttons: [{ label: "Deny", ref: "d" }, { label: "Always allow", ref: "a" }],
+      isExplicitDialog: true,
+      expectAction: "ignore",
+      expectReason: "not_graft_prompt",
+    },
+    {
+      name: "Always allow naming unrequested Tier C tool",
+      text: "Allow graft to call read_file?",
+      buttons: [{ label: "Deny", ref: "d" }, { label: "Always allow read_file and colab_apply", ref: "a" }],
+      isExplicitDialog: true,
+      expectAction: "skip",
+      expectReason: "always_allow_scope_too_broad",
+    },
+    {
+      name: "Inline card with only dismiss tip button",
+      text: "Allow graft to call list_files?",
+      buttons: [{ label: "不再询问", ref: "n" }, { label: "允许", ref: "o" }],
+      isExplicitDialog: false,
+      expectAction: "ignore",
+      expectReason: "no_negative_sibling",
+    },
+  ];
+  for (const tc of cases) {
+    const res = evaluatePrompt({
+      text: tc.text,
+      buttons: tc.buttons,
+      isExplicitDialog: tc.isExplicitDialog,
+      settings,
+    });
+    assert.equal(res.action, tc.expectAction, tc.name);
+    if (tc.expectKind) assert.equal(res.buttonKind, tc.expectKind, tc.name);
+    if (tc.expectReason) assert.equal(res.reason, tc.expectReason, tc.name);
+  }
+});

@@ -18,6 +18,10 @@ test("validateConsoleOrigin accepts https and loopback http, rejects unsafe URLs
   assert.throws(() => validateConsoleOrigin("https://user:pass@graft.example.com"));
   assert.throws(() => validateConsoleOrigin("https://graft.example.com?x=1"));
   assert.throws(() => validateConsoleOrigin("ftp://graft.example.com"));
+  assert.throws(() => validateConsoleOrigin(123));
+  assert.throws(() => validateConsoleOrigin("   "));
+  assert.throws(() => validateConsoleOrigin("not a url"));
+  assert.equal(validateConsoleOrigin("http://[::1]:8790/"), "http://[::1]:8790");
 });
 
 test("effectiveRiskTierForAgent escalates run_command based on real sandbox_tier", () => {
@@ -70,4 +74,51 @@ test("createConsoleClient sends X-Graft-Protocol and Bearer token for pairing/mo
   await assert.rejects(() => client.fetchSnapshot("https://graft.example.com", ""));
   await assert.rejects(() => client.pollDeviceToken("https://graft.example.com", "   "));
   await assert.rejects(() => client.decideApproval("https://graft.example.com", "gplg1_tok", "apr_1", "maybe", ""));
+});
+
+test("createConsoleClient surfaces HTTP JSON/text errors, timeout aborts, URL encoding, and missing fetch", async () => {
+  const errClient = createConsoleClient(async () => ({
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({ code: "revision_conflict", message: "stale revision" }),
+  }));
+  await assert.rejects(
+    () => errClient.getPolicy("https://graft.example.com", "gplg1_tok"),
+    (err) => err.status === 409 && err.code === "revision_conflict" && err.message === "stale revision",
+  );
+
+  const plainErrClient = createConsoleClient(async () => ({
+    ok: false,
+    status: 502,
+    text: async () => "bad gateway",
+  }));
+  await assert.rejects(
+    () => plainErrClient.getCatalog("https://graft.example.com", "gplg1_tok"),
+    (err) => err.status === 502 && err.message === "HTTP 502" && err.code === "",
+  );
+
+  const encodedCalls = [];
+  const encodeClient = createConsoleClient(async (url) => {
+    encodedCalls.push(url);
+    return { ok: true, status: 200, text: async () => "" };
+  });
+  assert.equal(await encodeClient.cancelCall("https://graft.example.com/sub/", "tok", "call/a b", ""), null);
+  assert.equal(encodedCalls[0], "https://graft.example.com/sub/api/v1/plugin/calls/call%2Fa%20b/cancel");
+
+  const abortClient = createConsoleClient(
+    (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+    { timeoutMs: 15 },
+  );
+  await assert.rejects(() => abortClient.fetchSnapshot("https://graft.example.com", "gplg1_tok"), /aborted/);
+
+  const origFetch = globalThis.fetch;
+  try {
+    delete globalThis.fetch;
+    assert.throws(() => createConsoleClient(), /fetch implementation is required/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

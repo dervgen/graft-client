@@ -1,0 +1,359 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const extDir = path.resolve(__dirname, "..");
+
+function readExt(rel) {
+  return fs.readFileSync(path.join(extDir, rel), "utf8");
+}
+
+function createSWHarness(initial = {}) {
+  const storageData = structuredClone({
+    settings: initial.settings,
+    conversations: initial.conversations || {},
+    stats: initial.stats || { approved: 0, alwaysAllowed: 0, singleAllowed: 0, skipped: 0, dryRunHits: 0 },
+    logs: initial.logs || [],
+    lastDiagnostic: initial.lastDiagnostic || null,
+  });
+  if (initial.settings === undefined) delete storageData.settings;
+
+  const tabs = structuredClone(initial.tabs || []);
+  const groups = structuredClone(initial.groups || []);
+  const badges = [];
+  const alarms = new Map();
+  const alarmListeners = [];
+  const storageListeners = [];
+  const installedListeners = [];
+  const startupListeners = [];
+  const tabUpdatedListeners = [];
+  const tabRemovedListeners = [];
+  const tabMessages = [];
+  const createdTabs = [];
+  const updatedTabs = [];
+  const updatedWindows = [];
+  let failNextSet = initial.failNextSet === true;
+  let onMessageFn = null;
+  let nextGroupId = 100;
+  let panelBehavior = null;
+
+  const chrome = {
+    runtime: {
+      id: "ext-test-id",
+      onInstalled: { addListener: (fn) => installedListeners.push(fn) },
+      onStartup: { addListener: (fn) => startupListeners.push(fn) },
+      onMessage: { addListener: (fn) => { onMessageFn = fn; } },
+    },
+    action: {
+      setBadgeText: async ({ text }) => badges.push({ text }),
+      setBadgeBackgroundColor: async ({ color }) => {
+        if (badges.length > 0) badges[badges.length - 1].color = color;
+      },
+    },
+    sidePanel: {
+      setPanelBehavior: async (cfg) => { panelBehavior = cfg; },
+    },
+    alarms: {
+      get: async (name) => alarms.get(name) || null,
+      create: async (name, info) => alarms.set(name, info),
+      clear: async (name) => alarms.delete(name),
+      onAlarm: { addListener: (fn) => alarmListeners.push(fn) },
+    },
+    storage: {
+      local: {
+        get: async (keys) => {
+          const arr = Array.isArray(keys) ? keys : keys ? [keys] : Object.keys(storageData);
+          const out = {};
+          for (const k of arr) if (k in storageData) out[k] = structuredClone(storageData[k]);
+          return out;
+        },
+        set: async (updates) => {
+          if (failNextSet) {
+            failNextSet = false;
+            throw new Error("storage quota error");
+          }
+          const changes = {};
+          for (const [k, v] of Object.entries(updates)) {
+            changes[k] = { oldValue: structuredClone(storageData[k]), newValue: structuredClone(v) };
+            storageData[k] = structuredClone(v);
+          }
+          for (const fn of storageListeners) fn(changes, "local");
+        },
+      },
+      onChanged: { addListener: (fn) => storageListeners.push(fn) },
+    },
+    tabGroups: {
+      query: async ({ windowId, title }) => groups.filter((g) => g.windowId === windowId && g.title === title),
+      update: async (id, props) => {
+        const g = groups.find((x) => x.id === id);
+        if (g) Object.assign(g, props);
+      },
+    },
+    windows: {
+      update: async (windowId, props) => updatedWindows.push({ windowId, props }),
+    },
+    tabs: {
+      query: async () => tabs.map((t) => ({ ...t })),
+      get: async (id) => tabs.find((t) => t.id === id),
+      create: async (opts) => {
+        const created = { id: 900 + createdTabs.length, windowId: 10, groupId: -1, autoDiscardable: true, ...opts };
+        tabs.push(created);
+        createdTabs.push(created);
+        return created;
+      },
+      update: async (id, props) => {
+        updatedTabs.push({ id, props });
+        const t = tabs.find((x) => x.id === id);
+        if (t) Object.assign(t, props);
+      },
+      group: async ({ groupId, tabIds, createProperties }) => {
+        let gid = groupId;
+        if (gid === undefined) {
+          gid = nextGroupId++;
+          groups.push({ id: gid, windowId: createProperties.windowId, title: "" });
+        }
+        for (const tid of tabIds) {
+          const t = tabs.find((x) => x.id === tid);
+          if (t) t.groupId = gid;
+        }
+        return gid;
+      },
+      ungroup: async (tid) => {
+        const t = tabs.find((x) => x.id === tid);
+        if (t) t.groupId = -1;
+      },
+      sendMessage: async (tabId, msg) => {
+        tabMessages.push({ tabId, msg });
+        if (initial.throwOnTabMessage) throw new Error("unattached tab");
+        return { ok: true };
+      },
+      onUpdated: { addListener: (fn) => tabUpdatedListeners.push(fn) },
+      onRemoved: { addListener: (fn) => tabRemovedListeners.push(fn) },
+    },
+  };
+
+  const sandbox = {
+    console: { warn: () => {}, log: () => {} },
+    chrome,
+    URL,
+    Date,
+    Set,
+    Map,
+    Promise,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    importScripts: (...paths) => {
+      for (const p of paths) {
+        const rel = p.replace(/^\.\.\//, "");
+        vm.runInContext(readExt(rel), ctx, { filename: rel });
+      }
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(readExt("background/service-worker.js"), ctx, { filename: "background/service-worker.js" });
+
+  const invoke = (msg, sender = { id: "ext-test-id" }) =>
+    new Promise((resolve) => {
+      let replied = false;
+      const ret = onMessageFn(msg, sender, (res) => {
+        replied = true;
+        resolve(res);
+      });
+      if (ret === false && !replied) resolve(undefined);
+    });
+
+  return {
+    storageData,
+    tabs,
+    groups,
+    badges,
+    alarms,
+    tabMessages,
+    createdTabs,
+    updatedTabs,
+    updatedWindows,
+    getPanelBehavior: () => panelBehavior,
+    setFailNextSet: (v) => { failNextSet = v; },
+    fireInstalled: async () => {
+      for (const fn of installedListeners) fn({ reason: "install" });
+      await new Promise((r) => setImmediate(r));
+    },
+    fireStartup: async () => {
+      for (const fn of startupListeners) fn();
+      await new Promise((r) => setImmediate(r));
+    },
+    fireAlarm: async (name) => {
+      for (const fn of alarmListeners) fn({ name });
+      await new Promise((r) => setImmediate(r));
+    },
+    invoke,
+  };
+}
+
+test("service-worker enforces sender ACL and initializes defaults + Side Panel behavior idempotently", async () => {
+  const sw = createSWHarness();
+  await sw.fireInstalled();
+  assert.deepEqual({ ...sw.getPanelBehavior() }, { openPanelOnActionClick: true });
+  assert.equal(sw.storageData.settings.defaultMode, "auto");
+  assert.equal(sw.storageData.settings.enabled, true);
+
+  // Foreign sender ignored.
+  assert.equal(await sw.invoke({ type: "CLEAR_HISTORY" }, { id: "evil" }), undefined);
+
+  // Content script tab sender blocked from privileged actions.
+  const tabSender = { id: "ext-test-id", tab: { id: 1 } };
+  for (const type of ["SET_CONVERSATION_MODE", "REMOVE_CONVERSATION", "FOCUS_OR_OPEN_CONVERSATION", "GROUP_TAB_NOW", "CLEAR_HISTORY", "SYNC_PROTECTION_NOW"]) {
+    const res = await sw.invoke({ type, cid: "conv_1234" }, tabSender);
+    assert.deepEqual({ ...res }, { ok: false, error: "forbidden_sender" }, type);
+  }
+  // Content script allowed messages pass ACL.
+  assert.equal((await sw.invoke({ type: "SYNC_TAB_META", url: "https://gemini.google.com/app/conv_ok", title: "Ok" }, tabSender)).ok, true);
+});
+
+test("service-worker drives badge state machine across OFF, DRY, 0, count, and 999+", async () => {
+  const sw = createSWHarness({
+    settings: { enabled: false, dryRun: false },
+    stats: { approved: 0, alwaysAllowed: 0, singleAllowed: 0, skipped: 0, dryRunHits: 0 },
+  });
+  await sw.fireStartup();
+  assert.deepEqual(sw.badges.at(-1), { text: "OFF", color: "#64748b" });
+
+  await sw.storageData;
+  sw.storageData.settings.enabled = true;
+  sw.storageData.settings.dryRun = true;
+  await sw.fireStartup();
+  assert.deepEqual(sw.badges.at(-1), { text: "DRY", color: "#d97706" });
+
+  sw.storageData.settings.dryRun = false;
+  sw.storageData.stats.approved = 0;
+  await sw.fireStartup();
+  assert.deepEqual(sw.badges.at(-1), { text: "", color: "#0f766e" });
+
+  sw.storageData.stats.approved = 42;
+  await sw.fireStartup();
+  assert.deepEqual(sw.badges.at(-1), { text: "42", color: "#0f766e" });
+
+  sw.storageData.stats.approved = 1500;
+  await sw.fireStartup();
+  assert.deepEqual(sw.badges.at(-1), { text: "999+", color: "#0f766e" });
+});
+
+test("service-worker manages keepalive alarm lifecycle and swallows unattached tab wakeup errors", async () => {
+  const sw = createSWHarness({
+    settings: { enabled: true, backgroundKeepalive: true },
+    tabs: [{ id: 7, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/chat_keep" }],
+    throwOnTabMessage: true,
+  });
+  await sw.invoke({ type: "SYNC_PROTECTION_NOW" });
+  assert.deepEqual({ ...sw.alarms.get("web-antigravity-keepalive") }, { periodInMinutes: 0.5 });
+
+  await sw.fireAlarm("web-antigravity-keepalive");
+  assert.equal(sw.tabMessages.length, 1);
+  assert.equal(sw.tabMessages[0].msg.type, "KEEPALIVE_WAKEUP");
+
+  // Switching tab conversation to Review clears alarm when no other active Gemini tabs remain.
+  await sw.invoke({
+    type: "SET_CONVERSATION_MODE",
+    cid: "chat_keep",
+    url: "https://gemini.google.com/app/chat_keep",
+    mode: "review",
+  });
+  assert.equal(sw.alarms.has("web-antigravity-keepalive"), false);
+
+  await sw.fireAlarm("web-antigravity-keepalive");
+  assert.equal(sw.tabMessages.length, 1);
+});
+
+test("service-worker handles conversation CRUD, origin checks, log/diagnostic sanitization, and storage queue recovery", async () => {
+  const sw = createSWHarness({
+    settings: { enabled: true, autoTabGroup: true, tabGroupTitle: "Web Antigravity" },
+    tabs: [
+      { id: 1, windowId: 5, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/conv_open" },
+      { id: 2, windowId: 5, groupId: -1, autoDiscardable: true, url: "https://example.com/" },
+    ],
+  });
+
+  // Turbo auto-sets watched: true.
+  const setRes = await sw.invoke({
+    type: "SET_CONVERSATION_MODE",
+    cid: "conv_turbo",
+    url: "https://gemini.google.com/u/1/app/conv_turbo",
+    mode: "turbo",
+  });
+  assert.equal(setRes.ok, true);
+  assert.equal(setRes.entry.watched, true);
+  assert.equal(setRes.entry.accountPrefix, "/u/1");
+
+  // Focus reuses existing tab; open creates new tab for unknown cid.
+  const reused = await sw.invoke({ type: "FOCUS_OR_OPEN_CONVERSATION", cid: "conv_open" });
+  assert.equal(reused.reused, true);
+  assert.equal(reused.tabId, 1);
+  assert.equal(sw.updatedWindows.at(-1).windowId, 5);
+
+  const opened = await sw.invoke({ type: "FOCUS_OR_OPEN_CONVERSATION", cid: "conv_turbo" });
+  assert.equal(opened.reused, false);
+  assert.equal(sw.createdTabs.length, 1);
+
+  // GROUP_TAB_NOW rejects non-Gemini origin and invalid tab ID.
+  assert.equal((await sw.invoke({ type: "GROUP_TAB_NOW", tabId: 2 })).error, "unsupported_tab_origin");
+  assert.equal((await sw.invoke({ type: "GROUP_TAB_NOW", tabId: "bad" })).error, "invalid_tab_id");
+
+  // syncTabMeta is a no-op when metadata is unchanged.
+  await sw.invoke({ type: "SYNC_TAB_META", url: "https://gemini.google.com/app/conv_meta", title: "Meta" });
+  const prevUpdatedAt = sw.storageData.conversations.conv_meta.updatedAt;
+  await sw.invoke({ type: "SYNC_TAB_META", url: "https://gemini.google.com/app/conv_meta", title: "Meta" });
+  assert.equal(sw.storageData.conversations.conv_meta.updatedAt, prevUpdatedAt);
+
+  // Sanitization clamps/drops bad log & diagnostic fields.
+  await sw.invoke({
+    type: "RECORD_OUTCOME",
+    logEntry: {
+      action: "skip",
+      cid: "__proto__",
+      mode: "bogus",
+      buttonKind: "invalid",
+      riskTier: "Z",
+      tools: Array.from({ length: 40 }, () => "x".repeat(80)),
+      reason: "r".repeat(90),
+      blockedTool: "b".repeat(90),
+    },
+    diagnostic: {
+      action: "skip",
+      textLength: 99999999,
+      buttonLabels: Array.from({ length: 20 }, () => "l".repeat(120)),
+      blockedTool: "github_merge_pr",
+    },
+  });
+  const savedLog = sw.storageData.logs[0];
+  assert.equal(savedLog.cid, "");
+  assert.equal(savedLog.mode, "");
+  assert.equal(savedLog.buttonKind, null);
+  assert.equal(savedLog.riskTier, null);
+  assert.equal(savedLog.tools.length, 30);
+  assert.equal(savedLog.tools[0].length, 64);
+  assert.equal(savedLog.reason.length, 64);
+  assert.equal(savedLog.blockedTool.length, 64);
+  assert.equal(sw.storageData.lastDiagnostic.textLength, 100000);
+  assert.equal(sw.storageData.lastDiagnostic.buttonLabels.length, 12);
+  assert.equal(sw.storageData.lastDiagnostic.blockedTool, "github_merge_pr");
+
+  // Failed storage write must not wedge storageQueue.
+  sw.setFailNextSet(true);
+  const failed = await sw.invoke({ type: "CLEAR_HISTORY" });
+  assert.equal(failed.ok, false);
+  const cleared = await sw.invoke({ type: "CLEAR_HISTORY" });
+  assert.equal(cleared.ok, true);
+  assert.equal(sw.storageData.logs.length, 0);
+  assert.equal(sw.storageData.lastDiagnostic, null);
+  assert.equal(sw.storageData.stats.skipped, 0);
+});
