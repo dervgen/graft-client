@@ -22,7 +22,7 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 | **Auto（自动，默认）** | 自动，优先「始终允许」 | 人工确认 | 人工确认 | 保活按开关；不强制归组 |
 | **Turbo（全速）** | 自动，优先「始终允许」 | 自动（可关） | **默认仍拦截**（需显式覆写） | 自动加入标签组 + 防休眠 + 保活 |
 
-### 29 个工具分档明细（镜像自 `internal/tools/catalog.go`）
+### 29 个工具分档明细（镜像自 `internal/toolspec/catalog.go`）
 
 - **A 档（22）**：
   - 只读（13）：`list_workspaces`, `workspace_context`, `list_files`, `read_file`, `search_text`, `git_inspect`, `task_status`, `github_list_repos`, `github_pr_status`, `github_issue`, `ssh_list_targets`, `colab_list`, `fleet_inspect`
@@ -76,4 +76,4 @@ just package-extension
 bash scripts/check-ssot-sync.sh
 ```
 
-`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `internal/tools/catalog.go` 全部 29 个工具名和 `Title` 零漂移。
+`validate.mjs` 会校验 MV3 `manifest.json`、图标真实 IHDR 尺寸、`openPanelOnActionClick: true`（拦截 `openPanelOnActionIconClick` 拼写错误）、UTF-8 无 BOM + `LF` 换行、CSP 安全、零 `fetch`/`XHR`/`BardChatUi` hook、`_locales/{en,zh_CN}` 与 `shared/i18n.js` 键完整性，以及与 `internal/toolspec/catalog.go` 全部 29 个工具名和 `Title` 零漂移。

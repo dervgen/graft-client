@@ -142,8 +142,8 @@ for (const abs of walk(extDir)) {
   }
 }
 
-// 5. Zero-drift cross-check against internal/tools/catalog.go.
-const catalogPath = path.join(repoRoot, "internal/tools/catalog.go");
+// 5. Zero-drift cross-check against internal/toolspec/catalog.go.
+const catalogPath = path.join(repoRoot, "internal/toolspec/catalog.go");
 const catalogText = fs.readFileSync(catalogPath, "utf8");
 const catalogTools = new Map();
 const nameLines = [...catalogText.matchAll(/^\s*Name:\s*"([^"]+)"/gm)];
