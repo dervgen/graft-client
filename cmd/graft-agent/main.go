@@ -325,6 +325,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer bridges.Close()
 	if len(bridges.UnwiredCaps) > 0 {
 		logger.Warn("some configured capabilities lack wired runtime bridges and will be reported disabled", "unwired", bridges.UnwiredCaps)
 	}
@@ -338,6 +339,7 @@ func cmdRun(args []string) error {
 		Registry:           reg,
 		Notes:              bridges.Notes,
 		Fleets:             bridges.Fleets,
+		Fleet:              bridges.Fleet,
 		Reviews:            bridges.Reviews,
 		Forker:             bridges.Forker,
 		MirrorLister:       bridges.MirrorLister,
