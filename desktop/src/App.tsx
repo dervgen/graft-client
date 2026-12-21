@@ -31,7 +31,11 @@ import {
 } from "./icons";
 import {
   DEFAULT_LOGGING,
+  PALETTE_OPTIONS,
+  PALETTE_STORAGE_KEY,
   TAB_TITLES,
+  THEME_STORAGE_KEY,
+  applyColorPalette,
   applyThemePreference,
   errorMessage,
   formatClock,
@@ -40,12 +44,14 @@ import {
   formatTS,
   levelTone,
   normalizeConfigSnapshot,
+  readStoredPalette,
   readStoredTheme,
   statusTone,
   validateConfigDraft,
   validateHostURL,
   type ActivityView,
   type AgentStatus,
+  type ColorPalette,
   type Tab,
   type ThemePreference,
 } from "./types";
@@ -76,6 +82,7 @@ const MODE_OPTIONS: Array<{
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("overview");
   const [theme, setTheme] = useState<ThemePreference>(() => readStoredTheme());
+  const [palette, setPalette] = useState<ColorPalette>(() => readStoredPalette());
 
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
@@ -152,6 +159,10 @@ export function App(): React.JSX.Element {
   }, [theme]);
 
   useEffect(() => {
+    applyColorPalette(palette);
+  }, [palette]);
+
+  useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
     mq.addEventListener("change", onChange);
@@ -160,8 +171,10 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === "graft-color-scheme") {
+      if (ev.key === THEME_STORAGE_KEY) {
         setTheme(readStoredTheme());
+      } else if (ev.key === PALETTE_STORAGE_KEY) {
+        setPalette(readStoredPalette());
       }
     };
     window.addEventListener("storage", onStorage);
@@ -552,7 +565,27 @@ export function App(): React.JSX.Element {
             {status?.version ? <span className="mono tabular">v{status.version}</span> : null}
           </div>
 
-          <div className="theme-switch" role="group" aria-label="Color theme">
+          <div className="palette-bar">
+            <span className="palette-bar-label" id="sidebar-palette-label">Palette</span>
+            <div className="palette-swatches" role="group" aria-labelledby="sidebar-palette-label">
+              {PALETTE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="palette-swatch"
+                  data-preview-palette={opt.id}
+                  aria-pressed={palette === opt.id}
+                  aria-label={`${opt.name} theme (${opt.desc})`}
+                  title={opt.name}
+                  onClick={() => setPalette(opt.id)}
+                >
+                  <span className="palette-swatch-dot" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="theme-switch" role="group" aria-label="Color mode">
             <button
               type="button"
               className="theme-opt"
@@ -869,6 +902,90 @@ export function App(): React.JSX.Element {
                       </button>
                     </div>
                   ) : null}
+                </div>
+              </section>
+
+              <section className="card" aria-labelledby="appearance-heading">
+                <div className="card-header">
+                  <div className="card-header-copy">
+                    <h2 id="appearance-heading">Appearance &amp; Color Themes</h2>
+                    <p className="muted">
+                      Each palette includes a dedicated light daylight surface pair and a matching dark mode.
+                    </p>
+                  </div>
+                  <div className="theme-switch" role="group" aria-label="Appearance mode">
+                    <button
+                      type="button"
+                      className="theme-opt"
+                      aria-pressed={theme === "system"}
+                      aria-label={`Follow system mode (currently ${systemDark ? "dark" : "light"})`}
+                      onClick={() => setTheme("system")}
+                    >
+                      <IconMonitor className="icon-sm" />
+                      <span>Auto</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="theme-opt"
+                      aria-pressed={theme === "light"}
+                      aria-label="Light mode"
+                      onClick={() => setTheme("light")}
+                    >
+                      <IconSun className="icon-sm" />
+                      <span>Light</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="theme-opt"
+                      aria-pressed={theme === "dark"}
+                      aria-label="Dark mode"
+                      onClick={() => setTheme("dark")}
+                    >
+                      <IconMoon className="icon-sm" />
+                      <span>Dark</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="card-body">
+                  <div className="palette-grid" role="group" aria-label="Color palettes">
+                    {PALETTE_OPTIONS.map((opt) => {
+                      const active = palette === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className="palette-card"
+                          data-preview-palette={opt.id}
+                          aria-pressed={active}
+                          onClick={() => setPalette(opt.id)}
+                        >
+                          <span className="palette-preview" aria-hidden="true">
+                            <span className="palette-preview-light">
+                              <span className="palette-preview-sidebar">
+                                <span className="palette-preview-bar" />
+                                <span className="palette-preview-bar palette-preview-bar--muted" />
+                                <span className="palette-preview-bar palette-preview-bar--muted" />
+                              </span>
+                              <span className="palette-preview-body">
+                                <span className="palette-preview-surface">
+                                  <span className="palette-preview-pill" />
+                                </span>
+                              </span>
+                            </span>
+                            <span className="palette-preview-dark">
+                              <span className="palette-preview-dark-card" />
+                              <span className="palette-preview-dark-dot" />
+                            </span>
+                          </span>
+                          <span className="palette-card-meta">
+                            <span className="palette-card-name">{opt.name}</span>
+                            {active ? <IconCheck className="icon-sm" /> : null}
+                          </span>
+                          <span className="palette-card-desc">{opt.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </section>
             </div>
