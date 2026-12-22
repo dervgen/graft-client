@@ -43,7 +43,54 @@ If `Go` is missing or older than `1.27.4`, stop and report the exact missing pre
 
 ---
 
-## Step 2: Build & Install `graft-agent` CLI (Mode A — Required Base)
+## Step 2: Install `graft-agent` CLI (Mode A — Required Base)
+
+> Full bilingual guide: `https://graft.somlab.top/install.html`.
+
+### Option A1: Prebuilt `v1.2.0` Binary (Recommended — Zero Go Needed)
+
+- **macOS (`bash`, auto-detects `arm64` / `amd64`)**:
+  ```bash
+  ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
+  PKG="graft-agent-1.2.0-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/SHA256SUMS"
+  grep "  ${PKG}$" SHA256SUMS | shasum -a 256 -c -
+  tar -xzf "${PKG}"
+  xattr -d com.apple.quarantine ./graft-agent 2>/dev/null || true
+  install -d ~/.local/bin && install -m 0755 ./graft-agent ~/.local/bin/graft-agent
+  graft-agent version && graft-agent doctor
+  ```
+- **Linux (`bash`, auto-detects `amd64` / `arm64`)**:
+  ```bash
+  ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
+  PKG="graft-agent-1.2.0-linux-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/SHA256SUMS"
+  grep "  ${PKG}$" SHA256SUMS | sha256sum -c -
+  tar -xzf "${PKG}"
+  sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
+  graft-agent version && graft-agent doctor
+  ```
+- **Windows (`pwsh`, auto-detects `amd64` / `ARM64`)**:
+  ```powershell
+  $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+  $pkg  = "graft-agent-1.2.0-windows-$arch.zip"
+  $base = "https://graft.somlab.top/downloads/v1.2.0"
+  Invoke-WebRequest "$base/$pkg" -OutFile $pkg
+  Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
+  $expected = ((Select-String -Path SHA256SUMS -SimpleMatch "  $pkg").Line -split '\s+')[0]
+  if ((Get-FileHash $pkg -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "SHA256 mismatch" }
+  $dst = Join-Path $env:LOCALAPPDATA "Programs\graft-agent"
+  New-Item -ItemType Directory -Force -Path $dst | Out-Null
+  Expand-Archive $pkg -DestinationPath $dst -Force
+  & (Join-Path $dst "graft-agent.exe") version
+  & (Join-Path $dst "graft-agent.exe") doctor
+  ```
+
+For persistent background operation after pairing, run `graft-agent service install` (on headless Linux servers, run `sudo loginctl enable-linger "$USER"` first). Use `graft-agent service status`, `graft-agent netcheck`, `graft-agent auth rotate`, and `graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.2.0/manifest.json --check` for ongoing operations.
+
+### Option A2: Build from Source (`Go 1.27.4+`)
 
 - **Windows (`pwsh`)**:
   ```powershell
