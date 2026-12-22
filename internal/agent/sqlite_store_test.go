@@ -269,8 +269,8 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	if err := st.db.QueryRow("SELECT COUNT(*), COUNT(NULLIF(checksum, '')) FROM schema_migrations").Scan(&migCount, &withChecksum); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if migCount < 4 || migCount != withChecksum {
-		t.Fatalf("expected all %d migrations to carry checksums, got withChecksum=%d", migCount, withChecksum)
+	if migCount != 1 || migCount != withChecksum {
+		t.Fatalf("expected squashed single migration with checksum, got count=%d withChecksum=%d", migCount, withChecksum)
 	}
 
 	// Simulate legacy schema_migrations row without checksum -> backfilled on re-migrate.
@@ -346,7 +346,7 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadAuditMigrations: %v", err)
 	}
-	for _, m := range migs[:3] {
+	for _, m := range migs {
 		if _, err := legacyDB.Exec(m.sql); err != nil {
 			t.Fatalf("apply legacy migration %s: %v", m.name, err)
 		}
@@ -363,6 +363,45 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	}
 	if upTotal != len(migs) || upWithCS != len(migs) {
 		t.Fatalf("expected %d upgraded migrations with checksums, got total=%d withCS=%d", len(migs), upTotal, upWithCS)
+	}
+
+	// Verify FK enforcement (ON DELETE CASCADE / SET NULL) and baseline CHECK constraints.
+	if _, err := st.db.Exec(`INSERT INTO operations (id, event, status, is_error, duration_ms, created_at) VALUES ('op_fk', 'tool_call', 'ok', 0, 5, '2026-12-23T00:00:00Z')`); err != nil {
+		t.Fatalf("insert op_fk: %v", err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO command_runs (id, operation_id, started_at, finished_at) VALUES ('cmd_fk', 'op_fk', '2026-12-23T00:00:00Z', '2026-12-23T00:00:01Z')`); err != nil {
+		t.Fatalf("insert cmd_fk: %v", err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO file_accesses (operation_id, path, access_kind, created_at) VALUES ('op_fk', 'a.go', 'read', '2026-12-23T00:00:00Z')`); err != nil {
+		t.Fatalf("insert fa_fk: %v", err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO pull_requests (id, operation_id, created_at, updated_at) VALUES ('pr_fk', 'op_fk', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')`); err != nil {
+		t.Fatalf("insert pr_fk: %v", err)
+	}
+	if _, err := st.db.Exec(`DELETE FROM operations WHERE id = 'op_fk'`); err != nil {
+		t.Fatalf("delete op_fk: %v", err)
+	}
+	var cmdLeft, faLeft int
+	var prOpID sql.NullString
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM command_runs WHERE id = 'cmd_fk'").Scan(&cmdLeft); err != nil || cmdLeft != 0 {
+		t.Fatalf("expected command_runs cascade delete, left=%d err=%v", cmdLeft, err)
+	}
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM file_accesses WHERE operation_id = 'op_fk'").Scan(&faLeft); err != nil || faLeft != 0 {
+		t.Fatalf("expected file_accesses cascade delete, left=%d err=%v", faLeft, err)
+	}
+	if err := st.db.QueryRow("SELECT operation_id FROM pull_requests WHERE id = 'pr_fk'").Scan(&prOpID); err != nil || prOpID.Valid {
+		t.Fatalf("expected pull_requests.operation_id SET NULL, got %+v err=%v", prOpID, err)
+	}
+	for _, badSQL := range []string{
+		`INSERT INTO sessions (session_id, status, started_at, last_active_at) VALUES ('s_bad', 'bogus', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')`,
+		`INSERT INTO operations (id, event, status, is_error, created_at) VALUES ('op_bad', 'tool_call', 'ok', 2, '2026-12-23T00:00:00Z')`,
+		`INSERT INTO agent_incidents (id, occurred_at, last_occurred_at, repeat_count, source, kind, severity, dedup_key) VALUES ('i_bad', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z', 1, 'client', 'k', 'fatal', 'd_bad')`,
+		`INSERT INTO agent_incidents (id, occurred_at, last_occurred_at, repeat_count, source, kind, severity, dedup_key) VALUES ('i_bad2', '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z', 0, 'client', 'k', 'warn', 'd_bad2')`,
+		`INSERT INTO command_runs (id, operation_id, started_at, finished_at) VALUES ('cmd_orphan', 'op_missing', '2026-12-23T00:00:00Z', '2026-12-23T00:00:01Z')`,
+	} {
+		if _, err := st.db.Exec(badSQL); err == nil {
+			t.Fatalf("expected constraint violation for SQL: %s", badSQL)
+		}
 	}
 }
 
