@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 export GOTOOLCHAIN := "local"
 
-version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.3.1"`)
+version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.4.0"`)
 git_commit := `c=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown"); if [ "$c" != "unknown" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then echo "${c}-dirty"; else echo "$c"; fi`
 update_pubkeys := env_var_or_default("GRAFT_UPDATE_PUBKEYS", "")
 
