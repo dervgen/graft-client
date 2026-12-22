@@ -1,3 +1,30 @@
+export interface ConfigProposalDiff {
+  path: string;
+  before?: unknown;
+  after?: unknown;
+  classification: string;
+  tier: number;
+  restart_required?: boolean;
+  reason?: string;
+}
+
+export interface ConfigProposal {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  base_revision: number;
+  patch: Record<string, unknown>;
+  diff: ConfigProposalDiff[];
+  risk_tier: number;
+  reason?: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
+  expires_at: string;
+  created_at: string;
+  decided_by?: string;
+  decided_at?: string;
+  approve_url: string;
+}
+
 export interface ResourceConfig {
   max_memory_mb: number;
   tmpfs_mb: number;
@@ -206,6 +233,12 @@ export interface GraftDesktopAPI {
   daemonReload?: () => Promise<{ ok: boolean; config: AgentConfig }>;
   listApprovals?: () => Promise<{ approvals: PendingLocalApproval[] }>;
   decideApproval?: (id: string, decision: "allow" | "deny") => Promise<{ ok: boolean }>;
+  listConfigProposals?: (status?: string) => Promise<{ proposals: ConfigProposal[]; console_url?: string; paired?: boolean }>;
+  decideConfigProposal?: (
+    id: string,
+    decision: "approve" | "reject",
+    operatorToken: string,
+  ) => Promise<ConfigProposal>;
   runNetcheck?: () => Promise<Record<string, unknown>>;
   generateBugreport?: () => Promise<{ report_id: string; content: string }>;
   onDaemonEvent?: (cb: (payload: DaemonEventPayload) => void) => () => void;

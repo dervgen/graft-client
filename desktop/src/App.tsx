@@ -3,6 +3,7 @@ import type React from "react";
 import type {
   AgentConfig,
   CommandRunRecord,
+  ConfigProposal,
   FileAccessRecord,
   GitAccountSummary,
   LogEntry,
@@ -51,6 +52,7 @@ import {
 } from "./components/DaemonControls";
 import { DirectoriesTab } from "./components/DirectoriesTab";
 import { GitTab } from "./components/GitTab";
+import { ProposalsTab } from "./components/ProposalsTab";
 import { ResourcesTab } from "./components/ResourcesTab";
 import {
   DEFAULT_LOGGING,
@@ -86,6 +88,7 @@ interface BannerNotice {
 
 const NAV_ITEMS: Array<{ id: Tab; label: string; icon: React.JSX.Element }> = [
   { id: "overview", label: "Overview", icon: <IconOverview /> },
+  { id: "proposals", label: "Proposals", icon: <IconShield /> },
   { id: "activity", label: "Activity & Logs", icon: <IconActivity /> },
   { id: "resources", label: "Resources & Logging", icon: <IconSliders /> },
   { id: "directories", label: "Directory Access", icon: <IconFolder /> },
@@ -112,6 +115,11 @@ export function App(): React.JSX.Element {
   const [pairing, setPairing] = useState<PairingSnapshot>({ state: "idle" });
   const [pendingApprovals, setPendingApprovals] = useState<PendingLocalApproval[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [proposals, setProposals] = useState<ConfigProposal[]>([]);
+  const [proposalsShowAll, setProposalsShowAll] = useState(false);
+  const [proposalsLoading, setProposalsLoading] = useState(false);
+  const [proposalsBusyId, setProposalsBusyId] = useState<string | null>(null);
+  const [proposalsError, setProposalsError] = useState("");
 
   const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
@@ -253,6 +261,48 @@ export function App(): React.JSX.Element {
       setRefreshing(false);
     }
   }, []);
+
+  const loadProposals = useCallback(async (showAllOverride?: boolean) => {
+    if (!window.graftDesktop?.listConfigProposals) return;
+    const includeAll = showAllOverride ?? proposalsShowAll;
+    setProposalsLoading(true);
+    setProposalsError("");
+    try {
+      const res = await window.graftDesktop.listConfigProposals(includeAll ? undefined : "pending");
+      setProposals(res.proposals ?? []);
+    } catch (err) {
+      setProposalsError(errorMessage(err));
+    } finally {
+      setProposalsLoading(false);
+    }
+  }, [proposalsShowAll]);
+
+  const proposalsFetchedRef = useRef(false);
+  useEffect(() => {
+    if (!status?.paired) {
+      proposalsFetchedRef.current = false;
+      return;
+    }
+    if (!proposalsFetchedRef.current || tab === "proposals") {
+      proposalsFetchedRef.current = true;
+      void loadProposals();
+    }
+  }, [status?.paired, tab, loadProposals]);
+
+  const handleDecideConfigProposal = useCallback(
+    async (id: string, decision: "approve" | "reject", operatorToken: string) => {
+      if (!window.graftDesktop?.decideConfigProposal) return;
+      setProposalsBusyId(id);
+      try {
+        const res = await window.graftDesktop.decideConfigProposal(id, decision, operatorToken);
+        showNotice({ tone: "success", text: `Proposal ${res.id} marked ${res.status}.` });
+        await loadProposals();
+      } finally {
+        setProposalsBusyId(null);
+      }
+    },
+    [loadProposals, showNotice],
+  );
 
   const loadActivity = useCallback(async () => {
     setLoadingActivity(true);
@@ -854,12 +904,15 @@ export function App(): React.JSX.Element {
         <nav className="nav-list" aria-label="Primary">
           {NAV_ITEMS.map((item) => {
             const active = tab === item.id;
+            const pendingProposalsCount = proposals.filter((p) => p.status === "pending").length;
             const badge =
-              item.id === "git" && accounts.length > 0
-                ? String(accounts.length)
-                : item.id === "directories" && (cfg?.projects?.length ?? 0) > 0
-                  ? String(cfg?.projects?.length ?? 0)
-                  : null;
+              item.id === "proposals" && pendingProposalsCount > 0
+                ? String(pendingProposalsCount)
+                : item.id === "git" && accounts.length > 0
+                  ? String(accounts.length)
+                  : item.id === "directories" && (cfg?.projects?.length ?? 0) > 0
+                    ? String(cfg?.projects?.length ?? 0)
+                    : null;
             const showDirtyDot = isDirty && (item.id === "overview" || item.id === "resources" || item.id === "directories");
             return (
               <button
@@ -1919,6 +1972,25 @@ export function App(): React.JSX.Element {
               onAddAllowedRoot={() => void addAllowedRoot()}
               onAddProject={() => void addProject()}
               onUpdateProject={updateProject}
+            />
+          ) : null}
+
+          {/* ── CONFIG PROPOSALS ──────────────────────────────────── */}
+          {!initialLoading && tab === "proposals" ? (
+            <ProposalsTab
+              proposals={proposals}
+              paired={Boolean(status?.paired)}
+              showAll={proposalsShowAll}
+              loading={proposalsLoading}
+              busyId={proposalsBusyId}
+              error={proposalsError}
+              onToggleShowAll={(next) => {
+                setProposalsShowAll(next);
+                void loadProposals(next);
+              }}
+              onRefresh={() => void loadProposals()}
+              onOpenBrowser={(url) => void window.graftDesktop?.openExternalURL?.(url)}
+              onDecideInline={handleDecideConfigProposal}
             />
           ) : null}
 

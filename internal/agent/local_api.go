@@ -244,6 +244,8 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("POST /local/v1/tunnel/stop", wrap(s.handleTunnelStop))
 	mux.HandleFunc("GET /local/v1/approvals", wrap(s.handleListApprovals))
 	mux.HandleFunc("POST /local/v1/approvals/{id}/decide", wrap(s.handleDecideApproval))
+	mux.HandleFunc("GET /local/v1/proposals", wrap(s.handleListConfigProposals))
+	mux.HandleFunc("POST /local/v1/proposals/{id}/decide", wrap(s.handleDecideConfigProposal))
 	mux.HandleFunc("GET /local/v1/netcheck", wrap(s.handleNetcheck))
 	mux.HandleFunc("GET /local/v1/incidents", wrap(s.handleIncidents))
 	mux.HandleFunc("POST /local/v1/worker/restart", wrap(s.handleWorkerRestart))

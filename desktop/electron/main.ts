@@ -107,6 +107,7 @@ function httpRequestOverSocket(
   route: string,
   token: string,
   body?: unknown,
+  extraHeaders?: Record<string, string>,
 ): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : undefined;
@@ -121,6 +122,7 @@ function httpRequestOverSocket(
           ...(payload !== undefined
             ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) }
             : {}),
+          ...extraHeaders,
         },
         timeout: 15_000,
       },
@@ -404,7 +406,12 @@ async function startLocalAPI(): Promise<void> {
   startStandaloneTrayPoll();
 }
 
-async function callLocalAPI(method: string, route: string, body?: unknown): Promise<unknown> {
+async function callLocalAPI(
+  method: string,
+  route: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<unknown> {
   if (!localBaseURL && !localSocketPath) {
     throw new Error("Local graft-agent API is not running");
   }
@@ -418,6 +425,7 @@ async function callLocalAPI(method: string, route: string, body?: unknown): Prom
         Authorization: `Bearer ${localToken}`,
         Accept: "application/json",
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...extraHeaders,
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
@@ -425,7 +433,7 @@ async function callLocalAPI(method: string, route: string, body?: unknown): Prom
     status = resp.status;
     text = await resp.text();
   } else if (localSocketPath) {
-    const res = await httpRequestOverSocket(localSocketPath, method, route, localToken, body);
+    const res = await httpRequestOverSocket(localSocketPath, method, route, localToken, body, extraHeaders);
     ok = res.status >= 200 && res.status < 300;
     status = res.status;
     text = res.text;
@@ -510,6 +518,26 @@ function registerIPC(): void {
   ipcMain.handle("graft:listApprovals", () => callLocalAPI("GET", "/local/v1/approvals"));
   ipcMain.handle("graft:decideApproval", (_ev, id: string, decision: "allow" | "deny") =>
     callLocalAPI("POST", `/local/v1/approvals/${encodeURIComponent(id)}/decide`, { decision }),
+  );
+  ipcMain.handle("graft:listConfigProposals", (_ev, status?: string) => {
+    const qs = new URLSearchParams();
+    if (status && status.trim()) qs.set("status", status.trim());
+    const query = qs.toString();
+    return callLocalAPI("GET", query ? `/local/v1/proposals?${query}` : "/local/v1/proposals");
+  });
+  ipcMain.handle(
+    "graft:decideConfigProposal",
+    (_ev, id: string, decision: "approve" | "reject", operatorToken: string) => {
+      if (typeof operatorToken !== "string" || !operatorToken.trim()) {
+        throw new Error("Operator bearer token is required");
+      }
+      return callLocalAPI(
+        "POST",
+        `/local/v1/proposals/${encodeURIComponent(id)}/decide`,
+        { decision },
+        { "X-Graft-Operator-Token": operatorToken.trim() },
+      );
+    },
   );
   ipcMain.handle("graft:runNetcheck", () => callLocalAPI("GET", "/local/v1/netcheck"));
   ipcMain.handle("graft:generateBugreport", () => callLocalAPI("POST", "/local/v1/bugreport"));
