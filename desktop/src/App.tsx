@@ -1140,7 +1140,7 @@ export function App(): React.JSX.Element {
               <span className="empty-icon"><IconAlertCircle className="icon-lg" /></span>
               <p className="empty-title">Desktop bridge unavailable</p>
               <p className="empty-desc">
-                This UI communicates with your local <code className="inline-code">graft-agent</code> over an isolated Electron IPC bridge. Open it via the desktop app or use the CLI directly.
+                This UI communicates with your local <code className="inline-code nowrap">graft-agent</code> over an isolated Electron IPC bridge. Open it via the desktop app or use the CLI directly.
               </p>
               <button type="button" className="btn btn-sm" onClick={() => void loadAll(true)}>
                 <IconRefresh className="icon-sm" />

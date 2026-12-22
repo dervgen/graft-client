@@ -874,7 +874,7 @@ pre,
 
 .palette-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
   gap: var(--space-3);
 }
 
@@ -2471,4 +2471,8 @@ input[aria-invalid="true"] {
 
 .proposal-inline-body {
   border-block-start: 1px solid var(--border-subtle);
+}
+
+.nowrap {
+  white-space: nowrap;
 }
