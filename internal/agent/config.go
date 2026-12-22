@@ -50,6 +50,7 @@ type Config struct {
 	DataDir            string                     `json:"data_dir,omitempty"`
 	MaxMode            string                     `json:"max_mode"`
 	AllowUnsandboxed   bool                       `json:"allow_unsandboxed_exec,omitempty"`
+	AllowRemoteView    *bool                      `json:"allow_remote_view,omitempty"`
 	MaxExecConcurrency int                        `json:"max_exec_concurrency,omitempty"`
 	Resources          ResourceConfig             `json:"resources"`
 	Logging            LoggingConfig              `json:"logging"`
@@ -143,6 +144,12 @@ func DefaultConfig() Config {
 		},
 		TokenFile: filepath.Join(DefaultConfigDir(), "agent.token"),
 	}
+}
+
+// RemoteViewEnabled reports whether direct P2P WebRTC viewing of redacted local audit records is enabled.
+// Defaults to true when omitted so the paired device owner can inspect records without server storage.
+func (c Config) RemoteViewEnabled() bool {
+	return c.AllowRemoteView == nil || *c.AllowRemoteView
 }
 
 // LoadConfig reads agent.json from path, returning DefaultConfig if absent.

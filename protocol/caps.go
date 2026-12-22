@@ -14,6 +14,7 @@ const (
 	CapTokenRotateV1  = "token_rotate_v1"
 	CapHealthReportV1 = "health_report_v1"
 	CapAuthKeyV1      = "auth_key_v1"
+	CapWebRTCViewV1   = "webrtc_view_v1"
 
 	// MaxExtCaps bounds named capability flags accepted per device.
 	MaxExtCaps = 64
