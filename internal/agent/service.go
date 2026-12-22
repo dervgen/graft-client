@@ -211,9 +211,9 @@ func RenderSystemdUserUnit(cfg ServiceConfig) (string, error) {
 	b.WriteString("Type=simple\n")
 	fmt.Fprintf(&b, "ExecStart=%s\n", strings.Join(quoted, " "))
 	b.WriteString("Restart=on-failure\n")
-	b.WriteString("RestartSec=5s\n")
-	b.WriteString("NoNewPrivileges=true\n")
-	b.WriteString("PrivateTmp=true\n\n")
+	b.WriteString("RestartSec=5s\n\n")
+	// Note: omit NoNewPrivileges=true (breaks setuid bwrap on hosts without unprivileged
+	// user namespaces) and PrivateTmp=true (hides /tmp workspaces and sockets from agent tools).
 	b.WriteString("[Install]\n")
 	b.WriteString("WantedBy=default.target\n")
 	return b.String(), nil
@@ -294,7 +294,7 @@ func BuildSchtasksArgs(action string, cfg ServiceConfig) ([]string, error) {
 	case "stop":
 		return []string{"/End", "/TN", n.ServiceName}, nil
 	case "status":
-		return []string{"/Query", "/TN", n.ServiceName, "/FO", "LIST"}, nil
+		return []string{"/Query", "/TN", n.ServiceName, "/FO", "CSV", "/NH"}, nil
 	default:
 		return nil, fmt.Errorf("agent: unsupported service action %q", action)
 	}
@@ -559,7 +559,8 @@ func (m *ServiceManager) Status(ctx context.Context, cfg ServiceConfig) (Service
 		if qErr == nil {
 			st.Installed = true
 			lower := strings.ToLower(out)
-			st.Running = strings.Contains(lower, "running")
+			// Match English and common localized task states (e.g. zh-CN "正在运行").
+			st.Running = strings.Contains(lower, "running") || strings.Contains(out, "正在运行")
 		}
 		return st, nil
 	default:
