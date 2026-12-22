@@ -90,21 +90,31 @@ type LogFilter struct {
 	Query string
 }
 
+// ActivityEventListener receives redacted real-time activity events and wipe notifications.
+type ActivityEventListener func(event string, payload any)
+
+type activityListenerEntry struct {
+	id int64
+	fn ActivityEventListener
+}
+
 // ActivityStore persists redacted local operation records and structured agent logs
 // under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
-	mu        sync.RWMutex
-	dir       string
-	dbPath    string
-	db        *sql.DB
-	hasSQLite bool
-	closed    bool
-	opsPath   string
-	logPath   string
-	cfg       LoggingConfig
-	redactor  *telemetry.Redactor
-	now       func() time.Time
+	mu          sync.RWMutex
+	dir         string
+	dbPath      string
+	db          *sql.DB
+	hasSQLite   bool
+	closed      bool
+	opsPath     string
+	logPath     string
+	cfg         LoggingConfig
+	redactor    *telemetry.Redactor
+	now         func() time.Time
+	listenerSeq int64
+	listeners   []activityListenerEntry
 }
 
 // NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
@@ -166,6 +176,52 @@ func (s *ActivityStore) OperationsPath() string { return s.opsPath }
 
 // LogPath returns the active structured log JSONL file path.
 func (s *ActivityStore) LogPath() string { return s.logPath }
+
+// LoggingConfig returns the active retention and payload configuration snapshot.
+func (s *ActivityStore) LoggingConfig() LoggingConfig {
+	if s == nil {
+		return LoggingConfig{}
+	}
+	return s.cfg
+}
+
+// AddEventListener subscribes to redacted operation, log, and records_cleared notifications.
+func (s *ActivityStore) AddEventListener(fn ActivityEventListener) func() {
+	if s == nil || fn == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.listenerSeq++
+	id := s.listenerSeq
+	s.listeners = append(s.listeners, activityListenerEntry{id: id, fn: fn})
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		for i, entry := range s.listeners {
+			if entry.id == id {
+				s.listeners = append(s.listeners[:i], s.listeners[i+1:]...)
+				break
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *ActivityStore) emitEvent(event string, payload any) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	if len(s.listeners) == 0 {
+		s.mu.RUnlock()
+		return
+	}
+	snapshot := slices.Clone(s.listeners)
+	s.mu.RUnlock()
+	for _, entry := range snapshot {
+		entry.fn(event, payload)
+	}
+}
 
 func (s *ActivityStore) maxFileBytes() int64 {
 	return int64(s.cfg.MaxFileMB) << 20
@@ -323,15 +379,23 @@ func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
 
 	if s.hasSQLite {
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.recordOperationSQLite(rec, rawArgvJSON, rawCwd, prMeta)
+		err := s.recordOperationSQLite(rec, rawArgvJSON, rawCwd, prMeta)
+		s.mu.Unlock()
+		if err == nil {
+			s.emitEvent("operation_recorded", rec)
+		}
+		return err
 	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	line = append(line, '\n')
-	return s.appendLine(s.opsPath, line)
+	if err := s.appendLine(s.opsPath, line); err != nil {
+		return err
+	}
+	s.emitEvent("operation_recorded", rec)
+	return nil
 }
 
 func (s *ActivityStore) appendLogEntry(entry LogEntry) error {
@@ -347,7 +411,11 @@ func (s *ActivityStore) appendLogEntry(entry LogEntry) error {
 		return err
 	}
 	line = append(line, '\n')
-	return s.appendLine(s.logPath, line)
+	if err := s.appendLine(s.logPath, line); err != nil {
+		return err
+	}
+	s.emitEvent("log_entry", entry)
+	return nil
 }
 
 func (s *ActivityStore) appendLine(targetPath string, line []byte) error {
@@ -521,16 +589,24 @@ func (s *ActivityStore) ClearOperations() error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	rmErr := removeWithBackups(s.opsPath)
 	var dbErr error
 	if s.hasSQLite {
 		dbErr = s.clearSQLiteOperations()
 	}
+	clearedAt := s.now()
+	s.mu.Unlock()
 	if dbErr != nil {
 		return dbErr
 	}
-	return rmErr
+	if rmErr != nil {
+		return rmErr
+	}
+	s.emitEvent("records_cleared", map[string]any{
+		"scope":      "operations",
+		"cleared_at": clearedAt,
+	})
+	return nil
 }
 
 func levelRank(lvl string) int {
@@ -606,8 +682,17 @@ func (s *ActivityStore) ClearLogs() error {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return removeWithBackups(s.logPath)
+	err := removeWithBackups(s.logPath)
+	clearedAt := s.now()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.emitEvent("records_cleared", map[string]any{
+		"scope":      "logs",
+		"cleared_at": clearedAt,
+	})
+	return nil
 }
 
 func removeWithBackups(basePath string) error {
@@ -641,6 +726,42 @@ func (s *ActivityStore) Stats() (opsCount int, logsCount int) {
 	logsCount = countJSONLLines(s.logPath)
 	s.mu.RUnlock()
 	return opsCount, logsCount
+}
+
+// AuditCounts returns row counts for indexed SQLite audit tables without loading payloads.
+func (s *ActivityStore) AuditCounts() (sessionsCount, commandsCount, filesCount, prsCount int) {
+	if s == nil {
+		return 0, 0, 0, 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0, 0, 0, 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
+	defer cancel()
+	_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions").Scan(&sessionsCount)
+	_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM command_runs").Scan(&commandsCount)
+	_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM file_accesses").Scan(&filesCount)
+	_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM pull_requests").Scan(&prsCount)
+	return sessionsCount, commandsCount, filesCount, prsCount
+}
+
+// ModifiedFilesCount returns the count of write/edit/delete/move file access records in SQLite.
+func (s *ActivityStore) ModifiedFilesCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return 0
+	}
+	var n int
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
+	defer cancel()
+	_ = s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM file_accesses WHERE LOWER(access_kind) IN ('write','edit','delete','move')").Scan(&n)
+	return n
 }
 
 func countJSONLLines(basePath string) int {

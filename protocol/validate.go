@@ -11,12 +11,13 @@ import (
 )
 
 var (
-	userIDPattern   = regexp.MustCompile(`^usr_[a-f0-9]{16,32}$`)
-	agentIDPattern  = regexp.MustCompile(`^agt_[a-f0-9]{12,32}$`)
-	pluginIDPattern = regexp.MustCompile(`^plg_[a-f0-9]{12,32}$`)
-	callIDPattern   = regexp.MustCompile(`^call_[a-f0-9]{16,32}$`)
-	progNamePattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
-	ansiEscapeRE    = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	userIDPattern       = regexp.MustCompile(`^usr_[a-f0-9]{16,32}$`)
+	agentIDPattern      = regexp.MustCompile(`^agt_[a-f0-9]{12,32}$`)
+	pluginIDPattern     = regexp.MustCompile(`^plg_[a-f0-9]{12,32}$`)
+	callIDPattern       = regexp.MustCompile(`^call_[a-f0-9]{16,32}$`)
+	rtcSessionIDPattern = regexp.MustCompile(`^rtc_[a-f0-9]{16,32}$`)
+	progNamePattern     = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+	ansiEscapeRE        = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 )
 
 // ValidateUserID checks canonical user identifiers.
@@ -47,6 +48,52 @@ func ValidatePluginID(id string) error {
 func ValidateCallID(id string) error {
 	if !callIDPattern.MatchString(id) {
 		return fmt.Errorf("protocol: invalid call_id %q", id)
+	}
+	return nil
+}
+
+// ValidateRTCSessionID checks canonical WebRTC signaling session identifiers.
+func ValidateRTCSessionID(id string) error {
+	if !rtcSessionIDPattern.MatchString(id) {
+		return fmt.Errorf("protocol: invalid rtc session_id %q", id)
+	}
+	return nil
+}
+
+// ValidateRTCSignal validates an opaque WebRTC signaling frame before blind relay.
+func ValidateRTCSignal(msg RTCSignalMessage) error {
+	if err := ValidateRTCSessionID(msg.SessionID); err != nil {
+		return err
+	}
+	if msg.AgentID != "" {
+		if err := ValidateAgentID(msg.AgentID); err != nil {
+			return err
+		}
+	}
+	switch msg.Kind {
+	case "offer", "answer":
+		if strings.TrimSpace(msg.SDP) == "" {
+			return fmt.Errorf("protocol: rtc %s requires non-empty sdp", msg.Kind)
+		}
+		if len(msg.SDP) > MaxRTCSDPBytes {
+			return fmt.Errorf("protocol: rtc %s sdp exceeds %d bytes", msg.Kind, MaxRTCSDPBytes)
+		}
+		if strings.ContainsRune(msg.SDP, '\x00') {
+			return fmt.Errorf("protocol: rtc %s sdp contains NUL byte", msg.Kind)
+		}
+	case "candidate":
+		if len(msg.Candidate) > MaxRTCCandidateBytes {
+			return fmt.Errorf("protocol: rtc candidate exceeds %d bytes", MaxRTCCandidateBytes)
+		}
+		if len(msg.SDPMid) > 64 || strings.ContainsRune(msg.Candidate, '\x00') || strings.ContainsRune(msg.SDPMid, '\x00') {
+			return errors.New("protocol: invalid rtc ice candidate metadata")
+		}
+	case "close", "error":
+		if len(msg.Code) > 64 || len(msg.Reason) > 256 || strings.ContainsRune(msg.Code, '\x00') || strings.ContainsRune(msg.Reason, '\x00') {
+			return errors.New("protocol: invalid rtc close/error metadata")
+		}
+	default:
+		return fmt.Errorf("protocol: invalid rtc signal kind %q", msg.Kind)
 	}
 	return nil
 }

@@ -66,6 +66,23 @@ const (
 	MaxProjectsPerAgent = 128
 	// MaxWorkspacesPerAgent bounds workspace briefs advertised in an agent heartbeat.
 	MaxWorkspacesPerAgent = 256
+
+	// RTCDataChannelLabel names the ordered DTLS/SCTP DataChannel for direct task viewing.
+	RTCDataChannelLabel = "graft-tasks-v1"
+	// MaxRTCSDPBytes bounds relayed SDP offer/answer payloads (64 KiB).
+	MaxRTCSDPBytes = 64 * 1024
+	// MaxRTCCandidateBytes bounds a single relayed trickle ICE candidate string (4 KiB).
+	MaxRTCCandidateBytes = 4 * 1024
+	// MaxRTCDataMessageBytes bounds a single JSON frame transmitted on the DataChannel (48 KiB).
+	MaxRTCDataMessageBytes = 48 * 1024
+	// MaxRTCSessionsPerUser bounds concurrent WebRTC signaling sessions per user.
+	MaxRTCSessionsPerUser = 8
+	// MaxRTCSessionsPerAgent bounds concurrent WebRTC viewer sessions per agent.
+	MaxRTCSessionsPerAgent = 4
+	// RTCSignalTimeout bounds how long an unestablished signaling session stays alive.
+	RTCSignalTimeout = 2 * time.Minute
+	// RTCSessionMaxTTL bounds the maximum lifetime of a single signaling relay session.
+	RTCSessionMaxTTL = 60 * time.Minute
 )
 
 // Plugin scopes granted to gplg1_* device tokens.
@@ -164,6 +181,7 @@ const (
 	EventApprovalRequest  = "approval_request"
 	EventApprovalDecided  = "approval_decided"
 	EventPolicyUpdated    = "policy_updated"
+	EventRTCSignal        = "rtc_signal"
 )
 
 // AgentCapabilities mirrors the positive-polarity capability ceiling declared by an agent.
@@ -587,4 +605,35 @@ func IsIdempotentTool(tool string) bool {
 	default:
 		return false
 	}
+}
+
+// RTCICEServer describes a STUN/TURN endpoint advertised for WebRTC negotiation.
+type RTCICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+// RTCConfigResponse exposes non-sensitive WebRTC signaling capabilities to the user portal.
+type RTCConfigResponse struct {
+	Enabled              bool           `json:"enabled"`
+	ICEServers           []RTCICEServer `json:"ice_servers"`
+	MaxSessionTTLSeconds int            `json:"max_session_ttl_seconds"`
+	MaxMessageBytes      int            `json:"max_message_bytes"`
+	ChannelLabel         string         `json:"channel_label"`
+}
+
+// RTCSignalMessage carries opaque WebRTC signaling (SDP offer/answer, trickle ICE, or close/error)
+// relayed blindly by graft-console without persisting or observing task content.
+type RTCSignalMessage struct {
+	SessionID     string         `json:"session_id"`
+	AgentID       string         `json:"agent_id,omitempty"`
+	Kind          string         `json:"kind"` // "offer" | "answer" | "candidate" | "close" | "error"
+	SDP           string         `json:"sdp,omitempty"`
+	Candidate     string         `json:"candidate,omitempty"`
+	SDPMid        string         `json:"sdp_mid,omitempty"`
+	SDPMLineIndex *uint16        `json:"sdp_mline_index,omitempty"`
+	ICEServers    []RTCICEServer `json:"ice_servers,omitempty"`
+	Code          string         `json:"code,omitempty"`
+	Reason        string         `json:"reason,omitempty"`
 }

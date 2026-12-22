@@ -502,12 +502,14 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			}
 			if live := dc.Runner(); live != nil {
 				live.UpdateConfigSnapshot(next)
+				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
 			}
 			logger.Info("hot-reloaded safe config fields",
 				"permissions", len(next.Permissions),
 				"max_mode", next.MaxMode,
 				"max_memory_mb", next.Resources.MaxMemoryMB,
 				"max_disk_gb", next.Resources.MaxDiskGB,
+				"allow_remote_view", next.RemoteViewEnabled(),
 			)
 		}
 		dc.SetReloadHandler(applyHotReload)

@@ -31,7 +31,7 @@ func TestContractMatchesGoConstants(t *testing.T) {
 		EventHello, EventPing, EventToolCall, EventCallCancel, EventTaskKill, EventPolicySync,
 		EventConfigSync, EventSecretSealedPush, EventControlAction,
 		EventAgentStatus, EventCallStarted, EventCallChunk, EventCallFinished,
-		EventApprovalRequest, EventApprovalDecided, EventPolicyUpdated,
+		EventApprovalRequest, EventApprovalDecided, EventPolicyUpdated, EventRTCSignal,
 	}
 	for _, ev := range wantEvents {
 		if !slices.Contains(spec.SSEEvents, ev) {

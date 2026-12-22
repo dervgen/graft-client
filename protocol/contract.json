@@ -27,7 +27,13 @@
     "agent_call_ack": "POST /api/v1/agent/calls/{id}/ack",
     "agent_call_chunk": "POST /api/v1/agent/calls/{id}/chunk",
     "agent_call_result": "POST /api/v1/agent/calls/{id}/result",
+    "agent_rtc_signal": "POST /api/v1/agent/rtc/sessions/{id}/signal",
     "agent_logout": "POST /api/v1/agent/logout",
+    "me_rtc_config": "GET /api/v1/me/rtc/config",
+    "me_rtc_sessions_create": "POST /api/v1/me/rtc/sessions",
+    "me_rtc_session_events": "GET /api/v1/me/rtc/sessions/{id}/events",
+    "me_rtc_session_signal": "POST /api/v1/me/rtc/sessions/{id}/signal",
+    "me_rtc_session_close": "DELETE /api/v1/me/rtc/sessions/{id}",
     "plugin_device_code": "POST /api/v1/plugin/device/code",
     "plugin_device_token": "POST /api/v1/plugin/device/token",
     "plugin_token_rotate": "POST /api/v1/plugin/token/rotate",
@@ -55,7 +61,8 @@
     "call_finished",
     "approval_request",
     "approval_decided",
-    "policy_updated"
+    "policy_updated",
+    "rtc_signal"
   ],
   "sandbox_tiers": {
     "linux_bwrap": "A",
