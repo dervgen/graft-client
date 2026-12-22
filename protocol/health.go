@@ -27,6 +27,7 @@ const (
 	HealthAuditDBDegraded      = "audit-db-degraded"
 	HealthDiskLow              = "disk-low"
 	HealthOfflineEventsPending = "offline-events-pending"
+	HealthAutoUpdateFailed     = "auto-update-failed"
 
 	// MaxHealthCodes bounds warning codes reported per heartbeat.
 	MaxHealthCodes = 32

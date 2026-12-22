@@ -65,6 +65,7 @@ type DaemonStateSnapshot struct {
 	HealthSnapshot   []HealthWarning        `json:"health_snapshot,omitempty"`
 	ActiveCalls      int                    `json:"active_calls"`
 	PendingApprovals []PendingLocalApproval `json:"pending_approvals,omitempty"`
+	AutoUpdate       *UpdateStatusSnapshot  `json:"auto_update,omitempty"`
 }
 
 // DaemonRuntimeInfo is persisted atomically at <stateDir>/daemon.json (0600) while daemon runs.
@@ -115,15 +116,18 @@ type DaemonController struct {
 
 	paused atomic.Bool
 
-	tunnelLifeMu sync.Mutex
-	mu           sync.Mutex
-	runner       *Runner
-	lastError    string
-	stopFn       func()
-	restartFn    func() error
-	subscribers  map[chan DaemonEvent]struct{}
-	noSubsCh     chan struct{}
-	approvals    map[string]*localApprovalWaiter
+	tunnelLifeMu  sync.Mutex
+	mu            sync.Mutex
+	runner        *Runner
+	lastError     string
+	stopFn        func()
+	restartFn     func() error
+	updateCheckFn func() error
+	updateApplyFn func() error
+	updateStatus  *UpdateStatusSnapshot
+	subscribers   map[chan DaemonEvent]struct{}
+	noSubsCh      chan struct{}
+	approvals     map[string]*localApprovalWaiter
 }
 
 // NewDaemonController constructs a controller attached to a running Runner.
@@ -206,6 +210,54 @@ func (d *DaemonController) SetTunnelControl(stopFn func(), restartFn func() erro
 	d.stopFn = stopFn
 	d.restartFn = restartFn
 	d.mu.Unlock()
+}
+
+// SetUpdateControl registers optional hooks for LocalAPI /local/v1/update/{check,apply}.
+func (d *DaemonController) SetUpdateControl(checkFn, applyFn func() error) {
+	d.mu.Lock()
+	d.updateCheckFn = checkFn
+	d.updateApplyFn = applyFn
+	d.mu.Unlock()
+}
+
+// SetUpdateStatus updates the cached auto-update snapshot and fans it out over /local/v1/watch.
+func (d *DaemonController) SetUpdateStatus(snap UpdateStatusSnapshot) {
+	cp := snap
+	d.mu.Lock()
+	d.updateStatus = &cp
+	r := d.runner
+	d.mu.Unlock()
+	if r != nil {
+		switch cp.State {
+		case "rolled_back", "error":
+			r.setHealthWarning(protocol.HealthAutoUpdateFailed)
+		case "verified", "up_to_date", "idle", "disabled":
+			r.clearHealthWarning(protocol.HealthAutoUpdateFailed)
+		}
+	}
+	d.Publish("update_status", cp)
+}
+
+// RequestUpdateCheck forwards an immediate update check request to the supervising process.
+func (d *DaemonController) RequestUpdateCheck() error {
+	d.mu.Lock()
+	fn := d.updateCheckFn
+	d.mu.Unlock()
+	if fn == nil {
+		return errors.New("agent: update check requires supervised daemon mode")
+	}
+	return fn()
+}
+
+// RequestUpdateApply forwards an immediate update apply request to the supervising process.
+func (d *DaemonController) RequestUpdateApply() error {
+	d.mu.Lock()
+	fn := d.updateApplyFn
+	d.mu.Unlock()
+	if fn == nil {
+		return errors.New("agent: update apply requires supervised daemon mode")
+	}
+	return fn()
 }
 
 // StopTunnel stops the supervised daemon tunnel if wired, otherwise clears the active runner token.
@@ -297,6 +349,18 @@ func (d *DaemonController) Reload() (Config, error) {
 		d.mu.Unlock()
 		return Config{}, fmt.Errorf("%w: allow_unsandboxed_exec cannot be enabled via reload", errForbiddenConfigField)
 	}
+	prevManifest := ""
+	if initCfg.AutoUpdate != nil {
+		prevManifest = strings.TrimSpace(initCfg.AutoUpdate.ManifestURL)
+	}
+	nextManifest := ""
+	if next.AutoUpdate != nil {
+		nextManifest = strings.TrimSpace(next.AutoUpdate.ManifestURL)
+	}
+	if nextManifest != prevManifest {
+		d.mu.Unlock()
+		return Config{}, fmt.Errorf("%w: auto_update.manifest_url cannot be changed via reload", errForbiddenConfigField)
+	}
 	d.currentAllowUnsandboxed = next.AllowUnsandboxed
 	fn := d.onReload
 	d.mu.Unlock()
@@ -325,6 +389,11 @@ func (d *DaemonController) Snapshot() DaemonStateSnapshot {
 			return strings.Compare(a.ApprovalID, b.ApprovalID)
 		})
 	}
+	var updCopy *UpdateStatusSnapshot
+	if d.updateStatus != nil {
+		cp := *d.updateStatus
+		updCopy = &cp
+	}
 	d.mu.Unlock()
 
 	snap := DaemonStateSnapshot{
@@ -332,6 +401,7 @@ func (d *DaemonController) Snapshot() DaemonStateSnapshot {
 		Paused:           d.paused.Load(),
 		LastError:        lastErr,
 		PendingApprovals: pending,
+		AutoUpdate:       updCopy,
 	}
 	if r != nil {
 		snap.State = r.StreamState()

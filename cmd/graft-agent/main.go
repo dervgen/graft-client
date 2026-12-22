@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,16 +45,69 @@ var (
 	commit  = "dev"
 )
 
-func main() {
-	if exe, eErr := os.Executable(); eErr == nil {
-		agent.CleanupOldBinary(exe)
+func parseWaitPIDFlag(rawArgs []string) (pid int, rest []string) {
+	rest = make([]string, 0, len(rawArgs))
+	for i := 0; i < len(rawArgs); i++ {
+		a := rawArgs[i]
+		if v, ok := strings.CutPrefix(a, "--wait-pid="); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				pid = n
+			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "-wait-pid="); ok {
+			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+				pid = n
+			}
+			continue
+		}
+		if (a == "--wait-pid" || a == "-wait-pid") && i+1 < len(rawArgs) {
+			if n, err := strconv.Atoi(strings.TrimSpace(rawArgs[i+1])); err == nil && n > 0 {
+				pid = n
+			}
+			i++
+			continue
+		}
+		rest = append(rest, a)
 	}
-	if len(os.Args) < 2 {
+	return pid, rest
+}
+
+func extractConfigFlag(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if v, ok := strings.CutPrefix(args[i], "--config="); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if v, ok := strings.CutPrefix(args[i], "-config="); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if (args[i] == "--config" || args[i] == "-config") && i+1 < len(args) && strings.TrimSpace(args[i+1]) != "" {
+			return strings.TrimSpace(args[i+1])
+		}
+	}
+	return agent.DefaultConfigPath()
+}
+
+func main() {
+	waitPID, argsAll := parseWaitPIDFlag(os.Args[1:])
+	if waitPID > 0 {
+		agent.WaitForParentPID(waitPID, 15*time.Second)
+	}
+	if len(argsAll) < 1 {
 		printUsage()
 		os.Exit(2)
 	}
-	sub := os.Args[1]
-	args := os.Args[2:]
+	sub := argsAll[0]
+	args := argsAll[1:]
+	if sub != "version" && sub != "--version" && sub != "_worker" && sub != "update" {
+		if exe, eErr := os.Executable(); eErr == nil {
+			stateDir := ""
+			if cfg, lErr := agent.LoadConfig(extractConfigFlag(args)); lErr == nil && cfg.DataDir != "" {
+				stateDir = filepath.Join(cfg.DataDir, "state")
+			}
+			agent.CleanupOldBinaryIfSafe(exe, stateDir)
+		}
+	}
 	var err error
 	switch sub {
 	case "login", "pair":
@@ -399,7 +453,7 @@ func cmdLogout(args []string) error {
 func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runAgentLoopWithContext(ctx, args, false, nil)
+	return runAgentLoopWithContext(ctx, args, false, nil, nil)
 }
 
 func cmdDaemon(args []string) error {
@@ -426,7 +480,7 @@ func cmdDaemon(args []string) error {
 	case "single":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return runAgentLoopWithContext(ctx, filtered, true, nil)
+		return runAgentLoopWithContext(ctx, filtered, true, nil, nil)
 	case "supervised":
 		return runDaemonSupervised(filtered)
 	default:
@@ -457,14 +511,18 @@ func runDaemonSupervised(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sup := agent.NewSupervisor(agent.SupervisorConfig{
-		Executable: exe,
-		WorkerArgs: args,
-		ConfigPath: cfgPath,
-		TokenFile:  cfg.TokenFile,
-		ConsoleURL: cfg.ConsoleURL,
-		StateDir:   filepath.Join(cfg.DataDir, "state"),
-		Version:    version,
-		Logger:     slog.Default(),
+		Executable:  exe,
+		WorkerArgs:  args,
+		ProcessArgs: os.Args,
+		ConfigPath:  cfgPath,
+		TokenFile:   cfg.TokenFile,
+		ConsoleURL:  cfg.ConsoleURL,
+		StateDir:    filepath.Join(cfg.DataDir, "state"),
+		Version:     version,
+		Commit:      commit,
+		AgentID:     cfg.AgentID,
+		AutoUpdate:  cfg.AutoUpdate,
+		Logger:      slog.Default(),
 	})
 	return sup.Run(ctx)
 }
@@ -487,6 +545,8 @@ func cmdInternalWorker(args []string) error {
 	})
 	workerCtx, workerCancel := context.WithCancel(context.Background())
 	defer workerCancel()
+	var bridgeMu sync.Mutex
+	var bridgeDC *agent.DaemonController
 	go func() {
 		for {
 			f, err := ipc.Recv()
@@ -501,10 +561,60 @@ func cmdInternalWorker(args []string) error {
 			case "shutdown":
 				workerCancel()
 				return
+			case "update_status":
+				if f.UpdateStatus != nil {
+					bridgeMu.Lock()
+					dc := bridgeDC
+					bridgeMu.Unlock()
+					if dc != nil {
+						dc.SetUpdateStatus(*f.UpdateStatus)
+					}
+				}
+			case "drain_abort":
+				bridgeMu.Lock()
+				dc := bridgeDC
+				bridgeMu.Unlock()
+				if dc != nil {
+					if r := dc.Runner(); r != nil {
+						r.AbortDrain()
+					}
+				}
+			case "drain_req":
+				seq, deadlineMS := f.Seq, f.DeadlineMS
+				go func() {
+					bridgeMu.Lock()
+					dc := bridgeDC
+					bridgeMu.Unlock()
+					if dc == nil || dc.Runner() == nil {
+						_ = ipc.Send(agent.WorkerFrame{Type: "drain_ack", Seq: seq, OK: true})
+						workerCancel()
+						return
+					}
+					var deadline time.Time
+					if deadlineMS > 0 {
+						deadline = time.UnixMilli(deadlineMS)
+					}
+					active, tasks, ok := dc.Runner().WaitIdleAndDrain(workerCtx, deadline)
+					_ = ipc.Send(agent.WorkerFrame{
+						Type:         "drain_ack",
+						Seq:          seq,
+						OK:           ok,
+						ActiveCalls:  active,
+						RunningTasks: tasks,
+					})
+					if ok {
+						workerCancel()
+					}
+				}()
 			}
 		}
 	}()
-	err := runAgentLoopWithContext(workerCtx, args[1:], true, ipc)
+	onDCReady := func(dc *agent.DaemonController) {
+		bridgeMu.Lock()
+		bridgeDC = dc
+		bridgeMu.Unlock()
+	}
+	err := runAgentLoopWithContext(workerCtx, args[1:], true, ipc, onDCReady)
 	if err != nil {
 		switch {
 		case deviceauth.IsFatalAuthError(err):
@@ -576,7 +686,7 @@ func cmdWorker(args []string) error {
 	return nil
 }
 
-func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDaemonAPI bool, workerIPC *agent.IPCConn) error {
+func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDaemonAPI bool, workerIPC *agent.IPCConn, onDCReady func(*agent.DaemonController)) error {
 	name := "run"
 	if enableDaemonAPI {
 		name = "daemon"
@@ -782,6 +892,11 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				live.UpdateConfigSnapshot(runnerNext)
 				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
 			}
+			if workerIPC != nil {
+				effAuto := next.EffectiveAutoUpdate()
+				effAuto.Mode = agent.ResolveAutoUpdateMode(next, effAuto.Mode)
+				_ = workerIPC.Send(agent.WorkerFrame{Type: "update_config", UpdateConfig: &effAuto})
+			}
 			logger.Info("hot-reloaded safe config fields",
 				"permissions", len(next.Permissions),
 				"max_mode", next.MaxMode,
@@ -863,6 +978,15 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 			if r != nil {
 				rt.Bridges.SetDependencyTracker(r.Dependencies())
 				attachIncidents(r)
+				if workerIPC != nil {
+					r.SetUpdateHintHandler(func(minVer, recVer string) {
+						_ = workerIPC.Send(agent.WorkerFrame{
+							Type:                    "update_hint",
+							MinAgentVersion:         minVer,
+							RecommendedAgentVersion: recVer,
+						})
+					})
+				}
 			}
 			r.SetOnStateChange(func() {
 				if dc.Runner() == r {
@@ -1017,10 +1141,24 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 			localAPI.SetWorkerRestartHandler(func() error {
 				return workerIPC.Send(agent.WorkerFrame{Type: "restart_req"})
 			})
+			dc.SetUpdateControl(
+				func() error { return workerIPC.Send(agent.WorkerFrame{Type: "update_check_req"}) },
+				func() error { return workerIPC.Send(agent.WorkerFrame{Type: "update_apply_req"}) },
+			)
 		}
 		localAPI.SetActivityStore(act)
 		localAPI.SetDaemonController(dc)
 		localAPI.SetShutdownHandler(stop)
+		// Initialize persisted auto-update state immediately so /status and HealthAutoUpdateFailed
+		// reflect prior rollbacks/errors without waiting for a fresh supervisor IPC frame.
+		if updSt, uErr := agent.LoadUpdateState(stateDir); uErr == nil {
+			effAuto := cfg.EffectiveAutoUpdate()
+			effAuto.Mode = agent.ResolveAutoUpdateMode(cfg, effAuto.Mode)
+			dc.SetUpdateStatus(updSt.Snapshot(effAuto, version))
+		}
+		if onDCReady != nil {
+			onDCReady(dc)
+		}
 
 		if strings.TrimSpace(sockPath) == "" {
 			sockPath = agent.DefaultLocalSocketPath(cfg)
@@ -1166,6 +1304,10 @@ func cmdStatus(args []string) error {
 	if gr, grErr := agent.LoadGlobalRulesSummary(cfg); grErr == nil && gr != nil {
 		globalRulesPresent = true
 	}
+	effAuto := cfg.EffectiveAutoUpdate()
+	effAuto.Mode = agent.ResolveAutoUpdateMode(cfg, effAuto.Mode)
+	updState, _ := agent.LoadUpdateState(filepath.Join(cfg.DataDir, "state"))
+	updSnap := updState.Snapshot(effAuto, version)
 	if *asJSON {
 		payload := map[string]any{
 			"name":                 cfg.AgentName,
@@ -1183,6 +1325,7 @@ func cmdStatus(args []string) error {
 			"enabled_plugins":      enabledPlugins,
 			"permissions_count":    len(cfg.Permissions),
 			"global_rules_present": globalRulesPresent,
+			"auto_update":          updSnap,
 			"cli_only_ready":       true,
 		}
 		if remoteCheck != nil {
@@ -1197,8 +1340,8 @@ func cmdStatus(args []string) error {
 			extra += " remote_error=" + remoteCheck.ErrorCode
 		}
 	}
-	fmt.Printf("name=%s agent_id=%s console=%s paired=%v%s max_mode=%s sandbox_tier=%s profiles=%d plugins=%d permissions=%d global_rules=%v operations=%d logs=%d logs_dir=%s\n",
-		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, extra, cfg.MaxMode, tier, len(profiles), len(enabledPlugins), len(cfg.Permissions), globalRulesPresent, opsCount, logsCount, logsDir)
+	fmt.Printf("name=%s agent_id=%s console=%s paired=%v%s max_mode=%s sandbox_tier=%s auto_update=%s/%s profiles=%d plugins=%d permissions=%d global_rules=%v operations=%d logs=%d logs_dir=%s\n",
+		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, extra, cfg.MaxMode, tier, updSnap.Mode, updSnap.Track, len(profiles), len(enabledPlugins), len(cfg.Permissions), globalRulesPresent, opsCount, logsCount, logsDir)
 	return nil
 }
 
@@ -1283,6 +1426,11 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("plugins_configured=%d\n", len(cfg.Plugins))
 	fmt.Printf("global_rules=%s (%s)\n", agent.DefaultGlobalRulesPath(cfg), globalRulesStatus)
 	fmt.Printf("electron_ui=%s\n", electronStatus)
+	effAuto := cfg.EffectiveAutoUpdate()
+	effAuto.Mode = agent.ResolveAutoUpdateMode(cfg, effAuto.Mode)
+	updState, _ := agent.LoadUpdateState(filepath.Join(cfg.DataDir, "state"))
+	updSnap := updState.Snapshot(effAuto, version)
+	fmt.Printf("auto_update=mode:%s track:%s state:%s interval:%dh\n", updSnap.Mode, updSnap.Track, updSnap.State, updSnap.CheckIntervalHours)
 	return nil
 }
 
@@ -1422,17 +1570,134 @@ func cmdIncidents(args []string) error {
 	return nil
 }
 
+func requestDaemonUpdateAction(cfg agent.Config, apply bool) error {
+	info, err := agent.ReadDaemonRuntimeInfo(filepath.Join(cfg.DataDir, "state"))
+	if err != nil {
+		return fmt.Errorf("daemon not running (%w); omit --now to update directly", err)
+	}
+	path := "/local/v1/update/check"
+	if apply {
+		path = "/local/v1/update/apply"
+	}
+	var (
+		client   *http.Client
+		endpoint string
+		authHdr  string
+	)
+	if info.Addr != "" && info.Token != "" {
+		client = &http.Client{Timeout: 5 * time.Second}
+		endpoint = "http://" + info.Addr + path
+		authHdr = "Bearer " + info.Token
+	} else if info.Socket != "" {
+		dialer := &net.Dialer{Timeout: 3 * time.Second}
+		client = &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer.DialContext(ctx, "unix", info.Socket)
+				},
+			},
+		}
+		endpoint = "http://localhost" + path
+	} else {
+		return fmt.Errorf("daemon pid=%d has no reachable LocalAPI endpoint", info.PID)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if authHdr != "" {
+		req.Header.Set("Authorization", authHdr)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("daemon rejected update request (HTTP %d)", resp.StatusCode)
+	}
+	fmt.Printf("Requested update %s on daemon pid=%d\n", map[bool]string{true: "apply", false: "check"}[apply], info.PID)
+	return nil
+}
+
 func cmdUpdate(args []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	track := fs.String("track", "stable", "Release track (stable|canary)")
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	track := fs.String("track", "", "Release track (stable|canary; defaults to config)")
 	checkOnly := fs.Bool("check", false, "Check for updates without replacing the binary")
-	autoUpdate := fs.String("auto-update", "notify", "Update policy (off|notify|apply)")
+	showStatus := fs.Bool("status", false, "Show persisted auto-update state without network calls")
+	triggerNow := fs.Bool("now", false, "Ask running graft-agent daemon to check/apply immediately")
+	doRollback := fs.Bool("rollback", false, "Restore previous backup binary (.old) and blacklist current version")
+	autoUpdate := fs.String("auto-update", "", "Update policy (apply|notify|off; defaults to config/env, default apply)")
 	manifestURL := fs.String("manifest-url", strings.TrimSpace(os.Getenv("GRAFT_UPDATE_MANIFEST_URL")), "HTTPS URL to signed update manifest.json")
 	pubKeysRaw := fs.String("pubkey-hex", agent.DefaultUpdatePubKeys, "Comma-separated hex-encoded Ed25519 release public keys")
 	asJSON := fs.Bool("json", false, "Emit JSON result")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	stateDir := filepath.Join(cfg.DataDir, "state")
+	effAuto := cfg.EffectiveAutoUpdate()
+	effTrack := strings.ToLower(strings.TrimSpace(*track))
+	if effTrack == "" {
+		effTrack = effAuto.Track
+	}
+	effMode := strings.ToLower(strings.TrimSpace(*autoUpdate))
+	if effMode == "" {
+		effMode = agent.ResolveAutoUpdateMode(cfg, effAuto.Mode)
+	}
+	effAuto.Track = effTrack
+	effAuto.Mode = effMode
+
+	if *showStatus {
+		st, lErr := agent.LoadUpdateState(stateDir)
+		if lErr != nil {
+			return lErr
+		}
+		snap := st.Snapshot(effAuto, version)
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(snap)
+		}
+		fmt.Printf("mode=%s track=%s state=%s current=%s latest=%s pending=%s last_good=%s interval=%dh\n",
+			snap.Mode, snap.Track, snap.State, snap.CurrentVersion, snap.LatestVersion, snap.PendingVersion, snap.LastGoodVersion, snap.CheckIntervalHours)
+		if snap.LastError != "" {
+			fmt.Printf("last_error=%s\n", snap.LastError)
+		}
+		if len(snap.FailedVersions) > 0 {
+			fmt.Printf("failed_versions=%s\n", strings.Join(snap.FailedVersions, ","))
+		}
+		return nil
+	}
+
+	if *doRollback {
+		exe, eErr := agent.ResolveUpdateTargetPath("")
+		if eErr != nil {
+			return eErr
+		}
+		st, _ := agent.LoadUpdateState(stateDir)
+		if rbErr := agent.RollbackFromBackup(st.BackupPath, exe); rbErr != nil {
+			return rbErr
+		}
+		st.Phase = "rolled_back"
+		st.LastStatus = "rolled_back"
+		st.RecordFailedVersion(version)
+		st.BackupPath = ""
+		st.LastError = "manual rollback via CLI"
+		_ = agent.SaveUpdateState(stateDir, st)
+		fmt.Printf("Rolled back %s from backup and blacklisted %s. Restart the daemon to run the restored binary.\n", exe, version)
+		return nil
+	}
+
+	if *triggerNow {
+		return requestDaemonUpdateAction(cfg, !*checkOnly && effMode == "apply")
+	}
+
 	if strings.TrimSpace(*pubKeysRaw) == "" {
 		*pubKeysRaw = strings.TrimSpace(os.Getenv("GRAFT_UPDATE_PUBKEYS"))
 	}
@@ -1440,18 +1705,33 @@ func cmdUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(*manifestURL) == "" {
-		return errors.New("manifest URL required (--manifest-url or GRAFT_UPDATE_MANIFEST_URL)")
+	resolvedManifest := *manifestURL
+	if strings.TrimSpace(resolvedManifest) == "" {
+		resolvedManifest = agent.ResolveDefaultManifestURL(effAuto.ManifestURL, effTrack)
+	}
+	if strings.TrimSpace(resolvedManifest) == "" {
+		return errors.New("manifest URL required (--manifest-url, GRAFT_UPDATE_MANIFEST_URL, or release build default)")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	st, _ := agent.LoadUpdateState(stateDir)
+	installID, genID := agent.EnsureInstallID(&st, cfg.AgentID)
+	if genID {
+		_ = agent.SaveUpdateState(stateDir, st)
+	}
 	res, err := agent.RunSelfUpdate(ctx, agent.UpdateOptions{
-		Track:          *track,
-		CurrentVersion: version,
-		ManifestURL:    *manifestURL,
-		TrustedPubKeys: pubKeys,
-		AutoUpdateMode: *autoUpdate,
-		CheckOnly:      *checkOnly,
+		Track:           effTrack,
+		CurrentVersion:  version,
+		Commit:          commit,
+		ManifestURL:     resolvedManifest,
+		TrustedPubKeys:  pubKeys,
+		ConfigPath:      *cfgPath,
+		StateDir:        stateDir,
+		InstallID:       installID,
+		AutoUpdateMode:  effMode,
+		CheckOnly:       *checkOnly,
+		AllowPrerelease: effAuto.AllowPrerelease,
+		FailedVersions:  st.FailedVersions,
 	})
 	if err != nil {
 		return err
@@ -1489,6 +1769,21 @@ func cmdConfig(args []string) error {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(cfg)
+	case "validate":
+		fs := flag.NewFlagSet("config validate", flag.ContinueOnError)
+		cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		cfg, err := agent.LoadConfig(*cfgPath)
+		if err != nil {
+			return err
+		}
+		if err := agent.ValidateConfig(cfg); err != nil {
+			return err
+		}
+		fmt.Println("config OK")
+		return nil
 	case "set":
 		fs := flag.NewFlagSet("config set", flag.ContinueOnError)
 		cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
@@ -1504,6 +1799,10 @@ func cmdConfig(args []string) error {
 		logRetDays := fs.Int("log-retention-days", 0, "Log retention days (1..365)")
 		logMaxMB := fs.Int("log-max-file-mb", 0, "Max single log file size (MB, 1..100)")
 		logPayload := fs.String("log-payload-mode", "", "Payload mode (metadata|preview|full)")
+		autoUpdMode := fs.String("auto-update", "", "Auto-update mode (apply|notify|off)")
+		autoUpdTrack := fs.String("update-track", "", "Auto-update track (stable|canary)")
+		autoUpdHours := fs.Int("update-interval-hours", 0, "Auto-update check interval in hours (1..168)")
+		autoUpdWindow := fs.String("update-window", "__unset__", "Optional local maintenance window HH:MM-HH:MM (empty string clears)")
 		addRoot := fs.String("add-allowed-root", "", "Append an absolute allowed root directory")
 		if err := fs.Parse(args); err != nil {
 			return err
@@ -1547,6 +1846,23 @@ func cmdConfig(args []string) error {
 		}
 		if *logPayload != "" {
 			cfg.Logging.PayloadMode = *logPayload
+		}
+		if *autoUpdMode != "" || *autoUpdTrack != "" || *autoUpdHours > 0 || *autoUpdWindow != "__unset__" {
+			if cfg.AutoUpdate == nil {
+				cfg.AutoUpdate = &agent.AutoUpdateConfig{}
+			}
+			if *autoUpdMode != "" {
+				cfg.AutoUpdate.Mode = strings.ToLower(strings.TrimSpace(*autoUpdMode))
+			}
+			if *autoUpdTrack != "" {
+				cfg.AutoUpdate.Track = strings.ToLower(strings.TrimSpace(*autoUpdTrack))
+			}
+			if *autoUpdHours > 0 {
+				cfg.AutoUpdate.CheckIntervalHours = *autoUpdHours
+			}
+			if *autoUpdWindow != "__unset__" {
+				cfg.AutoUpdate.MaintenanceWindow = strings.TrimSpace(*autoUpdWindow)
+			}
 		}
 		if strings.TrimSpace(*addRoot) != "" {
 			rawRoot := strings.TrimSpace(*addRoot)

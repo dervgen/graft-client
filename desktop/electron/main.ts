@@ -580,6 +580,8 @@ function registerIPC(): void {
   });
   ipcMain.handle("graft:getConfig", () => callLocalAPI("GET", "/local/v1/config"));
   ipcMain.handle("graft:saveConfig", (_ev, cfg: unknown) => callLocalAPI("PUT", "/local/v1/config", cfg));
+  ipcMain.handle("graft:checkUpdate", () => callLocalAPI("POST", "/local/v1/update/check"));
+  ipcMain.handle("graft:applyUpdate", () => callLocalAPI("POST", "/local/v1/update/apply"));
   ipcMain.handle("graft:checkProject", (_ev, dirPath: string) =>
     callLocalAPI("POST", "/local/v1/projects/check", { path: dirPath }),
   );

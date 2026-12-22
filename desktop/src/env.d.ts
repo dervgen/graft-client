@@ -46,6 +46,33 @@ export interface ProjectConfig {
   checkout_strategy?: "clone" | "direct";
 }
 
+export interface AutoUpdateConfig {
+  mode?: "apply" | "notify" | "off";
+  track?: "stable" | "canary";
+  manifest_url?: string;
+  check_interval_hours?: number;
+  maintenance_window?: string;
+  allow_prerelease?: boolean;
+}
+
+export interface AutoUpdateStatus {
+  mode: "apply" | "notify" | "off";
+  track: "stable" | "canary";
+  state: string;
+  current_version: string;
+  latest_version?: string;
+  pending_version?: string;
+  last_good_version?: string;
+  last_check_at?: string;
+  last_applied_at?: string;
+  last_error?: string;
+  failed_versions?: string[];
+  update_available?: boolean;
+  managed_externally?: boolean;
+  read_only_binary?: boolean;
+  check_interval_hours?: number;
+}
+
 export interface AgentConfig {
   console_url: string;
   agent_id?: string;
@@ -54,6 +81,7 @@ export interface AgentConfig {
   max_mode: "read" | "write" | "exec";
   allow_unsandboxed_exec?: boolean;
   max_exec_concurrency: number;
+  auto_update?: AutoUpdateConfig;
   resources: ResourceConfig;
   logging?: LoggingConfig;
   allowed_roots?: string[];
@@ -231,6 +259,8 @@ export interface GraftDesktopAPI {
   daemonUp?: () => Promise<unknown>;
   daemonDown?: () => Promise<unknown>;
   daemonReload?: () => Promise<{ ok: boolean; config: AgentConfig }>;
+  checkUpdate?: () => Promise<{ ok: boolean; requested: string }>;
+  applyUpdate?: () => Promise<{ ok: boolean; requested: string }>;
   listApprovals?: () => Promise<{ approvals: PendingLocalApproval[] }>;
   decideApproval?: (id: string, decision: "allow" | "deny") => Promise<{ ok: boolean }>;
   listConfigProposals?: (status?: string) => Promise<{ proposals: ConfigProposal[]; console_url?: string; paired?: boolean }>;

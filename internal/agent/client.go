@@ -103,6 +103,8 @@ type Runner struct {
 	onConfigSync         func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest
 	onSecretPush         func(context.Context, protocol.SecretSealedPushEvent)
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
+	onUpdateHint         func(minVer, recVer string)
+	draining             atomic.Bool
 	tokenExpiresAt       time.Time
 	healthTracker        *HealthTracker
 	deps                 *DependencyTracker
@@ -617,10 +619,56 @@ func (r *Runner) updateTokenExpiry(exp time.Time, recommended bool) {
 	}
 }
 
+// SetUpdateHintHandler registers a callback notified when HelloEvent advertises a newer agent version.
+func (r *Runner) SetUpdateHintHandler(fn func(minVer, recVer string)) {
+	r.mu.Lock()
+	r.onUpdateHint = fn
+	r.mu.Unlock()
+}
+
+// WaitIdleAndDrain rejects new incoming tool calls and waits until active calls and running tasks
+// reach zero (or ctx/deadline expires). On timeout, draining is cleared so the worker resumes normally.
+func (r *Runner) WaitIdleAndDrain(ctx context.Context, deadline time.Time) (activeCalls, runningTasks int, ok bool) {
+	r.draining.Store(true)
+	for {
+		active := r.ActiveCalls()
+		var tasks int
+		if r.exec != nil {
+			tasks = len(r.exec.RunningTaskIDs())
+		}
+		if active == 0 && tasks == 0 {
+			return 0, 0, true
+		}
+		if (!deadline.IsZero() && !time.Now().Before(deadline)) || ctx.Err() != nil {
+			r.draining.Store(false)
+			return active, tasks, false
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			r.draining.Store(false)
+			return active, tasks, false
+		case <-timer.C:
+		}
+	}
+}
+
+// AbortDrain resumes accepting incoming tool calls after a canceled or deferred update drain.
+func (r *Runner) AbortDrain() {
+	r.draining.Store(false)
+}
+
 func (r *Runner) checkServerVersionHints(minVer, recVer string) {
 	if (minVer != "" && CompareSemVer(r.version, minVer) < 0) ||
 		(recVer != "" && CompareSemVer(r.version, recVer) < 0) {
 		r.setHealthWarning(protocol.HealthClientOutdated)
+		r.mu.Lock()
+		fn := r.onUpdateHint
+		r.mu.Unlock()
+		if fn != nil {
+			fn(minVer, recVer)
+		}
 		return
 	}
 	if minVer != "" || recVer != "" {
@@ -1617,6 +1665,20 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				if r.logger != nil {
 					r.logger.WarnContext(ctx, "rejecting tool_call addressed to another agent", "call_id", call.CallID, "target_agent_id", call.AgentID)
 				}
+				continue
+			}
+			if r.draining.Load() {
+				r.callWG.Add(1)
+				cid, baseURL := call.CallID, snapCfg.ConsoleURL
+				safeGo("reject_draining", r.logger, r.panicCallback(), func() {
+					defer r.callWG.Done()
+					escaped := url.PathEscape(cid)
+					_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
+						Text:      "agent draining for self-update; please retry shortly",
+						IsError:   true,
+						ErrorCode: protocol.ErrCodeAgentDisconnected,
+					}, nil)
+				})
 				continue
 			}
 			if r.IsPaused() {

@@ -88,7 +88,7 @@ If `Go` is missing or older than `1.27.4`, stop and report the exact missing pre
   & (Join-Path $dst "graft-agent.exe") doctor
   ```
 
-For persistent background operation after pairing, run `graft-agent service install` (on headless Linux servers, run `sudo loginctl enable-linger "$USER"` first). Use `graft-agent service status`, `graft-agent netcheck`, `graft-agent auth rotate`, and `graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.5.0/manifest.json --check` for ongoing operations.
+For persistent background operation after pairing, run `graft-agent service install` (on headless Linux servers, run `sudo loginctl enable-linger "$USER"` first). Release `daemon`/`service` builds enable Ed25519-signed auto-updates by default (`stable` channel, 6h check interval, idle drain, automatic rollback; opt out via `graft-agent config set --auto-update notify|off` or `GRAFT_AUTO_UPDATE=off`). Use `graft-agent service status`, `graft-agent netcheck`, `graft-agent auth rotate`, and `graft-agent update --status` / `--check` for ongoing operations.
 
 ### Option A2: Build from Source (`Go 1.27.4+`)
 

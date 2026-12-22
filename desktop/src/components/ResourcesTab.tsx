@@ -1,5 +1,6 @@
 import type React from "react";
 import type { AgentConfig } from "../env";
+import { DEFAULT_AUTO_UPDATE } from "../types";
 
 const MODE_OPTIONS: Array<{
   value: AgentConfig["max_mode"];
@@ -225,6 +226,120 @@ export function ResourcesTab({
                 <p id="err-timeout" className="field-error">{cfgErrors.command_timeout_seconds}</p>
               ) : (
                 <p id="hint-timeout" className="field-hint">Range: 5–3,600 seconds (default 120).</p>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="res-update-heading">
+        <div className="card-header">
+          <div className="card-header-copy">
+            <h2 id="res-update-heading">Automatic Updates</h2>
+            <p className="muted">
+              Enabled by default on daemon/service release builds with Ed25519 signature verification, idle drain, and automatic rollback.
+            </p>
+          </div>
+        </div>
+        <div className="card-body">
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="upd-mode" className="field-label">Update Mode</label>
+              <select
+                id="upd-mode"
+                value={cfg.auto_update?.mode ?? DEFAULT_AUTO_UPDATE.mode}
+                onChange={(e) =>
+                  onChangeCfg({
+                    ...cfg,
+                    auto_update: {
+                      ...DEFAULT_AUTO_UPDATE,
+                      ...(cfg.auto_update ?? {}),
+                      mode: e.target.value as NonNullable<AgentConfig["auto_update"]>["mode"],
+                    },
+                  })
+                }
+              >
+                <option value="apply">Auto-apply (default)</option>
+                <option value="notify">Notify only</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="upd-track" className="field-label">Release Track</label>
+              <select
+                id="upd-track"
+                value={cfg.auto_update?.track ?? DEFAULT_AUTO_UPDATE.track}
+                onChange={(e) =>
+                  onChangeCfg({
+                    ...cfg,
+                    auto_update: {
+                      ...DEFAULT_AUTO_UPDATE,
+                      ...(cfg.auto_update ?? {}),
+                      track: e.target.value as NonNullable<AgentConfig["auto_update"]>["track"],
+                    },
+                  })
+                }
+              >
+                <option value="stable">stable</option>
+                <option value="canary">canary</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="upd-interval" className="field-label">Check Interval</label>
+              <div className="input-unit-wrap">
+                <input
+                  id="upd-interval"
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={cfg.auto_update?.check_interval_hours ?? DEFAULT_AUTO_UPDATE.check_interval_hours}
+                  aria-invalid={cfgErrors.update_interval_hours ? "true" : undefined}
+                  aria-describedby={cfgErrors.update_interval_hours ? "err-upd-interval" : "hint-upd-interval"}
+                  onChange={(e) => {
+                    onClearError("update_interval_hours");
+                    onChangeCfg({
+                      ...cfg,
+                      auto_update: {
+                        ...DEFAULT_AUTO_UPDATE,
+                        ...(cfg.auto_update ?? {}),
+                        check_interval_hours: Number(e.target.value),
+                      },
+                    });
+                  }}
+                />
+                <span className="input-unit" aria-hidden="true">hr</span>
+              </div>
+              {cfgErrors.update_interval_hours ? (
+                <p id="err-upd-interval" className="field-error">{cfgErrors.update_interval_hours}</p>
+              ) : (
+                <p id="hint-upd-interval" className="field-hint">Range: 1–168 hours (default 6, with jitter).</p>
+              )}
+            </div>
+            <div className="field">
+              <label htmlFor="upd-window" className="field-label">Maintenance Window (optional)</label>
+              <input
+                id="upd-window"
+                type="text"
+                placeholder="e.g. 02:00-05:00"
+                value={cfg.auto_update?.maintenance_window ?? DEFAULT_AUTO_UPDATE.maintenance_window}
+                aria-invalid={cfgErrors.maintenance_window ? "true" : undefined}
+                aria-describedby={cfgErrors.maintenance_window ? "err-upd-window" : "hint-upd-window"}
+                onChange={(e) => {
+                  onClearError("maintenance_window");
+                  onChangeCfg({
+                    ...cfg,
+                    auto_update: {
+                      ...DEFAULT_AUTO_UPDATE,
+                      ...(cfg.auto_update ?? {}),
+                      maintenance_window: e.target.value,
+                    },
+                  });
+                }}
+              />
+              {cfgErrors.maintenance_window ? (
+                <p id="err-upd-window" className="field-error">{cfgErrors.maintenance_window}</p>
+              ) : (
+                <p id="hint-upd-window" className="field-hint">Local HH:MM-HH:MM. Leave blank to update whenever idle.</p>
               )}
             </div>
           </div>

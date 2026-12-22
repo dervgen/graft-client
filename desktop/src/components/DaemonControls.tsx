@@ -26,6 +26,7 @@ const HEALTH_CODE_LABELS: Record<string, string> = {
   "audit-db-degraded": "Local SQLite audit store failed integrity check and was quarantined; fallback JSONL is active.",
   "disk-low": "Free disk space on the agent data directory is below 100 MiB.",
   "offline-events-pending": "Buffered offline incident events are waiting to sync to graft-console.",
+  "auto-update-failed": "Automatic self-update failed or rolled back. Run `graft-agent update --status` for details.",
 };
 
 export function HealthWarningsBanner({ warnings }: { warnings?: string[] }): React.JSX.Element | null {

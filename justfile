@@ -5,6 +5,7 @@ export GOTOOLCHAIN := "local"
 version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.5.0"`)
 git_commit := `c=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown"); if [ "$c" != "unknown" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then echo "${c}-dirty"; else echo "$c"; fi`
 update_pubkeys := env_var_or_default("GRAFT_UPDATE_PUBKEYS", "")
+update_manifest_url := env_var_or_default("GRAFT_UPDATE_MANIFEST_URL", "https://graft.somlab.top/downloads/channels/%s/manifest.json")
 
 default:
     @just --list
@@ -55,6 +56,7 @@ release:
     #!/usr/bin/env bash
     set -euo pipefail
     pubkeys='{{update_pubkeys}}'
+    manifest_url='{{update_manifest_url}}'
     if [[ -z "${pubkeys// }" ]]; then
       echo "error: GRAFT_UPDATE_PUBKEYS is required for release builds (fail-closed)." >&2
       echo "Generate an offline keypair with: go run ./scripts/sign_release.go keygen -priv-out <offline-path> -pub-out <pub-path>" >&2
@@ -63,7 +65,7 @@ release:
     go run ./scripts/sign_release.go validate-pubkeys -pubkey-hex "${pubkeys}"
     rm -rf dist
     mkdir -p dist
-    ldflags="-s -w -X 'main.version={{version}}' -X 'main.commit={{git_commit}}' -X 'github.com/dervgen/graft-client/internal/agent.DefaultUpdatePubKeys=${pubkeys}'"
+    ldflags="-s -w -X 'main.version={{version}}' -X 'main.commit={{git_commit}}' -X 'github.com/dervgen/graft-client/internal/agent.DefaultUpdatePubKeys=${pubkeys}' -X 'github.com/dervgen/graft-client/internal/agent.DefaultUpdateManifestURL=${manifest_url}'"
     targets=("linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64" "windows/amd64" "windows/arm64")
     for t in "${targets[@]}"; do
       os="${t%/*}"
