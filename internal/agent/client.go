@@ -74,6 +74,7 @@ type Runner struct {
 	rttMS              atomic.Int64
 	clockSkewMS        atomic.Int64
 	pullInFlight       atomic.Bool
+	cfgPullInFlight    atomic.Bool
 	rotateRecommended  atomic.Bool
 	rotateInFlight     atomic.Bool
 	lastRotateAttempt  atomic.Int64
@@ -1251,6 +1252,111 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 			r.pullPolicy(ctx, localRev)
 		}
 	}
+	if hasCfgHandlers && resp.DesiredConfigRev > 0 && resp.DesiredConfigRev > r.AppliedConfigRevision() {
+		r.pullDesiredConfig(ctx, r.AppliedConfigRevision())
+	}
+}
+
+func appendUniqueRestartFields(existing, incoming []string) []string {
+	if len(incoming) == 0 {
+		return existing
+	}
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	out := make([]string, 0, len(existing)+len(incoming))
+	for _, f := range existing {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if _, ok := seen[f]; !ok {
+			seen[f] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	for _, f := range incoming {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if _, ok := seen[f]; !ok {
+			seen[f] = struct{}{}
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (r *Runner) applyConfigSyncEvent(ctx context.Context, cfgEv protocol.ConfigSyncEvent, cfgFn func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest, consoleURL string, asyncAck bool) {
+	var ack protocol.ConfigAckRequest
+	panicked, fp := safeCall("config_sync", r.logger, r.panicCallback(), func() {
+		ack = cfgFn(ctx, cfgEv)
+	})
+	if panicked {
+		ack = protocol.ConfigAckRequest{
+			Revision:  cfgEv.Revision,
+			Status:    "rejected",
+			ErrorCode: string(toolspec.ErrCodeInternalPanic),
+			Error:     "internal panic recovered: " + fp,
+		}
+	}
+	if ack.Status == "applied" || ack.Status == "pending_restart" {
+		r.mu.Lock()
+		if cfgEv.Revision > r.appliedConfigRev {
+			r.appliedConfigRev = cfgEv.Revision
+		}
+		if len(ack.RestartRequiredFields) > 0 {
+			r.pendingRestartFields = appendUniqueRestartFields(r.pendingRestartFields, ack.RestartRequiredFields)
+		}
+		r.mu.Unlock()
+		r.PersistRemoteConfigState()
+	}
+	postAck := func() {
+		if err := doJSON(ctx, r.httpCli, http.MethodPost, consoleURL+"/api/v1/agent/config/ack", r.getToken(), ack, nil); err != nil && r.logger != nil && ctx.Err() == nil {
+			r.logger.WarnContext(ctx, "config ack POST failed", "revision", ack.Revision, "status", ack.Status, "error", err)
+		}
+	}
+	if asyncAck {
+		r.callWG.Add(1)
+		safeGo("config_ack", r.logger, r.panicCallback(), func() {
+			defer r.callWG.Done()
+			postAck()
+		})
+		return
+	}
+	postAck()
+}
+
+func (r *Runner) pullDesiredConfig(ctx context.Context, sinceRev int64) {
+	if !r.cfgPullInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	defer r.cfgPullInFlight.Store(false)
+	r.mu.Lock()
+	cfgFn := r.onConfigSync
+	consoleURL := r.cfg.ConsoleURL
+	r.mu.Unlock()
+	if cfgFn == nil || consoleURL == "" {
+		return
+	}
+	endpoint := consoleURL + "/api/v1/agent/config/desired"
+	if sinceRev > 0 {
+		endpoint += "?since_revision=" + strconv.FormatInt(sinceRev, 10)
+	}
+	var res struct {
+		Events []protocol.ConfigSyncEvent `json:"events"`
+	}
+	if err := doJSON(ctx, r.httpCli, http.MethodGet, endpoint, r.getToken(), nil, &res); err != nil {
+		if r.logger != nil && ctx.Err() == nil {
+			r.logger.WarnContext(ctx, "desired config pull failed", "since_revision", sinceRev, "error", err)
+		}
+		return
+	}
+	for _, ev := range res.Events {
+		if ev.Revision <= r.AppliedConfigRevision() {
+			continue
+		}
+		r.applyConfigSyncEvent(ctx, ev, cfgFn, consoleURL, false)
+	}
 }
 
 func (r *Runner) updateClockSkew(skew time.Duration) {
@@ -1611,35 +1717,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			consoleURL := r.cfg.ConsoleURL
 			r.mu.Unlock()
 			if cfgFn != nil {
-				var ack protocol.ConfigAckRequest
-				panicked, fp := safeCall("config_sync", r.logger, r.panicCallback(), func() {
-					ack = cfgFn(ctx, cfgEv)
-				})
-				if panicked {
-					ack = protocol.ConfigAckRequest{Revision: cfgEv.Revision, Status: "failed", Error: "internal panic recovered: " + fp}
-				}
-				if ack.Status == "applied" || ack.Status == "pending_restart" {
-					r.mu.Lock()
-					if cfgEv.Revision > r.appliedConfigRev {
-						r.appliedConfigRev = cfgEv.Revision
-					}
-					if len(ack.RestartRequiredFields) > 0 {
-						r.pendingRestartFields = append([]string(nil), ack.RestartRequiredFields...)
-					} else {
-						r.pendingRestartFields = nil
-					}
-					r.mu.Unlock()
-					r.PersistRemoteConfigState()
-				}
-				r.callWG.Add(1)
-				a := ack
-				baseURL := consoleURL
-				safeGo("config_ack", r.logger, r.panicCallback(), func() {
-					defer r.callWG.Done()
-					if err := doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/config/ack", r.getToken(), a, nil); err != nil && r.logger != nil && ctx.Err() == nil {
-						r.logger.WarnContext(ctx, "config ack POST failed", "revision", a.Revision, "status", a.Status, "error", err)
-					}
-				})
+				r.applyConfigSyncEvent(ctx, cfgEv, cfgFn, consoleURL, true)
 			}
 		case protocol.EventSecretSealedPush:
 			var secEv protocol.SecretSealedPushEvent
