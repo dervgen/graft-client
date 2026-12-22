@@ -47,7 +47,7 @@ flowchart LR
 
 | 组件 | 必需？ | 依赖 | 说明 |
 |---|:---:|---|---|
-| **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`）。提供单进程守护 `daemon`、OS 用户服务 `service`、无头 `--auth-key-file`/`--ephemeral` 接入、`auth rotate`、`netcheck`/`bugreport`、`update`、配置、审计与日志查看。 |
+| **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`、纯 Go `pion/webrtc/v4` 只读直连查看器）。提供单进程守护 `daemon`、OS 用户服务 `service`、无头 `--auth-key-file`/`--ephemeral` 接入、`auth rotate`、`netcheck`/`bugreport`、`update`、配置、审计与日志查看。 |
 | **`desktop/`（Electron 桌面端）** | 可选 | Node `22+`、`pnpm 10+` | 零 Tecton 本地管理界面（强制 `contextIsolation` + `sandbox` + CSP `connect-src 'none'`），内置 **Account & Tunnel Session** 卡片（Device Code 浏览器配对/重配、`gkey1_*` 无头接入、独立隧道连接/断开、Token 轮换与二次确认登出），优先接管运行中 `graft-agent daemon`（支持 loopback/Unix Socket `/watch` SSE、暂停/恢复、登出停隧道与重配热重启、热重载、10 项健康警告横幅与 `EffectAsk` 审批弹窗；退出时不关闭外部 daemon），无守护时自动回退拉起 `ui-api`。 |
 | **`extensions/graft-web-plugin/`（Chrome MV3）** | 可选 | Chrome `114+` | 零构建伴生 Side Panel，提供 `Review`/`Ask`/`Auto`/`Turbo` 四档弹窗确认与中英双语时间线（零 RPC/`fetch`/`XHR` 拦截）。 |
 | **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | Node / `uvx` / Python（按需） | 独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 13 项社区预设，默认全关。 |
@@ -309,6 +309,7 @@ graft-agent service uninstall && graft-agent logout
 6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。
 7. **插件最小权限与 SSRF 护栏**：MCP 插件默认关闭，工具风险档位与 `tool_tier_overrides` 只允许单调收紧；`env` 禁止覆盖系统/加载器/`GRAFT_*`/云与 Git 令牌，`secret_env` / `secret_header_env` 仅引用宿主环境变量名并自动脱敏；`streamable_http` 远端强制 HTTPS、拦截元数据 IP 与 `gemini.google.com` 等域名且限制同源重定向。
 8. **可选远程配置与诚实热重载（默认关闭，RFC-0017）**：`agent.json` 中 `capabilities.allow_remote_config` 默认为 `false`，且 `remote_config_max_auto_tier` 仅允许 `0`（全人工）或 `1`（仅单调收紧自动生效）；Tier 2 扩权与 Tier 3 硬锁定字段由执行端二次拦截。`sealing.key`（X25519）仅上报公钥，带外推送的 GitHub/GitLab/SSH/Colab 凭据在内存解密后落盘本地加密库（`localGitLabBridge` 已挂载 `RuntimeBridges.GitLab`）。`EnforcementMap` 诚实区分 `systemd_run_cgroup_v2_or_advisory` / `advisory` / `bwrap_tmpfs` / `post_command_check` / `enforced`；`daemon` 支持热重载 `permissions`、`max_mode`、`max_memory_mb`、`max_disk_gb`、`command_profiles`、`allowed_commands` 与 `custom_commands`，而 `max_exec_concurrency` 与 `tmpfs_mb` 需重启生效。
+9. **WebRTC 零观测只读查看（`graft-tasks-v1`，`allow_remote_view` 默认 `true`）**：个人门户「任务记录」通过端到端加密的 WebRTC DataChannel 直连本机 `agent.db` / `agent.log`（纯只读查询与实时订阅，禁止执行命令、读源文件、改配置或删记录）。`hostname` 与零 CGO 资源指标（Agent 进程堆内存、Goroutines、可用磁盘、CPU 核数、并发任务与沙箱上限，非宿主整机 OS CPU/RAM 百分比）**仅**经 DataChannel 发送至浏览器，不经控制面落盘；`agent.json` 设为 `"allow_remote_view": false` 可热关闭并拒绝新连接，每次查看均写入本地 `remote_view_start` / `remote_view_end` 审计条目；本地清理记录时立即推送 `records_cleared` 通知查看端清空内存。
 
 ---
 

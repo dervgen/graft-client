@@ -274,6 +274,7 @@ wait "${AGENT_PID}" 2>/dev/null || true
    ```
    将终端打印的 `XXXX-XXXX` 配对码填入个人门户 **Allow Pairing** 并点击 **Allow Access**。
 3. 启动 `./bin/graft-agent run`（或 `graft-agent daemon`），并在需要时通过 `./bin/graft-agent status --verify`、`./bin/graft-agent history`、`./bin/graft-agent logs --follow` 或 `./bin/graft-agent logout` 管理连接与本地审计记录。
+4. （可选）在个人门户 **Task Records**（`/console/app?tab=tasks`）通过端到端加密 WebRTC DataChannel（`graft-tasks-v1`）直接查看本地 `agent.db`、`agent.log`、主机名与进程资源快照；服务端不保存任何任务副本，执行 `history --clear` 或 `logs --clear` 后记录即永久消失并实时清空已打开的查看页。如需禁止远程查看，可在 `agent.json` 中设置 `"allow_remote_view": false`（支持热重载）。
 
 ### Session 套餐策略速查
 
