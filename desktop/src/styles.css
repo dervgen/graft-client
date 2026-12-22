@@ -962,7 +962,7 @@ pre,
 
 .palette-preview-bar {
   block-size: 4px;
-  border-radius: 99px;
+  border-radius: var(--radius-full);
   background: var(--accent-light);
 }
 
@@ -991,7 +991,7 @@ pre,
 .palette-preview-pill {
   inline-size: 1.5rem;
   block-size: 0.5rem;
-  border-radius: 99px;
+  border-radius: var(--radius-full);
   background: var(--accent-light);
 }
 
@@ -1017,7 +1017,7 @@ pre,
 .palette-preview-dark-dot {
   inline-size: 0.5rem;
   block-size: 0.5rem;
-  border-radius: 99px;
+  border-radius: var(--radius-full);
   background: var(--accent-dark);
 }
 
@@ -1594,7 +1594,7 @@ input[aria-invalid="true"] {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  min-block-size: 2rem;
+  min-block-size: 2.125rem;
   font-size: 0.8125rem;
   color: var(--text-secondary);
   cursor: pointer;
@@ -1833,6 +1833,11 @@ input[aria-invalid="true"] {
   pointer-events: none;
 }
 
+.filter-bar input[type="search"],
+.filter-bar .filter-select {
+  min-block-size: 2.125rem;
+}
+
 .search-wrap input {
   padding-inline-start: 2.125rem;
   background: var(--surface);
@@ -1895,7 +1900,7 @@ input[aria-invalid="true"] {
 .project-select {
   inline-size: auto;
   min-inline-size: 6.5rem;
-  min-block-size: 1.9375rem;
+  min-block-size: 1.875rem;
   font-size: 0.75rem;
 }
 
@@ -2288,6 +2293,9 @@ input[aria-invalid="true"] {
   .tab-btn,
   .theme-opt,
   .palette-swatch,
+  .check-control,
+  .filter-bar input[type="search"],
+  .filter-bar .filter-select,
   input[type="text"],
   input[type="url"],
   input[type="number"],
@@ -2486,4 +2494,8 @@ input[aria-invalid="true"] {
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
+}
+
+.proposal-inline-body {
+  border-block-start: 1px solid var(--border-subtle);
 }

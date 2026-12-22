@@ -1624,7 +1624,7 @@ export function App(): React.JSX.Element {
                       {hasOpsFilter ? (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
+                          className="btn btn-ghost"
                           onClick={() => { setOpsQuery(""); setOpsStatus(""); }}
                         >
                           Reset
@@ -1634,7 +1634,7 @@ export function App(): React.JSX.Element {
                         <div className="row">
                           <button
                             type="button"
-                            className="btn btn-sm btn-danger-solid"
+                            className="btn btn-danger-solid"
                             disabled={clearingOps}
                             onClick={() => void clearOperations()}
                           >
@@ -1642,7 +1642,7 @@ export function App(): React.JSX.Element {
                           </button>
                           <button
                             type="button"
-                            className="btn btn-sm"
+                            className="btn"
                             disabled={clearingOps}
                             onClick={() => setConfirmClearOps(false)}
                           >
@@ -1652,7 +1652,7 @@ export function App(): React.JSX.Element {
                       ) : (
                         <button
                           type="button"
-                          className="btn btn-sm btn-danger-ghost"
+                          className="btn btn-danger-ghost"
                           disabled={opsTotal === 0}
                           onClick={() => setConfirmClearOps(true)}
                         >
@@ -1842,7 +1842,7 @@ export function App(): React.JSX.Element {
                       {hasLogsFilter ? (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
+                          className="btn btn-ghost"
                           onClick={() => { setLogQuery(""); setLogLevel(""); }}
                         >
                           Reset
@@ -1852,7 +1852,7 @@ export function App(): React.JSX.Element {
                         <div className="row">
                           <button
                             type="button"
-                            className="btn btn-sm btn-danger-solid"
+                            className="btn btn-danger-solid"
                             disabled={clearingLogs}
                             onClick={() => void clearLogs()}
                           >
@@ -1860,7 +1860,7 @@ export function App(): React.JSX.Element {
                           </button>
                           <button
                             type="button"
-                            className="btn btn-sm"
+                            className="btn"
                             disabled={clearingLogs}
                             onClick={() => setConfirmClearLogs(false)}
                           >
@@ -1870,7 +1870,7 @@ export function App(): React.JSX.Element {
                       ) : (
                         <button
                           type="button"
-                          className="btn btn-sm btn-danger-ghost"
+                          className="btn btn-danger-ghost"
                           disabled={logsTotal === 0}
                           onClick={() => setConfirmClearLogs(true)}
                         >

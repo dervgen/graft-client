@@ -69,10 +69,10 @@ export function DaemonToolbarActions({
       <span className={`badge ${paused || status.state === "auth_required" ? "badge--warn" : "badge--ok"}`}>
         {stateLabel}
       </span>
-      <button type="button" className="btn btn-sm" disabled={busy} onClick={onTogglePause}>
+      <button type="button" className="btn" disabled={busy} onClick={onTogglePause}>
         {paused ? "Resume" : "Pause"}
       </button>
-      <button type="button" className="btn btn-sm" disabled={busy} onClick={onReload}>
+      <button type="button" className="btn" disabled={busy} onClick={onReload}>
         <IconRefresh className="icon-sm" />
         Reload
       </button>

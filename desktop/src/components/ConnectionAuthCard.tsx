@@ -250,7 +250,7 @@ export function ConnectionAuthCard({
                   </label>
                   <button
                     type="submit"
-                    className="btn btn-sm"
+                    className="btn"
                     disabled={busy || !hasServerURL || !authKey.trim()}
                   >
                     <IconKey className="icon-sm" />
