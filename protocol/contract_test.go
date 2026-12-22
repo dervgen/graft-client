@@ -28,7 +28,7 @@ func TestContractMatchesGoConstants(t *testing.T) {
 		t.Fatalf("token_prefixes mismatch: %+v", spec.TokenPrefixes)
 	}
 	wantEvents := []string{
-		EventPing, EventToolCall, EventCallCancel, EventTaskKill, EventPolicySync,
+		EventHello, EventPing, EventToolCall, EventCallCancel, EventTaskKill, EventPolicySync,
 		EventAgentStatus, EventCallStarted, EventCallChunk, EventCallFinished,
 		EventApprovalRequest, EventApprovalDecided, EventPolicyUpdated,
 	}

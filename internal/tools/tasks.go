@@ -155,6 +155,20 @@ func (m *taskManager) RunningIDs() []string {
 	return out
 }
 
+func (m *taskManager) KillByID(taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	m.mu.Lock()
+	t, ok := m.tasks[taskID]
+	m.mu.Unlock()
+	if !ok || t == nil || t.cancel == nil {
+		return false
+	}
+	t.cancel()
+	return true
+}
+
 func (m *taskManager) LookupRunningForWorkspace(wsID string) (string, *commandTask) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

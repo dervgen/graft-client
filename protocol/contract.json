@@ -6,6 +6,7 @@
   },
   "headers": {
     "protocol_version": "X-Graft-Protocol",
+    "cap_ver": "X-Graft-Cap-Ver",
     "client_version": "X-Graft-Client-Version",
     "last_event_id": "Last-Event-ID"
   },
@@ -15,6 +16,7 @@
     "agent_device_token": "POST /api/v1/agent/device/token",
     "agent_stream": "GET /api/v1/agent/stream",
     "agent_heartbeat": "POST /api/v1/agent/heartbeat",
+    "agent_policy_get": "GET /api/v1/agent/policy",
     "agent_call_ack": "POST /api/v1/agent/calls/{id}/ack",
     "agent_call_chunk": "POST /api/v1/agent/calls/{id}/chunk",
     "agent_call_result": "POST /api/v1/agent/calls/{id}/result",
@@ -30,6 +32,7 @@
     "plugin_catalog": "GET /api/v1/plugin/catalog"
   },
   "sse_events": [
+    "hello",
     "ping",
     "tool_call",
     "call_cancel",

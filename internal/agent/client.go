@@ -12,13 +12,20 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/backoff"
+	"github.com/dervgen/graft-common/clock"
+	"github.com/dervgen/graft-common/diskfree"
 )
 
 // LocalExecutor runs an inbound MCP tool call locally on the agent machine.
@@ -29,6 +36,17 @@ type LocalExecutor interface {
 	Workspaces() []protocol.WorkspaceBrief
 	RunningTaskIDs() []string
 }
+
+type taskKiller interface {
+	KillTask(taskID string) bool
+}
+
+const (
+	defaultWatchdogTimeout    = 45 * time.Second
+	defaultHealthyResetWindow = 30 * time.Second
+	defaultNetmonInterval     = 10 * time.Second
+	clockSkewWarnThreshold    = 30 * time.Second
+)
 
 // Runner maintains an outbound SSE tunnel and heartbeat loop against graft-console.
 type Runner struct {
@@ -42,20 +60,35 @@ type Runner struct {
 	activity *ActivityStore
 	plugins  *PluginHost
 
+	clk                clock.Clock
+	bo                 *backoff.Backoff
+	watchdogTimeout    time.Duration
+	healthyResetWindow time.Duration
+	netmonInterval     time.Duration
+	reconnectKick      chan struct{}
+	lastFrameAt        atomic.Int64
+	rttMS              atomic.Int64
+	clockSkewMS        atomic.Int64
+	pullInFlight       atomic.Bool
+
 	mu             sync.Mutex
 	inFlight       map[string]context.CancelFunc
 	callSem        chan struct{}
 	rejectSem      chan struct{}
 	callWG         sync.WaitGroup
 	lastID         string
+	bootEpoch      string
+	policyPath     string
 	lastPolicy     *protocol.PolicyDocument
 	policyRevision int64
 	onPolicySync   func(protocol.PolicyDocument)
+	health         map[string]struct{}
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout: timeout,
+		Timeout:   timeout,
+		Transport: newAgentTransport(),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -110,6 +143,155 @@ func (r *Runner) SetPolicySyncHandler(fn func(protocol.PolicyDocument)) {
 	r.mu.Lock()
 	r.onPolicySync = fn
 	r.mu.Unlock()
+}
+
+// SetClock overrides the clock used by reconnect backoff, watchdogs, and netmon (for tests).
+func (r *Runner) SetClock(c clock.Clock) {
+	if c == nil {
+		return
+	}
+	r.mu.Lock()
+	r.clk = c
+	r.mu.Unlock()
+}
+
+// SetWatchdogTimeout overrides the SSE idle read watchdog duration.
+func (r *Runner) SetWatchdogTimeout(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.watchdogTimeout = d
+	r.mu.Unlock()
+}
+
+// SetHealthyResetWindow overrides the stream uptime required before resetting reconnect backoff.
+func (r *Runner) SetHealthyResetWindow(d time.Duration) {
+	if d < 0 {
+		return
+	}
+	r.mu.Lock()
+	r.healthyResetWindow = d
+	r.mu.Unlock()
+}
+
+// SetNetmonInterval overrides the network/sleep probe interval (0 disables netmonLoop).
+func (r *Runner) SetNetmonInterval(d time.Duration) {
+	r.mu.Lock()
+	r.netmonInterval = d
+	r.mu.Unlock()
+}
+
+// SetPolicyPath configures persistent 0600 storage for synced PolicyDocument revisions.
+// Any valid existing document at path is loaded monotonically into memory.
+func (r *Runner) SetPolicyPath(path string) {
+	clean := strings.TrimSpace(path)
+	r.mu.Lock()
+	r.policyPath = clean
+	r.mu.Unlock()
+	if clean == "" {
+		return
+	}
+	raw, err := atomicfile.ReadFileNoFollow(clean, 512*1024)
+	if err != nil {
+		return
+	}
+	var doc protocol.PolicyDocument
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.Revision <= 0 {
+		return
+	}
+	if err := protocol.ValidatePolicyDocument(doc); err != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.lastPolicy == nil || doc.Revision > r.policyRevision {
+		stored := clonePolicyDocument(doc)
+		r.lastPolicy = &stored
+		r.policyRevision = doc.Revision
+	}
+	r.mu.Unlock()
+}
+
+// ClockSkewMS returns the latest estimated (server_time - local_midpoint) offset in milliseconds.
+func (r *Runner) ClockSkewMS() int64 {
+	return r.clockSkewMS.Load()
+}
+
+// BootEpoch returns the last replica boot epoch announced by graft-console.
+func (r *Runner) BootEpoch() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.bootEpoch
+}
+
+func (r *Runner) setHealthWarning(code string) {
+	if code == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.health == nil {
+		r.health = make(map[string]struct{})
+	}
+	r.health[code] = struct{}{}
+	r.mu.Unlock()
+}
+
+func (r *Runner) clearHealthWarning(code string) {
+	r.mu.Lock()
+	delete(r.health, code)
+	r.mu.Unlock()
+}
+
+// HealthWarnings returns sorted active client-side health warning codes.
+func (r *Runner) HealthWarnings() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.health) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(r.health))
+	for k := range r.health {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (r *Runner) getClock() clock.Clock {
+	r.mu.Lock()
+	c := r.clk
+	r.mu.Unlock()
+	if c == nil {
+		return clock.Real()
+	}
+	return c
+}
+
+func (r *Runner) getWatchdogTimeout() time.Duration {
+	r.mu.Lock()
+	d := r.watchdogTimeout
+	r.mu.Unlock()
+	if d <= 0 {
+		return defaultWatchdogTimeout
+	}
+	return d
+}
+
+func (r *Runner) getHealthyResetWindow() time.Duration {
+	r.mu.Lock()
+	d := r.healthyResetWindow
+	r.mu.Unlock()
+	if d <= 0 {
+		return defaultHealthyResetWindow
+	}
+	return d
+}
+
+func (r *Runner) getNetmonInterval() time.Duration {
+	r.mu.Lock()
+	d := r.netmonInterval
+	r.mu.Unlock()
+	return d
 }
 
 // PolicyRevision returns the highest policy revision received from graft-console.
@@ -178,16 +360,23 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		slots = 2
 	}
 	return &Runner{
-		cfg:       cfg,
-		token:     strings.TrimSpace(token),
-		version:   version,
-		exec:      exec,
-		httpCli:   newAgentHTTPClient(30 * time.Second),
-		sseCli:    newAgentHTTPClient(0), // streaming SSE connection
-		logger:    logger,
-		inFlight:  make(map[string]context.CancelFunc),
-		callSem:   make(chan struct{}, max(4, slots*2)),
-		rejectSem: make(chan struct{}, 2),
+		cfg:                cfg,
+		token:              strings.TrimSpace(token),
+		version:            version,
+		exec:               exec,
+		httpCli:            newAgentHTTPClient(30 * time.Second),
+		sseCli:             newAgentHTTPClient(0), // streaming SSE connection (guarded by watchdog)
+		logger:             logger,
+		clk:                clock.Real(),
+		bo:                 backoff.New(backoff.Config{Initial: time.Second, Max: 30 * time.Second, Factor: 2.0, Jitter: 0.25}),
+		watchdogTimeout:    defaultWatchdogTimeout,
+		healthyResetWindow: defaultHealthyResetWindow,
+		netmonInterval:     defaultNetmonInterval,
+		reconnectKick:      make(chan struct{}, 1),
+		inFlight:           make(map[string]context.CancelFunc),
+		callSem:            make(chan struct{}, max(4, slots*2)),
+		rejectSem:          make(chan struct{}, 2),
+		health:             make(map[string]struct{}),
 	}, nil
 }
 
@@ -266,6 +455,7 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
+	req.Header.Set(protocol.HeaderCapVer, strconv.Itoa(protocol.CapVerCurrent))
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -278,6 +468,9 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 	if err != nil {
 		return fmt.Errorf("agent read %s %s: %w", method, url, err)
 	}
+	if resp.StatusCode == http.StatusOK && looksLikeCaptivePortal(resp.Header.Get("Content-Type"), data) {
+		return fmt.Errorf("agent http %s %s: unexpected HTML response (possible captive portal)", method, url)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("agent http %s %s: status %d: %s", method, url, resp.StatusCode, strings.TrimSpace(string(data)))
 	}
@@ -289,42 +482,82 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 	return nil
 }
 
-// Run blocks until ctx is canceled, maintaining heartbeat and reconnecting SSE with exponential backoff.
+// Run blocks until ctx is canceled, maintaining heartbeat, netmon, and reconnecting SSE
+// with jittered exponential backoff and read-idle watchdog protection.
 func (r *Runner) Run(ctx context.Context) error {
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
 		r.heartbeatLoop(ctx)
 	}()
+	nmDone := make(chan struct{})
+	go func() {
+		defer close(nmDone)
+		r.netmonLoop(ctx)
+	}()
 	defer func() {
 		r.cancelAllInFlight()
 		<-hbDone
+		<-nmDone
 		r.callWG.Wait()
 	}()
 
-	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := r.runStreamOnce(ctx)
+		clk := r.getClock()
+		connectedAt, err := r.runStreamOnce(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if r.logger != nil {
-			r.logger.WarnContext(ctx, "agent SSE stream disconnected; reconnecting", "error", err, "backoff", backoff.String())
+		if !connectedAt.IsZero() && clk.Since(connectedAt) >= r.getHealthyResetWindow() {
+			r.bo.Reset()
 		}
-		timer := time.NewTimer(backoff)
+		delay := r.bo.Next()
+		if r.logger != nil {
+			r.logger.WarnContext(ctx, "agent SSE stream disconnected; reconnecting", "error", err, "backoff", delay.String())
+		}
+		timer := clk.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
-		case <-timer.C:
+		case <-r.reconnectKick:
+			timer.Stop()
+		case <-timer.C():
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-			if backoff > 30*time.Second {
-				backoff = 30 * time.Second
+	}
+}
+
+func (r *Runner) netmonLoop(ctx context.Context) {
+	interval := r.getNetmonInterval()
+	if interval <= 0 {
+		return
+	}
+	prevFP := networkFingerprint()
+	prevWall := time.Now()
+	ticker := r.getClock().NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C():
+			curWall := time.Now()
+			curFP := networkFingerprint()
+			wake := detectWallClockJump(prevWall, curWall, 15*time.Second)
+			ipChanged := prevFP != "" && curFP != "" && curFP != prevFP
+			prevWall = curWall
+			prevFP = curFP
+			if wake || ipChanged {
+				if r.logger != nil {
+					r.logger.InfoContext(ctx, "network or wake change detected; probing SSE stream", "wake", wake, "ip_changed", ipChanged)
+				}
+				select {
+				case r.reconnectKick <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}
@@ -332,13 +565,13 @@ func (r *Runner) Run(ctx context.Context) error {
 
 func (r *Runner) heartbeatLoop(ctx context.Context) {
 	r.sendHeartbeat(ctx)
-	ticker := time.NewTicker(protocol.DefaultHeartbeatInterval)
+	ticker := r.getClock().NewTicker(protocol.DefaultHeartbeatInterval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-ticker.C():
 			r.sendHeartbeat(ctx)
 		}
 	}
@@ -373,45 +606,154 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	if len(effectiveProfiles) == 0 {
 		effectiveProfiles = tools.DefaultEnabledProfileIDs()
 	}
-	hb := protocol.AgentHeartbeatRequest{
-		Version:         r.version,
-		SandboxTier:     r.exec.SandboxTier(),
-		MaxMode:         r.cfg.MaxMode,
-		Capabilities:    r.cfg.Capabilities,
-		AllowedCommands: r.cfg.AllowedCommands,
-		CommandProfiles: effectiveProfiles,
-		Plugins:         activePlugins,
-		PluginTools:     pluginTools,
-		Projects:        projects,
-		Workspaces:      r.exec.Workspaces(),
-		InFlightCallIDs: inFlight,
-		RunningTaskIDs:  r.exec.RunningTaskIDs(),
+	r.mu.Lock()
+	localRev := r.policyRevision
+	r.mu.Unlock()
+	var freeDisk uint64
+	if strings.TrimSpace(r.cfg.DataDir) != "" {
+		if avail, dErr := diskfree.AvailableBytes(r.cfg.DataDir); dErr == nil {
+			freeDisk = avail
+		}
 	}
+	hb := protocol.AgentHeartbeatRequest{
+		Version:             r.version,
+		SandboxTier:         r.exec.SandboxTier(),
+		MaxMode:             r.cfg.MaxMode,
+		Capabilities:        r.cfg.Capabilities,
+		AllowedCommands:     r.cfg.AllowedCommands,
+		CommandProfiles:     effectiveProfiles,
+		Plugins:             activePlugins,
+		PluginTools:         pluginTools,
+		Projects:            projects,
+		Workspaces:          r.exec.Workspaces(),
+		InFlightCallIDs:     inFlight,
+		RunningTaskIDs:      r.exec.RunningTaskIDs(),
+		FreeDiskBytes:       freeDisk,
+		RTTMillis:           r.rttMS.Load(),
+		ClockSkewMS:         r.clockSkewMS.Load(),
+		CapVer:              protocol.CapVerCurrent,
+		CapabilitiesExt:     []string{protocol.CapSSEHelloV1, protocol.CapPolicyPullV1, protocol.CapTaskKillV1},
+		LocalPolicyRevision: localRev,
+	}
+	tSend := time.Now().UTC()
 	var resp protocol.AgentHeartbeatResponse
 	if err := doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/heartbeat", r.token, hb, &resp); err != nil {
+		if strings.Contains(err.Error(), "captive portal") {
+			r.setHealthWarning("captive-portal")
+		} else {
+			r.setHealthWarning("console-unreachable")
+		}
 		if r.logger != nil && ctx.Err() == nil {
 			r.logger.WarnContext(ctx, "heartbeat failed", "error", err)
 		}
 		return
 	}
+	rtt := time.Since(tSend)
+	prevRTT := r.rttMS.Load()
+	curRTT := rtt.Milliseconds()
+	if prevRTT > 0 {
+		curRTT = (prevRTT*3 + curRTT) / 4
+	}
+	r.rttMS.Store(curRTT)
+	r.clearHealthWarning("console-unreachable")
+	r.clearHealthWarning("captive-portal")
+	if !resp.ServerTime.IsZero() {
+		midpoint := tSend.Add(rtt / 2)
+		r.updateClockSkew(resp.ServerTime.Sub(midpoint))
+	}
 	if resp.PolicyRevision > 0 {
 		r.mu.Lock()
-		localRev := r.policyRevision
+		localRev = r.policyRevision
 		r.mu.Unlock()
-		if resp.PolicyRevision > localRev && r.logger != nil {
-			r.logger.InfoContext(ctx, "console reports newer policy revision", "local_revision", localRev, "server_revision", resp.PolicyRevision)
+		if resp.PolicyRevision > localRev {
+			if r.logger != nil {
+				r.logger.InfoContext(ctx, "console reports newer policy revision", "local_revision", localRev, "server_revision", resp.PolicyRevision)
+			}
+			r.pullPolicy(ctx, localRev)
 		}
 	}
 }
 
-func (r *Runner) runStreamOnce(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.cfg.ConsoleURL+"/api/v1/agent/stream", nil)
+func (r *Runner) updateClockSkew(skew time.Duration) {
+	r.clockSkewMS.Store(skew.Milliseconds())
+	absSkew := skew
+	if absSkew < 0 {
+		absSkew = -absSkew
+	}
+	if absSkew > clockSkewWarnThreshold {
+		r.setHealthWarning("clock-skew")
+	} else {
+		r.clearHealthWarning("clock-skew")
+	}
+}
+
+func (r *Runner) pullPolicy(ctx context.Context, sinceRev int64) {
+	if !r.pullInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	defer r.pullInFlight.Store(false)
+	endpoint := r.cfg.ConsoleURL + "/api/v1/agent/policy"
+	if sinceRev > 0 {
+		endpoint += "?since_revision=" + strconv.FormatInt(sinceRev, 10)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return err
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+r.token)
+	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
+	req.Header.Set(protocol.HeaderCapVer, strconv.Itoa(protocol.CapVerCurrent))
+	resp, err := r.httpCli.Do(req)
+	if err != nil {
+		r.setHealthWarning("policy-stale")
+		if r.logger != nil && ctx.Err() == nil {
+			r.logger.WarnContext(ctx, "policy pull failed", "error", err)
+		}
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotModified {
+		r.clearHealthWarning("policy-stale")
+		return
+	}
+	data, rErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if rErr != nil {
+		r.setHealthWarning("policy-stale")
+		return
+	}
+	if resp.StatusCode == http.StatusOK && looksLikeCaptivePortal(resp.Header.Get("Content-Type"), data) {
+		r.setHealthWarning("captive-portal")
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		r.setHealthWarning("policy-stale")
+		return
+	}
+	var doc protocol.PolicyDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		r.setHealthWarning("policy-stale")
+		return
+	}
+	if err := protocol.ValidatePolicyDocument(doc); err != nil {
+		r.setHealthWarning("policy-stale")
+		return
+	}
+	r.clearHealthWarning("policy-stale")
+	r.applyPolicySync(ctx, doc)
+}
+
+func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, r.cfg.ConsoleURL+"/api/v1/agent/stream", nil)
+	if err != nil {
+		return time.Time{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
+	req.Header.Set(protocol.HeaderCapVer, strconv.Itoa(protocol.CapVerCurrent))
 	req.Header.Set("X-Graft-Client-Version", r.version)
 	r.mu.Lock()
 	if r.lastID != "" {
@@ -421,22 +763,89 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 
 	resp, err := r.sseCli.Do(req)
 	if err != nil {
-		return err
+		r.setHealthWarning("console-unreachable")
+		return time.Time{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("stream returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return time.Time{}, fmt.Errorf("stream returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	if looksLikeCaptivePortal(resp.Header.Get("Content-Type"), nil) {
+		r.setHealthWarning("captive-portal")
+		return time.Time{}, errors.New("stream returned HTML content-type (possible captive portal)")
+	}
+	r.clearHealthWarning("console-unreachable")
+	r.clearHealthWarning("captive-portal")
 	if r.logger != nil {
 		r.logger.InfoContext(ctx, "connected to graft-console", "console_url", r.cfg.ConsoleURL, "sandbox_tier", string(r.exec.SandboxTier()))
 	}
+
+	clk := r.getClock()
+	connectedAt := clk.Now()
+	r.lastFrameAt.Store(connectedAt.UnixNano())
+	wdResetCh := make(chan time.Duration, 1)
+	wdDone := make(chan struct{})
+	var wdTimeout atomic.Int64
+	wdTimeout.Store(int64(r.getWatchdogTimeout()))
+	go func() {
+		defer close(wdDone)
+		curWD := time.Duration(wdTimeout.Load())
+		timer := clk.NewTimer(curWD)
+		defer timer.Stop()
+		for {
+			select {
+			case <-streamCtx.Done():
+				return
+			case nextWD := <-wdResetCh:
+				if nextWD > 0 {
+					curWD = nextWD
+					wdTimeout.Store(int64(nextWD))
+				}
+				timer.Reset(curWD)
+			case <-r.reconnectKick:
+				last := time.Unix(0, r.lastFrameAt.Load())
+				if clk.Since(last) >= 5*time.Second {
+					if r.logger != nil {
+						r.logger.InfoContext(ctx, "reconnecting idle SSE stream after network/wake event")
+					}
+					streamCancel()
+					return
+				}
+			case <-timer.C():
+				last := time.Unix(0, r.lastFrameAt.Load())
+				elapsed := clk.Since(last)
+				if elapsed >= curWD {
+					r.setHealthWarning("sse-read-timeout")
+					if r.logger != nil {
+						r.logger.WarnContext(ctx, "SSE read watchdog expired; reconnecting", "timeout", curWD.String())
+					}
+					streamCancel()
+					return
+				}
+				timer.Reset(curWD - elapsed)
+			}
+		}
+	}()
+	defer func() {
+		streamCancel()
+		<-wdDone
+	}()
 
 	reader := protocol.NewSSEReader(resp.Body)
 	for {
 		ev, err := reader.Next()
 		if err != nil {
-			return err
+			if streamCtx.Err() != nil && ctx.Err() == nil {
+				return connectedAt, streamCtx.Err()
+			}
+			return connectedAt, err
+		}
+		r.lastFrameAt.Store(clk.Now().UnixNano())
+		r.clearHealthWarning("sse-read-timeout")
+		select {
+		case wdResetCh <- 0:
+		default:
 		}
 		if ev.ID != "" {
 			r.mu.Lock()
@@ -444,6 +853,43 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 			r.mu.Unlock()
 		}
 		switch ev.Event {
+		case protocol.EventHello:
+			var hello protocol.HelloEvent
+			if err := json.Unmarshal([]byte(ev.Data), &hello); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed hello payload", "error", err)
+				}
+				continue
+			}
+			if hello.BootEpoch != "" {
+				r.mu.Lock()
+				r.bootEpoch = hello.BootEpoch
+				r.mu.Unlock()
+			}
+			if hello.PingIntervalMS > 0 {
+				nextWD := time.Duration(hello.PingIntervalMS) * time.Millisecond * 3
+				if nextWD < 5*time.Second {
+					nextWD = 5 * time.Second
+				}
+				if nextWD > 5*time.Minute {
+					nextWD = 5 * time.Minute
+				}
+				select {
+				case wdResetCh <- nextWD:
+				default:
+				}
+			}
+			if !hello.ServerTime.IsZero() {
+				r.updateClockSkew(hello.ServerTime.Sub(time.Now().UTC()))
+			}
+			if hello.PolicyRevision > 0 && hello.PolicyRevision > r.PolicyRevision() {
+				localRev := r.PolicyRevision()
+				r.callWG.Add(1)
+				go func() {
+					defer r.callWG.Done()
+					r.pullPolicy(streamCtx, localRev)
+				}()
+			}
 		case protocol.EventPing:
 		case protocol.EventToolCall:
 			var call protocol.CallRequest
@@ -499,6 +945,32 @@ func (r *Runner) runStreamOnce(ctx context.Context) error {
 				continue
 			}
 			r.cancelCall(cancelEv.CallID)
+		case protocol.EventTaskKill:
+			var killEv protocol.TaskKillEvent
+			if err := json.Unmarshal([]byte(ev.Data), &killEv); err != nil || strings.TrimSpace(killEv.TaskID) == "" {
+				continue
+			}
+			killed := false
+			if tk, ok := r.exec.(taskKiller); ok {
+				killed = tk.KillTask(strings.TrimSpace(killEv.TaskID))
+			}
+			if act := r.getActivity(); act != nil {
+				status := "not_found"
+				if killed {
+					status = "killed"
+				}
+				if recErr := act.RecordOperation(OperationRecord{
+					Event:   "task_kill",
+					AgentID: r.cfg.AgentID,
+					Action:  killEv.TaskID,
+					Status:  status,
+				}); recErr != nil && r.logger != nil {
+					r.logger.WarnContext(ctx, "failed to record task_kill audit event", "task_id", killEv.TaskID, "error", recErr)
+				}
+			}
+			if r.logger != nil {
+				r.logger.InfoContext(ctx, "handled task_kill event", "task_id", killEv.TaskID, "killed", killed, "reason", killEv.Reason)
+			}
 		case protocol.EventPolicySync:
 			var doc protocol.PolicyDocument
 			if err := json.Unmarshal([]byte(ev.Data), &doc); err != nil {
@@ -529,8 +1001,17 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 	r.lastPolicy = &stored
 	r.policyRevision = doc.Revision
 	fn := r.onPolicySync
+	policyPath := r.policyPath
 	r.mu.Unlock()
 
+	if policyPath != "" {
+		if raw, mErr := json.MarshalIndent(callbackCopy, "", "  "); mErr == nil {
+			raw = append(raw, '\n')
+			if wErr := atomicfile.WriteFile0600(policyPath, raw); wErr != nil && r.logger != nil {
+				r.logger.WarnContext(ctx, "failed to persist synced policy", "path", policyPath, "error", wErr)
+			}
+		}
+	}
 	if act := r.getActivity(); act != nil {
 		if recErr := act.RecordOperation(OperationRecord{
 			Event:   "policy_sync",

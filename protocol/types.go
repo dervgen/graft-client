@@ -8,6 +8,10 @@ import "time"
 const (
 	// ProtocolVersion identifies the v1 Console <-> Agent <-> Plugin wire schema.
 	ProtocolVersion = "2026-12-21"
+	// HeaderCapVer negotiates fine-grained monotonic protocol capabilities (absent header = 1).
+	HeaderCapVer = "X-Graft-Cap-Ver"
+	// CapVerCurrent is the highest capability version implemented by this build.
+	CapVerCurrent = 2
 
 	// AgentTokenPrefix prefixes per-agent device tokens issued by graft-console.
 	AgentTokenPrefix = "gagt1_"
@@ -128,6 +132,7 @@ const (
 
 // SSE event names emitted by graft-console to graft-agent and graft-web-plugin.
 const (
+	EventHello           = "hello"
 	EventPing            = "ping"
 	EventToolCall        = "tool_call"
 	EventCallCancel      = "call_cancel"
@@ -172,6 +177,19 @@ type WorkspaceBrief struct {
 	DirectMount bool   `json:"direct_mount,omitempty"`
 }
 
+// HelloEvent is emitted immediately upon SSE connection for cap_ver >= 2 clients.
+type HelloEvent struct {
+	BootEpoch               string         `json:"boot_epoch"`
+	PingIntervalMS          int64          `json:"ping_interval_ms"`
+	ServerTime              time.Time      `json:"server_time"`
+	ServerVersion           string         `json:"server_version,omitempty"`
+	MinAgentVersion         string         `json:"min_agent_version,omitempty"`
+	RecommendedAgentVersion string         `json:"recommended_agent_version,omitempty"`
+	PolicyRevision          int64          `json:"policy_revision,omitempty"`
+	TokenExpiresAt          time.Time      `json:"token_expires_at,omitzero"`
+	ServerCaps              map[string]any `json:"server_caps,omitempty"`
+}
+
 // AgentSummary is the public per-user summary of a connected or offline graft-agent.
 type AgentSummary struct {
 	ID              string              `json:"id"`
@@ -195,6 +213,9 @@ type AgentSummary struct {
 	RunningTasks    int                 `json:"running_tasks"`
 	FreeDiskBytes   uint64              `json:"free_disk_bytes,omitempty"`
 	RTTMillis       int64               `json:"rtt_ms,omitempty"`
+	ClockSkewMS     int64               `json:"clock_skew_ms,omitempty"`
+	CapVer          int                 `json:"cap_ver,omitempty"`
+	CapabilitiesExt []string            `json:"capabilities_ext,omitempty"`
 	LastHeartbeatAt time.Time           `json:"last_heartbeat_at,omitzero"`
 	ConnectedSince  time.Time           `json:"connected_since,omitzero"`
 	CreatedAt       time.Time           `json:"created_at,omitzero"`
@@ -211,6 +232,8 @@ type DeviceCodeRequest struct {
 	Capabilities    AgentCapabilities `json:"capabilities,omitempty"`
 	RequestedScopes []string          `json:"requested_scopes,omitempty"`
 	Labels          []string          `json:"labels,omitempty"`
+	CapVer          int               `json:"cap_ver,omitempty"`
+	CapabilitiesExt []string          `json:"capabilities_ext,omitempty"`
 }
 
 // DeviceCodeResponse returns the RFC 8628-style pairing prompt metadata.
@@ -240,27 +263,32 @@ type DeviceTokenResponse struct {
 
 // AgentHeartbeatRequest reports live state from graft-agent to graft-console.
 type AgentHeartbeatRequest struct {
-	Version         string              `json:"version,omitempty"`
-	SandboxTier     SandboxTier         `json:"sandbox_tier,omitempty"`
-	MaxMode         string              `json:"max_mode,omitempty"`
-	Capabilities    AgentCapabilities   `json:"capabilities"`
-	AllowedCommands []string            `json:"allowed_commands,omitempty"`
-	CommandProfiles []string            `json:"command_profiles,omitempty"`
-	Plugins         []string            `json:"plugins,omitempty"`
-	PluginTools     []PluginToolSummary `json:"plugin_tools,omitempty"`
-	Projects        []ProjectSummary    `json:"projects,omitempty"`
-	Workspaces      []WorkspaceBrief    `json:"workspaces,omitempty"`
-	InFlightCallIDs []string            `json:"in_flight_call_ids,omitempty"`
-	RunningTaskIDs  []string            `json:"running_task_ids,omitempty"`
-	FreeDiskBytes   uint64              `json:"free_disk_bytes,omitempty"`
-	RTTMillis       int64               `json:"rtt_ms,omitempty"`
+	Version             string              `json:"version,omitempty"`
+	SandboxTier         SandboxTier         `json:"sandbox_tier,omitempty"`
+	MaxMode             string              `json:"max_mode,omitempty"`
+	Capabilities        AgentCapabilities   `json:"capabilities"`
+	AllowedCommands     []string            `json:"allowed_commands,omitempty"`
+	CommandProfiles     []string            `json:"command_profiles,omitempty"`
+	Plugins             []string            `json:"plugins,omitempty"`
+	PluginTools         []PluginToolSummary `json:"plugin_tools,omitempty"`
+	Projects            []ProjectSummary    `json:"projects,omitempty"`
+	Workspaces          []WorkspaceBrief    `json:"workspaces,omitempty"`
+	InFlightCallIDs     []string            `json:"in_flight_call_ids,omitempty"`
+	RunningTaskIDs      []string            `json:"running_task_ids,omitempty"`
+	FreeDiskBytes       uint64              `json:"free_disk_bytes,omitempty"`
+	RTTMillis           int64               `json:"rtt_ms,omitempty"`
+	ClockSkewMS         int64               `json:"clock_skew_ms,omitempty"`
+	CapVer              int                 `json:"cap_ver,omitempty"`
+	CapabilitiesExt     []string            `json:"capabilities_ext,omitempty"`
+	LocalPolicyRevision int64               `json:"local_policy_revision,omitempty"`
 }
 
 // AgentHeartbeatResponse acknowledges a heartbeat and advertises current policy revision.
 type AgentHeartbeatResponse struct {
-	OK             bool      `json:"ok"`
-	ServerTime     time.Time `json:"server_time"`
-	PolicyRevision int64     `json:"policy_revision,omitempty"`
+	OK             bool           `json:"ok"`
+	ServerTime     time.Time      `json:"server_time"`
+	PolicyRevision int64          `json:"policy_revision,omitempty"`
+	ServerCaps     map[string]any `json:"server_caps,omitempty"`
 }
 
 // CallRequest is dispatched from graft-console to graft-agent over SSE.

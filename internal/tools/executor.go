@@ -241,6 +241,14 @@ func (e *Executor) RunningTaskIDs() []string {
 	return e.tasks.RunningIDs()
 }
 
+// KillTask sends cancellation to the background task identified by taskID if present.
+func (e *Executor) KillTask(taskID string) bool {
+	if e == nil || e.tasks == nil {
+		return false
+	}
+	return e.tasks.KillByID(taskID)
+}
+
 // Execute dispatches a tool call after checking global, token-scope, and workspace permission ceilings.
 func (e *Executor) Execute(ctx context.Context, name string, args map[string]any, callerCeiling workspace.PermissionMode) CallResult {
 	finalize := func(res CallResult, snap WorkspaceSnapshot) CallResult {

@@ -408,6 +408,14 @@ func cmdRun(args []string) error {
 		Redactor:    redactor,
 		PluginHost:  pluginHost,
 		Permissions: cfg.Permissions,
+		ApprovalHandler: func(_ context.Context, req protocol.CallRequest, rule *agent.PermissionRule) bool {
+			action, resource := "", ""
+			if rule != nil {
+				action, resource = rule.Action, rule.Resource
+			}
+			logger.Warn("local permission rule requires approval; denying in non-interactive mode", "tool", req.Tool, "rule_action", action, "rule_resource", resource)
+			return false
+		},
 		SandboxKind: tier,
 	}
 	runnerCfg := cfg
@@ -418,6 +426,10 @@ func cmdRun(args []string) error {
 	}
 	runner.SetActivityStore(act)
 	runner.SetPluginHost(pluginHost)
+	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
+	runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
+		logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
+	})
 	_ = act.RecordOperation(agent.OperationRecord{
 		Event:       "agent_start",
 		AgentID:     cfg.AgentID,
