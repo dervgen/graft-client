@@ -1,6 +1,6 @@
 {
   "name": "graft-agent-desktop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "license": "Apache-2.0",
   "description": "Local Electron configuration UI for graft-agent (zero Tecton dependency): memory limits, directory access allowlist, and GitHub/GitLab credentials.",
