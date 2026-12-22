@@ -241,3 +241,51 @@ func TestActivitySQLiteBackfillLegacyJSONL(t *testing.T) {
 		t.Fatalf("expected backfilled file access, total=%d files=%+v err=%v", fTotal, files, err)
 	}
 }
+
+func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	for _, idx := range []string{
+		"idx_command_runs_operation_id",
+		"idx_file_accesses_operation_id",
+		"idx_pull_requests_operation_id",
+	} {
+		var name string
+		if err := st.db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", idx).Scan(&name); err != nil {
+			t.Fatalf("expected index %s to exist: %v", idx, err)
+		}
+	}
+
+	var migCount, withChecksum int
+	if err := st.db.QueryRow("SELECT COUNT(*), COUNT(NULLIF(checksum, '')) FROM schema_migrations").Scan(&migCount, &withChecksum); err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	if migCount < 4 || migCount != withChecksum {
+		t.Fatalf("expected all %d migrations to carry checksums, got withChecksum=%d", migCount, withChecksum)
+	}
+
+	// Simulate legacy schema_migrations row without checksum -> backfilled on re-migrate.
+	if _, err := st.db.Exec("UPDATE schema_migrations SET checksum = '' WHERE version = 1"); err != nil {
+		t.Fatalf("clear checksum: %v", err)
+	}
+	if err := migrateAuditSQLite(t.Context(), st.db); err != nil {
+		t.Fatalf("re-migrate backfill checksum: %v", err)
+	}
+	var cs string
+	if err := st.db.QueryRow("SELECT checksum FROM schema_migrations WHERE version = 1").Scan(&cs); err != nil || cs == "" {
+		t.Fatalf("expected checksum backfill for v1, got %q err=%v", cs, err)
+	}
+
+	// Tampered checksum must fail closed.
+	if _, err := st.db.Exec("UPDATE schema_migrations SET checksum = 'deadbeef' WHERE version = 1"); err != nil {
+		t.Fatalf("tamper checksum: %v", err)
+	}
+	if err := migrateAuditSQLite(t.Context(), st.db); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error, got %v", err)
+	}
+}

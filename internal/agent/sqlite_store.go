@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,9 +290,16 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 }
 
 type sqliteMigration struct {
-	version int
-	name    string
-	sql     string
+	version  int
+	name     string
+	sql      string
+	checksum string
+}
+
+func sqlMigrationChecksum(raw string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:])
 }
 
 func loadAuditMigrations() ([]sqliteMigration, error) {
@@ -315,10 +324,54 @@ func loadAuditMigrations() ([]sqliteMigration, error) {
 		if err != nil {
 			return nil, fmt.Errorf("agent: read sqlite migration %q: %w", entry.Name(), err)
 		}
-		out = append(out, sqliteMigration{version: ver, name: entry.Name(), sql: string(raw)})
+		sqlText := string(raw)
+		out = append(out, sqliteMigration{
+			version:  ver,
+			name:     entry.Name(),
+			sql:      sqlText,
+			checksum: sqlMigrationChecksum(sqlText),
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
+	for i := 1; i < len(out); i++ {
+		if out[i].version == out[i-1].version {
+			return nil, fmt.Errorf("agent: duplicate sqlite migration version %d (%s, %s)", out[i].version, out[i-1].name, out[i].name)
+		}
+	}
 	return out, nil
+}
+
+func ensureSQLiteMigrationChecksumColumn(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info(schema_migrations)")
+	if err != nil {
+		return fmt.Errorf("agent: inspect schema_migrations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	hasChecksum := false
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notNull    int
+			dfltValue  sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notNull, &dfltValue, &pk); err != nil {
+			return fmt.Errorf("agent: scan schema_migrations info: %w", err)
+		}
+		if name == "checksum" {
+			hasChecksum = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("agent: iterate schema_migrations info: %w", err)
+	}
+	if !hasChecksum {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE schema_migrations ADD COLUMN checksum TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("agent: add schema_migrations checksum column: %w", err)
+		}
+	}
+	return nil
 }
 
 func migrateAuditSQLite(ctx context.Context, db *sql.DB) error {
@@ -330,22 +383,27 @@ func migrateAuditSQLite(ctx context.Context, db *sql.DB) error {
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version    INTEGER PRIMARY KEY,
     name       TEXT NOT NULL,
-    applied_at TEXT NOT NULL
+    applied_at TEXT NOT NULL,
+    checksum   TEXT NOT NULL DEFAULT ''
 )`); err != nil {
 		return fmt.Errorf("agent: create schema_migrations: %w", err)
 	}
-	rows, err := db.QueryContext(ctx, "SELECT version FROM schema_migrations")
+	if err := ensureSQLiteMigrationChecksumColumn(ctx, db); err != nil {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations")
 	if err != nil {
 		return fmt.Errorf("agent: query schema_migrations: %w", err)
 	}
-	applied := make(map[int]bool)
+	applied := make(map[int]string)
 	for rows.Next() {
 		var v int
-		if err := rows.Scan(&v); err != nil {
+		var cs string
+		if err := rows.Scan(&v, &cs); err != nil {
 			_ = rows.Close()
 			return err
 		}
-		applied[v] = true
+		applied[v] = cs
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -355,7 +413,17 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 	nowStr := formatSQLiteTime(time.Now().UTC())
 	for _, m := range migs {
-		if applied[m.version] {
+		if storedCS, exists := applied[m.version]; exists {
+			if storedCS == "" {
+				if _, err := db.ExecContext(ctx,
+					"UPDATE schema_migrations SET checksum = ? WHERE version = ? AND checksum = ''",
+					m.checksum, m.version,
+				); err != nil {
+					return fmt.Errorf("agent: backfill sqlite migration checksum %s: %w", m.name, err)
+				}
+			} else if storedCS != m.checksum {
+				return fmt.Errorf("agent: sqlite migration %s checksum mismatch (stored=%s, embedded=%s)", m.name, storedCS, m.checksum)
+			}
 			continue
 		}
 		tx, err := db.BeginTx(ctx, nil)
@@ -367,8 +435,8 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 			return fmt.Errorf("agent: apply sqlite migration %s: %w", m.name, err)
 		}
 		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
-			m.version, m.name, nowStr,
+			"INSERT INTO schema_migrations (version, name, applied_at, checksum) VALUES (?, ?, ?, ?)",
+			m.version, m.name, nowStr, m.checksum,
 		); err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("agent: record sqlite migration %s: %w", m.name, err)
