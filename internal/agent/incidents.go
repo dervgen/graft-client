@@ -27,6 +27,8 @@ const (
 	incidentCoalesceWindow   = 5 * time.Minute
 	incidentMaxRows          = 2000
 	incidentRetentionDays    = 30
+	bgTaskMaxTerminalRows    = 1000
+	bgTaskRetentionDays      = 30
 	incidentDiskLowBytes     = 100 * 1024 * 1024
 )
 
@@ -219,6 +221,16 @@ func (s *IncidentStore) pruneSQLiteLocked(now time.Time) {
 DELETE FROM agent_incidents WHERE id IN (
     SELECT id FROM agent_incidents ORDER BY occurred_at DESC LIMIT -1 OFFSET ?
 )`, incidentMaxRows)
+	// Prune terminal background_tasks while keeping all 'running' rows intact for crash reconciliation.
+	bgCutoff := formatSQLiteTime(now.AddDate(0, 0, -bgTaskRetentionDays))
+	_, _ = s.db.ExecContext(ctx, "DELETE FROM background_tasks WHERE status <> 'running' AND updated_at < ?", bgCutoff)
+	_, _ = s.db.ExecContext(ctx, `
+DELETE FROM background_tasks WHERE task_id IN (
+    SELECT task_id FROM background_tasks
+    WHERE status <> 'running'
+    ORDER BY updated_at DESC, task_id DESC
+    LIMIT -1 OFFSET ?
+)`, bgTaskMaxTerminalRows)
 }
 
 func (s *IncidentStore) appendFallbackLocked(inc protocol.AgentIncident) error {
