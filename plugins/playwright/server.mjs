@@ -3,6 +3,9 @@
 // Loaded on demand by graft-agent PluginHost; keeps Go graft-agent zero-CGO and dependency-free.
 
 import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
@@ -89,6 +92,110 @@ export const TOOL_SPECS = [
 const DEFAULT_ACTION_TIMEOUT_MS = 30000;
 const MAX_CONSOLE_ERRORS = 200;
 const MAX_SNAPSHOT_BYTES = 512 * 1024;
+const MAX_PINNED_RESPONSE_BYTES = 16 * 1024 * 1024;
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+export function createPinnedLookup(pinnedIP) {
+  const ip = String(pinnedIP || "").trim();
+  const family = net.isIP(ip);
+  if (family === 0) {
+    throw new Error(`invalid pinned IP: ${ip}`);
+  }
+  return (_hostname, options, callback) => {
+    const cb = typeof options === "function" ? options : callback;
+    const opts = typeof options === "object" && options !== null ? options : {};
+    if (opts.all) {
+      cb(null, [{ address: ip, family }]);
+      return;
+    }
+    cb(null, ip, family);
+  };
+}
+
+function sanitizeHeadersForForward(rawHeaders = {}, { stripLength = false } = {}) {
+  const out = {};
+  for (const [key, val] of Object.entries(rawHeaders || {})) {
+    const lower = key.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(lower) || lower === "host") continue;
+    if (stripLength && lower === "content-length") continue;
+    if (val !== undefined) out[lower] = val;
+  }
+  return out;
+}
+
+export function pinnedHttpFetch({
+  url,
+  method = "GET",
+  headers = {},
+  body = null,
+  pinnedIP,
+  timeoutMs = DEFAULT_ACTION_TIMEOUT_MS,
+  maxResponseBytes = MAX_PINNED_RESPONSE_BYTES,
+}) {
+  const parsed = new URL(url);
+  const isTLS = parsed.protocol === "https:";
+  const transport = isTLS ? https : http;
+  const lookup = createPinnedLookup(pinnedIP);
+  const bodyBuf = body && body.length > 0 ? Buffer.from(body) : null;
+  const reqHeaders = sanitizeHeadersForForward(headers, { stripLength: true });
+  reqHeaders.host = parsed.host;
+  if (bodyBuf) {
+    reqHeaders["content-length"] = String(bodyBuf.length);
+  }
+  const reqOpts = {
+    protocol: parsed.protocol,
+    hostname: parsed.hostname,
+    port: parsed.port || (isTLS ? 443 : 80),
+    path: `${parsed.pathname}${parsed.search}`,
+    method,
+    headers: reqHeaders,
+    lookup,
+    timeout: timeoutMs,
+    ...(isTLS ? { servername: parsed.hostname } : {}),
+  };
+
+  return new Promise((resolve, reject) => {
+    const req = transport.request(reqOpts, (res) => {
+      const chunks = [];
+      let total = 0;
+      res.on("data", (chunk) => {
+        total += chunk.length;
+        if (total > maxResponseBytes) {
+          req.destroy(new Error(`response exceeds max size ${maxResponseBytes} bytes`));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        const resHeaders = sanitizeHeadersForForward(res.headers, { stripLength: true });
+        resolve({
+          status: res.statusCode || 200,
+          headers: resHeaders,
+          body: Buffer.concat(chunks),
+        });
+      });
+      res.on("error", reject);
+    });
+    req.on("timeout", () => {
+      req.destroy(new Error(`pinned request timed out after ${timeoutMs}ms`));
+    });
+    req.on("error", reject);
+    if (bodyBuf) {
+      req.write(bodyBuf);
+    }
+    req.end();
+  });
+}
 
 function parseConfigEnv(rawEnv = process.env.GRAFT_PLUGIN_CONFIG) {
   try {
@@ -117,7 +224,13 @@ export function truncateUTF8(text, maxBytes) {
   return `${buf.subarray(0, end).toString("utf8")}\n... [snapshot truncated at ${maxBytes} bytes]`;
 }
 
-export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywright = () => import("playwright"), env = process.env } = {}) {
+export function createPlaywrightServer({
+  policy = parseConfigEnv(),
+  loadPlaywright = () => import("playwright"),
+  env = process.env,
+  lookupAll = (h) => dns.lookup(h, { all: true }),
+  pinnedFetch = pinnedHttpFetch,
+} = {}) {
   const injectedSecrets = new Set();
   const consoleErrors = [];
   let playwrightMod = null;
@@ -205,8 +318,9 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
         context.setDefaultTimeout(DEFAULT_ACTION_TIMEOUT_MS);
       }
       await context.route("**/*", async (route) => {
-        const reqUrl = route.request().url();
-        const check = await resolveAndValidateTargetURL(reqUrl, policy, (h) => dns.lookup(h, { all: true }));
+        const req = route.request();
+        const reqUrl = req.url();
+        const check = await resolveAndValidateTargetURL(reqUrl, policy, lookupAll);
         if (!check.ok) {
           pushConsoleError(`blocked request: ${check.reason}`);
           try {
@@ -215,30 +329,54 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
           return;
         }
         try {
+          const checkRedirectHop = async (status, hdrs) => {
+            const locKey = Object.keys(hdrs || {}).find((k) => k.toLowerCase() === "location");
+            const loc = locKey ? hdrs[locKey] : undefined;
+            if (status >= 300 && status < 400 && typeof loc === "string" && loc.trim()) {
+              let target;
+              try {
+                target = new URL(loc, reqUrl).toString();
+              } catch {
+                pushConsoleError("blocked malformed redirect location");
+                await route.abort("blockedbyclient");
+                return false;
+              }
+              const hopCheck = await resolveAndValidateTargetURL(target, policy, lookupAll);
+              if (!hopCheck.ok) {
+                pushConsoleError(`blocked redirect: ${hopCheck.reason}`);
+                await route.abort("blockedbyclient");
+                return false;
+              }
+            }
+            return true;
+          };
+
+          // Pin outbound fetch to the already-validated resolved IP to close DNS rebinding TOCTOU.
+          if (Array.isArray(check.resolvedIPs) && check.resolvedIPs.length > 0 && typeof route.fulfill === "function") {
+            const res = await pinnedFetch({
+              url: check.url,
+              method: typeof req.method === "function" ? req.method() : "GET",
+              headers: typeof req.headers === "function" ? req.headers() : {},
+              body: typeof req.postDataBuffer === "function" ? req.postDataBuffer() : null,
+              pinnedIP: check.resolvedIPs[0],
+              timeoutMs: DEFAULT_ACTION_TIMEOUT_MS,
+            });
+            const hopOK = await checkRedirectHop(res.status, res.headers);
+            if (!hopOK) return;
+            await route.fulfill({
+              status: res.status,
+              headers: res.headers,
+              body: res.body,
+            });
+            return;
+          }
+
           if (typeof route.fetch === "function" && typeof route.fulfill === "function") {
             let resp;
             try {
               resp = await route.fetch({ maxRedirects: 0 });
-              const status = resp.status();
-              const hdrs = resp.headers?.() || {};
-              const locKey = Object.keys(hdrs).find((k) => k.toLowerCase() === "location");
-              const loc = locKey ? hdrs[locKey] : undefined;
-              if (status >= 300 && status < 400 && typeof loc === "string" && loc.trim()) {
-                let target;
-                try {
-                  target = new URL(loc, reqUrl).toString();
-                } catch {
-                  pushConsoleError("blocked malformed redirect location");
-                  await route.abort("blockedbyclient");
-                  return;
-                }
-                const hopCheck = await resolveAndValidateTargetURL(target, policy, (h) => dns.lookup(h, { all: true }));
-                if (!hopCheck.ok) {
-                  pushConsoleError(`blocked redirect: ${hopCheck.reason}`);
-                  await route.abort("blockedbyclient");
-                  return;
-                }
-              }
+              const hopOK = await checkRedirectHop(resp.status(), resp.headers?.() || {});
+              if (!hopOK) return;
               await route.fulfill({ response: resp });
             } finally {
               if (resp && typeof resp.dispose === "function") {
@@ -268,7 +406,7 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
     const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
     switch (name) {
       case "navigate": {
-        const check = await resolveAndValidateTargetURL(args.url, policy, (h) => dns.lookup(h, { all: true }));
+        const check = await resolveAndValidateTargetURL(args.url, policy, lookupAll);
         if (!check.ok) return errText(`navigation blocked: ${check.reason}`);
         const p = await ensureBrowser(true);
         await p.goto(check.url, { waitUntil: args.wait_until || "domcontentloaded" });
