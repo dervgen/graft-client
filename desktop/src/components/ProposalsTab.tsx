@@ -117,10 +117,10 @@ export function ProposalsTab({
             <article key={p.id} className="card" aria-label={`Proposal ${p.id}`}>
               <div className="card-header">
                 <div className="card-header-copy">
-                  <h3>
-                    <IconShield className="icon-sm" />{" "}
-                    <code className="inline-code">{p.id}</code>{" "}
-                    <span className={`badge badge--${statusTone(p.status)}`}>{p.status}</span>{" "}
+                  <h3 className="row">
+                    <IconShield className="icon-sm" />
+                    <code className="inline-code">{p.id}</code>
+                    <span className={`badge badge--${statusTone(p.status)}`}>{p.status}</span>
                     <span className="badge badge--warn">Tier {p.risk_tier}</span>
                   </h3>
                   <p className="muted">

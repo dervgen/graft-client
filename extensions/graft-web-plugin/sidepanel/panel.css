@@ -975,6 +975,8 @@ summary:focus-visible {
   .small-btn,
   .seg-btn,
   .tab-btn,
+  .check-row,
+  .master-toggle,
   select,
   input[type="text"],
   input[type="number"],
