@@ -38,6 +38,9 @@ var (
 )
 
 func main() {
+	if exe, eErr := os.Executable(); eErr == nil {
+		agent.CleanupOldBinary(exe)
+	}
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(2)
@@ -62,6 +65,8 @@ func main() {
 		err = cmdNetcheck(args)
 	case "bugreport":
 		err = cmdBugreport(args)
+	case "update":
+		err = cmdUpdate(args)
 	case "config":
 		err = cmdConfig(args)
 	case "history":
@@ -87,7 +92,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|status|doctor|netcheck|bugreport|config|history|logs|plugin|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|status|doctor|netcheck|bugreport|update|config|history|logs|plugin|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -799,6 +804,53 @@ func cmdBugreport(args []string) error {
 		return nil
 	}
 	fmt.Print(res.Content)
+	return nil
+}
+
+func cmdUpdate(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	track := fs.String("track", "stable", "Release track (stable|canary)")
+	checkOnly := fs.Bool("check", false, "Check for updates without replacing the binary")
+	autoUpdate := fs.String("auto-update", "notify", "Update policy (off|notify|apply)")
+	manifestURL := fs.String("manifest-url", strings.TrimSpace(os.Getenv("GRAFT_UPDATE_MANIFEST_URL")), "HTTPS URL to signed update manifest.json")
+	pubKeysRaw := fs.String("pubkey-hex", agent.DefaultUpdatePubKeys, "Comma-separated hex-encoded Ed25519 release public keys")
+	asJSON := fs.Bool("json", false, "Emit JSON result")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*pubKeysRaw) == "" {
+		*pubKeysRaw = strings.TrimSpace(os.Getenv("GRAFT_UPDATE_PUBKEYS"))
+	}
+	pubKeys, err := agent.ParseEd25519PubKeys(*pubKeysRaw)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(*manifestURL) == "" {
+		return errors.New("manifest URL required (--manifest-url or GRAFT_UPDATE_MANIFEST_URL)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	res, err := agent.RunSelfUpdate(ctx, agent.UpdateOptions{
+		Track:          *track,
+		CurrentVersion: version,
+		ManifestURL:    *manifestURL,
+		TrustedPubKeys: pubKeys,
+		AutoUpdateMode: *autoUpdate,
+		CheckOnly:      *checkOnly,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	fmt.Printf("track=%s current=%s latest=%s update_available=%v applied=%v mode=%s\n",
+		res.Track, res.CurrentVersion, res.LatestVersion, res.UpdateAvailable, res.Applied, res.Mode)
+	if res.Message != "" {
+		fmt.Println(res.Message)
+	}
 	return nil
 }
 

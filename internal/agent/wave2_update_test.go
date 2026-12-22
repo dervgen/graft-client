@@ -1,0 +1,199 @@
+package agent
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSignedSelfUpdateVerifyApplyAndRollbackGuards(t *testing.T) {
+	pub1, priv1, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("new-graft-agent-binary-v1.3.0")
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	var manifestRaw []byte
+	var sigRaw []byte
+	artPayload := payload
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_, _ = w.Write(manifestRaw)
+		case "/manifest.json.sig":
+			_, _ = w.Write(sigRaw)
+		case "/graft-agent.bin":
+			_, _ = w.Write(artPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	makeManifest := func(track, version, artSHA string, exp time.Time, signer ed25519.PrivateKey) {
+		m := UpdateManifest{
+			Track:      track,
+			Version:    version,
+			ReleasedAt: time.Now().UTC(),
+			ExpiresAt:  exp,
+			Artifacts: []UpdateArtifact{
+				{OS: runtime.GOOS, Arch: runtime.GOARCH, URL: srv.URL + "/graft-agent.bin", SHA256: artSHA},
+			},
+		}
+		manifestRaw, _ = json.Marshal(m)
+		sig := ed25519.Sign(signer, manifestRaw)
+		sigRaw = []byte(hex.EncodeToString(sig))
+	}
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "graft-agent")
+	if err := os.WriteFile(target, []byte("old-binary-v1.1.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fail-closed when no trusted keys configured.
+	makeManifest("stable", "1.3.0", wantSHA, time.Now().UTC().Add(time.Hour), priv1)
+	if _, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "stable",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		AllowLoopbackHTTP: true,
+		TargetPath:        target,
+		AutoUpdateMode:    "apply",
+	}); err == nil {
+		t.Fatalf("expected fail-closed error without trusted public keys")
+	}
+
+	// 2. Non-loopback http:// rejected.
+	if _, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:          "stable",
+		CurrentVersion: "1.1.0",
+		ManifestURL:    "http://example.com/manifest.json",
+		TrustedPubKeys: []ed25519.PublicKey{pub1},
+		AutoUpdateMode: "notify",
+	}); err == nil {
+		t.Fatalf("expected plain http:// non-loopback URL rejected")
+	}
+
+	// 3. Tampered manifest rejected.
+	manifestRaw = append(manifestRaw, ' ')
+	if _, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "stable",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		TrustedPubKeys:    []ed25519.PublicKey{pub1},
+		AllowLoopbackHTTP: true,
+		AutoUpdateMode:    "notify",
+	}); err == nil {
+		t.Fatalf("expected tampered manifest rejected")
+	}
+
+	// 4. Expired manifest rejected.
+	makeManifest("stable", "1.3.0", wantSHA, time.Now().UTC().Add(-time.Minute), priv1)
+	if _, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "stable",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		TrustedPubKeys:    []ed25519.PublicKey{pub1},
+		AllowLoopbackHTTP: true,
+		AutoUpdateMode:    "notify",
+	}); err == nil {
+		t.Fatalf("expected expired manifest rejected")
+	}
+
+	// 5. SHA-256 mismatch rejected without replacing target.
+	makeManifest("stable", "1.3.0", wantSHA, time.Now().UTC().Add(time.Hour), priv1)
+	artPayload = []byte("corrupted-bytes")
+	if _, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "stable",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		TrustedPubKeys:    []ed25519.PublicKey{pub1},
+		AllowLoopbackHTTP: true,
+		TargetPath:        target,
+		AutoUpdateMode:    "apply",
+		SelfCheck:         func(context.Context, string) error { return nil },
+	}); err == nil {
+		t.Fatalf("expected sha256 mismatch rejected")
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != "old-binary-v1.1.0" {
+		t.Fatalf("expected original binary untouched on checksum failure, got %q", string(raw))
+	}
+
+	// 6. Failed self-check rejected without replacing target.
+	artPayload = payload
+	if _, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "stable",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		TrustedPubKeys:    []ed25519.PublicKey{pub1},
+		AllowLoopbackHTTP: true,
+		TargetPath:        target,
+		AutoUpdateMode:    "apply",
+		SelfCheck:         func(context.Context, string) error { return errors.New("boom") },
+	}); err == nil {
+		t.Fatalf("expected self-check failure rejected")
+	}
+
+	// 7. Default notify mode reports update available without modifying target.
+	notifyRes, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "stable",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		TrustedPubKeys:    []ed25519.PublicKey{pub1},
+		AllowLoopbackHTTP: true,
+		TargetPath:        target,
+	})
+	if err != nil || !notifyRes.UpdateAvailable || notifyRes.Applied {
+		t.Fatalf("unexpected notify result: %+v err=%v", notifyRes, err)
+	}
+
+	// 8. Dual-key rotation: manifest signed by secondary key applies cleanly with .old backup swap.
+	makeManifest("canary", "1.3.0", wantSHA, time.Now().UTC().Add(time.Hour), priv2)
+	applyRes, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track:             "canary",
+		CurrentVersion:    "1.1.0",
+		ManifestURL:       srv.URL + "/manifest.json",
+		TrustedPubKeys:    []ed25519.PublicKey{pub1, pub2},
+		AllowLoopbackHTTP: true,
+		TargetPath:        target,
+		AutoUpdateMode:    "apply",
+		UseBackupSwap:     true,
+		SelfCheck:         func(context.Context, string) error { return nil },
+	})
+	if err != nil || !applyRes.Applied {
+		t.Fatalf("expected canary apply success: %+v err=%v", applyRes, err)
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != string(payload) {
+		t.Fatalf("expected updated binary installed, got %q", string(raw))
+	}
+	CleanupOldBinary(target)
+	if _, err := os.Stat(target + ".old"); !os.IsNotExist(err) {
+		t.Fatalf("expected .old removed by CleanupOldBinary")
+	}
+
+	// 9. ParseEd25519PubKeys round-trip check.
+	parsed, err := ParseEd25519PubKeys(hex.EncodeToString(pub1) + ", " + hex.EncodeToString(pub2))
+	if err != nil || len(parsed) != 2 || !strings.EqualFold(hex.EncodeToString(parsed[1]), hex.EncodeToString(pub2)) {
+		t.Fatalf("ParseEd25519PubKeys failed: len=%d err=%v", len(parsed), err)
+	}
+}
