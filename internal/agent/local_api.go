@@ -33,13 +33,53 @@ type LocalAPIServer struct {
 	hasBwrap   bool
 	gitStore   *GitHostStore
 
-	cfgMu      sync.Mutex
-	actMu      sync.RWMutex
-	activity   *ActivityStore
-	daemon     *DaemonController
-	pairing    *PairingManager
-	tunnel     *TunnelManager
-	onShutdown func()
+	cfgMu           sync.Mutex
+	actMu           sync.RWMutex
+	activity        *ActivityStore
+	daemon          *DaemonController
+	pairing         *PairingManager
+	tunnel          *TunnelManager
+	onShutdown      func()
+	onWorkerRestart func() error
+}
+
+// SetWorkerRestartHandler registers a hook triggered by POST /local/v1/worker/restart.
+func (s *LocalAPIServer) SetWorkerRestartHandler(fn func() error) {
+	s.actMu.Lock()
+	s.onWorkerRestart = fn
+	s.actMu.Unlock()
+}
+
+func (s *LocalAPIServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
+	limit := 30
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	cfg, err := LoadConfig(s.configPath)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_error", err.Error())
+		return
+	}
+	stateDir := filepath.Join(cfg.DataDir, "state")
+	items := ReadIncidentRing(filepath.Join(stateDir, incidentFallbackFileName), limit)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"incidents": items})
+}
+
+func (s *LocalAPIServer) handleWorkerRestart(w http.ResponseWriter, _ *http.Request) {
+	s.actMu.RLock()
+	fn := s.onWorkerRestart
+	s.actMu.RUnlock()
+	if fn == nil {
+		httpx.WriteErrorJSON(w, http.StatusConflict, "not_supervised", "worker restart is only supported in supervised daemon mode")
+		return
+	}
+	if err := fn(); err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "restart_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "core"})
 }
 
 // SetTunnelManager attaches an in-process TunnelManager for standalone `ui-api` Connect/Disconnect.
@@ -205,6 +245,8 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("GET /local/v1/approvals", wrap(s.handleListApprovals))
 	mux.HandleFunc("POST /local/v1/approvals/{id}/decide", wrap(s.handleDecideApproval))
 	mux.HandleFunc("GET /local/v1/netcheck", wrap(s.handleNetcheck))
+	mux.HandleFunc("GET /local/v1/incidents", wrap(s.handleIncidents))
+	mux.HandleFunc("POST /local/v1/worker/restart", wrap(s.handleWorkerRestart))
 	mux.HandleFunc("POST /local/v1/bugreport", wrap(s.handleBugreport))
 	mux.HandleFunc("GET /local/v1/config", wrap(s.handleGetConfig))
 	mux.HandleFunc("PUT /local/v1/config", wrap(s.handlePutConfig))

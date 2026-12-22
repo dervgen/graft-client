@@ -108,8 +108,8 @@ type Runner struct {
 	onPanic              CrashHandler
 	incidentDrainFn      func(limit int) []protocol.AgentIncident
 	incidentAckFn        func(ids []string)
+	incidentPendingFn    func() int
 	workerStatusFn       func() *protocol.WorkerStatus
-	beaconMode           bool
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -397,6 +397,13 @@ func (r *Runner) SetIncidentSyncHooks(drain func(limit int) []protocol.AgentInci
 	r.mu.Lock()
 	r.incidentDrainFn = drain
 	r.incidentAckFn = ack
+	r.mu.Unlock()
+}
+
+// SetIncidentPendingProvider supplies the current unsynced incident count for diag_probe.
+func (r *Runner) SetIncidentPendingProvider(fn func() int) {
+	r.mu.Lock()
+	r.incidentPendingFn = fn
 	r.mu.Unlock()
 }
 
@@ -1184,7 +1191,6 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		CapVer:              protocol.CapVerCurrent,
 		CapabilitiesExt:     capsExt,
 		HealthCodes:         r.HealthWarnings(),
-		BeaconMode:          r.beaconMode,
 		RunState:            r.CurrentRunState(),
 		HealthSnapshot:      r.healthSnapshotItems(),
 		Dependencies:        depSnap,
@@ -1509,15 +1515,16 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			}
 			if r.IsPaused() {
 				r.callWG.Add(1)
-				go func(callID, baseURL string) {
+				cid, baseURL := call.CallID, snapCfg.ConsoleURL
+				safeGo("reject_paused", r.logger, r.panicCallback(), func() {
 					defer r.callWG.Done()
-					escaped := url.PathEscape(callID)
+					escaped := url.PathEscape(cid)
 					_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
 						Text:      "agent paused locally via LocalAPI /down",
 						IsError:   true,
 						ErrorCode: protocol.ErrCodeAgentDenied,
 					}, nil)
-				}(call.CallID, snapCfg.ConsoleURL)
+				})
 				continue
 			}
 			select {
@@ -1536,16 +1543,17 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				select {
 				case r.rejectSem <- struct{}{}:
 					r.callWG.Add(1)
-					go func(callID, baseURL string) {
+					cid, baseURL := call.CallID, snapCfg.ConsoleURL
+					safeGo("reject_busy", r.logger, r.panicCallback(), func() {
 						defer r.callWG.Done()
 						defer func() { <-r.rejectSem }()
-						escaped := url.PathEscape(callID)
+						escaped := url.PathEscape(cid)
 						_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
 							Text:      "agent busy: maximum concurrent tool calls reached",
 							IsError:   true,
 							ErrorCode: protocol.ErrCodeAgentDenied,
 						}, nil)
-					}(call.CallID, snapCfg.ConsoleURL)
+					})
 				default:
 				}
 			}
@@ -1687,22 +1695,47 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				var ws *protocol.WorkerStatus
 				r.mu.Lock()
 				wsFn := r.workerStatusFn
+				pendFn := r.incidentPendingFn
+				dataDir := r.cfg.DataDir
 				r.mu.Unlock()
 				if wsFn != nil {
 					ws = wsFn()
 				}
 				var depSnap map[string]protocol.DependencyHealth
+				var ghOK, glOK *bool
 				if r.deps != nil {
 					depSnap = r.deps.Snapshot()
+					if d, ok := depSnap[toolspec.DomainGitHub]; ok && d.Status != "" && d.Status != "unknown" {
+						v := d.Status == "ok"
+						ghOK = &v
+					}
+					if d, ok := depSnap[toolspec.DomainGitLab]; ok && d.Status != "" && d.Status != "unknown" {
+						v := d.Status == "ok"
+						glOK = &v
+					}
+				}
+				var freeDisk uint64
+				if strings.TrimSpace(dataDir) != "" {
+					if avail, dErr := diskfree.AvailableBytes(dataDir); dErr == nil {
+						freeDisk = avail
+					}
+				}
+				pendingInc := 0
+				if pendFn != nil {
+					pendingInc = pendFn()
 				}
 				res := protocol.DiagProbeResult{
-					ProbeID:        probeEv.ProbeID,
-					NetworkClass:   string(r.CurrentRunState()),
-					ConsoleOK:      true,
-					HealthSnapshot: r.healthSnapshotItems(),
-					Dependencies:   depSnap,
-					WorkerStatus:   ws,
-					Timestamp:      time.Now().UTC(),
+					ProbeID:          probeEv.ProbeID,
+					NetworkClass:     string(r.CurrentRunState()),
+					ConsoleOK:        true,
+					GitHubOK:         ghOK,
+					GitLabOK:         glOK,
+					FreeDiskBytes:    freeDisk,
+					PendingIncidents: pendingInc,
+					HealthSnapshot:   r.healthSnapshotItems(),
+					Dependencies:     depSnap,
+					WorkerStatus:     ws,
+					Timestamp:        time.Now().UTC(),
 				}
 				escaped := url.PathEscape(probeEv.ProbeID)
 				pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)

@@ -395,7 +395,9 @@ func cmdLogout(args []string) error {
 }
 
 func cmdRun(args []string) error {
-	return runAgentLoop(args, false)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runAgentLoopWithContext(ctx, args, false, nil)
 }
 
 func cmdDaemon(args []string) error {
@@ -420,7 +422,9 @@ func cmdDaemon(args []string) error {
 	}
 	switch processMode {
 	case "single":
-		return runAgentLoop(filtered, true)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runAgentLoopWithContext(ctx, filtered, true, nil)
 	case "supervised":
 		return runDaemonSupervised(filtered)
 	default:
@@ -479,30 +483,26 @@ func cmdInternalWorker(args []string) error {
 		WorkerVersion:   version,
 		PID:             os.Getpid(),
 	})
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	defer workerCancel()
 	go func() {
 		for {
 			f, err := ipc.Recv()
 			if err != nil {
-				// Parent supervisor closed stdin pipe (or crashed): shut down cleanly.
-				p, _ := os.FindProcess(os.Getpid())
-				if p != nil {
-					_ = p.Signal(os.Interrupt)
-				}
+				// Parent supervisor closed stdin pipe (or crashed): cancel context cleanly on all OSes.
+				workerCancel()
 				return
 			}
 			switch f.Type {
 			case "ping":
 				_ = ipc.Send(agent.WorkerFrame{Type: "pong", Seq: f.Seq})
 			case "shutdown":
-				p, _ := os.FindProcess(os.Getpid())
-				if p != nil {
-					_ = p.Signal(os.Interrupt)
-				}
+				workerCancel()
 				return
 			}
 		}
 	}()
-	err := runAgentLoop(args[1:], true)
+	err := runAgentLoopWithContext(workerCtx, args[1:], true, ipc)
 	if err != nil {
 		switch {
 		case deviceauth.IsFatalAuthError(err):
@@ -532,11 +532,49 @@ func cmdWorker(args []string) error {
 	if err != nil {
 		return fmt.Errorf("daemon not running (%w); start with `graft-agent daemon`", err)
 	}
-	fmt.Printf("daemon pid=%d active; restart via `graft-agent service restart` or sending SIGTERM to reload supervised core worker\n", info.PID)
+	var (
+		client   *http.Client
+		endpoint string
+		authHdr  string
+	)
+	if info.Addr != "" && info.Token != "" {
+		client = &http.Client{Timeout: 5 * time.Second}
+		endpoint = "http://" + info.Addr + "/local/v1/worker/restart"
+		authHdr = "Bearer " + info.Token
+	} else if info.Socket != "" {
+		dialer := &net.Dialer{Timeout: 3 * time.Second}
+		client = &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer.DialContext(ctx, "unix", info.Socket)
+				},
+			},
+		}
+		endpoint = "http://localhost/local/v1/worker/restart"
+	} else {
+		return fmt.Errorf("daemon pid=%d has no reachable LocalAPI endpoint", info.PID)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if authHdr != "" {
+		req.Header.Set("Authorization", authHdr)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to request worker restart from daemon pid=%d: %w", info.PID, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("worker restart rejected by daemon pid=%d (HTTP %d)", info.PID, resp.StatusCode)
+	}
+	fmt.Printf("Requested core worker restart on daemon pid=%d\n", info.PID)
 	return nil
 }
 
-func runAgentLoop(args []string, enableDaemonAPI bool) error {
+func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDaemonAPI bool, workerIPC *agent.IPCConn) error {
 	name := "run"
 	if enableDaemonAPI {
 		name = "daemon"
@@ -620,7 +658,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	rt, err := agent.BuildRuntime(ctx, agent.RuntimeOptions{
@@ -641,6 +679,19 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	runner := rt.Runner
 	stateDirInc := filepath.Join(cfg.DataDir, "state")
 	incStore, incDegraded, _ := agent.OpenIncidentStore(stateDirInc, agent.DefaultLogsDir(cfg), nil)
+	if act.WasDBQuarantined() {
+		incDegraded = true
+		if incStore != nil {
+			_ = incStore.Record(protocol.AgentIncident{
+				Source:      "client",
+				Kind:        "audit_db_corrupt",
+				Severity:    "error",
+				Domain:      toolspec.DomainLocalEnv,
+				ErrorClass:  toolspec.ErrClassUnknown,
+				SummaryCode: "sqlite_quarantined_recreated",
+			})
+		}
+	}
 	if incStore != nil {
 		defer func() { _ = incStore.Close() }()
 		incStore.ReconcileLostTasks(adapter.RunningTaskIDs())
@@ -656,6 +707,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			})
 		}
 		r.SetIncidentSyncHooks(incStore.DrainPending, incStore.MarkAcked)
+		r.SetIncidentPendingProvider(incStore.PendingCount)
 		r.SetCrashHandler(func(comp, fp string, _ any) {
 			_ = incStore.Record(protocol.AgentIncident{
 				Source:      "client",
@@ -958,6 +1010,11 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		localAPI, aErr = agent.NewLocalAPIServer(*cfgPath, apiToken, version, hasBwrap, gitStore)
 		if aErr != nil {
 			return aErr
+		}
+		if workerIPC != nil {
+			localAPI.SetWorkerRestartHandler(func() error {
+				return workerIPC.Send(agent.WorkerFrame{Type: "restart_req"})
+			})
 		}
 		localAPI.SetActivityStore(act)
 		localAPI.SetDaemonController(dc)

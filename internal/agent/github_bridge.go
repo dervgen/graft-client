@@ -635,14 +635,19 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		}
 	}
 	if isSHA {
-		if _, err := gitx.Run(ctx, gitx.Options{
+		if res, err := gitx.Run(ctx, gitx.Options{
 			Dir:         dstRoot,
 			ConfigArgs:  authCfg,
 			ExtraEnv:    authEnv,
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
 		}, "fetch", "--depth", "1", cloneURL, ref); err != nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: git fetch sha %s failed: %w", tools.ErrGitHubAPI, ref, err)
+			info := toolspec.ClassifyGitStderr(toolspec.DomainGitHub, res.Stderr)
+			b.recordDepFailure(acc, info)
+			return workspace.Workspace{}, &ClassifiedHostError{
+				Err:     fmt.Errorf("%w: git fetch sha %s failed: %w", tools.ErrGitHubAPI, ref, err),
+				Failure: info,
+			}
 		}
 		if _, err := gitx.Run(ctx, gitx.Options{
 			Dir:         dstRoot,

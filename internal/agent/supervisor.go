@@ -39,6 +39,7 @@ var supervisorBackoffSteps = []time.Duration{
 // SupervisorConfig configures the lightweight multi-process worker supervisor.
 type SupervisorConfig struct {
 	Executable       string
+	WorkerSubcommand []string
 	WorkerArgs       []string
 	ConfigPath       string
 	TokenFile        string
@@ -71,6 +72,7 @@ type Supervisor struct {
 	status       protocol.WorkerStatus
 	crashTimes   []time.Time
 	restartTimes []time.Time
+	beaconAcked  map[string]bool
 	versionSkew  bool
 	workerState  string
 	lastErr      string
@@ -105,11 +107,12 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 		cfg.BinarySHA = BinarySHA256(cfg.Executable)
 	}
 	return &Supervisor{
-		cfg:      cfg,
-		now:      cfg.Now,
-		httpCli:  cfg.HTTPClient,
-		stderr:   NewRedactedStderrRing(WorkerStderrRingBytes, cfg.Redactor),
-		restartC: make(chan struct{}, 1),
+		cfg:         cfg,
+		now:         cfg.Now,
+		httpCli:     cfg.HTTPClient,
+		stderr:      NewRedactedStderrRing(WorkerStderrRingBytes, cfg.Redactor),
+		restartC:    make(chan struct{}, 1),
+		beaconAcked: make(map[string]bool),
 		status: protocol.WorkerStatus{
 			Role:              "core",
 			State:             "starting",
@@ -271,10 +274,14 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			summaryCode = "worker_crash_loop"
 			errClass = toolspec.ErrClassWorkerCrashLoop
 		}
-		s.recordIncident("crash", "error", errClass, summaryCode, map[string]any{
+		detail := map[string]any{
 			"exit_code": exitCode,
 			"hung":      hung,
-		})
+		}
+		if tail := truncateSnippet([]byte(s.StderrTail()), 240); tail != "" {
+			detail["stderr_tail"] = tail
+		}
+		s.recordIncident("crash", "error", errClass, summaryCode, detail)
 
 		if crashLoop {
 			if s.cfg.Logger != nil {
@@ -309,7 +316,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 }
 
 func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool, err error) {
-	args := append([]string{"_worker", "core"}, s.cfg.WorkerArgs...)
+	sub := s.cfg.WorkerSubcommand
+	if len(sub) == 0 {
+		sub = []string{"_worker", "core"}
+	}
+	args := append(append([]string(nil), sub...), s.cfg.WorkerArgs...)
 	cmd := exec.CommandContext(ctx, s.cfg.Executable, args...)
 	configureWorkerCmd(cmd)
 	cmd.Stderr = s.stderr
@@ -362,19 +373,29 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 			lastPong.Store(s.now().UnixNano())
 			switch f.Type {
 			case "hello":
+				skewNow := false
 				s.mu.Lock()
 				s.status.WorkerVersion = f.WorkerVersion
+				s.status.CrashLoop = false
 				if s.cfg.BinarySHA != "" && f.BinarySHA256 != "" && s.cfg.BinarySHA != f.BinarySHA256 {
+					skewNow = !s.versionSkew
 					s.versionSkew = true
 				} else {
 					s.versionSkew = false
 				}
 				s.mu.Unlock()
+				if skewNow {
+					s.recordIncident("dep_state", "warn", toolspec.ErrClassUnknown, protocol.HealthBinaryVersionSkew, map[string]any{
+						"worker_version": f.WorkerVersion,
+					})
+				}
 			case "pong":
 			case "status":
 				s.mu.Lock()
 				s.workerState = f.RunState
 				s.mu.Unlock()
+			case "restart_req":
+				s.RestartWorker()
 			case "token_rotate_req":
 				s.handleDelegatedTokenRotate(ipc, f)
 			}
@@ -457,7 +478,21 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 		}
 		var recent []protocol.AgentIncident
 		if s.cfg.StateDir != "" {
-			recent = ReadIncidentRing(filepath.Join(s.cfg.StateDir, incidentFallbackFileName), protocol.MaxIncidentsPerHeartbeat)
+			all := ReadIncidentRing(filepath.Join(s.cfg.StateDir, incidentFallbackFileName), protocol.MaxIncidentsPerHeartbeat*4)
+			s.mu.Lock()
+			for _, inc := range all {
+				if len(recent) >= protocol.MaxIncidentsPerHeartbeat {
+					break
+				}
+				if !s.beaconAcked[inc.ID] {
+					recent = append(recent, inc)
+				}
+			}
+			s.mu.Unlock()
+		}
+		var healthCodes []string
+		if runState == protocol.RunStateCrashLoop {
+			healthCodes = []string{protocol.HealthWorkerCrashLoop}
 		}
 		ws := s.WorkerStatus()
 		hb := protocol.AgentHeartbeatRequest{
@@ -465,7 +500,7 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 			CapVer:          protocol.CapVerCurrent,
 			BeaconMode:      true,
 			RunState:        runState,
-			HealthCodes:     []string{protocol.HealthWorkerCrashLoop},
+			HealthCodes:     healthCodes,
 			WorkerStatus:    &ws,
 			RecentIncidents: recent,
 		}
@@ -476,6 +511,12 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 			if deviceauth.IsFatalAuthError(err) {
 				return false
 			}
+		} else if len(resp.AckedIncidentIDs) > 0 {
+			s.mu.Lock()
+			for _, id := range resp.AckedIncidentIDs {
+				s.beaconAcked[id] = true
+			}
+			s.mu.Unlock()
 		}
 		return true
 	}
