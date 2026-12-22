@@ -610,6 +610,7 @@ func IsIdempotentTool(tool string) bool {
 		"workspace_context",
 		"list_files",
 		"read_file",
+		"inspect_file",
 		"search_text",
 		"git_inspect",
 		"task_status",
