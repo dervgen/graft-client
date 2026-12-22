@@ -29,7 +29,8 @@ function Svg({
 export function BrandMark(): React.JSX.Element {
   return (
     <span className="brand-mark" aria-hidden="true">
-      <img src="./graft-icon.png" alt="" width="32" height="32" className="brand-mark-img" />
+      <img src="./graft-icon.png" alt="" width="32" height="32" className="brand-mark-img brand-mark-img--dark" />
+      <img src="./graft-icon-light.png" alt="" width="32" height="32" className="brand-mark-img brand-mark-img--light" />
     </span>
   );
 }

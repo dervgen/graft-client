@@ -1,4 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <style>
+    .tile { fill: #0f172a; }
+    .tile-border { stroke: #334155; stroke-opacity: 0.72; }
+    .node { fill: #10b981; }
+    .node-hole { fill: #0f172a; }
+    .crease { stroke: #0f172a; stroke-opacity: 0.32; }
+    .hex-stroke { stroke: url(#graft-hex); }
+    .facet-tl { fill: url(#graft-tl); }
+    .facet-tr { fill: url(#graft-tr); }
+    .facet-bl { fill: url(#graft-bl); }
+    .facet-br { fill: url(#graft-br); }
+    @media (prefers-color-scheme: light) {
+      .tile { fill: #ffffff; }
+      .tile-border { stroke: #cbd5e1; stroke-opacity: 0.88; }
+      .node { fill: #059669; }
+      .node-hole { fill: #ffffff; }
+      .crease { stroke: #ffffff; stroke-opacity: 0.65; }
+      .hex-stroke { stroke: url(#graft-hex-light); }
+      .facet-tl { fill: url(#graft-tl-light); }
+      .facet-tr { fill: url(#graft-tr-light); }
+      .facet-bl { fill: url(#graft-bl-light); }
+      .facet-br { fill: url(#graft-br-light); }
+    }
+  </style>
   <defs>
     <linearGradient id="graft-hex" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#3b82f6"/>
@@ -21,15 +45,36 @@
       <stop offset="0%" stop-color="#38bdf8"/>
       <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
+    <linearGradient id="graft-hex-light" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="55%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="graft-tl-light" x1="23" y1="21" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93c5fd"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+    <linearGradient id="graft-tr-light" x1="32" y1="21" x2="41" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="graft-bl-light" x1="23" y1="32" x2="32" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="graft-br-light" x1="32" y1="32" x2="41" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
   </defs>
-  <rect x="3" y="3" width="58" height="58" rx="15" fill="#0f172a"/>
-  <rect x="3.75" y="3.75" width="56.5" height="56.5" rx="14.25" stroke="#334155" stroke-opacity="0.72" stroke-width="1.5"/>
-  <path d="M41.8 17.7L34.3 13.3C32.9 12.5 31.1 12.5 29.7 13.3L16.9 20.7C15.5 21.5 14.7 23 14.7 24.6V39.4C14.7 41 15.5 42.5 16.9 43.3L29.7 50.7C31.1 51.5 32.9 51.5 34.3 50.7L47.1 43.3C48.5 42.5 49.3 41 49.3 39.4V30.4" stroke="url(#graft-hex)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="49.3" cy="22" r="5" fill="#10b981"/>
-  <circle cx="49.3" cy="22" r="1.9" fill="#0f172a"/>
-  <path d="M32 20.5L22.8 32H32V20.5Z" fill="url(#graft-tl)"/>
-  <path d="M32 20.5L41.2 32H32V20.5Z" fill="url(#graft-tr)"/>
-  <path d="M22.8 32L32 43.5V32H22.8Z" fill="url(#graft-bl)"/>
-  <path d="M41.2 32L32 43.5V32H41.2Z" fill="url(#graft-br)"/>
-  <path d="M32 20.5V43.5M22.8 32H41.2" stroke="#0f172a" stroke-opacity="0.32" stroke-width="1.2"/>
+  <rect class="tile" x="3" y="3" width="58" height="58" rx="15"/>
+  <rect class="tile-border" x="3.75" y="3.75" width="56.5" height="56.5" rx="14.25" stroke-width="1.5"/>
+  <path class="hex-stroke" d="M41.8 17.7L34.3 13.3C32.9 12.5 31.1 12.5 29.7 13.3L16.9 20.7C15.5 21.5 14.7 23 14.7 24.6V39.4C14.7 41 15.5 42.5 16.9 43.3L29.7 50.7C31.1 51.5 32.9 51.5 34.3 50.7L47.1 43.3C48.5 42.5 49.3 41 49.3 39.4V30.4" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle class="node" cx="49.3" cy="22" r="5"/>
+  <circle class="node-hole" cx="49.3" cy="22" r="1.9"/>
+  <path class="facet-tl" d="M32 20.5L22.8 32H32V20.5Z"/>
+  <path class="facet-tr" d="M32 20.5L41.2 32H32V20.5Z"/>
+  <path class="facet-bl" d="M22.8 32L32 43.5V32H22.8Z"/>
+  <path class="facet-br" d="M41.2 32L32 43.5V32H41.2Z"/>
+  <path class="crease" d="M32 20.5V43.5M22.8 32H41.2" stroke-width="1.2"/>
 </svg>
