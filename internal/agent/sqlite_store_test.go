@@ -3,8 +3,10 @@ package agent
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -361,5 +363,107 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	}
 	if upTotal != len(migs) || upWithCS != len(migs) {
 		t.Fatalf("expected %d upgraded migrations with checksums, got total=%d withCS=%d", len(migs), upTotal, upWithCS)
+	}
+}
+
+func TestSQLiteBackgroundTasksRetentionAndFKIndexContract(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	// Verify 0005 retention index exists.
+	var idxName string
+	if err := st.db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_background_tasks_status_updated'").Scan(&idxName); err != nil {
+		t.Fatalf("expected idx_background_tasks_status_updated: %v", err)
+	}
+
+	// Verify every FOREIGN KEY (col) declared across all embedded migrations is covered by an index.
+	migs, err := loadAuditMigrations()
+	if err != nil {
+		t.Fatalf("loadAuditMigrations: %v", err)
+	}
+	var allSQL strings.Builder
+	for _, m := range migs {
+		allSQL.WriteString(m.sql)
+		allSQL.WriteByte('\n')
+	}
+	sqlText := allSQL.String()
+	reTable := regexp.MustCompile(`(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_]+)\s*\((.*?)\);`)
+	reFK := regexp.MustCompile(`(?i)FOREIGN\s+KEY\s*\(\s*([a-zA-Z0-9_]+)\s*\)`)
+	reIdx := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[a-zA-Z0-9_]+\s+ON\s+([a-zA-Z0-9_]+)\s*\(([^)]+)\)`)
+	indexed := make(map[string]map[string]bool)
+	for _, m := range reIdx.FindAllStringSubmatch(sqlText, -1) {
+		tbl := strings.ToLower(m[1])
+		cols := strings.Split(m[2], ",")
+		if len(cols) == 0 {
+			continue
+		}
+		lead := strings.ToLower(strings.TrimSpace(strings.Fields(cols[0])[0]))
+		if indexed[tbl] == nil {
+			indexed[tbl] = make(map[string]bool)
+		}
+		indexed[tbl][lead] = true
+	}
+	for _, tm := range reTable.FindAllStringSubmatch(sqlText, -1) {
+		tbl := strings.ToLower(tm[1])
+		body := tm[2]
+		for _, fk := range reFK.FindAllStringSubmatch(body, -1) {
+			col := strings.ToLower(fk[1])
+			if !indexed[tbl][col] {
+				t.Fatalf("schema contract violation: %s FOREIGN KEY (%s) has no leading-column index", tbl, col)
+			}
+		}
+	}
+
+	// Verify background_tasks pruning removes old terminal rows and caps terminal count,
+	// while retaining all 'running' rows and recent terminal rows.
+	now := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	inc := NewIncidentStoreWithDB(st.db, t.TempDir(), func() time.Time { return now })
+
+	oldTS := formatSQLiteTime(now.AddDate(0, 0, -40))
+	recentTS := formatSQLiteTime(now.AddDate(0, 0, -1))
+	insertTask := func(id, status, ts string) {
+		t.Helper()
+		if _, err := st.db.Exec(
+			"INSERT INTO background_tasks (task_id, call_id, tool, status, started_at, updated_at, detail) VALUES (?, 'c', 'run_tests', ?, ?, ?, '')",
+			id, status, ts, ts,
+		); err != nil {
+			t.Fatalf("insert background_task %s: %v", id, err)
+		}
+	}
+	insertTask("bg_run_old", "running", oldTS)
+	insertTask("bg_done_old", "completed", oldTS)
+	insertTask("bg_lost_old", "lost_on_crash", oldTS)
+	for i := 0; i < bgTaskMaxTerminalRows+15; i++ {
+		ts := formatSQLiteTime(now.Add(-time.Duration(i) * time.Second))
+		insertTask(fmt.Sprintf("bg_recent_%04d", i), "completed", ts)
+	}
+	insertTask("bg_done_fresh", "completed", recentTS)
+
+	inc.mu.Lock()
+	inc.pruneSQLiteLocked(now)
+	inc.mu.Unlock()
+
+	var runningCount, oldTermCount, totalTermCount int
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM background_tasks WHERE status = 'running'").Scan(&runningCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM background_tasks WHERE task_id IN ('bg_done_old', 'bg_lost_old')").Scan(&oldTermCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow("SELECT COUNT(*) FROM background_tasks WHERE status <> 'running'").Scan(&totalTermCount); err != nil {
+		t.Fatal(err)
+	}
+	if runningCount != 1 {
+		t.Fatalf("expected old running task preserved, runningCount=%d", runningCount)
+	}
+	if oldTermCount != 0 {
+		t.Fatalf("expected old terminal tasks pruned, oldTermCount=%d", oldTermCount)
+	}
+	if totalTermCount != bgTaskMaxTerminalRows {
+		t.Fatalf("expected terminal tasks capped at %d, got %d", bgTaskMaxTerminalRows, totalTermCount)
 	}
 }
