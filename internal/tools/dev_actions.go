@@ -49,6 +49,9 @@ func (e *Executor) execRunCheck(ctx context.Context, ws workspace.Workspace, arg
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
+	if tErr := validateSemanticTargets(targets); tErr != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", tErr.Error())
+	}
 	if toolOverride != "" {
 		argv := append([]string{toolOverride}, targets...)
 		return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryCheck, "run_check", false)
@@ -88,6 +91,9 @@ func (e *Executor) execFormatCode(ctx context.Context, ws workspace.Workspace, a
 		}
 		if workspace.IsSensitivePath(clean) {
 			return errorResultWithCode(ErrCodeSensitivePath, "access to sensitive path %q is blocked", clean)
+		}
+		if strings.HasPrefix(clean, "-") {
+			return errorResultWithCode(ErrCodeInvalidParams, "path %q must not start with '-' (prefix with './' if literal filename)", clean)
 		}
 		cleanedPaths = append(cleanedPaths, clean)
 	}
@@ -569,9 +575,27 @@ func autoDetectTestRunner(wsRoot string) string {
 	}
 }
 
+func validateSemanticTargets(targets []string) error {
+	for _, t := range targets {
+		if strings.ContainsAny(t, "\x00\r\n") {
+			return fmt.Errorf("target %q contains control characters", t)
+		}
+		if strings.HasPrefix(t, "-") {
+			return fmt.Errorf("target %q must not start with '-' (flags are not allowed in semantic targets)", t)
+		}
+	}
+	return nil
+}
+
 func buildTestArgv(wsRoot, runner string, targets []string, filter string, race, verbose, failFast bool) ([]string, error) {
-	if strings.ContainsRune(filter, '\x00') {
-		return nil, fmt.Errorf("filter contains null byte")
+	if strings.ContainsAny(filter, "\x00\r\n") {
+		return nil, fmt.Errorf("filter contains control characters")
+	}
+	if err := validateSemanticTargets(targets); err != nil {
+		return nil, err
+	}
+	if runner == "cargo" && strings.HasPrefix(filter, "-") {
+		return nil, fmt.Errorf("cargo filter %q must not start with '-'", filter)
 	}
 	switch runner {
 	case "go":
@@ -727,6 +751,9 @@ func buildTestArgv(wsRoot, runner string, targets []string, filter string, race,
 }
 
 func buildCheckCommands(wsRoot string, checks, targets []string) ([][]string, error) {
+	if err := validateSemanticTargets(targets); err != nil {
+		return nil, err
+	}
 	want := make(map[string]bool, len(checks))
 	for _, c := range checks {
 		norm := strings.ToLower(strings.TrimSpace(c))
@@ -897,6 +924,9 @@ func autoDetectBuildTool(wsRoot string) string {
 }
 
 func buildProjectArgv(wsRoot, tool string, targets []string, profile string) ([]string, error) {
+	if err := validateSemanticTargets(targets); err != nil {
+		return nil, err
+	}
 	switch tool {
 	case "go":
 		if len(targets) == 0 {

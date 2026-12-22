@@ -59,9 +59,9 @@ func (e *Executor) execInspectFile(ws workspace.Workspace, args map[string]any) 
 	case "diff_files":
 		res = execInspectDiffFiles(ws, root, cleaned, args)
 	case "json_query":
-		res = execInspectStructuredQuery(ws, cleaned, args, false)
+		res = execInspectStructuredQuery(ws, root, cleaned, args, false)
 	case "yaml_query":
-		res = execInspectStructuredQuery(ws, cleaned, args, true)
+		res = execInspectStructuredQuery(ws, root, cleaned, args, true)
 	default:
 		return errorResultWithCode(ErrCodeInvalidParams, "unsupported inspect_file action %q: expected stat, wc, sha256, diff_files, json_query, or yaml_query", action)
 	}
@@ -282,10 +282,18 @@ func execInspectDiffFiles(ws workspace.Workspace, root *os.Root, cleanedA string
 	})
 }
 
-func execInspectStructuredQuery(ws workspace.Workspace, cleaned string, args map[string]any, isYAML bool) CallResult {
-	raw, err := workspace.ReadFileRoot(ws.Root, cleaned, maxInspectJSONBytes)
+func execInspectStructuredQuery(ws workspace.Workspace, root *os.Root, cleaned string, args map[string]any, isYAML bool) CallResult {
+	f, _, errRes, ok := openInspectRegularFile(root, cleaned, maxInspectJSONBytes)
+	if !ok {
+		return errRes
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxInspectJSONBytes+1))
 	if err != nil {
 		return errorResultWithCode(classifyWorkspaceOrPathError(err), "read %q: %v", cleaned, err)
+	}
+	if int64(len(raw)) > maxInspectJSONBytes {
+		return errorResultWithCode(ErrCodeInvalidParams, "file %q exceeds inspect limit (%d bytes)", cleaned, maxInspectJSONBytes)
 	}
 	var doc any
 	if isYAML {
