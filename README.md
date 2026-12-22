@@ -12,7 +12,7 @@
 
 ### 为什么需要 `graft-client`？
 
-在传统远程 AI 编码方案中，开发者往往需要把代码仓库上传到云端 VM、开放入站 SSH 端口，或者把 GitHub PAT / 私有密钥托管到第三方控制面。`graft-client` 采用**控制面与执行面分离**的 Open-Core 架构（搭配服务端 [`graft-server`](https://github.com/dervgen/graft-server) 与零依赖公共库 [`graft-common`](https://github.com/dervgen/graft-common)）：
+在传统远程 AI 编码方案中，开发者往往需要把代码仓库上传到云端 VM、开放入站 SSH 端口，或者把 GitHub PAT / 私有密钥托管到第三方控制面。`graft-client` 采用**控制面与执行面分离**的 Open-Core 架构（搭配托管控制面 `graft-server` — [`graft.somlab.top`](https://graft.somlab.top/) 与零依赖公共库 [`graft-common`](https://github.com/dervgen/graft-common)）：
 
 - **零入站端口**：`graft-agent` 仅主动出站连接 `graft-console`（HTTPS `SSE + POST`），无需公网 IP、端口映射或内网穿透。
 - **核心安全数据 100% 本地化**：目录白名单、`allowed_roots`、资源上限、GitHub/GitLab PAT（AES-256-GCM 加密）、SSH 私钥、源码、**SQLite WAL 审计库 (`agent.db`)** 与 **运行日志 (`agent.log`)** 均只保存在本机，永不上传控制面。
@@ -137,7 +137,7 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
   & (Join-Path $dst "graft-agent.exe") doctor
   ```
 
-> 组织成员也可直接从 [GitHub Releases `v1.2.0`](https://github.com/dervgen/graft-client/releases/tag/v1.2.0) 下载；更新检查示例：`graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.2.0/manifest.json --check`。
+> 也可以直接从公开的 [GitHub Releases `v1.2.0`](https://github.com/dervgen/graft-client/releases/tag/v1.2.0) 下载；更新检查示例：`graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.2.0/manifest.json --check`。问题反馈与交流请使用本仓库的 [Issues](https://github.com/dervgen/graft-client/issues) 与 [Discussions](https://github.com/dervgen/graft-client/discussions)。
 
 ### 3.1 使用 Antigravity 直接完成安装（推荐）
 
