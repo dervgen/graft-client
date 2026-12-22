@@ -1597,6 +1597,12 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				}
 				continue
 			}
+			if err := protocol.ValidatePolicyDocument(doc); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "invalid policy_sync payload rejected", "error", err)
+				}
+				continue
+			}
 			r.applyPolicySync(ctx, doc)
 		case protocol.EventConfigSync:
 			var cfgEv protocol.ConfigSyncEvent

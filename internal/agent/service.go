@@ -69,6 +69,11 @@ func (m *ServiceManager) run(ctx context.Context, name string, args ...string) (
 		return m.Exec(ctx, name, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	if wd, err := os.Getwd(); err != nil || wd == "" {
+		cmd.Dir = os.TempDir()
+	} else if _, err := os.Stat(wd); err != nil {
+		cmd.Dir = os.TempDir()
+	}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }

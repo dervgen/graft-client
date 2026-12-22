@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,6 +28,13 @@ const (
 	rtcSignalQueueCapacity = 64
 	maxRTCPendingSignals   = 64
 	rtcCloseSignalTimeout  = 2 * time.Second
+	maxRTCICEServers       = 8
+	maxRTCICEURLsPerServer = 8
+	maxRTCICEURLBytes      = 512
+	maxRTCICECredBytes     = 256
+	maxRTCRequestIDBytes   = 128
+	rtcReqRatePerSec       = 20.0
+	rtcReqRateBurst        = 40.0
 )
 
 // RTCAgentResources captures zero-CGO process/sandbox resource metrics sent only over WebRTC.
@@ -119,6 +128,9 @@ type rtcViewerSession struct {
 	unsubActivity func()
 	ttlTimer      *time.Timer
 	sendMu        sync.Mutex
+	rateMu        sync.Mutex
+	rateTokens    float64
+	rateLast      time.Time
 }
 
 // RTCViewerManager accepts blind WebRTC signaling from graft-console and serves strictly
@@ -337,16 +349,85 @@ func (m *RTCViewerManager) handleCandidate(msg protocol.RTCSignalMessage) {
 	}
 }
 
-func convertICEServers(in []protocol.RTCICEServer) []webrtc.ICEServer {
+func isAllowedICEURL(raw string, allowLoopback bool) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" || len(u) > maxRTCICEURLBytes || strings.ContainsAny(u, "\x00\r\n\t ") {
+		return false
+	}
+	lower := strings.ToLower(u)
+	var rest string
+	switch {
+	case strings.HasPrefix(lower, "stun:"):
+		rest = u[len("stun:"):]
+	case strings.HasPrefix(lower, "stuns:"):
+		rest = u[len("stuns:"):]
+	case strings.HasPrefix(lower, "turn:"):
+		rest = u[len("turn:"):]
+	case strings.HasPrefix(lower, "turns:"):
+		rest = u[len("turns:"):]
+	default:
+		return false
+	}
+	rest = strings.TrimPrefix(rest, "//")
+	if idx := strings.IndexAny(rest, "?#/"); idx >= 0 {
+		rest = rest[:idx]
+	}
+	if rest == "" {
+		return false
+	}
+	host := rest
+	if h, _, err := net.SplitHostPort(rest); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return false
+	}
+	if !allowLoopback && strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+			return false
+		}
+		if addr.IsLoopback() {
+			return allowLoopback
+		}
+		if addr.IsPrivate() {
+			return allowLoopback
+		}
+	}
+	return true
+}
+
+func convertICEServers(in []protocol.RTCICEServer, allowLoopback bool) []webrtc.ICEServer {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]webrtc.ICEServer, 0, len(in))
-	for _, srv := range in {
-		if len(srv.URLs) == 0 {
+	limit := len(in)
+	if limit > maxRTCICEServers {
+		limit = maxRTCICEServers
+	}
+	out := make([]webrtc.ICEServer, 0, limit)
+	for _, srv := range in[:limit] {
+		if len(srv.URLs) == 0 || len(srv.Username) > maxRTCICECredBytes || len(srv.Credential) > maxRTCICECredBytes {
 			continue
 		}
-		ws := webrtc.ICEServer{URLs: srv.URLs}
+		urlLimit := len(srv.URLs)
+		if urlLimit > maxRTCICEURLsPerServer {
+			urlLimit = maxRTCICEURLsPerServer
+		}
+		urls := make([]string, 0, urlLimit)
+		for _, rawURL := range srv.URLs[:urlLimit] {
+			if isAllowedICEURL(rawURL, allowLoopback) {
+				urls = append(urls, strings.TrimSpace(rawURL))
+			}
+		}
+		if len(urls) == 0 {
+			continue
+		}
+		ws := webrtc.ICEServer{URLs: urls}
 		if srv.Username != "" {
 			ws.Username = srv.Username
 		}
@@ -399,7 +480,7 @@ func (m *RTCViewerManager) handleOffer(ctx context.Context, msg protocol.RTCSign
 	m.mu.Unlock()
 
 	pc, err := m.api.NewPeerConnection(webrtc.Configuration{
-		ICEServers: convertICEServers(msg.ICEServers),
+		ICEServers: convertICEServers(msg.ICEServers, m.opts.IncludeLoopback),
 	})
 	if err != nil {
 		m.emitSignal(ctx, msg.SessionID, protocol.RTCSignalMessage{
@@ -592,12 +673,44 @@ func (s *rtcViewerSession) attachDataChannel(dc *webrtc.DataChannel, act *Activi
 			s.sendError("", "invalid_json", "malformed request frame")
 			return
 		}
+		if len(req.ID) > maxRTCRequestIDBytes || strings.ContainsAny(req.ID, "\x00\r\n") {
+			s.sendError("", "invalid_id", "request id exceeds 128 bytes or contains control characters")
+			return
+		}
+		if !s.allowRequest() {
+			s.sendError(req.ID, "rate_limited", "request rate limit exceeded")
+			return
+		}
 		if req.Type != "" && req.Type != "req" {
 			s.sendError(req.ID, "invalid_type", "expected type=req")
 			return
 		}
 		s.handleRequest(req, act)
 	})
+}
+
+func (s *rtcViewerSession) allowRequest() bool {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	now := time.Now()
+	if s.rateLast.IsZero() {
+		s.rateTokens = rtcReqRateBurst - 1
+		s.rateLast = now
+		return true
+	}
+	elapsed := now.Sub(s.rateLast).Seconds()
+	if elapsed > 0 {
+		s.rateTokens += elapsed * rtcReqRatePerSec
+		if s.rateTokens > rtcReqRateBurst {
+			s.rateTokens = rtcReqRateBurst
+		}
+		s.rateLast = now
+	}
+	if s.rateTokens < 1 {
+		return false
+	}
+	s.rateTokens--
+	return true
 }
 
 func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore) {

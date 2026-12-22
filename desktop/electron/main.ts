@@ -98,6 +98,8 @@ function candidateDaemonInfoPaths(): string[] {
     const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
     paths.push(path.join(xdg, "graft-agent", "state", "daemon.json"));
   }
+  paths.push(path.join(home, ".graft-agent", "daemon.json"));
+  paths.push(path.join(home, ".graft-agent", "state", "daemon.json"));
   return Array.from(new Set(paths));
 }
 
