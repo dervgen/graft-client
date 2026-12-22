@@ -197,3 +197,50 @@ func TestSignedSelfUpdateVerifyApplyAndRollbackGuards(t *testing.T) {
 		t.Fatalf("ParseEd25519PubKeys failed: len=%d err=%v", len(parsed), err)
 	}
 }
+
+func TestParseEd25519PrivKeyAndBuildAndSignManifest(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pFull, err := ParseEd25519PrivKey(hex.EncodeToString(priv))
+	if err != nil || !pub.Equal(pFull.Public()) {
+		t.Fatalf("full private key parse failed: err=%v", err)
+	}
+	pSeed, err := ParseEd25519PrivKey(hex.EncodeToString(priv.Seed()))
+	if err != nil || !pub.Equal(pSeed.Public()) {
+		t.Fatalf("seed private key parse failed: err=%v", err)
+	}
+	if _, err := ParseEd25519PrivKey("deadbeef"); err == nil {
+		t.Fatal("expected short private key rejected")
+	}
+	now := time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)
+	sum := sha256.Sum256([]byte("artifact"))
+	m := UpdateManifest{
+		Track:     "stable",
+		Version:   "1.2.0",
+		ExpiresAt: now.Add(24 * time.Hour),
+		Artifacts: []UpdateArtifact{
+			{OS: "linux", Arch: "amd64", URL: "https://example.com/graft-agent-linux-amd64", SHA256: hex.EncodeToString(sum[:])},
+		},
+	}
+	raw, sigHex, err := BuildAndSignManifest(m, pSeed, now)
+	if err != nil {
+		t.Fatalf("BuildAndSignManifest failed: %v", err)
+	}
+	verified, err := VerifyManifestSignature(raw, sigHex, []ed25519.PublicKey{pub}, "stable", now)
+	if err != nil {
+		t.Fatalf("VerifyManifestSignature failed: %v", err)
+	}
+	if verified.Version != "1.2.0" || len(verified.Artifacts) != 1 || verified.ReleasedAt.IsZero() {
+		t.Fatalf("unexpected verified manifest: %+v", verified)
+	}
+	if _, _, err := BuildAndSignManifest(UpdateManifest{Track: "stable", Version: "1.2.0"}, pSeed, now); err == nil {
+		t.Fatal("expected empty artifacts rejected")
+	}
+	expired := m
+	expired.ExpiresAt = now.Add(-time.Second)
+	if _, _, err := BuildAndSignManifest(expired, pSeed, now); err == nil {
+		t.Fatal("expected expired manifest rejected")
+	}
+}

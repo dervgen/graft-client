@@ -100,6 +100,83 @@ func ParseEd25519PubKeys(raw string) ([]ed25519.PublicKey, error) {
 	return out, nil
 }
 
+// ParseEd25519PrivKey parses a hex-encoded Ed25519 private key (128 hex chars / 64 bytes)
+// or seed (64 hex chars / 32 bytes).
+func ParseEd25519PrivKey(raw string) (ed25519.PrivateKey, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, errors.New("agent: empty Ed25519 private key")
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("agent: invalid Ed25519 private key hex: %w", err)
+	}
+	switch len(b) {
+	case ed25519.SeedSize:
+		return ed25519.NewKeyFromSeed(b), nil
+	case ed25519.PrivateKeySize:
+		return ed25519.PrivateKey(b), nil
+	default:
+		return nil, fmt.Errorf("agent: invalid Ed25519 private key length %d (expected %d seed or %d private key bytes)", len(b), ed25519.SeedSize, ed25519.PrivateKeySize)
+	}
+}
+
+// BuildAndSignManifest validates, marshals, Ed25519-signs, and self-verifies an UpdateManifest.
+// Returns the exact manifest JSON bytes and hex-encoded detached signature bytes.
+func BuildAndSignManifest(manifest UpdateManifest, priv ed25519.PrivateKey, now time.Time) (manifestRaw, sigHex []byte, err error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, nil, errors.New("agent: invalid Ed25519 private key")
+	}
+	m := manifest
+	m.Track = strings.ToLower(strings.TrimSpace(m.Track))
+	m.Version = strings.TrimSpace(m.Version)
+	if m.Track != "stable" && m.Track != "canary" {
+		return nil, nil, fmt.Errorf("agent: unsupported update track %q", m.Track)
+	}
+	if m.Version == "" {
+		return nil, nil, errors.New("agent: update manifest missing version")
+	}
+	if len(m.Artifacts) == 0 {
+		return nil, nil, errors.New("agent: update manifest requires at least one artifact")
+	}
+	if m.ReleasedAt.IsZero() {
+		m.ReleasedAt = now.UTC()
+	}
+	artifacts := make([]UpdateArtifact, len(m.Artifacts))
+	for i, a := range m.Artifacts {
+		a.OS = strings.ToLower(strings.TrimSpace(a.OS))
+		a.Arch = strings.ToLower(strings.TrimSpace(a.Arch))
+		a.URL = strings.TrimSpace(a.URL)
+		a.SHA256 = strings.ToLower(strings.TrimSpace(a.SHA256))
+		if a.OS == "" || a.Arch == "" || a.URL == "" {
+			return nil, nil, fmt.Errorf("agent: artifact[%d] missing os, arch, or url", i)
+		}
+		if len(a.SHA256) != 64 {
+			return nil, nil, fmt.Errorf("agent: artifact[%d] sha256 must be 64 hex characters", i)
+		}
+		if _, hErr := hex.DecodeString(a.SHA256); hErr != nil {
+			return nil, nil, fmt.Errorf("agent: artifact[%d] sha256 is not valid hex", i)
+		}
+		artifacts[i] = a
+	}
+	m.Artifacts = artifacts
+	manifestRaw, err = json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, nil, fmt.Errorf("agent: marshal update manifest: %w", err)
+	}
+	manifestRaw = append(manifestRaw, '\n')
+	sig := ed25519.Sign(priv, manifestRaw)
+	sigHex = []byte(hex.EncodeToString(sig) + "\n")
+	pub, ok := priv.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, nil, errors.New("agent: derive Ed25519 public key failed")
+	}
+	if _, err := VerifyManifestSignature(manifestRaw, sigHex, []ed25519.PublicKey{pub}, m.Track, now); err != nil {
+		return nil, nil, fmt.Errorf("agent: self-verify signed manifest: %w", err)
+	}
+	return manifestRaw, sigHex, nil
+}
+
 func validateUpdateURL(raw string, allowLoopbackHTTP bool) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
