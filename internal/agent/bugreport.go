@@ -31,6 +31,8 @@ type BugreportInput struct {
 	Warnings      []string
 	RecentCalls   []OperationRecord
 	LogPath       string
+	IncidentsPath string
+	Dependencies  map[string]any
 	ExtraSecrets  []string
 	OutPath       string
 }
@@ -148,6 +150,26 @@ func GenerateBugreport(in BugreportInput) (BugreportResult, error) {
 		for _, rec := range in.RecentCalls[:limit] {
 			fmt.Fprintf(&b, "ts=%s event=%s call_id=%s tool=%s status=%s error_code=%s\n",
 				rec.Timestamp.UTC().Format(time.RFC3339), rec.Event, rec.CallID, rec.Tool, rec.Status, rec.ErrorCode)
+		}
+	}
+
+	if len(in.Dependencies) > 0 {
+		b.WriteString("\n[dependencies_summary]\n")
+		depRaw, _ := json.MarshalIndent(in.Dependencies, "", "  ")
+		b.WriteString(scrubBugText(string(depRaw), homeDir, red))
+		b.WriteByte('\n')
+	}
+
+	if in.IncidentsPath != "" {
+		b.WriteString("\n[incidents_tail_redacted]\n")
+		incLines := tailLogLines(in.IncidentsPath, 50)
+		if len(incLines) == 0 {
+			b.WriteString("(none)\n")
+		} else {
+			for _, line := range incLines {
+				b.WriteString(scrubBugText(line, homeDir, red))
+				b.WriteByte('\n')
+			}
 		}
 	}
 
