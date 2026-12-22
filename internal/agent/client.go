@@ -1016,7 +1016,7 @@ func (r *Runner) netmonLoop(ctx context.Context) {
 		return
 	}
 	prevFP := networkFingerprint()
-	prevWall := time.Now()
+	prevWall := r.getClock().Now()
 	ticker := r.getClock().NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -1024,7 +1024,7 @@ func (r *Runner) netmonLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C():
-			curWall := time.Now()
+			curWall := r.getClock().Now()
 			curFP := networkFingerprint()
 			wake := detectWallClockJump(prevWall, curWall, 15*time.Second)
 			ipChanged := prevFP != "" && curFP != "" && curFP != prevFP

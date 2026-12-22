@@ -261,13 +261,19 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("agent: ping sqlite %q: %w", dbPath, err)
 	}
 	var qc string
-	if err := db.QueryRowContext(pingCtx, "PRAGMA quick_check(1)").Scan(&qc); err != nil || !strings.EqualFold(strings.TrimSpace(qc), "ok") {
+	if err := db.QueryRowContext(pingCtx, "PRAGMA quick_check(1)").Scan(&qc); err != nil {
+		_ = db.Close()
+		if looksLikeCorruptSQLiteErr(err) {
+			if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+				slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
+			}
+			return nil, fmt.Errorf("%w: quick_check=%q: %w", ErrAuditDBCorrupted, qc, err)
+		}
+		return nil, fmt.Errorf("agent: quick_check sqlite %q: %w", dbPath, err)
+	} else if !strings.EqualFold(strings.TrimSpace(qc), "ok") {
 		_ = db.Close()
 		if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
 			slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: quick_check=%q: %w", ErrAuditDBCorrupted, qc, err)
 		}
 		return nil, fmt.Errorf("%w: quick_check=%q", ErrAuditDBCorrupted, qc)
 	}

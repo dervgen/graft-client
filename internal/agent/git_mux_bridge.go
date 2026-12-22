@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/dervgen/graft-client/internal/tools"
@@ -44,18 +45,25 @@ func (m *gitMuxBridge) providerForKey(keyID string) (GitProvider, bool) {
 }
 
 func (m *gitMuxBridge) isGitLabURL(raw string) bool {
-	s := strings.TrimSpace(strings.ToLower(raw))
+	s := strings.TrimSpace(raw)
 	if s == "" {
 		return false
 	}
-	if strings.Contains(s, "://gitlab.") || strings.HasPrefix(s, "gitlab.") {
-		return true
-	}
-	host := ""
+	var hostName, host string
 	if strings.Contains(s, "://") {
-		if h, _, err := parseGitLabProjectURL(s); err == nil {
+		if u, err := url.Parse(s); err == nil {
+			hostName = strings.ToLower(u.Hostname())
+		}
+		if h, _, err := parseGitLabProjectURL(strings.ToLower(s)); err == nil {
 			host = normalizeHostURL(h)
 		}
+	} else {
+		if u, err := url.Parse("https://" + s); err == nil {
+			hostName = strings.ToLower(u.Hostname())
+		}
+	}
+	if hostName == "gitlab.com" || strings.HasPrefix(hostName, "gitlab.") {
+		return true
 	}
 	if host != "" && m.store != nil {
 		m.store.mu.RLock()
