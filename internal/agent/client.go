@@ -72,8 +72,11 @@ type Runner struct {
 	rotateRecommended  atomic.Bool
 	rotateInFlight     atomic.Bool
 	lastRotateAttempt  atomic.Int64
+	paused             atomic.Bool
+	streamState        atomic.Value
 
 	mu             sync.Mutex
+	onStateChange  func()
 	inFlight       map[string]context.CancelFunc
 	callSem        chan struct{}
 	rejectSem      chan struct{}
@@ -318,6 +321,61 @@ func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
 			r.logger.InfoContext(ctx, "rotated agent token seamlessly", "expires_at", rot.ExpiresAt)
 		}
 	}()
+}
+
+// SetPaused toggles local execution pause (/local/v1/down & /local/v1/up).
+func (r *Runner) SetPaused(p bool) {
+	r.paused.Store(p)
+	r.notifyStateChange()
+}
+
+// IsPaused reports whether remote tool execution is currently paused locally.
+func (r *Runner) IsPaused() bool {
+	return r.paused.Load()
+}
+
+// SetOnStateChange registers a lightweight callback notified when connection or pause state changes.
+func (r *Runner) SetOnStateChange(fn func()) {
+	r.mu.Lock()
+	r.onStateChange = fn
+	r.mu.Unlock()
+}
+
+func (r *Runner) notifyStateChange() {
+	r.mu.Lock()
+	fn := r.onStateChange
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (r *Runner) setStreamState(st string) {
+	prev, _ := r.streamState.Load().(string)
+	if prev != st {
+		r.streamState.Store(st)
+		r.notifyStateChange()
+	}
+}
+
+// StreamState returns the current tunnel state ("connecting", "online", or "auth_required").
+func (r *Runner) StreamState() string {
+	if v, ok := r.streamState.Load().(string); ok && v != "" {
+		return v
+	}
+	return "connecting"
+}
+
+// RTTMillis returns the latest smoothed heartbeat round-trip latency in milliseconds.
+func (r *Runner) RTTMillis() int64 {
+	return r.rttMS.Load()
+}
+
+// ActiveCalls returns the count of currently executing remote tool calls.
+func (r *Runner) ActiveCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.inFlight)
 }
 
 // TokenExpiresAt returns the latest token expiry announced by graft-console, if any.
@@ -881,14 +939,22 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			r.setStreamState("auth_required")
+		} else {
+			r.setStreamState("connecting")
+		}
 		return time.Time{}, fmt.Errorf("stream returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if looksLikeCaptivePortal(resp.Header.Get("Content-Type"), nil) {
 		r.setHealthWarning("captive-portal")
+		r.setStreamState("connecting")
 		return time.Time{}, errors.New("stream returned HTML content-type (possible captive portal)")
 	}
 	r.clearHealthWarning("console-unreachable")
 	r.clearHealthWarning("captive-portal")
+	r.setStreamState("online")
+	defer r.setStreamState("connecting")
 	if r.logger != nil {
 		r.logger.InfoContext(ctx, "connected to graft-console", "console_url", r.cfg.ConsoleURL, "sandbox_tier", string(r.exec.SandboxTier()))
 	}
@@ -1031,6 +1097,19 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				if r.logger != nil {
 					r.logger.WarnContext(ctx, "rejecting tool_call addressed to another agent", "call_id", call.CallID, "target_agent_id", call.AgentID)
 				}
+				continue
+			}
+			if r.IsPaused() {
+				r.callWG.Add(1)
+				go func(callID string) {
+					defer r.callWG.Done()
+					escaped := url.PathEscape(callID)
+					_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
+						Text:      "agent paused locally via LocalAPI /down",
+						IsError:   true,
+						ErrorCode: protocol.ErrCodeAgentDenied,
+					}, nil)
+				}(call.CallID)
 				continue
 			}
 			select {

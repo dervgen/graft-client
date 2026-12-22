@@ -1,0 +1,396 @@
+package agent
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/atomicfile"
+)
+
+const (
+	defaultLocalApprovalTimeout = 60 * time.Second
+	maxWatchSubscribers         = 16
+	watchEventBuffer            = 32
+)
+
+// DaemonEvent is a live event streamed over GET /local/v1/watch (SSE).
+type DaemonEvent struct {
+	Event string `json:"event"`
+	Data  any    `json:"data"`
+	Time  string `json:"time"`
+}
+
+// PendingLocalApproval describes an in-flight local EffectAsk rule waiting on CLI/UI confirmation.
+type PendingLocalApproval struct {
+	ApprovalID string    `json:"approval_id"`
+	CallID     string    `json:"call_id"`
+	Tool       string    `json:"tool"`
+	RuleAction string    `json:"rule_action,omitempty"`
+	RuleTarget string    `json:"rule_target,omitempty"`
+	Summary    string    `json:"summary"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+type localApprovalWaiter struct {
+	info  PendingLocalApproval
+	resCh chan bool
+	once  sync.Once
+}
+
+// DaemonStateSnapshot captures real-time daemon runtime state for /local/v1/status.
+type DaemonStateSnapshot struct {
+	State            string                 `json:"state"` // stopped|starting|connecting|online|paused|auth_required
+	Paused           bool                   `json:"paused"`
+	BootEpoch        string                 `json:"boot_epoch,omitempty"`
+	RTTMillis        int64                  `json:"rtt_ms,omitempty"`
+	ClockSkewMS      int64                  `json:"clock_skew_ms,omitempty"`
+	PolicyRevision   int64                  `json:"policy_revision,omitempty"`
+	TokenExpiresAt   time.Time              `json:"token_expires_at,omitzero"`
+	HealthWarnings   []string               `json:"health_warnings,omitempty"`
+	HealthSnapshot   []HealthWarning        `json:"health_snapshot,omitempty"`
+	ActiveCalls      int                    `json:"active_calls"`
+	PendingApprovals []PendingLocalApproval `json:"pending_approvals,omitempty"`
+}
+
+// DaemonRuntimeInfo is persisted atomically at <stateDir>/daemon.json (0600) while daemon runs.
+type DaemonRuntimeInfo struct {
+	PID    int    `json:"pid"`
+	Socket string `json:"socket,omitempty"`
+	Addr   string `json:"addr,omitempty"`
+	Token  string `json:"token,omitempty"`
+}
+
+// WriteDaemonRuntimeInfo writes daemon discovery metadata with 0600 permissions.
+func WriteDaemonRuntimeInfo(stateDir string, info DaemonRuntimeInfo) error {
+	raw, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return atomicfile.WriteFile0600(filepath.Join(stateDir, "daemon.json"), raw)
+}
+
+// ReadDaemonRuntimeInfo loads daemon discovery metadata from <stateDir>/daemon.json.
+func ReadDaemonRuntimeInfo(stateDir string) (DaemonRuntimeInfo, error) {
+	raw, err := atomicfile.ReadFileNoFollow(filepath.Join(stateDir, "daemon.json"), 16*1024)
+	if err != nil {
+		return DaemonRuntimeInfo{}, err
+	}
+	var info DaemonRuntimeInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return DaemonRuntimeInfo{}, err
+	}
+	return info, nil
+}
+
+// RemoveDaemonRuntimeInfo removes <stateDir>/daemon.json best-effort on clean shutdown.
+func RemoveDaemonRuntimeInfo(stateDir string) {
+	_ = os.Remove(filepath.Join(stateDir, "daemon.json"))
+}
+
+// DaemonController coordinates live daemon state, pause/resume, safe config reload,
+// local EffectAsk approval prompts, and /local/v1/watch SSE fan-out.
+type DaemonController struct {
+	configPath      string
+	initialCfg      Config
+	runner          *Runner
+	onReload        func(Config)
+	logger          *slog.Logger
+	approvalTimeout time.Duration
+
+	paused atomic.Bool
+
+	mu          sync.Mutex
+	subscribers map[chan DaemonEvent]struct{}
+	approvals   map[string]*localApprovalWaiter
+}
+
+// NewDaemonController constructs a controller attached to a running Runner.
+func NewDaemonController(configPath string, initialCfg Config, runner *Runner, logger *slog.Logger) *DaemonController {
+	return &DaemonController{
+		configPath:      configPath,
+		initialCfg:      initialCfg,
+		runner:          runner,
+		logger:          logger,
+		approvalTimeout: defaultLocalApprovalTimeout,
+		subscribers:     make(map[chan DaemonEvent]struct{}),
+		approvals:       make(map[string]*localApprovalWaiter),
+	}
+}
+
+// SetReloadHandler registers a callback receiving validated hot-reloaded configs.
+func (d *DaemonController) SetReloadHandler(fn func(Config)) {
+	d.mu.Lock()
+	d.onReload = fn
+	d.mu.Unlock()
+}
+
+// SetApprovalTimeout overrides the pending local approval wait timeout (for tests).
+func (d *DaemonController) SetApprovalTimeout(to time.Duration) {
+	if to <= 0 {
+		return
+	}
+	d.mu.Lock()
+	d.approvalTimeout = to
+	d.mu.Unlock()
+}
+
+// IsPaused reports whether remote tool dispatch is locally paused via /local/v1/down.
+func (d *DaemonController) IsPaused() bool {
+	return d.paused.Load()
+}
+
+// Pause halts remote tool execution locally without unpairing.
+func (d *DaemonController) Pause() {
+	d.paused.Store(true)
+	if d.runner != nil {
+		d.runner.SetPaused(true)
+	}
+	d.Publish("status", d.Snapshot())
+}
+
+// Resume re-enables remote tool execution after Pause.
+func (d *DaemonController) Resume() {
+	d.paused.Store(false)
+	if d.runner != nil {
+		d.runner.SetPaused(false)
+	}
+	d.Publish("status", d.Snapshot())
+}
+
+// Reload validates and applies safe config changes from configPath while blocking forbidden field mutations.
+func (d *DaemonController) Reload() (Config, error) {
+	next, err := LoadConfig(d.configPath)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := ValidateConfig(next); err != nil {
+		return Config{}, err
+	}
+	if next.AgentID != d.initialCfg.AgentID {
+		return Config{}, fmt.Errorf("%w: agent_id cannot be changed via reload", errForbiddenConfigField)
+	}
+	if next.TokenFile != d.initialCfg.TokenFile {
+		return Config{}, fmt.Errorf("%w: token_file cannot be changed via reload", errForbiddenConfigField)
+	}
+	if strings.TrimRight(next.ConsoleURL, "/") != strings.TrimRight(d.initialCfg.ConsoleURL, "/") {
+		return Config{}, fmt.Errorf("%w: console_url cannot be changed via reload", errForbiddenConfigField)
+	}
+	if next.AllowUnsandboxed && !d.initialCfg.AllowUnsandboxed {
+		return Config{}, fmt.Errorf("%w: allow_unsandboxed_exec cannot be enabled via reload", errForbiddenConfigField)
+	}
+	d.mu.Lock()
+	fn := d.onReload
+	d.mu.Unlock()
+	if fn != nil {
+		fn(next)
+	}
+	d.Publish("config_reloaded", map[string]any{
+		"max_mode":          next.MaxMode,
+		"permissions_count": len(next.Permissions),
+	})
+	return next, nil
+}
+
+// Snapshot returns the real-time runtime state snapshot for /local/v1/status.
+func (d *DaemonController) Snapshot() DaemonStateSnapshot {
+	snap := DaemonStateSnapshot{
+		State:  "starting",
+		Paused: d.paused.Load(),
+	}
+	if d.runner != nil {
+		snap.State = d.runner.StreamState()
+		snap.BootEpoch = d.runner.BootEpoch()
+		snap.RTTMillis = d.runner.RTTMillis()
+		snap.ClockSkewMS = d.runner.ClockSkewMS()
+		snap.PolicyRevision = d.runner.PolicyRevision()
+		snap.TokenExpiresAt = d.runner.TokenExpiresAt()
+		snap.HealthWarnings = d.runner.HealthWarnings()
+		snap.HealthSnapshot = d.runner.HealthSnapshot()
+		snap.ActiveCalls = d.runner.ActiveCalls()
+	}
+	if snap.Paused {
+		snap.State = "paused"
+	}
+	d.mu.Lock()
+	if len(d.approvals) > 0 {
+		snap.PendingApprovals = make([]PendingLocalApproval, 0, len(d.approvals))
+		for _, w := range d.approvals {
+			snap.PendingApprovals = append(snap.PendingApprovals, w.info)
+		}
+		slices.SortFunc(snap.PendingApprovals, func(a, b PendingLocalApproval) int {
+			return strings.Compare(a.ApprovalID, b.ApprovalID)
+		})
+	}
+	d.mu.Unlock()
+	return snap
+}
+
+// PendingApprovals returns active local EffectAsk confirmation requests.
+func (d *DaemonController) PendingApprovals() []PendingLocalApproval {
+	return d.Snapshot().PendingApprovals
+}
+
+// Subscribe registers a non-blocking event channel for GET /local/v1/watch.
+func (d *DaemonController) Subscribe() (<-chan DaemonEvent, func(), error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.subscribers) >= maxWatchSubscribers {
+		return nil, nil, errors.New("agent: too many /local/v1/watch subscribers")
+	}
+	ch := make(chan DaemonEvent, watchEventBuffer)
+	d.subscribers[ch] = struct{}{}
+	return ch, func() {
+		d.mu.Lock()
+		delete(d.subscribers, ch)
+		d.mu.Unlock()
+	}, nil
+}
+
+// Publish fans out an event to connected /local/v1/watch subscribers without blocking execution.
+func (d *DaemonController) Publish(event string, data any) {
+	ev := DaemonEvent{
+		Event: event,
+		Data:  data,
+		Time:  time.Now().UTC().Format(time.RFC3339),
+	}
+	d.mu.Lock()
+	subs := make([]chan DaemonEvent, 0, len(d.subscribers))
+	for ch := range d.subscribers {
+		subs = append(subs, ch)
+	}
+	d.mu.Unlock()
+	for _, ch := range subs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// RequestApproval prompts connected /local/v1/watch subscribers for an EffectAsk decision.
+// Fails closed immediately when no subscriber is listening, on timeout, or on deny.
+func (d *DaemonController) RequestApproval(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool {
+	d.mu.Lock()
+	hasSubs := len(d.subscribers) > 0
+	timeout := d.approvalTimeout
+	d.mu.Unlock()
+	if !hasSubs {
+		if d.logger != nil {
+			d.logger.WarnContext(ctx, "local approval required but no /local/v1/watch subscriber connected; failing closed", "tool", req.Tool)
+		}
+		return false
+	}
+	var rawID [6]byte
+	if _, err := rand.Read(rawID[:]); err != nil {
+		return false
+	}
+	id := "lapr_" + hex.EncodeToString(rawID[:])
+	act, target := "", ""
+	if rule != nil {
+		act, target = rule.Action, rule.Resource
+	}
+	info := PendingLocalApproval{
+		ApprovalID: id,
+		CallID:     req.CallID,
+		Tool:       req.Tool,
+		RuleAction: act,
+		RuleTarget: target,
+		Summary:    fmt.Sprintf("allow %s (%s %s)?", req.Tool, act, target),
+		ExpiresAt:  time.Now().UTC().Add(timeout),
+	}
+	waiter := &localApprovalWaiter{info: info, resCh: make(chan bool, 1)}
+	d.mu.Lock()
+	d.approvals[id] = waiter
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.approvals, id)
+		d.mu.Unlock()
+	}()
+	d.Publish("approval_request", info)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case allow := <-waiter.resCh:
+		d.Publish("approval_decided", map[string]any{"approval_id": id, "allow": allow})
+		return allow
+	case <-timer.C:
+		d.Publish("approval_decided", map[string]any{"approval_id": id, "allow": false, "reason": "timeout"})
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// DecideApproval resolves a pending local EffectAsk request.
+func (d *DaemonController) DecideApproval(approvalID, decision string) error {
+	dec := strings.ToLower(strings.TrimSpace(decision))
+	if dec != "allow" && dec != "deny" {
+		return errors.New("agent: decision must be allow or deny")
+	}
+	d.mu.Lock()
+	waiter, ok := d.approvals[strings.TrimSpace(approvalID)]
+	d.mu.Unlock()
+	if !ok {
+		return errors.New("agent: pending approval not found")
+	}
+	allow := dec == "allow"
+	waiter.once.Do(func() { waiter.resCh <- allow })
+	return nil
+}
+
+// HandleWatchSSE streams live DaemonEvent frames over SSE.
+func (d *DaemonController) HandleWatchSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	ch, unsub, err := d.Subscribe()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
+	defer unsub()
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	_ = protocol.WriteSSEJSON(w, "", "status", d.Snapshot())
+	flusher.Flush()
+
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-ch:
+			if err := protocol.WriteSSEJSON(w, "", ev.Event, ev.Data); err != nil {
+				return
+			}
+			flusher.Flush()
+		case t := <-ticker.C:
+			if err := protocol.WriteSSEJSON(w, "", "ping", map[string]any{"ts": t.UnixMilli()}); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
