@@ -34,7 +34,16 @@ test("desktop tokens.generated.css stays synced with protocol/design-tokens.json
   assert.ok(css.includes(`--accent-dark: ${g.dark.accent};`), "dark accent must match SSOT");
   assert.ok(css.includes(`--accent-hover-light: ${g.light.accent_hover};`), "light hover accent must match SSOT");
   assert.ok(css.includes(`--accent-hover-dark: ${g.dark.accent_hover};`), "dark hover accent must match SSOT");
+  assert.ok(css.includes(`--radius-xs: ${tokens.radii.xs};`), "radius-xs must match SSOT");
+  for (const [k, v] of Object.entries(tokens.typography.scale)) {
+    assert.ok(css.includes(`--text-${k}: ${v};`), `--text-${k} must match SSOT`);
+  }
   assert.ok(!css.includes("\r\n"), "tokens.generated.css must use LF line endings");
+  const ruleHexes = styles
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .filter((line) => !/^\s*--[a-z0-9-]+:/i.test(line) && /#[0-9a-fA-F]{3,8}\b/.test(line));
+  assert.deepEqual(ruleHexes, [], `desktop/src/styles.css must not contain rule-level raw hex:\n${ruleHexes.join("\n")}`);
 
   for (const [mode, pal] of [["light", g.light], ["dark", g.dark]]) {
     assert.ok(contrast(pal.accent_on, pal.accent) >= 4.5, `${mode} accent contrast < 4.5:1`);
