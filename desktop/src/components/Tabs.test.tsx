@@ -240,11 +240,13 @@ describe("Extracted settings tabs", () => {
 });
 
 describe("Wave 3C DaemonControls", () => {
-  it("renders health warnings banner with known codes", () => {
-    render(<HealthWarningsBanner warnings={["token-expiring-soon", "client-outdated"]} />);
+  it("renders health warnings banner with canonical protocol health codes", () => {
+    render(<HealthWarningsBanner warnings={["token-expiring-soon", "client-outdated", "clock-skew", "policy-stale"]} />);
     expect(screen.getByRole("alert", { name: "Agent health warnings" })).toBeInTheDocument();
     expect(screen.getByText("token-expiring-soon")).toBeInTheDocument();
-    expect(screen.getByText("client-outdated")).toBeInTheDocument();
+    expect(screen.getByText("clock-skew")).toBeInTheDocument();
+    expect(screen.getByText(/System clock skew exceeds 30s/)).toBeInTheDocument();
+    expect(screen.getByText(/Local policy revision lags behind/)).toBeInTheDocument();
   });
 
   it("toggles pause/resume and triggers reload when daemon mode is active", () => {
@@ -301,5 +303,8 @@ describe("Wave 3C DaemonControls", () => {
     expect(onDecide).toHaveBeenCalledWith("lapr_123", "allow");
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     expect(onDecide).toHaveBeenCalledWith("lapr_123", "deny");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onDecide).toHaveBeenCalledTimes(3);
+    expect(onDecide).toHaveBeenLastCalledWith("lapr_123", "deny");
   });
 });

@@ -105,30 +105,33 @@ func RemoveDaemonRuntimeInfo(stateDir string) {
 // DaemonController coordinates live daemon state, pause/resume, safe config reload,
 // local EffectAsk approval prompts, and /local/v1/watch SSE fan-out.
 type DaemonController struct {
-	configPath      string
-	initialCfg      Config
-	runner          *Runner
-	onReload        func(Config)
-	logger          *slog.Logger
-	approvalTimeout time.Duration
+	configPath              string
+	initialCfg              Config
+	currentAllowUnsandboxed bool
+	runner                  *Runner
+	onReload                func(Config)
+	logger                  *slog.Logger
+	approvalTimeout         time.Duration
 
 	paused atomic.Bool
 
 	mu          sync.Mutex
 	subscribers map[chan DaemonEvent]struct{}
+	noSubsCh    chan struct{}
 	approvals   map[string]*localApprovalWaiter
 }
 
 // NewDaemonController constructs a controller attached to a running Runner.
 func NewDaemonController(configPath string, initialCfg Config, runner *Runner, logger *slog.Logger) *DaemonController {
 	return &DaemonController{
-		configPath:      configPath,
-		initialCfg:      initialCfg,
-		runner:          runner,
-		logger:          logger,
-		approvalTimeout: defaultLocalApprovalTimeout,
-		subscribers:     make(map[chan DaemonEvent]struct{}),
-		approvals:       make(map[string]*localApprovalWaiter),
+		configPath:              configPath,
+		initialCfg:              initialCfg,
+		currentAllowUnsandboxed: initialCfg.AllowUnsandboxed,
+		runner:                  runner,
+		logger:                  logger,
+		approvalTimeout:         defaultLocalApprovalTimeout,
+		subscribers:             make(map[chan DaemonEvent]struct{}),
+		approvals:               make(map[string]*localApprovalWaiter),
 	}
 }
 
@@ -190,10 +193,12 @@ func (d *DaemonController) Reload() (Config, error) {
 	if strings.TrimRight(next.ConsoleURL, "/") != strings.TrimRight(d.initialCfg.ConsoleURL, "/") {
 		return Config{}, fmt.Errorf("%w: console_url cannot be changed via reload", errForbiddenConfigField)
 	}
-	if next.AllowUnsandboxed && !d.initialCfg.AllowUnsandboxed {
+	d.mu.Lock()
+	if next.AllowUnsandboxed && !d.currentAllowUnsandboxed {
+		d.mu.Unlock()
 		return Config{}, fmt.Errorf("%w: allow_unsandboxed_exec cannot be enabled via reload", errForbiddenConfigField)
 	}
-	d.mu.Lock()
+	d.currentAllowUnsandboxed = next.AllowUnsandboxed
 	fn := d.onReload
 	d.mu.Unlock()
 	if fn != nil {
@@ -253,10 +258,17 @@ func (d *DaemonController) Subscribe() (<-chan DaemonEvent, func(), error) {
 		return nil, nil, errors.New("agent: too many /local/v1/watch subscribers")
 	}
 	ch := make(chan DaemonEvent, watchEventBuffer)
+	if len(d.subscribers) == 0 {
+		d.noSubsCh = make(chan struct{})
+	}
 	d.subscribers[ch] = struct{}{}
 	return ch, func() {
 		d.mu.Lock()
 		delete(d.subscribers, ch)
+		if len(d.subscribers) == 0 && d.noSubsCh != nil {
+			close(d.noSubsCh)
+			d.noSubsCh = nil
+		}
 		d.mu.Unlock()
 	}, nil
 }
@@ -287,6 +299,7 @@ func (d *DaemonController) Publish(event string, data any) {
 func (d *DaemonController) RequestApproval(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool {
 	d.mu.Lock()
 	hasSubs := len(d.subscribers) > 0
+	noSubsCh := d.noSubsCh
 	timeout := d.approvalTimeout
 	d.mu.Unlock()
 	if !hasSubs {
@@ -331,6 +344,8 @@ func (d *DaemonController) RequestApproval(ctx context.Context, req protocol.Cal
 		return allow
 	case <-timer.C:
 		d.Publish("approval_decided", map[string]any{"approval_id": id, "allow": false, "reason": "timeout"})
+		return false
+	case <-noSubsCh:
 		return false
 	case <-ctx.Done():
 		return false

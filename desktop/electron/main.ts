@@ -2,12 +2,14 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Tr
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 
 let agentProc: ChildProcessWithoutNullStreams | null = null;
 let attachedToExternalDaemon = false;
 let localBaseURL = "";
+let localSocketPath = "";
 let localToken = "";
 let watchAbort: AbortController | null = null;
 let mainWin: BrowserWindow | null = null;
@@ -60,20 +62,72 @@ function candidateDaemonInfoPaths(): string[] {
   return Array.from(new Set(paths));
 }
 
+function httpRequestOverSocket(
+  socketPath: string,
+  method: string,
+  route: string,
+  token: string,
+  body?: unknown,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const payload = body !== undefined ? JSON.stringify(body) : undefined;
+    const req = http.request(
+      {
+        socketPath,
+        path: route,
+        method,
+        headers: {
+          Accept: "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(payload !== undefined
+            ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) }
+            : {}),
+        },
+        timeout: 15_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("local socket request timed out")));
+    req.on("error", reject);
+    if (payload !== undefined) req.write(payload);
+    req.end();
+  });
+}
+
 async function tryAttachRunningDaemon(): Promise<boolean> {
   for (const infoPath of candidateDaemonInfoPaths()) {
     try {
       if (!fs.existsSync(infoPath)) continue;
       const raw = fs.readFileSync(infoPath, "utf8");
-      const parsed = JSON.parse(raw) as { addr?: string; token?: string };
-      if (!parsed.addr || !parsed.token || !isLoopbackHost(parsed.addr)) continue;
-      const baseURL = `http://${parsed.addr}`;
-      const resp = await fetch(`${baseURL}/local/v1/status`, {
-        headers: { Authorization: `Bearer ${parsed.token}`, Accept: "application/json" },
-        signal: AbortSignal.timeout(1500),
-      });
-      if (!resp.ok) continue;
-      const st = (await resp.json()) as {
+      const parsed = JSON.parse(raw) as { addr?: string; socket?: string; token?: string };
+      let baseURL = "";
+      let sockPath = "";
+      let statusCode = 0;
+      let bodyText = "";
+      if (parsed.addr && parsed.token && isLoopbackHost(parsed.addr)) {
+        baseURL = `http://${parsed.addr}`;
+        const resp = await fetch(`${baseURL}/local/v1/status`, {
+          headers: { Authorization: `Bearer ${parsed.token}`, Accept: "application/json" },
+          signal: AbortSignal.timeout(1500),
+        });
+        statusCode = resp.status;
+        bodyText = await resp.text();
+      } else if (parsed.socket && process.platform !== "win32" && fs.existsSync(parsed.socket)) {
+        sockPath = parsed.socket;
+        const res = await httpRequestOverSocket(sockPath, "GET", "/local/v1/status", parsed.token ?? "");
+        statusCode = res.status;
+        bodyText = res.text;
+      } else {
+        continue;
+      }
+      if (statusCode < 200 || statusCode >= 300) continue;
+      const st = JSON.parse(bodyText) as {
         daemon?: boolean;
         state?: string;
         paused?: boolean;
@@ -81,7 +135,8 @@ async function tryAttachRunningDaemon(): Promise<boolean> {
       };
       if (!st.daemon) continue;
       localBaseURL = baseURL;
-      localToken = parsed.token;
+      localSocketPath = sockPath;
+      localToken = parsed.token ?? "";
       attachedToExternalDaemon = true;
       agentRunning = true;
       daemonMode = true;
@@ -129,55 +184,89 @@ function handleDaemonEvent(event: string, data: unknown): void {
 
 function startWatchStream(): void {
   stopWatchStream();
-  if (!localBaseURL || !localToken || !daemonMode) return;
+  if ((!localBaseURL && !localSocketPath) || !daemonMode) return;
   const ctrl = new AbortController();
   watchAbort = ctrl;
   void (async () => {
-    while (!ctrl.signal.aborted && localBaseURL && localToken) {
-      try {
-        const resp = await fetch(`${localBaseURL}/local/v1/watch`, {
-          headers: { Authorization: `Bearer ${localToken}`, Accept: "text/event-stream" },
-          signal: ctrl.signal,
-        });
-        if (resp.status === 501 || !resp.ok || !resp.body) {
-          daemonMode = false;
-          updateTrayMenu();
-          return;
-        }
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let curEvent = "";
-        let curData = "";
-        while (!ctrl.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const rawLine of lines) {
-            const line = rawLine.replace(/\r$/, "");
-            if (line === "") {
-              if (curEvent && curEvent !== "ping" && curData) {
-                try {
-                  handleDaemonEvent(curEvent, JSON.parse(curData));
-                } catch {
-                  // Ignore malformed SSE payload.
-                }
-              }
-              curEvent = "";
-              curData = "";
-            } else if (line.startsWith("event:")) {
-              curEvent = line.slice(6).trim();
-            } else if (line.startsWith("data:")) {
-              curData += (curData ? "\n" : "") + line.slice(5).trim();
+    const processChunk = (state: { buffer: string; curEvent: string; curData: string }, text: string) => {
+      state.buffer += text;
+      const lines = state.buffer.split("\n");
+      state.buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/\r$/, "");
+        if (line === "") {
+          if (state.curEvent && state.curEvent !== "ping" && state.curData) {
+            try {
+              handleDaemonEvent(state.curEvent, JSON.parse(state.curData));
+            } catch {
+              // Ignore malformed SSE payload.
             }
           }
+          state.curEvent = "";
+          state.curData = "";
+        } else if (line.startsWith("event:")) {
+          state.curEvent = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          state.curData += (state.curData ? "\n" : "") + line.slice(5).trim();
+        }
+      }
+    };
+    while (!ctrl.signal.aborted && (localBaseURL || localSocketPath)) {
+      try {
+        const state = { buffer: "", curEvent: "", curData: "" };
+        if (localBaseURL) {
+          const resp = await fetch(`${localBaseURL}/local/v1/watch`, {
+            headers: { Authorization: `Bearer ${localToken}`, Accept: "text/event-stream" },
+            signal: ctrl.signal,
+          });
+          if (resp.status === 501 || !resp.ok || !resp.body) {
+            daemonMode = false;
+            updateTrayMenu();
+            return;
+          }
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          while (!ctrl.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            processChunk(state, decoder.decode(value, { stream: true }));
+          }
+        } else if (localSocketPath) {
+          await new Promise<void>((resolve, reject) => {
+            const req = http.request(
+              {
+                socketPath: localSocketPath,
+                path: "/local/v1/watch",
+                method: "GET",
+                headers: { Accept: "text/event-stream" },
+              },
+              (res) => {
+                if ((res.statusCode ?? 0) !== 200) {
+                  res.resume();
+                  resolve();
+                  return;
+                }
+                res.setEncoding("utf8");
+                res.on("data", (chunk: string) => processChunk(state, chunk));
+                res.on("end", () => resolve());
+                res.on("error", reject);
+              },
+            );
+            const onAbort = () => req.destroy();
+            ctrl.signal.addEventListener("abort", onAbort, { once: true });
+            req.on("close", () => ctrl.signal.removeEventListener("abort", onAbort));
+            req.on("error", reject);
+            req.end();
+          });
         }
       } catch {
         if (ctrl.signal.aborted) return;
       }
+      if (ctrl.signal.aborted) return;
       await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (attachedToExternalDaemon && !ctrl.signal.aborted) {
+        await tryAttachRunningDaemon();
+      }
     }
   })();
 }
@@ -242,22 +331,36 @@ async function startLocalAPI(): Promise<void> {
 }
 
 async function callLocalAPI(method: string, route: string, body?: unknown): Promise<unknown> {
-  if (!localBaseURL || !localToken) {
+  if (!localBaseURL && !localSocketPath) {
     throw new Error("Local graft-agent API is not running");
   }
-  const resp = await fetch(`${localBaseURL}${route}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${localToken}`,
-      Accept: "application/json",
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
-  const text = await resp.text();
+  let ok = false;
+  let status = 0;
+  let text = "";
+  if (localBaseURL && localToken) {
+    const resp = await fetch(`${localBaseURL}${route}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${localToken}`,
+        Accept: "application/json",
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    ok = resp.ok;
+    status = resp.status;
+    text = await resp.text();
+  } else if (localSocketPath) {
+    const res = await httpRequestOverSocket(localSocketPath, method, route, localToken, body);
+    ok = res.status >= 200 && res.status < 300;
+    status = res.status;
+    text = res.text;
+  } else {
+    throw new Error("Local graft-agent API is not running");
+  }
   const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
-  if (!resp.ok) {
-    throw new Error(String(parsed?.message ?? parsed?.error ?? `HTTP ${resp.status}`));
+  if (!ok) {
+    throw new Error(String(parsed?.message ?? parsed?.error ?? `HTTP ${status}`));
   }
   return parsed;
 }
@@ -511,6 +614,7 @@ async function shutdownLocalAPI(): Promise<void> {
   agentProc = null;
   attachedToExternalDaemon = false;
   localBaseURL = "";
+  localSocketPath = "";
   localToken = "";
   agentRunning = false;
   daemonMode = false;

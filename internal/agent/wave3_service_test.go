@@ -23,12 +23,15 @@ func TestRenderSystemdUserUnitEscapingAndHardening(t *testing.T) {
 	for _, want := range []string{
 		`ExecStart="/opt/my tools/graft-agent" "daemon" "--config" "/home/dev/.config/graft 100%%/$$HOME/agent.json" "--socket" "/run/user/1000/graft.sock" "--listen" "127.0.0.1:0"`,
 		"Restart=on-failure",
-		"NoNewPrivileges=true",
-		"PrivateTmp=true",
 		"WantedBy=default.target",
 	} {
 		if !strings.Contains(unit, want) {
 			t.Fatalf("unit missing %q:\n%s", want, unit)
+		}
+	}
+	for _, forbid := range []string{"NoNewPrivileges=true", "PrivateTmp=true"} {
+		if strings.Contains(unit, forbid) {
+			t.Fatalf("unit must omit %q (breaks setuid bwrap / /tmp workspaces):\n%s", forbid, unit)
 		}
 	}
 }

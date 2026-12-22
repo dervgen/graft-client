@@ -1,17 +1,21 @@
+import { useEffect } from "react";
 import type React from "react";
 import type { PendingLocalApproval } from "../env";
 import { IconRefresh, IconShield, IconWarning } from "../icons";
-import type { AgentStatus } from "../types";
+import { formatTS, type AgentStatus } from "../types";
 
+// Keys match graft-client/protocol/health.go (synced byte-for-byte with graft-server/internal/protocol/health.go).
 const HEALTH_CODE_LABELS: Record<string, string> = {
+  "not-paired": "Agent is not paired yet. Run `graft-agent login`.",
+  "console-unreachable": "Unable to reach graft-console. Run `graft-agent netcheck` to diagnose.",
+  "sse-read-timeout": "SSE tunnel timed out without pings and is reconnecting.",
+  "captive-portal": "Network appears to intercept HTTPS/SSE traffic (captive portal).",
+  "clock-skew": "System clock skew exceeds 30s relative to graft-console.",
+  "policy-stale": "Local policy revision lags behind graft-console and is resyncing.",
   "token-expiring-soon": "Device token expires soon. Run `graft-agent auth rotate` or re-pair.",
   "client-outdated": "A newer graft-agent release is recommended. Run `graft-agent update --check`.",
   "sandbox-degraded": "Sandbox is degraded or unsandboxed exec is enabled.",
-  "clock-skew-high": "System clock skew is high relative to graft-console.",
-  "captive-portal": "Network appears to intercept HTTPS/SSE traffic (captive portal).",
-  "sse-buffered": "Proxy buffering detected on SSE stream.",
-  "disk-low": "Local free disk space is low.",
-  "auth-required": "Device authentication expired or was revoked. Re-pair with `graft-agent login`.",
+  "relay-degraded": "Control-plane relay listener is reconnecting.",
 };
 
 export function HealthWarningsBanner({ warnings }: { warnings?: string[] }): React.JSX.Element | null {
@@ -75,6 +79,18 @@ export function ApprovalPromptModal({
   busy: boolean;
   onDecide: (approvalId: string, decision: "allow" | "deny") => void;
 }): React.JSX.Element | null {
+  useEffect(() => {
+    if (!approval || busy) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onDecide(approval.approval_id, "deny");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [approval, busy, onDecide]);
+
   if (!approval) return null;
   return (
     <div className="approval-backdrop" role="presentation">
@@ -111,11 +127,17 @@ export function ApprovalPromptModal({
                 Target: <code className="inline-code">{approval.rule_target}</code>
               </span>
             ) : null}
+            {approval.expires_at ? (
+              <span className="muted">
+                Expires: <code className="inline-code">{formatTS(approval.expires_at)}</code>
+              </span>
+            ) : null}
           </div>
           <div className="approval-actions">
             <button
               type="button"
               className="btn"
+              autoFocus
               disabled={busy}
               onClick={() => onDecide(approval.approval_id, "deny")}
             >
