@@ -599,10 +599,8 @@ pre,
   justify-content: center;
   inline-size: 2rem;
   block-size: 2rem;
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface);
+  background: transparent;
+  border: 0;
   flex-shrink: 0;
 }
 
