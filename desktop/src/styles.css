@@ -1240,6 +1240,7 @@ pre,
   box-shadow: var(--shadow-card);
   text-align: start;
   font-family: inherit;
+  font-size: var(--text-base);
   color: inherit;
   min-inline-size: 0;
 }
@@ -1503,6 +1504,8 @@ input[aria-invalid="true"] {
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
+  font-family: inherit;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -1874,7 +1877,10 @@ input[aria-invalid="true"] {
   inline-size: auto;
   min-inline-size: 6.5rem;
   min-block-size: 1.875rem;
+  block-size: 1.875rem;
+  padding-block: 0.25rem;
   font-size: var(--text-xs);
+  line-height: 1.25;
 }
 
 /* ── Operations List ───────────────────────────────────────────────── */
@@ -2051,7 +2057,6 @@ input[aria-invalid="true"] {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface);
-  scrollbar-gutter: stable;
 }
 
 .data-table {
