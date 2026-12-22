@@ -35,6 +35,7 @@ import (
 	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -83,6 +84,8 @@ func main() {
 		err = cmdHistory(args)
 	case "logs":
 		err = cmdLogs(args)
+	case "incidents":
+		err = cmdIncidents(args)
 	case "plugin":
 		err = cmdPlugin(args)
 	case "ui":
@@ -498,6 +501,36 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	tier := rt.Tier
 	adapter := rt.Adapter
 	runner := rt.Runner
+	stateDirInc := filepath.Join(cfg.DataDir, "state")
+	incStore, incDegraded, _ := agent.OpenIncidentStore(stateDirInc, agent.DefaultLogsDir(cfg), nil)
+	if incStore != nil {
+		defer func() { _ = incStore.Close() }()
+		incStore.ReconcileLostTasks(adapter.RunningTaskIDs())
+	}
+	attachIncidents := func(r *agent.Runner) {
+		if r == nil || incStore == nil {
+			return
+		}
+		if incDegraded {
+			r.Dependencies().Set(toolspec.DomainLocalEnv+":audit_db", protocol.DependencyHealth{
+				Status:     "degraded",
+				ErrorClass: toolspec.ErrClassUnknown,
+			})
+		}
+		r.SetIncidentSyncHooks(incStore.DrainPending, incStore.MarkAcked)
+		r.SetCrashHandler(func(comp, fp string, _ any) {
+			_ = incStore.Record(protocol.AgentIncident{
+				Source:      "client",
+				Kind:        "crash",
+				Severity:    "error",
+				Domain:      toolspec.DomainWorker,
+				ErrorClass:  toolspec.ErrClassInternalPanic,
+				SummaryCode: "panic_recovered",
+				Detail:      map[string]any{"component": comp, "fingerprint": fp},
+			})
+		})
+	}
+	attachIncidents(runner)
 	defer func() {
 		_ = act.RecordOperation(agent.OperationRecord{
 			Event:       "agent_stop",
@@ -637,6 +670,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		wireRunner := func(r *agent.Runner) {
 			if r != nil {
 				rt.Bridges.SetDependencyTracker(r.Dependencies())
+				attachIncidents(r)
 			}
 			r.SetOnStateChange(func() {
 				if dc.Runner() == r {
@@ -1140,6 +1174,7 @@ func cmdBugreport(args []string) error {
 		Warnings:      protocol.SanitizeHealthCodes(warnings),
 		RecentCalls:   recent,
 		LogPath:       filepath.Join(logsDir, "agent.log"),
+		IncidentsPath: filepath.Join(cfg.DataDir, "state", "incidents.jsonl"),
 		ExtraSecrets:  []string{tok},
 		OutPath:       *outPath,
 	})
@@ -1151,6 +1186,42 @@ func cmdBugreport(args []string) error {
 		return nil
 	}
 	fmt.Print(res.Content)
+	return nil
+}
+
+func cmdIncidents(args []string) error {
+	fs := flag.NewFlagSet("incidents", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	limit := fs.Int("limit", 30, "Maximum number of incidents to display")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	st, degraded, err := agent.OpenIncidentStore(filepath.Join(cfg.DataDir, "state"), agent.DefaultLogsDir(cfg), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	items := st.List(*limit)
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"degraded":  degraded,
+			"pending":   st.PendingCount(),
+			"incidents": items,
+		})
+	}
+	if len(items) == 0 {
+		fmt.Println("No incidents recorded.")
+		return nil
+	}
+	for _, inc := range items {
+		fmt.Printf("%s [%s/%s] source=%s domain=%s class=%s summary=%s repeat=%d\n",
+			inc.OccurredAt.Format(time.RFC3339), inc.Severity, inc.Kind, inc.Source, inc.Domain, inc.ErrorClass, inc.SummaryCode, max(1, inc.RepeatCount))
+	}
 	return nil
 }
 

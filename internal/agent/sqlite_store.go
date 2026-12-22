@@ -34,6 +34,32 @@ const (
 
 var errAuditStoreClosed = errors.New("agent: audit database closed")
 
+// ErrAuditDBCorrupted is returned when SQLite fails PRAGMA quick_check(1) and is quarantined.
+var ErrAuditDBCorrupted = errors.New("agent: sqlite audit database corrupted and quarantined")
+
+func looksLikeCorruptSQLiteErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not a database") ||
+		strings.Contains(msg, "malformed") ||
+		strings.Contains(msg, "corrupt") ||
+		strings.Contains(msg, "file is encrypted")
+}
+
+func quarantineCorruptSQLite(dbPath string, now time.Time) (string, error) {
+	ts := now.UTC().Format("20060102T150405Z")
+	dst := dbPath + ".corrupt." + ts
+	if err := os.Rename(dbPath, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	for _, suf := range []string{"-wal", "-shm"} {
+		_ = os.Rename(dbPath+suf, dst+suf)
+	}
+	return dst, nil
+}
+
 // SessionRecord summarizes one local MCP/agent session tracked in SQLite.
 type SessionRecord struct {
 	SessionID    string    `json:"session_id"`
@@ -226,7 +252,24 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	defer pingCancel()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
+		if looksLikeCorruptSQLiteErr(err) {
+			if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+				slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
+			}
+			return nil, fmt.Errorf("%w: %w", ErrAuditDBCorrupted, err)
+		}
 		return nil, fmt.Errorf("agent: ping sqlite %q: %w", dbPath, err)
+	}
+	var qc string
+	if err := db.QueryRowContext(pingCtx, "PRAGMA quick_check(1)").Scan(&qc); err != nil || !strings.EqualFold(strings.TrimSpace(qc), "ok") {
+		_ = db.Close()
+		if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+			slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: quick_check=%q: %w", ErrAuditDBCorrupted, qc, err)
+		}
+		return nil, fmt.Errorf("%w: quick_check=%q", ErrAuditDBCorrupted, qc)
 	}
 	migCtx, migCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer migCancel()
