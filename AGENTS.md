@@ -14,8 +14,8 @@
 
 | Path | Responsibility |
 |---|---|
-| `cmd/graft-agent/` | Sole Go CLI binary: `login`/`pair`, `logout`, `run`, `status`, `doctor`, `config`, `history`, `logs`, `plugin`, `ui`, `ui-api`, `version` |
-| `internal/agent/` | Outbound SSE+POST tunnel client, Device Code pairing, config/token storage, SQLite WAL audit store (`migrations/0001_audit.sql`, `0002_audit_meta.sql`), `git-hosts.enc` vault, ordered permission rules, `PluginHost` (`stdio` / `app_bridge` / `streamable_http`), `plugin_catalog.json`, `ui-api` loopback server, and host-side runtime bridges |
+| `cmd/graft-agent/` | Sole Go CLI binary: `login`/`pair` (`--auth-key-file`/`--ephemeral`/`--offline-gc-seconds`), `auth rotate`, `logout`, `run`, `daemon`, `service` (`install`/`uninstall`/`status`/`start`/`stop`), `status`, `doctor`, `netcheck`, `bugreport`, `update`, `config`, `history`, `logs`, `plugin`, `ui`, `ui-api`, `version` |
+| `internal/agent/` | Outbound SSE+POST tunnel client (Ping Watchdog, Jitter/Reset backoff, `netmon`, Captive Portal detection, `EventHello`/`EventTaskKill`, policy pull + `policy.json`), Device Code & Auth-Key onboarding, dual-token rotation, `HealthTracker`, `netcheck`/`bugreport`, Ed25519 fail-closed self-updater, single-process `daemon` (`SO_PEERCRED` Unix socket / `FILE_FLAG_OVERLAPPED` current-user-SID Windows Named Pipe), OS user-service generator (`systemd`/`launchd`/`schtasks`), SQLite WAL audit store (`migrations/0001_audit.sql`, `0002_audit_meta.sql`), `git-hosts.enc` vault, ordered permission rules, `PluginHost`, `plugin_catalog.json`, `LocalAPI` server, and host-side runtime bridges |
 | `internal/tools/` | 29-tool local executor (`os.OpenRoot`, `read_file`, `edit_file`, `search_text`, `git_inspect`, `run_command`, `task_status`, `workspace_notes`, `github_*`, `init_workspace_env`, `ssh_*`, `colab_*`, `fleet_*`, `review_ledger`), Linux `bwrap` sandbox args, command profiles, and SSOT checks |
 | `internal/devenv/` | Managed toolchain installer (SHA-256 + bounded archive extraction), `.bazelrc.user` initialization, isolated lockfile prewarm, and layered cache GC |
 | `internal/remoterun/` | Remote SSH target execution (pinned `known_hosts` + DNS IP pinning + staging atomic sync) and Google Colab lease/pool runner (`GRAFT_EXIT_CODE_<runID>` sentinel) |
@@ -27,7 +27,7 @@
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
 ### Shared Dependency
-- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.1.1`): `atomicfile`, `envelope`, `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
+- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.2.0`): `atomicfile`, `backoff`, `clock`, `diskfree`, `envelope`, `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
 
 ### Current Runtime Truth (Verify Before Editing Docs)
 - **Host Bridges (`internal/agent/bridges.go` `DefaultWiredBridges`)**: All 7 runtime bridges (`HasForker`, `HasGitHub`, `HasInitEnv`, `HasRemoteRunner`, `HasFleetStore`, `HasFleetSync`, `HasReviews`) are wired. `graft-agent doctor` reports `wired_bridges=7/7` dynamically and degrades `HasForker`/`HasGitHub`/`HasFleetSync` when `git` is missing or `git-hosts.enc` fails to open. Never reintroduce fake stubs for unimplemented features.
@@ -40,7 +40,9 @@
 2. **Double-Sided Redaction**: Scrub parameters, `argv`, previews, and logs through `graft-common/telemetry.Redactor` before disk persistence and stdout emission.
 3. **Hardened Electron Desktop**: Maintain `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, CSP `connect-src 'none'`, and zero Tecton imports.
 4. **Plugin Least-Privilege & SSRF Guardrails**: All presets default to `enabled: false`; `tool_tier_overrides` may only tighten risk tiers; `env` forbids overriding system/loader/`GRAFT_*`/cloud/Git keys; `secret_env` / `secret_header_env` reference host env var names only and auto-redact values `>= 8` bytes; `streamable_http` enforces HTTPS for non-loopback, same-origin redirects (`<= 3`), and permanent blocklisting of metadata IPs, `gemini.google.com`, `bard.google.com`, and `oauth-redirect*.googleusercontent.com`; Windows rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` shims.
-5. **Protocol & Catalog Parity**: Keep `internal/agent/plugin_catalog.json` byte-identical with `plugins/catalog.json`; keep `protocol/tools.json` and `protocol/plugin_tools.go` aligned with `graft-server`; keep `extensions/graft-web-plugin/shared/tools.js` passing `validate.mjs`.
+5. **Protocol & Catalog Parity**: Keep `internal/agent/plugin_catalog.json` byte-identical with `plugins/catalog.json`; keep `protocol/{caps.go,contract.json,contract_test.go,health.go,health_test.go,types.go,plugin_tools.go,tools.json}` synced byte-for-byte with `graft-server/internal/protocol/`; keep `desktop/src/components/DaemonControls.tsx` health warning codes synced with `protocol/health.go`; keep `extensions/graft-web-plugin/shared/tools.js` passing `validate.mjs`.
+6. **Daemon IPC & OS Service Safety**: Unix sockets enforce `0600` (with `SO_PEERCRED` peer UID equality on Linux); Windows Named Pipes enforce current-user SID DACL, `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_OVERLAPPED` full-duplex I/O; Linux `systemd --user` units intentionally omit `NoNewPrivileges=true` and `PrivateTmp=true` to stay compatible with setuid `bwrap` and `/tmp` workspaces.
+7. **Self-Updater Fail-Closed**: `DefaultUpdatePubKeys` in `internal/agent/updater.go` stays empty until release Ed25519 keys are injected via `-ldflags` or `GRAFT_UPDATE_PUBKEYS`.
 
 ## 4. Verification Gates
 
