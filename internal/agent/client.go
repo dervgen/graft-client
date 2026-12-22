@@ -641,7 +641,10 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		},
 		Signal: func(ctx context.Context, sessionID string, msg protocol.RTCSignalMessage) error {
 			escaped := url.PathEscape(sessionID)
-			return doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/rtc/sessions/"+escaped+"/signal", r.getToken(), msg, nil)
+			r.mu.Lock()
+			consoleURL := r.cfg.ConsoleURL
+			r.mu.Unlock()
+			return doJSON(ctx, r.httpCli, http.MethodPost, consoleURL+"/api/v1/agent/rtc/sessions/"+escaped+"/signal", r.getToken(), msg, nil)
 		},
 		Logger:          logger,
 		IncludeLoopback: true,

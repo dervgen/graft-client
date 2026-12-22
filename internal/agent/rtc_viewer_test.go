@@ -85,8 +85,7 @@ func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 	var mu sync.Mutex
 	var remoteDescSet bool
 	var pendingCands []webrtc.ICECandidateInit
-	var agentMgr *RTCViewerManager
-	agentMgr = NewRTCViewerManager(RTCViewerOptions{
+	agentMgr := NewRTCViewerManager(RTCViewerOptions{
 		Enabled:  func() bool { return true },
 		Activity: func() *ActivityStore { return act },
 		Meta: func() RTCAgentMeta {
@@ -298,6 +297,13 @@ func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 		t.Fatalf("expected method_not_allowed, got %+v", errRes)
 	}
 
+	// Malformed RPC params must return invalid_params instead of silently returning unfiltered rows.
+	sendReq("r_bad", "list_operations", map[string]any{"limit": "not-a-number"})
+	badRes, _ := readResp("r_bad")
+	if badRes.OK || badRes.Error == nil || badRes.Error.Code != "invalid_params" {
+		t.Fatalf("expected invalid_params error, got %+v", badRes)
+	}
+
 	// 4. Clearing operations locally emits records_cleared immediately!
 	if err := act.ClearOperations(); err != nil {
 		t.Fatalf("ClearOperations: %v", err)
@@ -342,5 +348,43 @@ func TestRTCViewerManagerDisabledRejectsOffer(t *testing.T) {
 	})
 	if gotErr.Kind != "error" || gotErr.Code != "remote_view_disabled" {
 		t.Fatalf("expected remote_view_disabled error, got %+v", gotErr)
+	}
+}
+
+func TestMarshalChunkedFramesEscapedPayloadWithinWireLimit(t *testing.T) {
+	// Heavy quotes/backslashes/angle brackets expand significantly under JSON escaping.
+	inner := strings.Repeat(`"a\b<c>&`, 6000)
+	raw, err := json.Marshal(rtcDataResponse{
+		Type: "res",
+		ID:   "r_big",
+		OK:   true,
+		Data: map[string]string{"text": inner},
+	})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	frames, err := marshalChunkedFrames("r_big", raw, maxRTCChunkSliceBytes, protocol.MaxRTCDataMessageBytes)
+	if err != nil {
+		t.Fatalf("marshalChunkedFrames: %v", err)
+	}
+	if len(frames) < 2 {
+		t.Fatalf("expected multiple chunks, got %d", len(frames))
+	}
+	parts := make([]string, len(frames))
+	for i, f := range frames {
+		if len(f) > protocol.MaxRTCDataMessageBytes {
+			t.Fatalf("chunk frame %d exceeds wire limit: %d > %d", i, len(f), protocol.MaxRTCDataMessageBytes)
+		}
+		var ch rtcDataChunk
+		if err := json.Unmarshal(f, &ch); err != nil {
+			t.Fatalf("unmarshal chunk %d: %v", i, err)
+		}
+		if ch.Seq != i || ch.Total != len(frames) || ch.ID != "r_big" {
+			t.Fatalf("unexpected chunk header: %+v", ch)
+		}
+		parts[i] = ch.Data
+	}
+	if got := strings.Join(parts, ""); got != string(raw) {
+		t.Fatalf("reassembled payload mismatch: got %d bytes, want %d", len(got), len(raw))
 	}
 }

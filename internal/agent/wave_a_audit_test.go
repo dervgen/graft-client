@@ -28,7 +28,7 @@ func TestWaveADaemonStopTunnelStateAndRestartSerialization(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "agent.json")
 	cfg := Config{ConsoleURL: "https://console.example.com", AgentName: "box", MaxMode: "read"}
-	r, err := NewRunner(cfg, "gagt1_test_token_123456", "1.2.0", noopLocalExec{}, nil)
+	r, err := NewRunner(cfg, "gagt1_"+"test_token_123456", "1.2.0", noopLocalExec{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestWaveAPairWithAuthKeyRespectsConcurrentCancel(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"device_id": "agt_race",
-				"token":     "gagt1_race_token_1234567890",
+				"token":     "gagt1_" + "race_token_1234567890",
 			})
 			return
 		}

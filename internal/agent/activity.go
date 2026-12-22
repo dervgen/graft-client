@@ -644,6 +644,8 @@ func (s *ActivityStore) QueryLogs(f LogFilter) ([]LogEntry, int, error) {
 
 	var matched []LogEntry
 	total := 0
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, p := range candidateFilesOrdered(s.logPath) {
 		lines, err := readLinesReversed(p)
 		if err != nil {
