@@ -23,6 +23,7 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/gitx"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -39,6 +40,7 @@ type localGitLabBridge struct {
 	dataDir       string
 	registry      *workspace.Registry
 	store         *GitHostStore
+	deps          *DependencyTracker
 	safeClient    *http.Client
 	loopClient    *http.Client
 	maxWorkspaces int
@@ -234,7 +236,47 @@ func gitlabAuthExtraEnv(host, token string) []string {
 	}
 }
 
+func (b *localGitLabBridge) recordDepFailure(acc gitAccountRecord, f toolspec.FailureInfo) {
+	if b.deps != nil {
+		b.deps.RecordFailure(toolspec.DomainGitLab, f)
+		if acc.Summary.ID != "" {
+			b.deps.RecordFailure(toolspec.DomainGitLab+":"+acc.Summary.ID, f)
+		}
+	}
+	if b.store != nil && acc.Summary.ID != "" && f.ErrorClass != toolspec.ErrClassNotFound {
+		b.store.RecordHostStatus(acc.Summary.ID, "error", FormatClassifiedHint(toolspec.DomainGitLab, f))
+	}
+}
+
+func (b *localGitLabBridge) recordDepSuccess(acc gitAccountRecord) {
+	if b.deps != nil {
+		b.deps.RecordSuccess(toolspec.DomainGitLab)
+		if acc.Summary.ID != "" {
+			b.deps.RecordSuccess(toolspec.DomainGitLab + ":" + acc.Summary.ID)
+		}
+	}
+	if b.store != nil && acc.Summary.ID != "" {
+		b.store.RecordHostStatus(acc.Summary.ID, "verified", "")
+	}
+}
+
 func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, method, apiPath string, body, out any) (int, error) {
+	if b.deps != nil && acc.Summary.ID != "" {
+		if limited, rem := b.deps.IsRateLimited(toolspec.DomainGitLab + ":" + acc.Summary.ID); limited {
+			info := toolspec.FailureInfo{
+				Domain:       toolspec.DomainGitLab,
+				ErrorClass:   toolspec.ErrClassRateLimited,
+				HTTPStatus:   http.StatusTooManyRequests,
+				Retryable:    true,
+				RetryAfterMS: rem.Milliseconds(),
+				Hint:         fmt.Sprintf("GitLab API rate limit cooldown active for %s", rem.Round(time.Second)),
+			}
+			return http.StatusTooManyRequests, &ClassifiedHostError{
+				Err:     fmt.Errorf("%w: gitlab %s cooldown active (%s remaining)", tools.ErrGitHubAPI, apiPath, rem.Round(time.Second)),
+				Failure: info,
+			}
+		}
+	}
 	endpoint := normalizeHostURL(acc.Summary.Host) + "/api/v4" + apiPath
 	var rdr io.Reader
 	if body != nil {
@@ -255,29 +297,55 @@ func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 	}
 	resp, err := b.clientForHost(acc.Summary.Host).Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("%w: gitlab %s %s: %s", tools.ErrGitHubAPI, method, apiPath, redactGitLabToken(err.Error(), acc.Token))
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitLab, err)
+		b.recordDepFailure(acc, info)
+		return 0, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: gitlab %s %s: %s", tools.ErrGitHubAPI, method, apiPath, redactGitLabToken(err.Error(), acc.Token)),
+			Failure: info,
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubRespBytes))
 	if err != nil {
-		return resp.StatusCode, fmt.Errorf("%w: gitlab read %s: %s", tools.ErrGitHubAPI, apiPath, redactGitLabToken(err.Error(), acc.Token))
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitLab, err)
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: gitlab read %s: %s", tools.ErrGitHubAPI, apiPath, redactGitLabToken(err.Error(), acc.Token)),
+			Failure: info,
+		}
 	}
 	switch resp.StatusCode {
 	case http.StatusNotFound:
 		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned 404", tools.ErrGitHubNotFound, apiPath)
 	case http.StatusUnauthorized:
-		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned HTTP 401", tools.ErrGitHubAPI, apiPath)
+		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitLab, resp.StatusCode, resp.Header.Get("RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("RateLimit-Reset"), string(raw), b.now())
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: gitlab %s returned HTTP 401", tools.ErrGitHubAPI, apiPath),
+			Failure: info,
+		}
 	case http.StatusForbidden:
-		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned HTTP 403", tools.ErrGitHubForbidden, apiPath)
+		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitLab, resp.StatusCode, resp.Header.Get("RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("RateLimit-Reset"), string(raw), b.now())
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: gitlab %s returned HTTP 403 (%s)", tools.ErrGitHubForbidden, apiPath, info.ErrorClass),
+			Failure: info,
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, redactGitLabToken(truncateSnippet(raw, maxGitHubErrBytes), acc.Token))
+		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitLab, resp.StatusCode, resp.Header.Get("RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("RateLimit-Reset"), string(raw), b.now())
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: gitlab %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, redactGitLabToken(truncateSnippet(raw, maxGitHubErrBytes), acc.Token)),
+			Failure: info,
+		}
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
 			return resp.StatusCode, fmt.Errorf("%w: gitlab decode %s: %w", tools.ErrGitHubAPI, apiPath, err)
 		}
 	}
+	b.recordDepSuccess(acc)
 	return resp.StatusCode, nil
 }
 
@@ -426,7 +494,12 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		cloneOpts.Dir = wsBase
 	}
 	if res, gErr := gitx.Run(ctx, cloneOpts, args...); gErr != nil {
-		return workspace.Workspace{}, fmt.Errorf("%w: git clone failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
+		info := toolspec.ClassifyGitStderr(toolspec.DomainGitLab, res.Stderr)
+		b.recordDepFailure(acc, info)
+		return workspace.Workspace{}, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: git clone failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token)),
+			Failure: info,
+		}
 	}
 	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "HEAD")
 	brRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "--abbrev-ref", "HEAD")

@@ -16,6 +16,16 @@ const HEALTH_CODE_LABELS: Record<string, string> = {
   "client-outdated": "A newer graft-agent release is recommended. Run `graft-agent update --check`.",
   "sandbox-degraded": "Sandbox is degraded or unsandboxed exec is enabled.",
   "relay-degraded": "Control-plane relay listener is reconnecting.",
+  "worker-crash-loop": "Core worker entered crash-loop circuit breaker; run `graft-agent bugreport` or restart worker.",
+  "worker-restarted": "Managed worker process restarted recently.",
+  "binary-version-skew": "Running supervisor and worker binary versions differ; restart the daemon.",
+  "console-post-failing": "Heartbeat/result POST requests to graft-console are failing despite SSE connectivity.",
+  "github-degraded": "GitHub API or git remote operations are degraded (auth, rate-limit, SSO, or network).",
+  "gitlab-degraded": "GitLab API or git remote operations are degraded (auth, rate-limit, or network).",
+  "plugin-degraded": "One or more local MCP plugins are degraded, auth_failed, or in crash_loop.",
+  "audit-db-degraded": "Local SQLite audit store failed integrity check and was quarantined; fallback JSONL is active.",
+  "disk-low": "Free disk space on the agent data directory is below 100 MiB.",
+  "offline-events-pending": "Buffered offline incident events are waiting to sync to graft-console.",
 };
 
 export function HealthWarningsBanner({ warnings }: { warnings?: string[] }): React.JSX.Element | null {

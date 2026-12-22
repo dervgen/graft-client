@@ -635,6 +635,9 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			}
 		}
 		wireRunner := func(r *agent.Runner) {
+			if r != nil {
+				rt.Bridges.SetDependencyTracker(r.Dependencies())
+			}
 			r.SetOnStateChange(func() {
 				if dc.Runner() == r {
 					dc.Publish("status", dc.Snapshot())

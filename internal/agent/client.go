@@ -27,6 +27,7 @@ import (
 	"github.com/dervgen/graft-common/clock"
 	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/diskfree"
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 // LocalExecutor runs an inbound MCP tool call locally on the agent machine.
@@ -103,6 +104,12 @@ type Runner struct {
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	tokenExpiresAt       time.Time
 	healthTracker        *HealthTracker
+	deps                 *DependencyTracker
+	onPanic              CrashHandler
+	incidentDrainFn      func(limit int) []protocol.AgentIncident
+	incidentAckFn        func(ids []string)
+	workerStatusFn       func() *protocol.WorkerStatus
+	beaconMode           bool
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -370,6 +377,89 @@ func (r *Runner) HealthWarnings() []string {
 	return ht.Codes()
 }
 
+// Dependencies returns the Runner's DependencyTracker (lazily initialized on NewRunner).
+func (r *Runner) Dependencies() *DependencyTracker {
+	r.mu.Lock()
+	dt := r.deps
+	r.mu.Unlock()
+	return dt
+}
+
+// SetCrashHandler registers a callback notified on any recovered panic inside Runner goroutines.
+func (r *Runner) SetCrashHandler(fn CrashHandler) {
+	r.mu.Lock()
+	r.onPanic = fn
+	r.mu.Unlock()
+}
+
+// SetIncidentSyncHooks attaches bounded heartbeat incident draining and ACK callbacks (Wave 1D).
+func (r *Runner) SetIncidentSyncHooks(drain func(limit int) []protocol.AgentIncident, ack func(ids []string)) {
+	r.mu.Lock()
+	r.incidentDrainFn = drain
+	r.incidentAckFn = ack
+	r.mu.Unlock()
+}
+
+// SetWorkerStatusProvider attaches a provider supplying supervisor WorkerStatus in heartbeats/probes.
+func (r *Runner) SetWorkerStatusProvider(fn func() *protocol.WorkerStatus) {
+	r.mu.Lock()
+	r.workerStatusFn = fn
+	r.mu.Unlock()
+}
+
+func (r *Runner) panicCallback() CrashHandler {
+	r.mu.Lock()
+	fn := r.onPanic
+	r.mu.Unlock()
+	return fn
+}
+
+// CurrentRunState derives the Runner's orthogonal AgentRunState.
+func (r *Runner) CurrentRunState() protocol.AgentRunState {
+	if r.paused.Load() {
+		return protocol.RunStatePaused
+	}
+	switch r.StreamState() {
+	case "auth_required":
+		return protocol.RunStateAuthRequired
+	case "quota_exceeded":
+		return protocol.RunStateQuotaExceeded
+	case "online":
+		for _, code := range r.HealthWarnings() {
+			if protocol.HealthCodeSeverity(code) != "info" {
+				return protocol.RunStateOnlineDegraded
+			}
+		}
+		if dt := r.Dependencies(); dt != nil {
+			for _, d := range dt.Snapshot() {
+				if isDegradedStatus(d.Status) {
+					return protocol.RunStateOnlineDegraded
+				}
+			}
+		}
+		return protocol.RunStateOnline
+	default:
+		return protocol.RunStateReconnecting
+	}
+}
+
+func (r *Runner) healthSnapshotItems() []protocol.HealthSnapshotItem {
+	snaps := r.HealthSnapshot()
+	if len(snaps) == 0 {
+		return nil
+	}
+	out := make([]protocol.HealthSnapshotItem, 0, len(snaps))
+	for _, w := range snaps {
+		out = append(out, protocol.HealthSnapshotItem{
+			Code:     w.Code,
+			Severity: w.Severity,
+			Message:  w.Message,
+			Since:    w.Since,
+		})
+	}
+	return protocol.SanitizeHealthSnapshot(out)
+}
+
 // HealthSnapshot returns detailed structured health warnings.
 func (r *Runner) HealthSnapshot() []HealthWarning {
 	r.mu.Lock()
@@ -410,7 +500,8 @@ func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
 	}
 	r.lastRotateAttempt.Store(nowUnix)
 	r.callWG.Add(1)
-	go func(consoleURL string) {
+	consoleURL := cfgSnap.ConsoleURL
+	safeGo("token_rotate", r.logger, r.panicCallback(), func() {
 		defer r.callWG.Done()
 		defer r.rotateInFlight.Store(false)
 		rotCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -427,7 +518,7 @@ func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
 		if r.logger != nil {
 			r.logger.InfoContext(ctx, "rotated agent token seamlessly", "expires_at", rot.ExpiresAt)
 		}
-	}(cfgSnap.ConsoleURL)
+	})
 }
 
 // SetPaused toggles local execution pause (/local/v1/down & /local/v1/up).
@@ -649,8 +740,17 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		callSem:            make(chan struct{}, max(4, slots*2)),
 		rejectSem:          make(chan struct{}, 2),
 		healthTracker:      NewHealthTracker(nil),
+		deps:               NewDependencyTracker(nil),
 		startedAt:          time.Now().UTC(),
 	}
+	r.deps.SetHealthTracker(r.healthTracker)
+	r.deps.SetDeltaHandler(func() {
+		safeCall("dep_delta_hb", r.logger, r.panicCallback(), func() {
+			hbCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			r.sendHeartbeat(hbCtx)
+		})
+	})
 	r.rtc = NewRTCViewerManager(RTCViewerOptions{
 		Enabled: func() bool {
 			r.mu.Lock()
@@ -845,17 +945,20 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 func (r *Runner) Run(ctx context.Context) error {
 	runCtx, runCancel := context.WithCancel(ctx)
 	hbDone := make(chan struct{})
-	go func() {
+	safeGo("heartbeat_loop", r.logger, r.panicCallback(), func() {
 		defer close(hbDone)
 		r.heartbeatLoop(runCtx)
-	}()
+	})
 	nmDone := make(chan struct{})
-	go func() {
+	safeGo("netmon_loop", r.logger, r.panicCallback(), func() {
 		defer close(nmDone)
 		r.netmonLoop(runCtx)
-	}()
+	})
 	defer func() {
 		runCancel()
+		if r.deps != nil {
+			r.deps.Stop()
+		}
 		if r.rtc != nil {
 			r.rtc.Close()
 		}
@@ -1009,6 +1112,40 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		protocol.CapTokenRotateV1,
 		protocol.CapHealthReportV1,
 		protocol.CapAuthKeyV1,
+		protocol.CapDepHealthV1,
+		protocol.CapDiagProbeV1,
+	}
+	r.mu.Lock()
+	drainFn := r.incidentDrainFn
+	ackFn := r.incidentAckFn
+	wsFn := r.workerStatusFn
+	r.mu.Unlock()
+	if drainFn != nil {
+		capsExt = append(capsExt, protocol.CapIncidentSyncV1)
+	}
+	if wsFn != nil {
+		capsExt = append(capsExt, protocol.CapSupervisedWorkerV1)
+	}
+	var recentInc []protocol.AgentIncident
+	if drainFn != nil {
+		recentInc = drainFn(protocol.MaxIncidentsPerHeartbeat)
+	}
+	var workerStat *protocol.WorkerStatus
+	if wsFn != nil {
+		workerStat = wsFn()
+	}
+	var depSnap map[string]protocol.DependencyHealth
+	if r.deps != nil {
+		if freeDisk > 0 && freeDisk < 100*1024*1024 {
+			r.deps.Set(toolspec.DomainLocalEnv+":disk", protocol.DependencyHealth{
+				Status:        "degraded",
+				ErrorClass:    toolspec.ErrClassUnknown,
+				FreeDiskBytes: freeDisk,
+			})
+		} else if freeDisk >= 100*1024*1024 {
+			r.deps.RecordSuccess(toolspec.DomainLocalEnv + ":disk")
+		}
+		depSnap = r.deps.Snapshot()
 	}
 	if cfgSnap.Capabilities.AllowGitLab {
 		capsExt = append(capsExt, protocol.CapGitLabBridgeV1)
@@ -1047,6 +1184,12 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		CapVer:              protocol.CapVerCurrent,
 		CapabilitiesExt:     capsExt,
 		HealthCodes:         r.HealthWarnings(),
+		BeaconMode:          r.beaconMode,
+		RunState:            r.CurrentRunState(),
+		HealthSnapshot:      r.healthSnapshotItems(),
+		Dependencies:        depSnap,
+		WorkerStatus:        workerStat,
+		RecentIncidents:     recentInc,
 		LocalPolicyRevision: localRev,
 		SealingPubkey:       advPub,
 		AppliedConfigRev:    appliedCfgRev,
@@ -1060,10 +1203,19 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		} else {
 			r.setHealthWarning("console-unreachable")
 		}
+		if r.deps != nil {
+			r.deps.RecordFailure(toolspec.DomainConsoleHTTP, toolspec.ClassifyTransportError(toolspec.DomainConsoleHTTP, err))
+		}
 		if r.logger != nil && ctx.Err() == nil {
 			r.logger.WarnContext(ctx, "heartbeat failed", "error", err)
 		}
 		return
+	}
+	if r.deps != nil {
+		r.deps.RecordSuccess(toolspec.DomainConsoleHTTP)
+	}
+	if len(resp.AckedIncidentIDs) > 0 && ackFn != nil {
+		ackFn(resp.AckedIncidentIDs)
 	}
 	rtt := time.Since(tSend)
 	prevRTT := r.rttMS.Load()
@@ -1328,10 +1480,10 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			if hello.PolicyRevision > 0 && hello.PolicyRevision > r.PolicyRevision() {
 				localRev := r.PolicyRevision()
 				r.callWG.Add(1)
-				go func() {
+				safeGo("policy_pull", r.logger, r.panicCallback(), func() {
 					defer r.callWG.Done()
 					r.pullPolicy(streamCtx, localRev)
-				}()
+				})
 			}
 		case protocol.EventPing:
 		case protocol.EventToolCall:
@@ -1371,11 +1523,12 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			select {
 			case r.callSem <- struct{}{}:
 				r.callWG.Add(1)
-				go func(c protocol.CallRequest) {
+				c := call
+				safeGo("tool_call:"+c.Tool, r.logger, r.panicCallback(), func() {
 					defer r.callWG.Done()
 					defer func() { <-r.callSem }()
 					r.handleToolCall(ctx, c)
-				}(call)
+				})
 			default:
 				if r.logger != nil {
 					r.logger.WarnContext(ctx, "rejecting tool_call: concurrency limit reached", "call_id", call.CallID)
@@ -1450,7 +1603,13 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			consoleURL := r.cfg.ConsoleURL
 			r.mu.Unlock()
 			if cfgFn != nil {
-				ack := cfgFn(ctx, cfgEv)
+				var ack protocol.ConfigAckRequest
+				panicked, fp := safeCall("config_sync", r.logger, r.panicCallback(), func() {
+					ack = cfgFn(ctx, cfgEv)
+				})
+				if panicked {
+					ack = protocol.ConfigAckRequest{Revision: cfgEv.Revision, Status: "failed", Error: "internal panic recovered: " + fp}
+				}
 				if ack.Status == "applied" || ack.Status == "pending_restart" {
 					r.mu.Lock()
 					if cfgEv.Revision > r.appliedConfigRev {
@@ -1465,12 +1624,14 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 					r.PersistRemoteConfigState()
 				}
 				r.callWG.Add(1)
-				go func(a protocol.ConfigAckRequest, baseURL string) {
+				a := ack
+				baseURL := consoleURL
+				safeGo("config_ack", r.logger, r.panicCallback(), func() {
 					defer r.callWG.Done()
 					if err := doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/config/ack", r.getToken(), a, nil); err != nil && r.logger != nil && ctx.Err() == nil {
 						r.logger.WarnContext(ctx, "config ack POST failed", "revision", a.Revision, "status", a.Status, "error", err)
 					}
-				}(ack, consoleURL)
+				})
 			}
 		case protocol.EventSecretSealedPush:
 			var secEv protocol.SecretSealedPushEvent
@@ -1485,11 +1646,12 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			r.mu.Unlock()
 			if secFn != nil {
 				r.callWG.Add(1)
-				go func(e protocol.SecretSealedPushEvent) {
+				e := secEv
+				safeGo("secret_sealed_push", r.logger, r.panicCallback(), func() {
 					defer r.callWG.Done()
 					secFn(ctx, e)
 					r.PersistRemoteConfigState()
-				}(secEv)
+				})
 			}
 		case protocol.EventControlAction:
 			var actEv protocol.ControlActionEvent
@@ -1504,11 +1666,51 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			r.mu.Unlock()
 			if actFn != nil {
 				r.callWG.Add(1)
-				go func(e protocol.ControlActionEvent) {
+				e := actEv
+				safeGo("control_action", r.logger, r.panicCallback(), func() {
 					defer r.callWG.Done()
 					actFn(ctx, e)
-				}(actEv)
+				})
 			}
+		case protocol.EventDiagProbe:
+			var probeEv protocol.DiagProbeEvent
+			if err := json.Unmarshal([]byte(ev.Data), &probeEv); err != nil || !protocol.ValidateProbeID(probeEv.ProbeID) {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed diag_probe payload", "error", err)
+				}
+				continue
+			}
+			baseURL := r.cfgSnapshot().ConsoleURL
+			r.callWG.Add(1)
+			safeGo("diag_probe", r.logger, r.panicCallback(), func() {
+				defer r.callWG.Done()
+				var ws *protocol.WorkerStatus
+				r.mu.Lock()
+				wsFn := r.workerStatusFn
+				r.mu.Unlock()
+				if wsFn != nil {
+					ws = wsFn()
+				}
+				var depSnap map[string]protocol.DependencyHealth
+				if r.deps != nil {
+					depSnap = r.deps.Snapshot()
+				}
+				res := protocol.DiagProbeResult{
+					ProbeID:        probeEv.ProbeID,
+					NetworkClass:   string(r.CurrentRunState()),
+					ConsoleOK:      true,
+					HealthSnapshot: r.healthSnapshotItems(),
+					Dependencies:   depSnap,
+					WorkerStatus:   ws,
+					Timestamp:      time.Now().UTC(),
+				}
+				escaped := url.PathEscape(probeEv.ProbeID)
+				pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+				defer cancel()
+				if err := doJSON(pCtx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/diag/"+escaped, r.getToken(), res, nil); err != nil && r.logger != nil && ctx.Err() == nil {
+					r.logger.WarnContext(ctx, "diag_probe result POST failed", "probe_id", probeEv.ProbeID, "error", err)
+				}
+			})
 		case protocol.EventRTCSignal:
 			if r.rtc == nil {
 				continue
@@ -1618,7 +1820,12 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		}, nil)
 	}
 
-	res := r.exec.Execute(callCtx, call, emitChunk)
+	var res protocol.CallResult
+	if panicked, fp := safeCall("exec:"+call.Tool, r.logger, r.panicCallback(), func() {
+		res = r.exec.Execute(callCtx, call, emitChunk)
+	}); panicked {
+		res = panicCallResult("exec:"+call.Tool, fp)
+	}
 	durationMS := time.Since(started).Milliseconds()
 	errCode := string(res.ErrorCode)
 	if errCode == "" {

@@ -21,6 +21,10 @@ const (
 	CapSecretIntakeE2EV1   = "secret_intake_e2e_v1"
 	CapHotReloadFullV1     = "hot_reload_full_v1"
 	CapGitLabBridgeV1      = "gitlab_bridge_v1"
+	CapDepHealthV1         = "dep_health_v1"
+	CapIncidentSyncV1      = "incident_sync_v1"
+	CapDiagProbeV1         = "diag_probe_v1"
+	CapSupervisedWorkerV1  = "supervised_worker_v1"
 
 	// MaxExtCaps bounds named capability flags accepted per device.
 	MaxExtCaps = 64

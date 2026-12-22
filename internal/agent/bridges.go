@@ -145,7 +145,22 @@ type RuntimeBridges struct {
 	Wired         WiredBridges
 	EffectiveCaps protocol.AgentCapabilities
 	UnwiredCaps   []string
+	ghLocal       *localGitHubBridge
+	glLocal       *localGitLabBridge
 	closeFn       func()
+}
+
+// SetDependencyTracker attaches a shared DependencyTracker to local GitHub and GitLab bridges.
+func (rb *RuntimeBridges) SetDependencyTracker(dt *DependencyTracker) {
+	if rb == nil || dt == nil {
+		return
+	}
+	if rb.ghLocal != nil {
+		rb.ghLocal.deps = dt
+	}
+	if rb.glLocal != nil {
+		rb.glLocal.deps = dt
+	}
 }
 
 // Close stops background workers owned by runtime bridges.
@@ -190,6 +205,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	}
 	var gitHosts *GitHostStore
 	var ghLocal *localGitHubBridge
+	var glLocal *localGitLabBridge
 	var ghBridge tools.GitHubBridge
 	var glBridge tools.GitHubBridge
 	if stateDir != "" {
@@ -199,7 +215,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		}
 		if reg != nil && cfg.DataDir != "" {
 			ghLocal = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
-			glBridge = newLocalGitLabBridge(cfg.DataDir, reg, gitHosts)
+			glLocal = newLocalGitLabBridge(cfg.DataDir, reg, gitHosts)
+			glBridge = glLocal
 			ghBridge = newGitMuxBridge(ghLocal, glBridge, gitHosts, reg)
 		}
 	}
@@ -264,6 +281,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		Wired:         wired,
 		EffectiveCaps: EffectiveCapabilities(cfg.Capabilities, wired),
 		UnwiredCaps:   UnwiredCapabilities(cfg.Capabilities, wired),
+		ghLocal:       ghLocal,
+		glLocal:       glLocal,
 		closeFn:       closeFn,
 	}, nil
 }
