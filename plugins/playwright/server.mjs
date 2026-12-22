@@ -216,23 +216,44 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
         }
         try {
           if (typeof route.fetch === "function" && typeof route.fulfill === "function") {
-            const resp = await route.fetch({ maxRedirects: 0 });
-            const status = resp.status();
-            const loc = resp.headers?.()?.location;
-            if (status >= 300 && status < 400 && loc) {
-              const target = new URL(loc, reqUrl).toString();
-              const hopCheck = await resolveAndValidateTargetURL(target, policy, (h) => dns.lookup(h, { all: true }));
-              if (!hopCheck.ok) {
-                pushConsoleError(`blocked redirect: ${hopCheck.reason}`);
-                await route.abort("blockedbyclient");
-                return;
+            let resp;
+            try {
+              resp = await route.fetch({ maxRedirects: 0 });
+              const status = resp.status();
+              const hdrs = resp.headers?.() || {};
+              const locKey = Object.keys(hdrs).find((k) => k.toLowerCase() === "location");
+              const loc = locKey ? hdrs[locKey] : undefined;
+              if (status >= 300 && status < 400 && typeof loc === "string" && loc.trim()) {
+                let target;
+                try {
+                  target = new URL(loc, reqUrl).toString();
+                } catch {
+                  pushConsoleError("blocked malformed redirect location");
+                  await route.abort("blockedbyclient");
+                  return;
+                }
+                const hopCheck = await resolveAndValidateTargetURL(target, policy, (h) => dns.lookup(h, { all: true }));
+                if (!hopCheck.ok) {
+                  pushConsoleError(`blocked redirect: ${hopCheck.reason}`);
+                  await route.abort("blockedbyclient");
+                  return;
+                }
+              }
+              await route.fulfill({ response: resp });
+            } finally {
+              if (resp && typeof resp.dispose === "function") {
+                await resp.dispose().catch(() => {});
               }
             }
-            await route.fulfill({ response: resp });
             return;
           }
           await route.continue();
-        } catch { /* ignore closed page race */ }
+        } catch (err) {
+          pushConsoleError(`route handling failed: ${err?.message || String(err)}`);
+          try {
+            await route.abort("failed");
+          } catch { /* ignore closed page race */ }
+        }
       });
       page = await context.newPage();
       page.on("pageerror", (err) => pushConsoleError(err.message));

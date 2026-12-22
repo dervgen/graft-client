@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -57,6 +58,7 @@ func TestWaveADaemonStopTunnelStateAndRestartSerialization(t *testing.T) {
 		return nil
 	})
 
+	dc.Pause()
 	dc.StopTunnel()
 	if snap := dc.Snapshot(); snap.State != "auth_required" || snap.Paused {
 		t.Fatalf("StopTunnel masked auth_required: %+v", snap)
@@ -118,13 +120,30 @@ func TestWaveAPairWithAuthKeyRespectsConcurrentCancel(t *testing.T) {
 	<-started
 	pm.Cancel()
 	close(release)
-	if err := <-errCh; err == nil {
-		t.Fatal("expected PairWithAuthKey canceled by concurrent Cancel()")
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected PairWithAuthKey context.Canceled by concurrent Cancel(), got %v", err)
 	}
 	if pairedCalled.Load() {
 		t.Fatal("onPaired must not fire after concurrent Cancel()")
 	}
 	if _, err := LoadToken(cfg.TokenFile); err == nil {
 		t.Fatal("token must not be persisted after concurrent Cancel()")
+	}
+
+	// Failing PairWithAuthKey after a pending device-code poll must NOT leave pm.snap stuck at "pending".
+	pm2 := NewPairingManager(cfgPath, "1.2.0", false, nil)
+	pm2.mu.Lock()
+	pm2.snap = PairingSnapshot{State: "pending", UserCode: "ABCD-EFGH"}
+	pm2.mu.Unlock()
+	if _, err := pm2.PairWithAuthKey(context.Background(), AuthKeyPairingInput{
+		ConsoleURL: srv.URL + "/bad",
+		AgentName:  "race-agent",
+		MaxMode:    "read",
+		AuthKey:    "gkey1_bad_key_1234567890",
+	}); err == nil {
+		t.Fatal("expected PairWithAuthKey error on 404")
+	}
+	if st := pm2.Status().State; st != "error" {
+		t.Fatalf("expected pairing state 'error' after failed PairWithAuthKey, got %q", st)
 	}
 }

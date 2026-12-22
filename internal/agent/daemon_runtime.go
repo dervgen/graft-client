@@ -212,6 +212,9 @@ func (d *DaemonController) StopTunnel() {
 		stopFn()
 	}
 	d.paused.Store(false)
+	d.mu.Lock()
+	d.lastError = ""
+	d.mu.Unlock()
 	if r != nil {
 		r.SetPaused(false)
 		r.setToken("")

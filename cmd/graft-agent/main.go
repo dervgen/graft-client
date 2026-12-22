@@ -550,6 +550,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		}
 		stopSupervisedRunnerWait := func() bool {
 			runMu.Lock()
+			runGen++
 			cancel := runCancel
 			done := runDone
 			runMu.Unlock()
@@ -581,8 +582,14 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			if tErr != nil {
 				return fmt.Errorf("%w: %w", agent.ErrNotPaired, tErr)
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if agent.IsLoopbackURL(nextCfg.ConsoleURL) != agent.IsLoopbackURL(cfg.ConsoleURL) {
 				return errors.New("switching between loopback HTTP and remote HTTPS console URL requires restarting `graft-agent daemon`")
+			}
+			if nextCfg.MaxMode != cfg.MaxMode {
+				return errors.New("changing max_mode across re-pairing requires restarting `graft-agent daemon`")
 			}
 			if redactor != nil {
 				redactor.RegisterSecret(nextTok)
@@ -590,10 +597,12 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			if !stopSupervisedRunnerWait() {
 				return errors.New("previous daemon tunnel is still shutting down; retry shortly")
 			}
+			adapter.SetPermissions(nextCfg.Permissions)
 			nextRunnerCfg := nextCfg
 			nextRunnerCfg.Capabilities = rt.Bridges.EffectiveCaps
 			nextRunner, nErr := agent.NewRunner(nextRunnerCfg, nextTok, version, adapter, logger)
 			if nErr != nil {
+				dc.SetRunner(nil)
 				return nErr
 			}
 			nextRunner.SetActivityStore(act)

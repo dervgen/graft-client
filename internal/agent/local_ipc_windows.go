@@ -251,6 +251,11 @@ func (c *pipeOverlappedConn) Read(p []byte) (int, error) {
 	if errors.Is(err, syscall.Errno(errorIOPending)) {
 		n, wErr := waitOverlapped(c.h, &ol, loadDeadline(&c.readDL))
 		if wErr != nil {
+			if !c.closed.Load() {
+				if dl := loadDeadline(&c.readDL); !dl.IsZero() && !time.Now().Before(dl) {
+					return int(n), os.ErrDeadlineExceeded
+				}
+			}
 			if errors.Is(wErr, syscall.Errno(errorBrokenPipe)) || errors.Is(wErr, syscall.Errno(errorNoData)) || errors.Is(wErr, syscall.Errno(errorOperationAbort)) {
 				return int(n), io.EOF
 			}
@@ -297,6 +302,11 @@ func (c *pipeOverlappedConn) Write(p []byte) (int, error) {
 			clearOL()
 			total += int(n)
 			if wErr != nil {
+				if !c.closed.Load() {
+					if dl := loadDeadline(&c.writeDL); !dl.IsZero() && !time.Now().Before(dl) {
+						return total, os.ErrDeadlineExceeded
+					}
+				}
 				if errors.Is(wErr, syscall.Errno(errorBrokenPipe)) || errors.Is(wErr, syscall.Errno(errorNoData)) || errors.Is(wErr, syscall.Errno(errorOperationAbort)) {
 					return total, io.ErrClosedPipe
 				}
@@ -361,12 +371,12 @@ func (l *winPipeListener) Close() error {
 	h := l.activeH
 	fh := l.firstH
 	l.firstH = 0
+	if h != 0 && h != syscall.InvalidHandle {
+		_, _, _ = procCancelIoEx.Call(uintptr(h), 0)
+	}
 	l.activeMu.Unlock()
 	if fh != 0 && fh != syscall.InvalidHandle {
 		_ = syscall.CloseHandle(fh)
-	}
-	if h != 0 && h != syscall.InvalidHandle {
-		_, _, _ = procCancelIoEx.Call(uintptr(h), 0)
 	}
 	// Fallback wake if Accept is between CreateNamedPipeW and ConnectNamedPipe.
 	if p, err := syscall.UTF16PtrFromString(l.path); err == nil {

@@ -65,8 +65,10 @@ func runGitSafeBytes(ctx context.Context, dir string, extraEnv []string, stdin [
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 	}, extraEnv...)
-	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
-		env = append(env, "SystemRoot="+sysRoot)
+	for _, k := range []string{"SystemRoot", "SystemDrive", "TEMP", "TMP", "TMPDIR", "PATHEXT", "COMSPEC"} {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
 	}
 	cmd.Env = env
 	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)

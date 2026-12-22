@@ -351,7 +351,10 @@ function isPrivateOrLoopbackIPv4Int(n) {
   const u = n >>> 0;
   const a = (u >>> 24) & 0xff;
   const b = (u >>> 16) & 0xff;
+  const c = (u >>> 8) & 0xff;
   if (isForbiddenIPv4Int(u)) return true;
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
   if (a === 127) return true; // loopback DNS rebinding
   if (a === 10) return true; // RFC1918
   if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
@@ -365,10 +368,13 @@ function isForbiddenResolvedIP(ip) {
   const v6 = parseIPv6(ip);
   if (v6 !== null) {
     if (isLoopbackIPv6(v6)) return true;
-    if (
+    const isMapped =
       v6[0] === 0 && v6[1] === 0 && v6[2] === 0 &&
-      v6[3] === 0 && v6[4] === 0 && v6[5] === 0xffff
-    ) {
+      v6[3] === 0 && v6[4] === 0 && v6[5] === 0xffff;
+    const isTranslated =
+      v6[0] === 0 && v6[1] === 0 && v6[2] === 0 &&
+      v6[3] === 0 && v6[4] === 0xffff && v6[5] === 0;
+    if (isMapped || isTranslated) {
       return isPrivateOrLoopbackIPv4Int(((v6[6] << 16) | v6[7]) >>> 0);
     }
     return isForbiddenIPv6(v6);
