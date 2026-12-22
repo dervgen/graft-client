@@ -3,7 +3,6 @@ package tools
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -935,9 +934,10 @@ func buildProjectArgv(wsRoot, tool string, targets []string, profile string) ([]
 		return append([]string{"go", "build"}, targets...), nil
 	case "bazel", "bazelisk":
 		argv := []string{tool, "build"}
-		if profile == "release" {
+		switch profile {
+		case "release":
 			argv = append(argv, "-c", "opt")
-		} else if profile == "debug" {
+		case "debug":
 			argv = append(argv, "-c", "dbg")
 		}
 		if len(targets) == 0 {
@@ -950,9 +950,10 @@ func buildProjectArgv(wsRoot, tool string, targets []string, profile string) ([]
 			dir = targets[0]
 		}
 		argv := []string{"cmake", "--build", dir}
-		if profile == "release" {
+		switch profile {
+		case "release":
 			argv = append(argv, "--config", "Release")
-		} else if profile == "debug" {
+		case "debug":
 			argv = append(argv, "--config", "Debug")
 		}
 		return argv, nil
@@ -970,9 +971,10 @@ func buildProjectArgv(wsRoot, tool string, targets []string, profile string) ([]
 		return append([]string{"vite", "build"}, targets...), nil
 	case "dotnet":
 		argv := []string{"dotnet", "build"}
-		if profile == "release" {
+		switch profile {
+		case "release":
 			argv = append(argv, "-c", "Release")
-		} else if profile == "debug" {
+		case "debug":
 			argv = append(argv, "-c", "Debug")
 		}
 		return append(argv, targets...), nil
@@ -1154,14 +1156,4 @@ func sortedMapKeys[V any](m map[string]V) []string {
 	}
 	slices.Sort(keys)
 	return keys
-}
-
-func parsePackageScriptsForContext(data []byte) map[string]string {
-	var pkg struct {
-		Scripts map[string]string `json:"scripts"`
-	}
-	if json.Unmarshal(data, &pkg) != nil {
-		return nil
-	}
-	return pkg.Scripts
 }
