@@ -170,6 +170,9 @@ func cmdLogin(args []string) error {
 		return err
 	}
 	origConsoleURL := strings.TrimRight(strings.TrimSpace(cfg.ConsoleURL), "/")
+	if normOrig, oErr := protocol.ValidateConsoleURL(cfg.ConsoleURL); oErr == nil {
+		origConsoleURL = normOrig
+	}
 	if *consoleURL != "" {
 		cfg.ConsoleURL = *consoleURL
 	}
@@ -217,14 +220,13 @@ func cmdLogin(args []string) error {
 		if !strings.HasPrefix(rawTok, protocol.AgentTokenPrefix) {
 			return errors.New("token from stdin must start with " + protocol.AgentTokenPrefix)
 		}
-		deviceID := cfg.AgentID
 		if origConsoleURL != "" && origConsoleURL != cfg.ConsoleURL {
-			deviceID = ""
+			cfg.AgentID = ""
 		}
 		tok = protocol.DeviceTokenResponse{
 			Token:     rawTok,
 			TokenType: "Bearer",
-			DeviceID:  deviceID,
+			DeviceID:  cfg.AgentID,
 		}
 	} else if rawAuthKey != "" {
 		reg, rErr := agent.RegisterWithAuthKey(ctx, cfg.ConsoleURL, rawAuthKey, protocol.AuthKeyRegisterRequest{

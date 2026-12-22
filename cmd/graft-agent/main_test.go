@@ -228,3 +228,60 @@ func TestHistoryLogsUIFallbackAndUIAPIGuards(t *testing.T) {
 		t.Fatalf("cmdLogout without token failed: %v", err)
 	}
 }
+
+func TestCmdLoginTokenStdinConsoleSwitch(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	tokPath := filepath.Join(tmp, "agent.token")
+	cfg := agent.DefaultConfig()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.TokenFile = tokPath
+	cfg.ConsoleURL = "HTTPS://CONSOLE-A.EXAMPLE.COM/"
+	cfg.AgentID = "agt_0123456789abcdef"
+	cfg.AgentName = "accept-box"
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	runStdinLogin := func(consoleURL, tok string) agent.Config {
+		t.Helper()
+		origStdin := os.Stdin
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.WriteString(tok + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		_ = w.Close()
+		os.Stdin = r
+		_, loginErr := captureStdout(t, func() error {
+			return cmdLogin([]string{"--config", cfgPath, "--console", consoleURL, "--token-stdin"})
+		})
+		os.Stdin = origStdin
+		_ = r.Close()
+		if loginErr != nil {
+			t.Fatalf("cmdLogin --token-stdin (%s): %v", consoleURL, loginErr)
+		}
+		loaded, err := agent.LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loaded
+	}
+
+	// Same console origin (different casing / trailing slash) preserves existing agent_id.
+	same := runStdinLogin("https://console-a.example.com", "gagt1_"+"token_same_origin_123")
+	if same.AgentID != "agt_0123456789abcdef" {
+		t.Fatalf("expected agent_id preserved for normalized same console URL, got %q", same.AgentID)
+	}
+
+	// Switching to a different console URL must clear stale agent_id.
+	switched := runStdinLogin("https://console-b.example.com", "gagt1_"+"token_other_origin_456")
+	if switched.AgentID != "" {
+		t.Fatalf("expected stale agent_id cleared when switching console URL, got %q", switched.AgentID)
+	}
+	if switched.ConsoleURL != "https://console-b.example.com" {
+		t.Fatalf("unexpected console URL after switch: %q", switched.ConsoleURL)
+	}
+}
