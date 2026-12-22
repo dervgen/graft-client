@@ -156,6 +156,49 @@ export interface DaemonEventPayload {
   data: unknown;
 }
 
+export type PairingState = "idle" | "pending" | "approved" | "denied" | "expired" | "error";
+
+export interface PairingSnapshot {
+  state: PairingState;
+  user_code?: string;
+  verification_uri?: string;
+  console_url?: string;
+  agent_name?: string;
+  agent_id?: string;
+  ephemeral?: boolean;
+  approval_status?: string;
+  expires_at?: string;
+  error?: string;
+}
+
+export interface StartPairingInput {
+  console_url?: string;
+  agent_name?: string;
+  max_mode?: "read" | "write" | "exec";
+}
+
+export interface AuthKeyPairingInput {
+  auth_key: string;
+  console_url?: string;
+  agent_name?: string;
+  max_mode?: "read" | "write" | "exec";
+  ephemeral?: boolean;
+  offline_gc_seconds?: number;
+}
+
+export interface RotateTokenResult {
+  ok: boolean;
+  device_id: string;
+  expires_at?: string;
+  prev_token_expires_at?: string;
+}
+
+export interface LogoutResult {
+  ok: boolean;
+  cleared_id?: string;
+  remote_revoke_warning?: string;
+}
+
 export interface GraftDesktopAPI {
   getStatus: () => Promise<unknown>;
   daemonUp?: () => Promise<unknown>;
@@ -166,6 +209,15 @@ export interface GraftDesktopAPI {
   runNetcheck?: () => Promise<Record<string, unknown>>;
   generateBugreport?: () => Promise<{ report_id: string; content: string }>;
   onDaemonEvent?: (cb: (payload: DaemonEventPayload) => void) => () => void;
+  startPairing?: (input?: StartPairingInput) => Promise<PairingSnapshot>;
+  pairWithAuthKey?: (input: AuthKeyPairingInput) => Promise<PairingSnapshot>;
+  getPairingStatus?: () => Promise<PairingSnapshot>;
+  cancelPairing?: () => Promise<PairingSnapshot>;
+  rotateToken?: () => Promise<RotateTokenResult>;
+  logout?: () => Promise<LogoutResult>;
+  startTunnel?: () => Promise<unknown>;
+  stopTunnel?: () => Promise<unknown>;
+  openExternalURL?: (url: string) => Promise<{ ok: boolean }>;
   getConfig: () => Promise<AgentConfig>;
   saveConfig: (cfg: AgentConfig) => Promise<AgentConfig>;
   checkProject: (dirPath: string) => Promise<{ ok: boolean; path: string; is_git: boolean; alias: string }>;

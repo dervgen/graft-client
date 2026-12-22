@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,6 +21,10 @@ let daemonMode = false;
 let daemonState = "stopped";
 let daemonPaused = false;
 let pendingApprovalCount = 0;
+let standalonePaired = false;
+let standaloneTunnelState = "stopped";
+let standaloneTunnelRunning = false;
+let trayPollTimer: NodeJS.Timeout | null = null;
 
 function resolveAgentBinary(): string {
   if (process.env.GRAFT_AGENT_BIN && process.env.GRAFT_AGENT_BIN.trim()) {
@@ -327,7 +331,11 @@ async function startLocalAPI(): Promise<void> {
   daemonState = "standalone";
   daemonPaused = false;
   pendingApprovalCount = 0;
+  standalonePaired = false;
+  standaloneTunnelState = "stopped";
+  standaloneTunnelRunning = false;
   updateTrayMenu();
+  startStandaloneTrayPoll();
 }
 
 async function callLocalAPI(method: string, route: string, body?: unknown): Promise<unknown> {
@@ -365,6 +373,59 @@ async function callLocalAPI(method: string, route: string, body?: unknown): Prom
   return parsed;
 }
 
+function isSafeExternalURL(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  try {
+    const u = new URL(trimmed);
+    if (u.username || u.password || u.hash) return null;
+    if (u.protocol === "https:") return u.toString();
+    if (u.protocol === "http:") {
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1" || host === "::1") return u.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function stopStandaloneTrayPoll(): void {
+  if (trayPollTimer) {
+    clearInterval(trayPollTimer);
+    trayPollTimer = null;
+  }
+}
+
+async function refreshStandaloneTrayState(): Promise<void> {
+  if (daemonMode || !agentRunning || !localBaseURL || !localToken) return;
+  try {
+    const st = (await callLocalAPI("GET", "/local/v1/status")) as {
+      paired?: boolean;
+      tunnel_state?: string;
+      tunnel_running?: boolean;
+    };
+    standalonePaired = Boolean(st?.paired);
+    standaloneTunnelState = typeof st?.tunnel_state === "string" ? st.tunnel_state : "stopped";
+    standaloneTunnelRunning = Boolean(st?.tunnel_running);
+    updateTrayMenu();
+  } catch {
+    // Keep last known tray state during transient errors.
+  }
+}
+
+function startStandaloneTrayPoll(): void {
+  stopStandaloneTrayPoll();
+  void refreshStandaloneTrayState();
+  trayPollTimer = setInterval(() => {
+    void refreshStandaloneTrayState();
+  }, 5000);
+}
+
 function registerIPC(): void {
   ipcMain.handle("graft:getStatus", () => callLocalAPI("GET", "/local/v1/status"));
   ipcMain.handle("graft:daemonUp", () => callLocalAPI("POST", "/local/v1/up"));
@@ -376,6 +437,41 @@ function registerIPC(): void {
   );
   ipcMain.handle("graft:runNetcheck", () => callLocalAPI("GET", "/local/v1/netcheck"));
   ipcMain.handle("graft:generateBugreport", () => callLocalAPI("POST", "/local/v1/bugreport"));
+  ipcMain.handle("graft:startPairing", (_ev, input?: unknown) =>
+    callLocalAPI("POST", "/local/v1/pair/start", input ?? {}),
+  );
+  ipcMain.handle("graft:pairWithAuthKey", (_ev, input: unknown) =>
+    callLocalAPI("POST", "/local/v1/pair/auth-key", input),
+  );
+  ipcMain.handle("graft:getPairingStatus", () => callLocalAPI("GET", "/local/v1/pair/status"));
+  ipcMain.handle("graft:cancelPairing", () => callLocalAPI("POST", "/local/v1/pair/cancel"));
+  ipcMain.handle("graft:rotateToken", () => callLocalAPI("POST", "/local/v1/auth/rotate"));
+  ipcMain.handle("graft:logout", async () => {
+    const res = await callLocalAPI("POST", "/local/v1/logout");
+    void refreshStandaloneTrayState();
+    return res;
+  });
+  ipcMain.handle("graft:startTunnel", async () => {
+    const res = await callLocalAPI("POST", "/local/v1/tunnel/start");
+    void refreshStandaloneTrayState();
+    return res;
+  });
+  ipcMain.handle("graft:stopTunnel", async () => {
+    const res = await callLocalAPI("POST", "/local/v1/tunnel/stop");
+    void refreshStandaloneTrayState();
+    return res;
+  });
+  ipcMain.handle("graft:openExternalURL", async (_ev, rawURL: string) => {
+    if (typeof rawURL !== "string") {
+      throw new Error("Invalid URL");
+    }
+    const safeURL = isSafeExternalURL(rawURL);
+    if (!safeURL) {
+      throw new Error("Refusing to open non-HTTPS (or non-loopback HTTP) URL");
+    }
+    await shell.openExternal(safeURL);
+    return { ok: true };
+  });
   ipcMain.handle("graft:getConfig", () => callLocalAPI("GET", "/local/v1/config"));
   ipcMain.handle("graft:saveConfig", (_ev, cfg: unknown) => callLocalAPI("PUT", "/local/v1/config", cfg));
   ipcMain.handle("graft:checkProject", (_ev, dirPath: string) =>
@@ -518,7 +614,9 @@ function updateTrayMenu(): void {
     ? "graft-agent · Stopped"
     : daemonMode
       ? `graft-agent · ${daemonPaused ? "Paused" : daemonState}${pendingApprovalCount > 0 ? ` (${pendingApprovalCount} approval)` : ""}`
-      : "graft-agent · Running";
+      : !standalonePaired
+        ? "graft-agent · Unpaired"
+        : `graft-agent · ${standaloneTunnelState === "stopped" ? "Disconnected" : standaloneTunnelState}`;
   tray.setToolTip(baseLabel);
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: baseLabel, enabled: false },
@@ -540,6 +638,15 @@ function updateTrayMenu(): void {
         },
       },
     );
+  } else if (agentRunning && standalonePaired) {
+    items.push({
+      label: standaloneTunnelRunning ? "Disconnect Tunnel" : "Connect Tunnel",
+      click: () => {
+        void callLocalAPI("POST", standaloneTunnelRunning ? "/local/v1/tunnel/stop" : "/local/v1/tunnel/start")
+          .then(() => refreshStandaloneTrayState())
+          .catch(() => undefined);
+      },
+    });
   }
   items.push(
     { type: "separator" },
@@ -607,6 +714,7 @@ async function createWindow(): Promise<void> {
 
 async function shutdownLocalAPI(): Promise<void> {
   stopWatchStream();
+  stopStandaloneTrayPoll();
   const proc = agentProc;
   const wasExternal = attachedToExternalDaemon;
   const baseURL = localBaseURL;
@@ -620,6 +728,9 @@ async function shutdownLocalAPI(): Promise<void> {
   daemonMode = false;
   daemonState = "stopped";
   daemonPaused = false;
+  standalonePaired = false;
+  standaloneTunnelState = "stopped";
+  standaloneTunnelRunning = false;
   pendingApprovalCount = 0;
   updateTrayMenu();
   if (wasExternal || !proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {

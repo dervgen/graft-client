@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/deviceauth"
 )
 
 func main() {
@@ -79,7 +80,7 @@ func main() {
 		_ = json.NewEncoder(w).Encode(protocol.DeviceCodeResponse{
 			DeviceCode:      dc,
 			UserCode:        "GRFT-DEMO",
-			VerificationURI: baseURL + "/console/pair?code=GRFT-DEMO",
+			VerificationURI: deviceauth.FormatVerificationURI(baseURL, "/console/pair", "GRFT-DEMO"),
 			ExpiresIn:       600,
 			Interval:        1,
 		})
@@ -91,8 +92,7 @@ func main() {
 		ok := approved[req.DeviceCode]
 		mu.Unlock()
 		if !ok {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "authorization_pending"})
+			deviceauth.WriteDeviceError(w, deviceauth.ErrPending)
 			return
 		}
 		fmt.Println("PAIR_APPROVED device_id=agt_000000000001")

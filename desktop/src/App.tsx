@@ -7,6 +7,7 @@ import type {
   GitAccountSummary,
   LogEntry,
   OperationRecord,
+  PairingSnapshot,
   PendingLocalApproval,
   ProjectConfig,
   PullRequestRecord,
@@ -42,6 +43,7 @@ import {
   PullRequestsPanel,
   SessionsPanel,
 } from "./components/AuditTables";
+import { ConnectionAuthCard } from "./components/ConnectionAuthCard";
 import {
   ApprovalPromptModal,
   DaemonToolbarActions,
@@ -106,6 +108,8 @@ export function App(): React.JSX.Element {
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [daemonBusy, setDaemonBusy] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [pairing, setPairing] = useState<PairingSnapshot>({ state: "idle" });
   const [pendingApprovals, setPendingApprovals] = useState<PendingLocalApproval[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
 
@@ -237,6 +241,12 @@ export function App(): React.JSX.Element {
       setStatus(st);
       setCfg(c);
       setSavedCfgSnapshot(normalizeConfigSnapshot(c));
+      setStatus(st);
+      if (st.pairing) {
+        setPairing(st.pairing);
+      }
+      setCfg(c);
+      setSavedCfgSnapshot(normalizeConfigSnapshot(c));
       setCfgErrors({});
       setAccounts(git.accounts ?? []);
     } catch (err) {
@@ -350,6 +360,171 @@ export function App(): React.JSX.Element {
       }
     });
   }, [loadAll, showNotice]);
+
+  useEffect(() => {
+    if (pairing.state !== "pending" || !window.graftDesktop?.getPairingStatus) return;
+    const timer = window.setInterval(() => {
+      void window.graftDesktop.getPairingStatus?.()
+        .then((snap) => {
+          setPairing(snap);
+          if (snap.state === "approved") {
+            showNotice({ tone: "success", text: `Paired as ${snap.agent_name || snap.agent_id || "device"}.` });
+            void loadAll(false);
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [loadAll, pairing.state, showNotice]);
+
+  useEffect(() => {
+    if (!status || status.daemon) return;
+    const active = status.tunnel_state === "starting" || status.tunnel_state === "connecting" || status.tunnel_state === "online";
+    if (!active && !status.external_tunnel_active) return;
+    const timer = window.setInterval(() => {
+      void (window.graftDesktop.getStatus() as Promise<AgentStatus>)
+        .then((st) => setStatus(st))
+        .catch(() => undefined);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [status]);
+
+  const handleStartPair = async () => {
+    if (!cfg || !window.graftDesktop.startPairing) return;
+    const url = cfg.console_url.trim();
+    if (!url) {
+      setCfgErrors((prev) => ({ ...prev, console_url: "Enter a Server URL first." }));
+      return;
+    }
+    setAuthBusy(true);
+    setError("");
+    try {
+      const snap = await window.graftDesktop.startPairing({
+        console_url: url,
+        agent_name: cfg.agent_name.trim(),
+        max_mode: cfg.max_mode,
+      });
+      setPairing(snap);
+      showNotice({ tone: "info", text: `Pairing started. Approve code ${snap.user_code ?? ""} in graft-console.` });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handlePairAuthKey = async (authKey: string, ephemeral: boolean) => {
+    if (!cfg || !window.graftDesktop.pairWithAuthKey) return;
+    setAuthBusy(true);
+    setError("");
+    try {
+      const snap = await window.graftDesktop.pairWithAuthKey({
+        auth_key: authKey,
+        console_url: cfg.console_url.trim(),
+        agent_name: cfg.agent_name.trim(),
+        max_mode: cfg.max_mode,
+        ephemeral,
+      });
+      setPairing(snap);
+      showNotice({ tone: "success", text: `Paired using pre-auth key (${snap.agent_id || "device"}).` });
+      await loadAll(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCancelPair = async () => {
+    if (!window.graftDesktop.cancelPairing) return;
+    setAuthBusy(true);
+    try {
+      const snap = await window.graftDesktop.cancelPairing();
+      setPairing(snap);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleOpenExternal = async (url: string) => {
+    if (!window.graftDesktop.openExternalURL) return;
+    try {
+      await window.graftDesktop.openExternalURL(url);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const handleConnectTunnel = async () => {
+    if (!window.graftDesktop.startTunnel) return;
+    setAuthBusy(true);
+    setError("");
+    try {
+      await window.graftDesktop.startTunnel();
+      showNotice({ tone: "info", text: "Connecting outbound tunnel to graft-console..." });
+      await loadAll(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleDisconnectTunnel = async () => {
+    if (!window.graftDesktop.stopTunnel) return;
+    setAuthBusy(true);
+    setError("");
+    try {
+      await window.graftDesktop.stopTunnel();
+      showNotice({ tone: "info", text: "Outbound tunnel disconnected." });
+      await loadAll(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRotateToken = async () => {
+    if (!window.graftDesktop.rotateToken) return;
+    setAuthBusy(true);
+    setError("");
+    try {
+      const res = await window.graftDesktop.rotateToken();
+      showNotice({
+        tone: "success",
+        text: `Token rotated for ${res.device_id || "device"}${res.expires_at ? ` (expires ${formatTS(res.expires_at)})` : ""}.`,
+      });
+      await loadAll(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (!window.graftDesktop.logout) return;
+    setAuthBusy(true);
+    setError("");
+    try {
+      const res = await window.graftDesktop.logout();
+      setPairing({ state: "idle" });
+      showNotice({
+        tone: res.remote_revoke_warning ? "warn" : "info",
+        text: res.remote_revoke_warning
+          ? `Signed out locally (remote revoke warning: ${res.remote_revoke_warning}).`
+          : "Signed out and removed local device token.",
+      });
+      await loadAll(false);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const handleToggleDaemonPause = async () => {
     if (!status?.daemon) return;
@@ -713,13 +888,17 @@ export function App(): React.JSX.Element {
               <span
                 className={`status-dot ${
                   status?.daemon
-                    ? status.paused || status.state === "paused" || status.state === "auth_required"
+                    ? status.paused || status.state === "paused" || status.state === "auth_required" || status.state === "quota_exceeded"
                       ? "status-dot--warn"
                       : status.state === "online"
                         ? "status-dot--ok"
                         : "status-dot--warn"
                     : status?.paired
-                      ? "status-dot--ok"
+                      ? status.tunnel_state === "online" || status.external_tunnel_active
+                        ? "status-dot--ok"
+                        : status.tunnel_state === "auth_required" || status.tunnel_state === "quota_exceeded" || status.tunnel_state === "error"
+                          ? "status-dot--warn"
+                          : "status-dot--ok"
                       : "status-dot--warn"
                 }`}
                 aria-hidden="true"
@@ -731,11 +910,23 @@ export function App(): React.JSX.Element {
                       ? "Paused"
                       : status.state === "auth_required"
                         ? "Auth required"
-                        : status.state === "online"
-                          ? "Online"
-                          : status.state || "Connecting"
+                        : status.state === "quota_exceeded"
+                          ? "Quota exceeded"
+                          : status.state === "online"
+                            ? "Online"
+                            : status.state || "Connecting"
                     : status.paired
-                      ? "Paired"
+                      ? status.tunnel_state === "online"
+                        ? "Online"
+                        : status.tunnel_state === "connecting" || status.tunnel_state === "starting"
+                          ? "Connecting"
+                          : status.tunnel_state === "auth_required"
+                            ? "Auth required"
+                            : status.tunnel_state === "quota_exceeded"
+                              ? "Quota exceeded"
+                              : status.external_tunnel_active
+                                ? "CLI active"
+                                : "Paired"
                       : "Unpaired"
                   : bridgeMissing
                     ? "Unavailable"
@@ -999,6 +1190,24 @@ export function App(): React.JSX.Element {
                   <span className="kpi-sub">AES-256-GCM <IconArrowRight className="icon-sm" /></span>
                 </button>
               </div>
+
+              <ConnectionAuthCard
+                status={status}
+                consoleURL={cfg.console_url}
+                agentName={cfg.agent_name}
+                pairing={pairing}
+                busy={authBusy}
+                copiedKey={copiedKey}
+                onCopy={(k, v) => void handleCopy(k, v)}
+                onStartPair={() => void handleStartPair()}
+                onPairAuthKey={(key, eph) => void handlePairAuthKey(key, eph)}
+                onCancelPair={() => void handleCancelPair()}
+                onOpenBrowser={(u) => void handleOpenExternal(u)}
+                onConnect={() => void handleConnectTunnel()}
+                onDisconnect={() => void handleDisconnectTunnel()}
+                onRotateToken={() => void handleRotateToken()}
+                onLogout={() => void handleLogout()}
+              />
 
               <form
                 className="card"

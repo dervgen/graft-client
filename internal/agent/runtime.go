@@ -1,0 +1,219 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/workspace"
+)
+
+// RuntimeOptions configures shared agent runtime construction for CLI run, daemon,
+// and in-process Electron TunnelManager execution.
+type RuntimeOptions struct {
+	Config          Config
+	Token           string
+	Version         string
+	HasBwrap        bool
+	Activity        *ActivityStore
+	Redactor        *telemetry.Redactor
+	Logger          *slog.Logger
+	ApprovalHandler func(context.Context, protocol.CallRequest, *PermissionRule) bool
+	OnPolicySync    func(protocol.PolicyDocument)
+}
+
+// Runtime holds all initialized stores, bridges, plugins, and the outbound Runner.
+type Runtime struct {
+	StateDir   string
+	Tier       protocol.SandboxTier
+	Registry   *workspace.Registry
+	Bridges    RuntimeBridges
+	Executor   *tools.Executor
+	PluginHost *PluginHost
+	Adapter    *ToolsExecutorAdapter
+	Runner     *Runner
+}
+
+// Close shuts down plugins, executor resources, and runtime bridges in reverse order.
+func (rt *Runtime) Close() {
+	if rt == nil {
+		return
+	}
+	if rt.PluginHost != nil {
+		rt.PluginHost.Close()
+	}
+	if rt.Executor != nil {
+		rt.Executor.Close()
+	}
+	rt.Bridges.Close()
+}
+
+// BuildRuntime constructs the local execution runtime shared across `run`, `daemon`,
+// and `ui-api` managed tunnels. The caller owns `ctx` for plugin lifetimes and must call Close.
+func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
+	cfg := opts.Config
+	if err := ValidateConfig(cfg); err != nil {
+		return nil, fmt.Errorf("invalid agent config: %w", err)
+	}
+	maxMode, err := workspace.ParseMode(cfg.MaxMode)
+	if err != nil {
+		return nil, err
+	}
+	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, opts.HasBwrap)
+	stateDir := filepath.Join(cfg.DataDir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	reg, err := workspace.NewPersistentRegistry(filepath.Join(stateDir, "workspaces.json"))
+	if err != nil {
+		return nil, err
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	redactor := opts.Redactor
+	if redactor == nil {
+		redactor = telemetry.NewRedactor()
+		if opts.Token != "" {
+			redactor.RegisterSecret(opts.Token)
+		}
+	}
+
+	effectiveProfiles := cfg.CommandProfiles
+	if len(effectiveProfiles) == 0 {
+		effectiveProfiles = tools.DefaultEnabledProfileIDs()
+	}
+	effectiveAllowed := cfg.AllowedCommands
+	if len(effectiveAllowed) == 0 {
+		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
+	}
+
+	bridges, err := BuildRuntimeBridges(cfg, stateDir, reg, logger)
+	if err != nil {
+		return nil, err
+	}
+	if len(bridges.UnwiredCaps) > 0 {
+		logger.Warn("some configured capabilities lack wired runtime bridges and will be reported disabled", "unwired", bridges.UnwiredCaps)
+	}
+	var ghRead, ghWrite *bool
+	if bridges.EffectiveCaps.AllowGitHub {
+		r, w := bridges.EffectiveCaps.AllowGitHubRead, bridges.EffectiveCaps.AllowGitHubWrite
+		ghRead, ghWrite = &r, &w
+	}
+
+	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
+		Registry:           reg,
+		Notes:              bridges.Notes,
+		Fleets:             bridges.Fleets,
+		Fleet:              bridges.Fleet,
+		Reviews:            bridges.Reviews,
+		Forker:             bridges.Forker,
+		MirrorLister:       bridges.MirrorLister,
+		GitHub:             bridges.GitHub,
+		InitEnv:            bridges.InitEnv,
+		RemoteRunner:       bridges.RemoteRunner,
+		MaxMode:            maxMode,
+		DataDir:            cfg.DataDir,
+		MaxExecConcurrency: cfg.MaxExecConcurrency,
+		SandboxTmpfsBytes:  int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
+		MaxMemoryBytes:     int64(cfg.Resources.MaxMemoryMB) * 1024 * 1024,
+		MaxWorkspaceBytes:  int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
+		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
+		IsLoopbackListen:   IsLoopbackURL(cfg.ConsoleURL),
+		AllowedCommands:    effectiveAllowed,
+		CommandProfiles:    effectiveProfiles,
+		CustomCommands:     cfg.CustomCommands,
+		Capabilities: tools.CapabilityPolicy{
+			AllowMCPFork:        bridges.EffectiveCaps.AllowFork,
+			AllowMCPGitHub:      bridges.EffectiveCaps.AllowGitHub,
+			AllowMCPGitHubRead:  ghRead,
+			AllowMCPGitHubWrite: ghWrite,
+			AllowMCPInitEnv:     bridges.EffectiveCaps.AllowInitEnv,
+			AllowMCPSSH:         bridges.EffectiveCaps.AllowSSH,
+			AllowMCPColab:       bridges.EffectiveCaps.AllowColab,
+			AllowMCPFleet:       bridges.EffectiveCaps.AllowFleet,
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		bridges.Close()
+		return nil, err
+	}
+
+	pluginHost := NewPluginHost(redactor)
+	if gr, grErr := LoadGlobalRulesSummary(cfg); grErr != nil {
+		logger.Warn("failed to load user global AGENTS.md", "error", grErr)
+	} else if gr != nil {
+		logger.Info("loaded user global AGENTS.md", "path", gr.Path, "bytes", gr.Bytes, "truncated", gr.Truncated)
+	}
+	for id, pcfg := range cfg.Plugins {
+		if !pcfg.Enabled {
+			continue
+		}
+		descs, pErr := pluginHost.Start(ctx, id, pcfg)
+		if pErr != nil {
+			logger.Warn("failed to start optional plugin", "plugin", id, "error", pErr)
+			continue
+		}
+		logger.Info("started local MCP plugin", "plugin", id, "tools", len(descs))
+	}
+
+	approvalFn := opts.ApprovalHandler
+	if approvalFn == nil {
+		approvalFn = func(_ context.Context, req protocol.CallRequest, rule *PermissionRule) bool {
+			action, resource := "", ""
+			if rule != nil {
+				action, resource = rule.Action, rule.Resource
+			}
+			logger.Warn("local permission rule requires approval; denying in non-interactive mode", "tool", req.Tool, "rule_action", action, "rule_resource", resource)
+			return false
+		}
+	}
+	adapter := &ToolsExecutorAdapter{
+		Executor:        execSvc,
+		Registry:        reg,
+		Redactor:        redactor,
+		PluginHost:      pluginHost,
+		Permissions:     cfg.Permissions,
+		ApprovalHandler: approvalFn,
+		SandboxKind:     tier,
+	}
+
+	runnerCfg := cfg
+	runnerCfg.Capabilities = bridges.EffectiveCaps
+	runner, err := NewRunner(runnerCfg, opts.Token, opts.Version, adapter, logger)
+	if err != nil {
+		pluginHost.Close()
+		execSvc.Close()
+		bridges.Close()
+		return nil, err
+	}
+	if opts.Activity != nil {
+		runner.SetActivityStore(opts.Activity)
+	}
+	runner.SetPluginHost(pluginHost)
+	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
+	if opts.OnPolicySync != nil {
+		runner.SetPolicySyncHandler(opts.OnPolicySync)
+	} else {
+		runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
+			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
+		})
+	}
+	return &Runtime{
+		StateDir:   stateDir,
+		Tier:       tier,
+		Registry:   reg,
+		Bridges:    bridges,
+		Executor:   execSvc,
+		PluginHost: pluginHost,
+		Adapter:    adapter,
+		Runner:     runner,
+	}, nil
+}

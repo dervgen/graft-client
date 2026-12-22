@@ -6,13 +6,13 @@ import { formatTS, type AgentStatus } from "../types";
 
 // Keys match graft-client/protocol/health.go (synced byte-for-byte with graft-server/internal/protocol/health.go).
 const HEALTH_CODE_LABELS: Record<string, string> = {
-  "not-paired": "Agent is not paired yet. Run `graft-agent login`.",
+  "not-paired": "Agent is not paired yet. Click Sign in with Browser below or run `graft-agent login`.",
   "console-unreachable": "Unable to reach graft-console. Run `graft-agent netcheck` to diagnose.",
   "sse-read-timeout": "SSE tunnel timed out without pings and is reconnecting.",
   "captive-portal": "Network appears to intercept HTTPS/SSE traffic (captive portal).",
   "clock-skew": "System clock skew exceeds 30s relative to graft-console.",
   "policy-stale": "Local policy revision lags behind graft-console and is resyncing.",
-  "token-expiring-soon": "Device token expires soon. Run `graft-agent auth rotate` or re-pair.",
+  "token-expiring-soon": "Device token expires soon. Click Rotate Token below or run `graft-agent auth rotate`.",
   "client-outdated": "A newer graft-agent release is recommended. Run `graft-agent update --check`.",
   "sandbox-degraded": "Sandbox is degraded or unsandboxed exec is enabled.",
   "relay-degraded": "Control-plane relay listener is reconnecting.",

@@ -158,6 +158,49 @@ export interface DaemonEventPayload {
   data: unknown;
 }
 
+export type PairingState = "idle" | "pending" | "approved" | "denied" | "expired" | "error";
+
+export interface PairingSnapshot {
+  state: PairingState;
+  user_code?: string;
+  verification_uri?: string;
+  console_url?: string;
+  agent_name?: string;
+  agent_id?: string;
+  ephemeral?: boolean;
+  approval_status?: string;
+  expires_at?: string;
+  error?: string;
+}
+
+export interface StartPairingInput {
+  console_url?: string;
+  agent_name?: string;
+  max_mode?: "read" | "write" | "exec";
+}
+
+export interface AuthKeyPairingInput {
+  auth_key: string;
+  console_url?: string;
+  agent_name?: string;
+  max_mode?: "read" | "write" | "exec";
+  ephemeral?: boolean;
+  offline_gc_seconds?: number;
+}
+
+export interface RotateTokenResult {
+  ok: boolean;
+  device_id: string;
+  expires_at?: string;
+  prev_token_expires_at?: string;
+}
+
+export interface LogoutResult {
+  ok: boolean;
+  cleared_id?: string;
+  remote_revoke_warning?: string;
+}
+
 const api = {
   getStatus: () => ipcRenderer.invoke("graft:getStatus"),
   daemonUp: () => ipcRenderer.invoke("graft:daemonUp"),
@@ -169,6 +212,17 @@ const api = {
   runNetcheck: (): Promise<Record<string, unknown>> => ipcRenderer.invoke("graft:runNetcheck"),
   generateBugreport: (): Promise<{ report_id: string; content: string }> =>
     ipcRenderer.invoke("graft:generateBugreport"),
+  startPairing: (input?: StartPairingInput): Promise<PairingSnapshot> =>
+    ipcRenderer.invoke("graft:startPairing", input),
+  pairWithAuthKey: (input: AuthKeyPairingInput): Promise<PairingSnapshot> =>
+    ipcRenderer.invoke("graft:pairWithAuthKey", input),
+  getPairingStatus: (): Promise<PairingSnapshot> => ipcRenderer.invoke("graft:getPairingStatus"),
+  cancelPairing: (): Promise<PairingSnapshot> => ipcRenderer.invoke("graft:cancelPairing"),
+  rotateToken: (): Promise<RotateTokenResult> => ipcRenderer.invoke("graft:rotateToken"),
+  logout: (): Promise<LogoutResult> => ipcRenderer.invoke("graft:logout"),
+  startTunnel: () => ipcRenderer.invoke("graft:startTunnel"),
+  stopTunnel: () => ipcRenderer.invoke("graft:stopTunnel"),
+  openExternalURL: (url: string): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:openExternalURL", url),
   onDaemonEvent: (cb: (payload: DaemonEventPayload) => void): (() => void) => {
     const listener = (_ev: Electron.IpcRendererEvent, payload: DaemonEventPayload) => cb(payload);
     ipcRenderer.on("graft:daemonEvent", listener);

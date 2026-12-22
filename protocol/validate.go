@@ -3,11 +3,11 @@ package protocol
 import (
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/dervgen/graft-common/deviceauth"
 )
 
 var (
@@ -15,7 +15,6 @@ var (
 	agentIDPattern  = regexp.MustCompile(`^agt_[a-f0-9]{12,32}$`)
 	pluginIDPattern = regexp.MustCompile(`^plg_[a-f0-9]{12,32}$`)
 	callIDPattern   = regexp.MustCompile(`^call_[a-f0-9]{16,32}$`)
-	userCodePattern = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4}$`)
 	progNamePattern = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 	ansiEscapeRE    = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 )
@@ -54,47 +53,12 @@ func ValidateCallID(id string) error {
 
 // ValidateUserCode checks human-readable pairing codes (e.g. "GRFT-7K4M").
 func ValidateUserCode(code string) error {
-	if !userCodePattern.MatchString(strings.ToUpper(strings.TrimSpace(code))) {
-		return fmt.Errorf("protocol: invalid user_code %q", code)
-	}
-	return nil
+	return deviceauth.ValidateUserCode(code)
 }
 
 // ValidateConsoleURL ensures agents and plugins only connect to HTTPS origins (HTTP allowed on loopback only).
 func ValidateConsoleURL(raw string) (string, error) {
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < 0x20 || raw[i] == 0x7f {
-			return "", errors.New("protocol: console URL must not contain control characters")
-		}
-	}
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if trimmed == "" {
-		return "", errors.New("protocol: console URL is required")
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("protocol: invalid console URL %q", raw)
-	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("protocol: console URL must not include userinfo, query, or fragment")
-	}
-	scheme := strings.ToLower(u.Scheme)
-	switch scheme {
-	case "https":
-	case "http":
-		host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
-		if host != "localhost" {
-			ip := net.ParseIP(host)
-			if ip == nil || !ip.IsLoopback() {
-				return "", errors.New("protocol: console URL must use https:// (http:// permitted on loopback only)")
-			}
-		}
-	default:
-		return "", fmt.Errorf("protocol: unsupported console URL scheme %q", u.Scheme)
-	}
-	u.Scheme = scheme
-	u.Host = strings.ToLower(u.Host)
-	return strings.TrimRight(u.String(), "/"), nil
+	return deviceauth.ValidateServerURL(raw)
 }
 
 // ValidateChunk enforces bounded streaming stdout/stderr uploads.

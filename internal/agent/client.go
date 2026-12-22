@@ -24,6 +24,7 @@ import (
 	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/backoff"
 	"github.com/dervgen/graft-common/clock"
+	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/diskfree"
 )
 
@@ -538,9 +539,29 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 	return r, nil
 }
 
+func newDeviceAuthClient(cli *http.Client) *deviceauth.Client {
+	return &deviceauth.Client{
+		HTTPClient:      cli,
+		ProtocolHeader:  "X-Graft-Protocol",
+		ProtocolVersion: protocol.ProtocolVersion,
+	}
+}
+
+func tokenRespFromDeviceAuth(in deviceauth.TokenResponse) protocol.DeviceTokenResponse {
+	return protocol.DeviceTokenResponse{
+		Token:     in.Token,
+		TokenType: in.TokenType,
+		DeviceID:  in.DeviceID,
+		UserID:    in.UserID,
+		MaxMode:   in.MaxMode,
+		Scopes:    in.Scopes,
+		ExpiresAt: in.ExpiresAt,
+	}
+}
+
 // StartDevicePairing initiates RFC 8628-style pairing with graft-console.
 func StartDevicePairing(ctx context.Context, consoleURL string, req protocol.DeviceCodeRequest) (protocol.DeviceCodeResponse, error) {
-	base, err := protocol.ValidateConsoleURL(consoleURL)
+	base, err := deviceauth.ValidateServerURL(consoleURL)
 	if err != nil {
 		return protocol.DeviceCodeResponse{}, err
 	}
@@ -550,50 +571,44 @@ func StartDevicePairing(ctx context.Context, consoleURL string, req protocol.Dev
 	if req.Arch == "" {
 		req.Arch = runtime.GOARCH
 	}
-	var resp protocol.DeviceCodeResponse
-	if err := doJSON(ctx, newAgentHTTPClient(15*time.Second), http.MethodPost, base+"/api/v1/agent/device/code", "", req, &resp); err != nil {
+	cr, err := newDeviceAuthClient(newAgentHTTPClient(deviceauth.DefaultHTTPTimeout)).Start(ctx, base+"/api/v1/agent/device/code", req)
+	if err != nil {
 		return protocol.DeviceCodeResponse{}, err
 	}
-	return resp, nil
+	return protocol.DeviceCodeResponse{
+		DeviceCode:      cr.DeviceCode,
+		UserCode:        cr.UserCode,
+		VerificationURI: cr.VerificationURI,
+		ExpiresIn:       cr.ExpiresIn,
+		Interval:        cr.Interval,
+	}, nil
+}
+
+// PollDevicePairingWithOptions polls until approved, denied, expired, or ctx expires.
+func PollDevicePairingWithOptions(ctx context.Context, consoleURL, deviceCode string, opts deviceauth.PollOptions) (protocol.DeviceTokenResponse, error) {
+	base, err := deviceauth.ValidateServerURL(consoleURL)
+	if err != nil {
+		return protocol.DeviceTokenResponse{}, err
+	}
+	tok, err := newDeviceAuthClient(newAgentHTTPClient(deviceauth.DefaultHTTPTimeout)).Poll(ctx, base+"/api/v1/agent/device/token", deviceCode, opts)
+	if err != nil {
+		return protocol.DeviceTokenResponse{}, err
+	}
+	return tokenRespFromDeviceAuth(tok), nil
 }
 
 // PollDevicePairing polls until the operator approves or denies the pairing code or ctx expires.
 func PollDevicePairing(ctx context.Context, consoleURL, deviceCode string, interval time.Duration) (protocol.DeviceTokenResponse, error) {
-	base, err := protocol.ValidateConsoleURL(consoleURL)
-	if err != nil {
-		return protocol.DeviceTokenResponse{}, err
-	}
-	if interval <= 0 {
-		interval = protocol.DevicePollIntervalSeconds * time.Second
-	}
-	cli := newAgentHTTPClient(15 * time.Second)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		var tok protocol.DeviceTokenResponse
-		err := doJSON(ctx, cli, http.MethodPost, base+"/api/v1/agent/device/token", "", protocol.DeviceTokenRequest{DeviceCode: deviceCode}, &tok)
-		if err == nil {
-			return tok, nil
-		}
-		if !strings.Contains(err.Error(), "authorization_pending") {
-			return protocol.DeviceTokenResponse{}, err
-		}
-		select {
-		case <-ctx.Done():
-			return protocol.DeviceTokenResponse{}, ctx.Err()
-		case <-ticker.C:
-		}
-	}
+	return PollDevicePairingWithOptions(ctx, consoleURL, deviceCode, deviceauth.PollOptions{Interval: interval})
 }
 
 // RevokeSelf asks graft-console to revoke the currently authenticated agent token.
 func RevokeSelf(ctx context.Context, consoleURL, token string) error {
-	base, err := protocol.ValidateConsoleURL(consoleURL)
+	base, err := deviceauth.ValidateServerURL(consoleURL)
 	if err != nil {
 		return err
 	}
-	return doJSON(ctx, newAgentHTTPClient(15*time.Second), http.MethodPost, base+"/api/v1/agent/logout", token, map[string]any{}, nil)
+	return newDeviceAuthClient(newAgentHTTPClient(deviceauth.DefaultHTTPTimeout)).Revoke(ctx, base+"/api/v1/agent/logout", token)
 }
 
 func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, body any, dst any) error {
@@ -630,7 +645,7 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 		return fmt.Errorf("agent http %s %s: unexpected HTML response (possible captive portal)", method, url)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("agent http %s %s: status %d: %s", method, url, resp.StatusCode, strings.TrimSpace(string(data)))
+		return deviceauth.ParseAPIError(resp.StatusCode, data)
 	}
 	if dst != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, dst); err != nil {
@@ -643,17 +658,19 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 // Run blocks until ctx is canceled, maintaining heartbeat, netmon, and reconnecting SSE
 // with jittered exponential backoff and read-idle watchdog protection.
 func (r *Runner) Run(ctx context.Context) error {
+	runCtx, runCancel := context.WithCancel(ctx)
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		r.heartbeatLoop(ctx)
+		r.heartbeatLoop(runCtx)
 	}()
 	nmDone := make(chan struct{})
 	go func() {
 		defer close(nmDone)
-		r.netmonLoop(ctx)
+		r.netmonLoop(runCtx)
 	}()
 	defer func() {
+		runCancel()
 		r.cancelAllInFlight()
 		<-hbDone
 		<-nmDone
@@ -661,24 +678,30 @@ func (r *Runner) Run(ctx context.Context) error {
 	}()
 
 	for {
-		if ctx.Err() != nil {
+		if runCtx.Err() != nil {
 			return ctx.Err()
 		}
 		clk := r.getClock()
-		connectedAt, err := r.runStreamOnce(ctx)
+		connectedAt, err := r.runStreamOnce(runCtx)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if deviceauth.IsFatalAuthError(err) {
+			if r.logger != nil {
+				r.logger.ErrorContext(runCtx, "agent SSE stream rejected with fatal auth or quota error; stopping reconnect loop", "error", err)
+			}
+			return err
 		}
 		if !connectedAt.IsZero() && clk.Since(connectedAt) >= r.getHealthyResetWindow() {
 			r.bo.Reset()
 		}
 		delay := r.bo.Next()
 		if r.logger != nil {
-			r.logger.WarnContext(ctx, "agent SSE stream disconnected; reconnecting", "error", err, "backoff", delay.String())
+			r.logger.WarnContext(runCtx, "agent SSE stream disconnected; reconnecting", "error", err, "backoff", delay.String())
 		}
 		timer := clk.NewTimer(delay)
 		select {
-		case <-ctx.Done():
+		case <-runCtx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-r.reconnectKick:
@@ -939,12 +962,16 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		apiErr := deviceauth.ParseAPIError(resp.StatusCode, body)
+		switch {
+		case resp.StatusCode == http.StatusPaymentRequired && deviceauth.IsFatalAuthError(apiErr):
+			r.setStreamState("quota_exceeded")
+		case deviceauth.IsFatalAuthError(apiErr) || resp.StatusCode == http.StatusForbidden:
 			r.setStreamState("auth_required")
-		} else {
+		default:
 			r.setStreamState("connecting")
 		}
-		return time.Time{}, fmt.Errorf("stream returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return time.Time{}, apiErr
 	}
 	if looksLikeCaptivePortal(resp.Header.Get("Content-Type"), nil) {
 		r.setHealthWarning("captive-portal")

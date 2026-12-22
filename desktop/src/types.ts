@@ -1,4 +1,4 @@
-import type { AgentConfig, LoggingConfig } from "./env";
+import type { AgentConfig, LoggingConfig, PairingSnapshot } from "./env";
 
 export type Tab = "overview" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
@@ -45,6 +45,12 @@ export interface AgentStatus {
   token_expires_at?: string;
   health_warnings?: string[];
   active_calls?: number;
+  pairing?: PairingSnapshot;
+  tunnel_state?: string;
+  tunnel_running?: boolean;
+  tunnel_error?: string;
+  connected_since?: string;
+  external_tunnel_active?: boolean;
 }
 
 export const TAB_TITLES: Record<Tab, string> = {
@@ -220,5 +226,29 @@ export function validateHostURL(raw: string): string | null {
     return null;
   } catch {
     return "Enter a valid URL, e.g. https://github.com.";
+  }
+}
+
+export function validateExternalBrowserURL(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "URL is required.";
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return "URL must not contain control characters.";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password || parsed.hash) {
+      return "URL must not contain userinfo or fragments.";
+    }
+    if (parsed.protocol === "https:") return null;
+    if (parsed.protocol === "http:") {
+      const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1" || host === "::1") return null;
+      return "Remote URLs must use https:// (http:// is allowed on loopback only).";
+    }
+    return "Only https:// or loopback http:// URLs may be opened.";
+  } catch {
+    return "Enter a valid URL.";
   }
 }
