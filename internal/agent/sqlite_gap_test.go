@@ -174,14 +174,22 @@ func TestSQLiteConcurrentRaceStress(t *testing.T) {
 }
 
 func TestSQLiteReadOnlyCorruptAndBusyFaultInjection(t *testing.T) {
-	t.Run("corrupt_header_fails_closed", func(t *testing.T) {
+	t.Run("corrupt_header_quarantines_and_recovers", func(t *testing.T) {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, auditDBFileName), []byte("not a valid sqlite database header"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, telemetry.NewRedactor()); err == nil {
-			_ = st.Close()
-			t.Fatal("expected NewActivityStore to fail on corrupt database header")
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, telemetry.NewRedactor())
+		if err != nil {
+			t.Fatalf("expected NewActivityStore to quarantine corrupt DB and recover, got %v", err)
+		}
+		defer func() { _ = st.Close() }()
+		if !st.WasDBQuarantined() {
+			t.Fatal("expected WasDBQuarantined() == true after corrupt database header")
+		}
+		matches, err := filepath.Glob(filepath.Join(dir, auditDBFileName+".corrupt.*"))
+		if err != nil || len(matches) == 0 {
+			t.Fatalf("expected quarantined .corrupt.* backup file, got matches=%v err=%v", matches, err)
 		}
 	})
 
