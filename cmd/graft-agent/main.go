@@ -435,11 +435,11 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
-	releaseLock, err := atomicfile.AcquireDirLock(stateDir)
+	stateLock, err := atomicfile.AcquireDirLock(stateDir)
 	if err != nil {
 		return fmt.Errorf("another graft-agent instance holds %s: %w", stateDir, err)
 	}
-	defer releaseLock()
+	defer func() { _ = stateLock.Close() }()
 	reg, err := workspace.NewPersistentRegistry(filepath.Join(stateDir, "workspaces.json"))
 	if err != nil {
 		return err
