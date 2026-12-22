@@ -97,6 +97,7 @@ function setupContentEnv({ pathname, initialStorage, deferGet }) {
     location,
     sentMessages,
     timers,
+    setTitle: (t) => { document.title = t; },
     resolveGet: () => getResolver && getResolver(),
     emitMutations: (records) => observerCallback && observerCallback(records),
     emitStorageChange: (changes) => {
@@ -245,6 +246,40 @@ test("content.js preserves loaded settings across concurrent conversation update
   env.location.pathname = "/app/chat_review";
   pendingClick();
   assert.equal(allow._clicked, 0, "click must be cancelled after SPA navigation into Review chat");
+});
+
+test("content.js avoids poisoning new conversation cid with stale document.title during SPA pushState", async () => {
+  const env = setupContentEnv({
+    pathname: "/app/chat_alpha",
+    initialStorage: { settings: { enabled: true, defaultMode: "auto" } },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const initialMeta = env.sentMessages.filter((m) => m.type === "SYNC_TAB_META").at(-1);
+  assert.equal(initialMeta.cid, "chat_alpha");
+  assert.equal(initialMeta.title, "Test Chat");
+
+  // Simulate pushState to chat_beta while document.title still reflects chat_alpha.
+  env.location.pathname = "/app/chat_beta";
+  const statusStale = await env.sendMessage({ type: "GET_TAB_STATUS" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(statusStale.cid, "chat_beta");
+  assert.equal(statusStale.title, "", "stale title from chat_alpha must not leak to chat_beta");
+  const betaStaleMeta = env.sentMessages.filter((m) => m.type === "SYNC_TAB_META").at(-1);
+  assert.equal(betaStaleMeta.cid, "chat_beta");
+  assert.equal(betaStaleMeta.title, "", "SYNC_TAB_META must not carry chat_alpha title onto chat_beta");
+
+  // Once document.title updates to chat_beta's real title, report it cleanly.
+  env.docEl.ownerDocument = null;
+  await env.sendMessage({ type: "RESCAN_NOW" });
+  const betaMetaCountBefore = env.sentMessages.filter((m) => m.type === "SYNC_TAB_META" && m.cid === "chat_beta").length;
+  // Mutate document title via GET_TAB_STATUS helper check in same sandbox.
+  env.setTitle("Beta Real Title - Google Gemini");
+  const statusFresh = await env.sendMessage({ type: "GET_TAB_STATUS" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(statusFresh.title, "Beta Real Title");
+  const betaMetaAfter = env.sentMessages.filter((m) => m.type === "SYNC_TAB_META" && m.cid === "chat_beta");
+  assert.equal(betaMetaAfter.length, betaMetaCountBefore + 1);
+  assert.equal(betaMetaAfter.at(-1).title, "Beta Real Title");
 });
 
 test("content.js MutationObserver rescans on text updates inside dialogs and tracked inline cards only", async () => {

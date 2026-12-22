@@ -87,8 +87,6 @@
 
   async function reportConversationMeta(force = false) {
     if (!currentCid) return;
-    const title = sanitizeConversationTitle(document.title);
-    if (title) currentTitle = title;
     const sig = `${currentCid}|${currentTitle}|${location.pathname}`;
     if (!force && sig === lastReportedMeta) return;
     lastReportedMeta = sig;
@@ -105,16 +103,20 @@
   }
 
   function syncConversationContext(forceReport = false) {
+    const prevTitle = currentTitle;
     const nextCid = extractConversationId(location.pathname);
     const nextTitle = sanitizeConversationTitle(document.title);
     const cidChanged = nextCid !== currentCid;
-    const titleChanged = nextTitle && nextTitle !== currentTitle;
+    let titleChanged = false;
     if (cidChanged) {
       currentCid = nextCid;
       policyEpoch += 1;
-    }
-    if (titleChanged) {
+      // Gemini SPA updates pathname before document.title; avoid poisoning the new cid with the previous title.
+      currentTitle = nextTitle && nextTitle !== prevTitle ? nextTitle : "";
+      titleChanged = Boolean(currentTitle);
+    } else if (nextTitle && nextTitle !== currentTitle) {
       currentTitle = nextTitle;
+      titleChanged = true;
     }
     recomputePolicy();
     if (cidChanged || titleChanged || forceReport) {

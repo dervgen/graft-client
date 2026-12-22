@@ -1,6 +1,6 @@
 {
   "extName": {
-    "message": "graft Web Plugin",
+    "message": "graft",
     "description": "在 Chrome 工具栏与扩展管理页显示的扩展名称。"
   },
   "extDescription": {

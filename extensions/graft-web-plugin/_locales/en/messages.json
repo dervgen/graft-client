@@ -1,6 +1,6 @@
 {
   "extName": {
-    "message": "graft Web Plugin",
+    "message": "graft",
     "description": "Extension name shown in Chrome toolbar and extensions page."
   },
   "extDescription": {
