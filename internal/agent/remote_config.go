@@ -75,18 +75,16 @@ func SaveRemoteConfigState(stateDir string, st RemoteConfigState) error {
 
 // TicketReplayGuard rejects replayed secret_sealed_push ticket IDs.
 type TicketReplayGuard struct {
-	mu      sync.Mutex
-	seen    map[string]struct{}
-	order   []string
-	persist string
+	mu    sync.Mutex
+	seen  map[string]struct{}
+	order []string
 }
 
 // NewTicketReplayGuard creates a replay guard optionally initialized with previously consumed IDs.
-func NewTicketReplayGuard(stateDir string, existing []string) *TicketReplayGuard {
+func NewTicketReplayGuard(_ string, existing []string) *TicketReplayGuard {
 	g := &TicketReplayGuard{
-		seen:    make(map[string]struct{}, len(existing)),
-		order:   make([]string, 0, len(existing)),
-		persist: stateDir,
+		seen:  make(map[string]struct{}, len(existing)),
+		order: make([]string, 0, len(existing)),
 	}
 	for _, id := range existing {
 		id = strings.TrimSpace(id)
