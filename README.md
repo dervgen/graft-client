@@ -47,8 +47,8 @@ flowchart LR
 
 | 组件 | 必需？ | 依赖 | 说明 |
 |---|:---:|---|---|
-| **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`）。独立完成配对、运行、配置、会话/命令/文件/PR 审计与日志查看。 |
-| **`desktop/`（Electron 桌面端）** | 可选 | Node `22+`、`pnpm 10+` | 零 Tecton 本地管理界面（强制 `contextIsolation` + `sandbox` + CSP `connect-src 'none'`），通过回环 `graft-agent ui-api` 管理配额、日志策略、目录白名单、Git 凭证与实时审计视图。 |
+| **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`）。提供单进程守护 `daemon`、OS 用户服务 `service`、无头 `--auth-key-file`/`--ephemeral` 接入、`auth rotate`、`netcheck`/`bugreport`、`update`、配置、审计与日志查看。 |
+| **`desktop/`（Electron 桌面端）** | 可选 | Node `22+`、`pnpm 10+` | 零 Tecton 本地管理界面（强制 `contextIsolation` + `sandbox` + CSP `connect-src 'none'`），优先接管运行中 `graft-agent daemon`（支持 loopback/Unix Socket `/watch` SSE、暂停/恢复、热重载、10 项健康警告横幅与 `EffectAsk` 审批弹窗；退出时不关闭外部 daemon），无守护时自动回退拉起 `ui-api`。 |
 | **`extensions/graft-web-plugin/`（Chrome MV3）** | 可选 | Chrome `114+` | 零构建伴生 Side Panel，提供 `Review`/`Ask`/`Auto`/`Turbo` 四档弹窗确认与中英双语时间线（零 RPC/`fetch`/`XHR` 拦截）。 |
 | **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | Node / `uvx` / Python（按需） | 独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 10 项社区预设，默认全关。 |
 | **`protocol/`** | 内置 | Go stdlib | 开放线协议契约（`contract.json`、`tools.json`、`plugin_tools.go`），与 `graft-server` 保持同步。 |
@@ -62,7 +62,9 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
 | 文件 | 职责 | 权限 / 安全 |
 |---|---|---|
 | `<ConfigDir>/agent.json` | 控制台 URL、资源上限、`allowed_roots`、日志轮转与保留策略 | `0600` 原子写入 |
-| `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌 | `0600` 原子写入 |
+| `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌（支持 `auth rotate` `.next` 原子验证切换与 24h 双令牌宽限） | `0600` 原子写入 |
+| `<DataDir>/state/daemon.json` | 运行中 `graft-agent daemon` 的 PID / Socket / loopback 发现信息（停机自动清理） | `0600` 原子写入 |
+| `<DataDir>/state/policy.json` | 控制面下发/拉取的最新权威策略快照（按 `policy_revision` 单调收敛） | `0600` 原子写入 |
 | `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT | AES-256-GCM，`0600` |
 | `<DataDir>/logs/agent.db` | 本地 SQLite (WAL) 结构化审计库（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；`secure_delete(ON)`，启动幂等回填旧 `operations.jsonl`） | `0600`（含 `-wal`/`-shm`），按 `retention_days` 自动清理 |
 | `<DataDir>/logs/operations.jsonl` | 兼容保留的旧版 JSONL 操作记录（自动导入 `agent.db`） | `0600` |
