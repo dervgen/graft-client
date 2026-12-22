@@ -43,13 +43,14 @@
 5. **Protocol & Catalog Parity**: Keep `internal/agent/plugin_catalog.json` byte-identical with `plugins/catalog.json`; keep all 20 files in `protocol/` (incl. `caps.go`, `config_types.go`, `contract.json`, `contract_test.go`, `dependencies.go`, `health.go`, `health_test.go`, `rtc_test.go`, `types.go`, `validate.go`, `plugin_tools.go`, `tools.json`, `tools_contract.go`) synced byte-for-byte with `graft-server/internal/protocol/`; keep `desktop/src/components/DaemonControls.tsx` health warning codes synced with `protocol/health.go`; keep `extensions/graft-web-plugin/shared/tools.js` passing `validate.mjs`.
 6. **Daemon IPC & OS Service Safety**: Unix sockets enforce `0600` (with `SO_PEERCRED` peer UID equality on Linux); Windows Named Pipes enforce current-user SID DACL, `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_OVERLAPPED` full-duplex I/O; Linux `systemd --user` units intentionally omit `NoNewPrivileges=true` and `PrivateTmp=true` to stay compatible with setuid `bwrap` and `/tmp` workspaces.
 7. **Self-Updater Fail-Closed**: `DefaultUpdatePubKeys` in `internal/agent/updater.go` stays empty in source; release builds inject real Ed25519 public keys via `just release` (`GRAFT_UPDATE_PUBKEYS` -> `-ldflags`) and sign manifests offline via `scripts/sign_release.go`. Never commit private keys.
+8. **UI Standards & Design Token SSOT**: Follow [docs/ui-standards.md](docs/ui-standards.md) (synced with [`graft-common/design-tokens/STANDARDS.md`](https://github.com/dervgen/graft-common/blob/main/design-tokens/STANDARDS.md)). Never hand-edit `protocol/design-tokens.json`, `desktop/src/tokens.generated.css`, or `extensions/graft-web-plugin/sidepanel/tokens.generated.css`; keep Desktop default palette `"indigo"` with zero undefined CSS classes (`css-classes.test.mjs`), and keep `tokens.generated.css` linked before `panel.css` with zero fractional px / inline styles.
 
 ## 4. Verification Gates
 
 ```bash
 just check            # fmt-check, vet, lint, test-race, build-all, hygiene
-just desktop-check    # desktop pnpm frozen install, lint, typecheck, check-no-tecton, build, test
-just ext-check        # Chrome MV3 unit tests + validate.mjs drift check
+just desktop-check    # desktop pnpm frozen install, lint, typecheck, check-no-tecton, css-classes, design-tokens, build, test
+just ext-check        # Chrome MV3 unit tests (incl. design-tokens) + validate.mjs drift check
 just playwright-test  # plugins/playwright policy & server tests
 ```
 
