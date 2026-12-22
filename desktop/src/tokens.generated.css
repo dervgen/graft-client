@@ -1,0 +1,67 @@
+/* GENERATED FROM graft-common/design-tokens/tokens.json (schema v1). DO NOT EDIT MANUALLY. */
+:root {
+  --canvas-light: #f7f8fb;
+  --canvas-dark: #0c0d10;
+  --sidebar-light: #eaeef3;
+  --sidebar-dark: #111216;
+  --surface-light: #ffffff;
+  --surface-dark: #1b1c23;
+  --surface-hover-light: #f2f3f7;
+  --surface-hover-dark: #252734;
+  --inset-light: #f2f3f7;
+  --inset-dark: #111216;
+
+  --text-light: #15161c;
+  --text-dark: #eceef5;
+  --text-secondary-light: #434857;
+  --text-secondary-dark: #b8bdd0;
+  --text-muted-light: #5e6476;
+  --text-muted-dark: #959bad;
+
+  --border-subtle-light: #dce2ea;
+  --border-subtle-dark: #2a2d3a;
+  --border-control-light: #728297;
+  --border-control-dark: #6b7280;
+
+  --accent-light: #4f46e5;
+  --accent-dark: #5258e2;
+  --accent-hover-light: #4338ca;
+  --accent-hover-dark: #4349cc;
+  --accent-on-light: #ffffff;
+  --accent-on-dark: #ffffff;
+  --accent-ink-light: #4338ca;
+  --accent-ink-dark: #8e96ff;
+  --accent-tint-light: #eef0ff;
+  --accent-tint-dark: #20234d;
+
+  --ok-ink-light: #166534;
+  --ok-ink-dark: #b6f0d3;
+  --ok-tint-light: #ecfdf5;
+  --ok-tint-dark: #162420;
+
+  --warn-ink-light: #92400e;
+  --warn-ink-dark: #fcd34d;
+  --warn-tint-light: #fffbeb;
+  --warn-tint-dark: #2c2211;
+
+  --danger-ink-light: #991b1b;
+  --danger-ink-dark: #ffb4c0;
+  --danger-solid-light: #b91c1c;
+  --danger-solid-dark: #b91c1c;
+  --danger-on-light: #ffffff;
+  --danger-on-dark: #ffffff;
+  --danger-tint-light: #fef2f2;
+  --danger-tint-dark: #2d161b;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+}

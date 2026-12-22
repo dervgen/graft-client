@@ -6,8 +6,8 @@
       meta.setAttribute("content", scheme === "light" || scheme === "dark" ? scheme : "light dark");
     }
     const palette = window.localStorage.getItem("graft-color-palette");
-    const allowed = ["teal", "white", "paper", "sky", "sage", "rose"];
-    document.documentElement.dataset.palette = allowed.includes(palette || "") ? palette : "teal";
+    const allowed = ["indigo", "teal", "white", "paper", "sky", "sage", "rose"];
+    document.documentElement.dataset.palette = allowed.includes(palette || "") ? palette : "indigo";
   } catch {
     // Ignore storage errors in restricted contexts.
   }
