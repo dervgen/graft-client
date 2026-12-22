@@ -6,13 +6,19 @@ import path from "node:path";
 import readline from "node:readline";
 
 let agentProc: ChildProcessWithoutNullStreams | null = null;
+let attachedToExternalDaemon = false;
 let localBaseURL = "";
 let localToken = "";
+let watchAbort: AbortController | null = null;
 let mainWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let shutdownStarted = false;
 let agentRunning = false;
+let daemonMode = false;
+let daemonState = "stopped";
+let daemonPaused = false;
+let pendingApprovalCount = 0;
 
 function resolveAgentBinary(): string {
   if (process.env.GRAFT_AGENT_BIN && process.env.GRAFT_AGENT_BIN.trim()) {
@@ -26,7 +32,161 @@ function resolveAgentBinary(): string {
   return exe;
 }
 
+function isLoopbackHost(addr: string): boolean {
+  const trimmed = addr.trim();
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon <= 0) return false;
+  const host = trimmed.slice(0, lastColon).replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1";
+}
+
+function candidateDaemonInfoPaths(): string[] {
+  const paths: string[] = [];
+  if (process.env.GRAFT_AGENT_STATE_DIR?.trim()) {
+    paths.push(path.join(process.env.GRAFT_AGENT_STATE_DIR.trim(), "daemon.json"));
+  }
+  if (process.env.GRAFT_AGENT_CONFIG?.trim()) {
+    paths.push(path.join(path.dirname(process.env.GRAFT_AGENT_CONFIG.trim()), "state", "daemon.json"));
+  }
+  const home = app.getPath("home");
+  if (process.platform === "win32" && process.env.APPDATA) {
+    paths.push(path.join(process.env.APPDATA, "graft-agent", "state", "daemon.json"));
+  } else if (process.platform === "darwin") {
+    paths.push(path.join(home, "Library", "Application Support", "graft-agent", "state", "daemon.json"));
+  } else {
+    const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+    paths.push(path.join(xdg, "graft-agent", "state", "daemon.json"));
+  }
+  return Array.from(new Set(paths));
+}
+
+async function tryAttachRunningDaemon(): Promise<boolean> {
+  for (const infoPath of candidateDaemonInfoPaths()) {
+    try {
+      if (!fs.existsSync(infoPath)) continue;
+      const raw = fs.readFileSync(infoPath, "utf8");
+      const parsed = JSON.parse(raw) as { addr?: string; token?: string };
+      if (!parsed.addr || !parsed.token || !isLoopbackHost(parsed.addr)) continue;
+      const baseURL = `http://${parsed.addr}`;
+      const resp = await fetch(`${baseURL}/local/v1/status`, {
+        headers: { Authorization: `Bearer ${parsed.token}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!resp.ok) continue;
+      const st = (await resp.json()) as {
+        daemon?: boolean;
+        state?: string;
+        paused?: boolean;
+        pending_approvals?: unknown[];
+      };
+      if (!st.daemon) continue;
+      localBaseURL = baseURL;
+      localToken = parsed.token;
+      attachedToExternalDaemon = true;
+      agentRunning = true;
+      daemonMode = true;
+      daemonState = st.state ?? "online";
+      daemonPaused = Boolean(st.paused);
+      pendingApprovalCount = Array.isArray(st.pending_approvals) ? st.pending_approvals.length : 0;
+      updateTrayMenu();
+      return true;
+    } catch {
+      // Stale daemon.json or unreachable daemon; continue fallback search.
+    }
+  }
+  return false;
+}
+
+function stopWatchStream(): void {
+  if (watchAbort) {
+    watchAbort.abort();
+    watchAbort = null;
+  }
+}
+
+function handleDaemonEvent(event: string, data: unknown): void {
+  if (event === "status" && data && typeof data === "object") {
+    const snap = data as { state?: string; paused?: boolean; pending_approvals?: unknown[] };
+    daemonMode = true;
+    if (typeof snap.state === "string") daemonState = snap.state;
+    if (typeof snap.paused === "boolean") daemonPaused = snap.paused;
+    pendingApprovalCount = Array.isArray(snap.pending_approvals) ? snap.pending_approvals.length : 0;
+    updateTrayMenu();
+  } else if (event === "approval_request") {
+    pendingApprovalCount += 1;
+    updateTrayMenu();
+    if (mainWin && !mainWin.isDestroyed()) {
+      showMainWindow();
+    }
+  } else if (event === "approval_decided") {
+    pendingApprovalCount = Math.max(0, pendingApprovalCount - 1);
+    updateTrayMenu();
+  }
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.webContents.send("graft:daemonEvent", { event, data });
+  }
+}
+
+function startWatchStream(): void {
+  stopWatchStream();
+  if (!localBaseURL || !localToken || !daemonMode) return;
+  const ctrl = new AbortController();
+  watchAbort = ctrl;
+  void (async () => {
+    while (!ctrl.signal.aborted && localBaseURL && localToken) {
+      try {
+        const resp = await fetch(`${localBaseURL}/local/v1/watch`, {
+          headers: { Authorization: `Bearer ${localToken}`, Accept: "text/event-stream" },
+          signal: ctrl.signal,
+        });
+        if (resp.status === 501 || !resp.ok || !resp.body) {
+          daemonMode = false;
+          updateTrayMenu();
+          return;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let curEvent = "";
+        let curData = "";
+        while (!ctrl.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const rawLine of lines) {
+            const line = rawLine.replace(/\r$/, "");
+            if (line === "") {
+              if (curEvent && curEvent !== "ping" && curData) {
+                try {
+                  handleDaemonEvent(curEvent, JSON.parse(curData));
+                } catch {
+                  // Ignore malformed SSE payload.
+                }
+              }
+              curEvent = "";
+              curData = "";
+            } else if (line.startsWith("event:")) {
+              curEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              curData += (curData ? "\n" : "") + line.slice(5).trim();
+            }
+          }
+        }
+      } catch {
+        if (ctrl.signal.aborted) return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  })();
+}
+
 async function startLocalAPI(): Promise<void> {
+  if (await tryAttachRunningDaemon()) {
+    startWatchStream();
+    return;
+  }
   const bin = resolveAgentBinary();
   localToken = crypto.randomBytes(24).toString("hex");
   const args = ["ui-api", "--listen", "127.0.0.1:0", "--token-stdin"];
@@ -74,6 +234,10 @@ async function startLocalAPI(): Promise<void> {
     });
   });
   agentRunning = true;
+  daemonMode = false;
+  daemonState = "standalone";
+  daemonPaused = false;
+  pendingApprovalCount = 0;
   updateTrayMenu();
 }
 
@@ -100,6 +264,15 @@ async function callLocalAPI(method: string, route: string, body?: unknown): Prom
 
 function registerIPC(): void {
   ipcMain.handle("graft:getStatus", () => callLocalAPI("GET", "/local/v1/status"));
+  ipcMain.handle("graft:daemonUp", () => callLocalAPI("POST", "/local/v1/up"));
+  ipcMain.handle("graft:daemonDown", () => callLocalAPI("POST", "/local/v1/down"));
+  ipcMain.handle("graft:daemonReload", () => callLocalAPI("POST", "/local/v1/reload"));
+  ipcMain.handle("graft:listApprovals", () => callLocalAPI("GET", "/local/v1/approvals"));
+  ipcMain.handle("graft:decideApproval", (_ev, id: string, decision: "allow" | "deny") =>
+    callLocalAPI("POST", `/local/v1/approvals/${encodeURIComponent(id)}/decide`, { decision }),
+  );
+  ipcMain.handle("graft:runNetcheck", () => callLocalAPI("GET", "/local/v1/netcheck"));
+  ipcMain.handle("graft:generateBugreport", () => callLocalAPI("POST", "/local/v1/bugreport"));
   ipcMain.handle("graft:getConfig", () => callLocalAPI("GET", "/local/v1/config"));
   ipcMain.handle("graft:saveConfig", (_ev, cfg: unknown) => callLocalAPI("PUT", "/local/v1/config", cfg));
   ipcMain.handle("graft:checkProject", (_ev, dirPath: string) =>
@@ -238,23 +411,44 @@ function showMainWindow(): void {
 
 function updateTrayMenu(): void {
   if (!tray) return;
-  const statusLabel = agentRunning ? "graft-agent · Running" : "graft-agent · Stopped";
-  tray.setToolTip(statusLabel);
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: statusLabel, enabled: false },
-      { type: "separator" },
-      { label: "Open Local Settings", click: () => showMainWindow() },
-      { type: "separator" },
+  const baseLabel = !agentRunning
+    ? "graft-agent · Stopped"
+    : daemonMode
+      ? `graft-agent · ${daemonPaused ? "Paused" : daemonState}${pendingApprovalCount > 0 ? ` (${pendingApprovalCount} approval)` : ""}`
+      : "graft-agent · Running";
+  tray.setToolTip(baseLabel);
+  const items: Electron.MenuItemConstructorOptions[] = [
+    { label: baseLabel, enabled: false },
+    { type: "separator" },
+    { label: "Open Local Settings", click: () => showMainWindow() },
+  ];
+  if (daemonMode && agentRunning) {
+    items.push(
       {
-        label: "Quit graft-agent",
+        label: daemonPaused ? "Resume Remote Calls" : "Pause Remote Calls",
         click: () => {
-          isQuitting = true;
-          app.quit();
+          void callLocalAPI("POST", daemonPaused ? "/local/v1/up" : "/local/v1/down").catch(() => undefined);
         },
       },
-    ]),
+      {
+        label: "Reload Config",
+        click: () => {
+          void callLocalAPI("POST", "/local/v1/reload").catch(() => undefined);
+        },
+      },
+    );
+  }
+  items.push(
+    { type: "separator" },
+    {
+      label: "Quit graft-agent",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
   );
+  tray.setContextMenu(Menu.buildFromTemplate(items));
 }
 
 function createTray(): void {
@@ -309,15 +503,22 @@ async function createWindow(): Promise<void> {
 }
 
 async function shutdownLocalAPI(): Promise<void> {
+  stopWatchStream();
   const proc = agentProc;
+  const wasExternal = attachedToExternalDaemon;
   const baseURL = localBaseURL;
   const token = localToken;
   agentProc = null;
+  attachedToExternalDaemon = false;
   localBaseURL = "";
   localToken = "";
   agentRunning = false;
+  daemonMode = false;
+  daemonState = "stopped";
+  daemonPaused = false;
+  pendingApprovalCount = 0;
   updateTrayMenu();
-  if (!proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
+  if (wasExternal || !proc || proc.killed || proc.exitCode !== null || proc.signalCode !== null) {
     return;
   }
   const exited = new Promise<void>((resolve) => {

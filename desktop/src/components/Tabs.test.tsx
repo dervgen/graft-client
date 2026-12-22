@@ -8,6 +8,11 @@ import {
   PullRequestsPanel,
   SessionsPanel,
 } from "./AuditTables";
+import {
+  ApprovalPromptModal,
+  DaemonToolbarActions,
+  HealthWarningsBanner,
+} from "./DaemonControls";
 import { DirectoriesTab } from "./DirectoriesTab";
 import { GitTab } from "./GitTab";
 import { ResourcesTab } from "./ResourcesTab";
@@ -231,5 +236,70 @@ describe("Extracted settings tabs", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Confirm delete Work GH" }));
     expect(onConfirmDelete).toHaveBeenCalledWith(acc);
+  });
+});
+
+describe("Wave 3C DaemonControls", () => {
+  it("renders health warnings banner with known codes", () => {
+    render(<HealthWarningsBanner warnings={["token-expiring-soon", "client-outdated"]} />);
+    expect(screen.getByRole("alert", { name: "Agent health warnings" })).toBeInTheDocument();
+    expect(screen.getByText("token-expiring-soon")).toBeInTheDocument();
+    expect(screen.getByText("client-outdated")).toBeInTheDocument();
+  });
+
+  it("toggles pause/resume and triggers reload when daemon mode is active", () => {
+    const onTogglePause = vi.fn();
+    const onReload = vi.fn();
+    render(
+      <DaemonToolbarActions
+        status={{
+          version: "1.1.0",
+          os: "linux",
+          arch: "amd64",
+          agent_id: "agt_1",
+          agent_name: "dev-box",
+          console_url: "https://console.example.com",
+          paired: true,
+          sandbox_tier: "bwrap",
+          run_command_risk_tier: "B",
+          config_path: "/tmp/agent.json",
+          git_accounts_count: 0,
+          daemon: true,
+          state: "online",
+          paused: false,
+        }}
+        busy={false}
+        onTogglePause={onTogglePause}
+        onReload={onReload}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(onTogglePause).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(onReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles ApprovalPromptModal allow/deny decisions", () => {
+    const onDecide = vi.fn();
+    render(
+      <ApprovalPromptModal
+        approval={{
+          approval_id: "lapr_123",
+          call_id: "call_1",
+          tool: "run_command",
+          rule_action: "exec",
+          rule_target: "repo/*",
+          summary: "allow run_command (exec repo/*)?",
+          expires_at: "2026-12-22T12:00:00Z",
+        }}
+        busy={false}
+        onDecide={onDecide}
+      />,
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(onDecide).toHaveBeenCalledWith("lapr_123", "allow");
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(onDecide).toHaveBeenCalledWith("lapr_123", "deny");
   });
 });
