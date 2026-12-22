@@ -143,12 +143,13 @@ $demoData = Join-Path $demoRoot "data"
 $demoTok  = Join-Path $demoRoot "agent.token"
 $bin      = Resolve-Path ".\bin\graft-agent.exe"
 
-@{
+$demoJson = @{
   agent_name = "demo-local-agent"
   data_dir   = $demoData
   token_file = $demoTok
   max_mode   = "read"
-} | ConvertTo-Json | Set-Content -Path $demoCfg -Encoding utf8 -NoNewline
+} | ConvertTo-Json
+[System.IO.File]::WriteAllText($demoCfg, $demoJson, [System.Text.UTF8Encoding]::new($false))
 
 & $bin config set --config $demoCfg --max-memory-mb 2048 --log-level info --log-retention-days 14 --log-payload-mode preview
 & $bin config show --config $demoCfg
@@ -189,8 +190,10 @@ foreach ($f in @("logs\agent.db", "logs\operations.jsonl", "logs\agent.log")) {
 
 # Verify loopback ui-api (200 with Bearer, 401 without)
 $tokBytes = New-Object byte[] 24
-[System.Security.Cryptography.RandomNumberGenerator]::Fill($tokBytes)
-$uiTok = [Convert]::ToHexString($tokBytes)
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($tokBytes)
+$rng.Dispose()
+$uiTok = [System.BitConverter]::ToString($tokBytes).Replace("-", "").ToLowerInvariant()
 $psi = [System.Diagnostics.ProcessStartInfo]::new($bin, "ui-api --config `"$demoCfg`" --listen 127.0.0.1:0 --token-stdin")
 $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
 $uiProc = [System.Diagnostics.Process]::Start($psi)

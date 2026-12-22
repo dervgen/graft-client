@@ -448,17 +448,17 @@ function registerIPC(): void {
   ipcMain.handle("graft:rotateToken", () => callLocalAPI("POST", "/local/v1/auth/rotate"));
   ipcMain.handle("graft:logout", async () => {
     const res = await callLocalAPI("POST", "/local/v1/logout");
-    void refreshStandaloneTrayState();
+    await refreshStandaloneTrayState();
     return res;
   });
   ipcMain.handle("graft:startTunnel", async () => {
     const res = await callLocalAPI("POST", "/local/v1/tunnel/start");
-    void refreshStandaloneTrayState();
+    await refreshStandaloneTrayState();
     return res;
   });
   ipcMain.handle("graft:stopTunnel", async () => {
     const res = await callLocalAPI("POST", "/local/v1/tunnel/stop");
-    void refreshStandaloneTrayState();
+    await refreshStandaloneTrayState();
     return res;
   });
   ipcMain.handle("graft:openExternalURL", async (_ev, rawURL: string) => {
@@ -608,6 +608,26 @@ function showMainWindow(): void {
   mainWin.focus();
 }
 
+function formatStandaloneTrayState(state: string): string {
+  switch (state) {
+    case "stopped":
+      return "Disconnected";
+    case "auth_required":
+      return "Auth required";
+    case "quota_exceeded":
+      return "Quota exceeded";
+    case "error":
+      return "Error";
+    case "online":
+      return "Online";
+    case "connecting":
+    case "starting":
+      return "Connecting";
+    default:
+      return state || "Disconnected";
+  }
+}
+
 function updateTrayMenu(): void {
   if (!tray) return;
   const baseLabel = !agentRunning
@@ -616,7 +636,7 @@ function updateTrayMenu(): void {
       ? `graft-agent · ${daemonPaused ? "Paused" : daemonState}${pendingApprovalCount > 0 ? ` (${pendingApprovalCount} approval)` : ""}`
       : !standalonePaired
         ? "graft-agent · Unpaired"
-        : `graft-agent · ${standaloneTunnelState === "stopped" ? "Disconnected" : standaloneTunnelState}`;
+        : `graft-agent · ${formatStandaloneTrayState(standaloneTunnelState)}`;
   tray.setToolTip(baseLabel);
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: baseLabel, enabled: false },

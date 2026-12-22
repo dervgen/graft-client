@@ -239,9 +239,6 @@ export function App(): React.JSX.Element {
         window.graftDesktop.listGitAccounts(),
       ]);
       setStatus(st);
-      setCfg(c);
-      setSavedCfgSnapshot(normalizeConfigSnapshot(c));
-      setStatus(st);
       if (st.pairing) {
         setPairing(st.pairing);
       }
@@ -377,17 +374,24 @@ export function App(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [loadAll, pairing.state, showNotice]);
 
+  const shouldPollStandalone = Boolean(
+    status &&
+      !status.daemon &&
+      (status.tunnel_state === "starting" ||
+        status.tunnel_state === "connecting" ||
+        status.tunnel_state === "online" ||
+        status.external_tunnel_active),
+  );
+
   useEffect(() => {
-    if (!status || status.daemon) return;
-    const active = status.tunnel_state === "starting" || status.tunnel_state === "connecting" || status.tunnel_state === "online";
-    if (!active && !status.external_tunnel_active) return;
+    if (!shouldPollStandalone) return;
     const timer = window.setInterval(() => {
       void (window.graftDesktop.getStatus() as Promise<AgentStatus>)
         .then((st) => setStatus(st))
         .catch(() => undefined);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [status]);
+  }, [shouldPollStandalone]);
 
   const handleStartPair = async () => {
     if (!cfg || !window.graftDesktop.startPairing) return;
@@ -893,12 +897,8 @@ export function App(): React.JSX.Element {
                       : status.state === "online"
                         ? "status-dot--ok"
                         : "status-dot--warn"
-                    : status?.paired
-                      ? status.tunnel_state === "online" || status.external_tunnel_active
-                        ? "status-dot--ok"
-                        : status.tunnel_state === "auth_required" || status.tunnel_state === "quota_exceeded" || status.tunnel_state === "error"
-                          ? "status-dot--warn"
-                          : "status-dot--ok"
+                    : status?.paired && (status.tunnel_state === "online" || status.external_tunnel_active)
+                      ? "status-dot--ok"
                       : "status-dot--warn"
                 }`}
                 aria-hidden="true"
@@ -920,13 +920,15 @@ export function App(): React.JSX.Element {
                         ? "Online"
                         : status.tunnel_state === "connecting" || status.tunnel_state === "starting"
                           ? "Connecting"
-                          : status.tunnel_state === "auth_required"
-                            ? "Auth required"
-                            : status.tunnel_state === "quota_exceeded"
-                              ? "Quota exceeded"
+                        : status.tunnel_state === "auth_required"
+                          ? "Auth required"
+                          : status.tunnel_state === "quota_exceeded"
+                            ? "Quota exceeded"
+                            : status.tunnel_state === "error"
+                              ? "Error"
                               : status.external_tunnel_active
                                 ? "CLI active"
-                                : "Paired"
+                                : "Disconnected"
                       : "Unpaired"
                   : bridgeMissing
                     ? "Unavailable"
@@ -1301,7 +1303,7 @@ export function App(): React.JSX.Element {
                   {status.logs_dir ? (
                     <div className="path-row">
                       <div className="path-meta">
-                        <span className="kv-label">Logs directory (operations.jsonl, agent.log)</span>
+                        <span className="kv-label">Logs directory (agent.db, operations.jsonl, agent.log)</span>
                         <code className="path-code">{status.logs_dir}</code>
                       </div>
                       <button

@@ -91,8 +91,12 @@ func LogoutAgent(ctx context.Context, cfgPath string, act *ActivityStore) (Logou
 	}
 	clearedID := cfg.AgentID
 	tok, tokErr := LoadToken(cfg.TokenFile)
+	tok = strings.TrimSpace(tok)
+	if act != nil && act.redactor != nil && tok != "" {
+		act.redactor.RegisterSecret(tok)
+	}
 	var revokeErr error
-	if tokErr == nil && strings.TrimSpace(cfg.ConsoleURL) != "" {
+	if tokErr == nil && tok != "" && strings.TrimSpace(cfg.ConsoleURL) != "" {
 		revokeErr = RevokeSelf(ctx, cfg.ConsoleURL, tok)
 	}
 	if err := DeleteToken(cfg.TokenFile); err != nil {
@@ -170,6 +174,7 @@ type PairingManager struct {
 	version    string
 	hasBwrap   bool
 	activity   func() *ActivityStore
+	cfgMu      *sync.Mutex
 	onPaired   func()
 
 	mu         sync.Mutex
@@ -187,6 +192,52 @@ func NewPairingManager(configPath, version string, hasBwrap bool, activityFn fun
 		activity:   activityFn,
 		snap:       PairingSnapshot{State: "idle"},
 	}
+}
+
+// SetConfigMutex attaches the LocalAPIServer config mutex so credential commits serialize with PUT /local/v1/config.
+func (pm *PairingManager) SetConfigMutex(mu *sync.Mutex) {
+	pm.mu.Lock()
+	pm.cfgMu = mu
+	pm.mu.Unlock()
+}
+
+func (pm *PairingManager) lockConfig() func() {
+	pm.mu.Lock()
+	mu := pm.cfgMu
+	pm.mu.Unlock()
+	if mu == nil {
+		return func() {}
+	}
+	mu.Lock()
+	return mu.Unlock
+}
+
+func (pm *PairingManager) isStale(gen uint64) bool {
+	pm.mu.Lock()
+	stale := pm.pollGen != gen
+	pm.mu.Unlock()
+	return stale
+}
+
+func (pm *PairingManager) commitPairedCredentials(gen *uint64, desired Config, deviceID, token string) (Config, bool, error) {
+	unlock := pm.lockConfig()
+	defer unlock()
+	if gen != nil && pm.isStale(*gen) {
+		return Config{}, true, nil
+	}
+	// Reload latest config so edits made while waiting for browser approval are preserved.
+	latest, err := LoadConfig(pm.configPath)
+	if err != nil {
+		return Config{}, false, err
+	}
+	latest.ConsoleURL = desired.ConsoleURL
+	latest.AgentName = desired.AgentName
+	latest.MaxMode = desired.MaxMode
+	latest.AgentID = deviceID
+	if err := SavePairedCredentials(pm.configPath, latest, token); err != nil {
+		return Config{}, false, err
+	}
+	return latest, false, nil
 }
 
 // SetOnPaired registers an optional callback fired after paired credentials are committed.
@@ -357,8 +408,14 @@ func (pm *PairingManager) pollLoop(ctx context.Context, gen uint64, cfg Config, 
 		pm.mu.Unlock()
 		return
 	}
-	cfg.AgentID = tok.DeviceID
-	if saveErr := SavePairedCredentials(pm.configPath, cfg, tok.Token); saveErr != nil {
+	if pm.isStale(gen) {
+		return
+	}
+	savedCfg, stale, saveErr := pm.commitPairedCredentials(&gen, cfg, tok.DeviceID, tok.Token)
+	if stale {
+		return
+	}
+	if saveErr != nil {
 		pm.mu.Lock()
 		if pm.pollGen == gen {
 			pm.snap.State = "error"
@@ -367,15 +424,15 @@ func (pm *PairingManager) pollLoop(ctx context.Context, gen uint64, cfg Config, 
 		pm.mu.Unlock()
 		return
 	}
-	pm.recordPairAudit(cfg, tier, tok.Token)
+	pm.recordPairAudit(savedCfg, tier, tok.Token)
 	pm.mu.Lock()
 	var onPaired func()
 	if pm.pollGen == gen {
 		pm.snap = PairingSnapshot{
 			State:      "approved",
-			ConsoleURL: cfg.ConsoleURL,
-			AgentName:  cfg.AgentName,
-			AgentID:    cfg.AgentID,
+			ConsoleURL: savedCfg.ConsoleURL,
+			AgentName:  savedCfg.AgentName,
+			AgentID:    savedCfg.AgentID,
 		}
 		onPaired = pm.onPaired
 	}
@@ -419,17 +476,17 @@ func (pm *PairingManager) PairWithAuthKey(ctx context.Context, in AuthKeyPairing
 	if err != nil {
 		return PairingSnapshot{}, err
 	}
-	cfg.AgentID = reg.DeviceID
-	if err := SavePairedCredentials(pm.configPath, cfg, reg.Token); err != nil {
+	savedCfg, _, err := pm.commitPairedCredentials(nil, cfg, reg.DeviceID, reg.Token)
+	if err != nil {
 		return PairingSnapshot{}, err
 	}
 	pm.Cancel()
-	pm.recordPairAudit(cfg, tier, reg.Token, rawKey)
+	pm.recordPairAudit(savedCfg, tier, reg.Token, rawKey)
 	snap := PairingSnapshot{
 		State:          "approved",
-		ConsoleURL:     cfg.ConsoleURL,
-		AgentName:      cfg.AgentName,
-		AgentID:        cfg.AgentID,
+		ConsoleURL:     savedCfg.ConsoleURL,
+		AgentName:      savedCfg.AgentName,
+		AgentID:        savedCfg.AgentID,
 		Ephemeral:      reg.Ephemeral,
 		ApprovalStatus: reg.ApprovalStatus,
 	}
@@ -465,6 +522,8 @@ type TunnelManager struct {
 
 	mu             sync.Mutex
 	running        bool
+	starting       bool
+	runGen         uint64
 	state          string
 	lastError      string
 	connectedSince time.Time
@@ -503,6 +562,7 @@ func probeExternalAgentLock(cfg Config) bool {
 // Status returns a point-in-time snapshot of the managed tunnel.
 func (tm *TunnelManager) Status() TunnelSnapshot {
 	tm.mu.Lock()
+	starting := tm.starting
 	snap := TunnelSnapshot{
 		State:          tm.state,
 		Running:        tm.running,
@@ -516,7 +576,7 @@ func (tm *TunnelManager) Status() TunnelSnapshot {
 		snap.HealthWarnings = r.HealthWarnings()
 		snap.TokenExpiresAt = r.TokenExpiresAt()
 	}
-	if !snap.Running {
+	if !snap.Running && !starting {
 		if cfg, err := LoadConfig(tm.configPath); err == nil {
 			snap.ExternalActive = probeExternalAgentLock(cfg)
 		}
@@ -524,50 +584,70 @@ func (tm *TunnelManager) Status() TunnelSnapshot {
 	return snap
 }
 
-// Start launches the managed outbound SSE tunnel if not already running.
+// Start launches the managed outbound SSE tunnel if not already starting or running.
 func (tm *TunnelManager) Start() error {
+	runCtx, cancel := context.WithCancel(context.Background())
 	tm.mu.Lock()
-	if tm.running {
+	if tm.running || tm.starting {
 		tm.mu.Unlock()
+		cancel()
 		return nil
 	}
+	tm.runGen++
+	gen := tm.runGen
+	tm.starting = true
 	tm.state = "starting"
 	tm.lastError = ""
+	tm.cancel = cancel
+	tm.done = nil
 	tm.mu.Unlock()
 
 	resetStopped := func(errMsg, state string) {
 		tm.mu.Lock()
-		tm.running = false
-		tm.runner = nil
-		tm.cancel = nil
-		tm.done = nil
-		tm.connectedSince = time.Time{}
-		tm.state = state
-		tm.lastError = errMsg
+		if tm.runGen == gen {
+			tm.running = false
+			tm.starting = false
+			tm.runner = nil
+			tm.cancel = nil
+			tm.done = nil
+			tm.connectedSince = time.Time{}
+			tm.state = state
+			tm.lastError = errMsg
+		}
 		tm.mu.Unlock()
 	}
-
-	cfg, err := LoadConfig(tm.configPath)
-	if err != nil {
-		resetStopped(err.Error(), "error")
+	failStart := func(err error, state string) error {
+		cancel()
+		resetStopped(err.Error(), state)
 		return err
 	}
+
+	if runCtx.Err() != nil {
+		return failStart(runCtx.Err(), "stopped")
+	}
+	cfg, err := LoadConfig(tm.configPath)
+	if err != nil {
+		return failStart(err, "error")
+	}
 	if err := ValidateConfig(cfg); err != nil {
-		resetStopped(err.Error(), "error")
-		return err
+		return failStart(err, "error")
 	}
 	tok, err := LoadToken(cfg.TokenFile)
 	if err != nil {
+		cancel()
 		resetStopped(ErrNotPaired.Error(), "stopped")
 		return fmt.Errorf("%w: %w", ErrNotPaired, err)
 	}
+	if runCtx.Err() != nil {
+		return failStart(runCtx.Err(), "stopped")
+	}
 	stateDir := filepath.Join(cfg.DataDir, "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		resetStopped(err.Error(), "error")
-		return err
+		return failStart(err, "error")
 	}
 	lock, err := atomicfile.AcquireDirLock(filepath.Join(stateDir, "agent.lock"))
 	if err != nil {
+		cancel()
 		resetStopped(ErrAlreadyRunning.Error(), "stopped")
 		return fmt.Errorf("%w: %w", ErrAlreadyRunning, err)
 	}
@@ -591,7 +671,6 @@ func (tm *TunnelManager) Start() error {
 		logger = slog.Default()
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
 	rt, err := BuildRuntime(runCtx, RuntimeOptions{
 		Config:   cfg,
 		Token:    tok,
@@ -602,17 +681,21 @@ func (tm *TunnelManager) Start() error {
 		Logger:   logger,
 	})
 	if err != nil {
-		cancel()
 		_ = lock.Close()
-		resetStopped(err.Error(), "error")
-		return err
+		return failStart(err, "error")
+	}
+
+	if runCtx.Err() != nil {
+		rt.Close()
+		_ = lock.Close()
+		return failStart(runCtx.Err(), "stopped")
 	}
 
 	done := make(chan struct{})
 	rt.Runner.SetOnStateChange(func() {
 		st := rt.Runner.StreamState()
 		tm.mu.Lock()
-		if tm.runner == rt.Runner {
+		if tm.runGen == gen && tm.runner == rt.Runner {
 			tm.state = st
 			if st == "online" && tm.connectedSince.IsZero() {
 				tm.connectedSince = time.Now().UTC()
@@ -624,11 +707,19 @@ func (tm *TunnelManager) Start() error {
 	})
 
 	tm.mu.Lock()
+	if tm.runGen != gen || runCtx.Err() != nil {
+		tm.mu.Unlock()
+		rt.Close()
+		_ = lock.Close()
+		cancel()
+		resetStopped("", "stopped")
+		return runCtx.Err()
+	}
+	tm.starting = false
 	tm.running = true
 	tm.state = "connecting"
 	tm.lastError = ""
 	tm.connectedSince = time.Time{}
-	tm.cancel = cancel
 	tm.done = done
 	tm.runner = rt.Runner
 	tm.mu.Unlock()
@@ -643,7 +734,10 @@ func (tm *TunnelManager) Start() error {
 		})
 	}
 	go func() {
+		nextState := "stopped"
+		errMsg := ""
 		defer func() {
+			// Release runtime and agent.lock BEFORE marking stopped so immediate restarts succeed.
 			rt.Close()
 			_ = lock.Close()
 			cancel()
@@ -655,11 +749,10 @@ func (tm *TunnelManager) Start() error {
 					Status:      "ok",
 				})
 			}
+			resetStopped(errMsg, nextState)
 			close(done)
 		}()
 		runErr := rt.Runner.Run(runCtx)
-		nextState := "stopped"
-		errMsg := ""
 		if runErr != nil && !errors.Is(runErr, context.Canceled) {
 			errMsg = runErr.Error()
 			var apiErr *deviceauth.APIError
@@ -675,7 +768,6 @@ func (tm *TunnelManager) Start() error {
 				nextState = "error"
 			}
 		}
-		resetStopped(errMsg, nextState)
 	}()
 	return nil
 }

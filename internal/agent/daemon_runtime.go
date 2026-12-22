@@ -53,8 +53,9 @@ type localApprovalWaiter struct {
 
 // DaemonStateSnapshot captures real-time daemon runtime state for /local/v1/status.
 type DaemonStateSnapshot struct {
-	State            string                 `json:"state"` // stopped|starting|connecting|online|paused|auth_required
+	State            string                 `json:"state"` // stopped|starting|connecting|online|paused|auth_required|quota_exceeded|error
 	Paused           bool                   `json:"paused"`
+	LastError        string                 `json:"last_error,omitempty"`
 	BootEpoch        string                 `json:"boot_epoch,omitempty"`
 	RTTMillis        int64                  `json:"rtt_ms,omitempty"`
 	ClockSkewMS      int64                  `json:"clock_skew_ms,omitempty"`
@@ -108,7 +109,6 @@ type DaemonController struct {
 	configPath              string
 	initialCfg              Config
 	currentAllowUnsandboxed bool
-	runner                  *Runner
 	onReload                func(Config)
 	logger                  *slog.Logger
 	approvalTimeout         time.Duration
@@ -116,6 +116,10 @@ type DaemonController struct {
 	paused atomic.Bool
 
 	mu          sync.Mutex
+	runner      *Runner
+	lastError   string
+	stopFn      func()
+	restartFn   func() error
 	subscribers map[chan DaemonEvent]struct{}
 	noSubsCh    chan struct{}
 	approvals   map[string]*localApprovalWaiter
@@ -157,11 +161,85 @@ func (d *DaemonController) IsPaused() bool {
 	return d.paused.Load()
 }
 
+// Runner returns the currently attached Runner in a thread-safe manner.
+func (d *DaemonController) Runner() *Runner {
+	d.mu.Lock()
+	r := d.runner
+	d.mu.Unlock()
+	return r
+}
+
+// SetRunner replaces the active Runner (for example after re-pairing inside daemon mode).
+func (d *DaemonController) SetRunner(r *Runner) {
+	d.mu.Lock()
+	d.runner = r
+	d.mu.Unlock()
+}
+
+// UpdateConfig refreshes the baseline config tracked by Reload after a committed re-pair.
+func (d *DaemonController) UpdateConfig(cfg Config) {
+	d.mu.Lock()
+	d.initialCfg = cfg
+	d.currentAllowUnsandboxed = cfg.AllowUnsandboxed
+	d.mu.Unlock()
+}
+
+// SetLastError stores or clears the latest fatal tunnel error surfaced in /local/v1/status.
+func (d *DaemonController) SetLastError(msg string) {
+	d.mu.Lock()
+	d.lastError = strings.TrimSpace(msg)
+	d.mu.Unlock()
+}
+
+// SetTunnelControl registers optional hooks allowing LocalAPI logout/re-pair to stop and restart the daemon tunnel.
+func (d *DaemonController) SetTunnelControl(stopFn func(), restartFn func() error) {
+	d.mu.Lock()
+	d.stopFn = stopFn
+	d.restartFn = restartFn
+	d.mu.Unlock()
+}
+
+// StopTunnel stops the supervised daemon tunnel if wired, otherwise pauses and clears the active runner token.
+func (d *DaemonController) StopTunnel() {
+	d.mu.Lock()
+	stopFn := d.stopFn
+	r := d.runner
+	d.mu.Unlock()
+	if stopFn != nil {
+		stopFn()
+	}
+	d.Pause()
+	if r != nil {
+		r.setToken("")
+		r.setStreamState("auth_required")
+		r.cancelAllInFlight()
+	}
+	d.Publish("status", d.Snapshot())
+}
+
+// RestartTunnel restarts the supervised daemon tunnel using the latest committed credentials on disk.
+func (d *DaemonController) RestartTunnel() error {
+	d.mu.Lock()
+	restartFn := d.restartFn
+	d.mu.Unlock()
+	if restartFn == nil {
+		return nil
+	}
+	d.SetLastError("")
+	if err := restartFn(); err != nil {
+		d.SetLastError(err.Error())
+		d.Publish("status", d.Snapshot())
+		return err
+	}
+	d.Resume()
+	return nil
+}
+
 // Pause halts remote tool execution locally without unpairing.
 func (d *DaemonController) Pause() {
 	d.paused.Store(true)
-	if d.runner != nil {
-		d.runner.SetPaused(true)
+	if r := d.Runner(); r != nil {
+		r.SetPaused(true)
 	}
 	d.Publish("status", d.Snapshot())
 }
@@ -169,8 +247,8 @@ func (d *DaemonController) Pause() {
 // Resume re-enables remote tool execution after Pause.
 func (d *DaemonController) Resume() {
 	d.paused.Store(false)
-	if d.runner != nil {
-		d.runner.SetPaused(false)
+	if r := d.Runner(); r != nil {
+		r.SetPaused(false)
 	}
 	d.Publish("status", d.Snapshot())
 }
@@ -184,16 +262,20 @@ func (d *DaemonController) Reload() (Config, error) {
 	if err := ValidateConfig(next); err != nil {
 		return Config{}, err
 	}
-	if next.AgentID != d.initialCfg.AgentID {
+	d.mu.Lock()
+	initCfg := d.initialCfg
+	if next.AgentID != initCfg.AgentID {
+		d.mu.Unlock()
 		return Config{}, fmt.Errorf("%w: agent_id cannot be changed via reload", errForbiddenConfigField)
 	}
-	if next.TokenFile != d.initialCfg.TokenFile {
+	if next.TokenFile != initCfg.TokenFile {
+		d.mu.Unlock()
 		return Config{}, fmt.Errorf("%w: token_file cannot be changed via reload", errForbiddenConfigField)
 	}
-	if strings.TrimRight(next.ConsoleURL, "/") != strings.TrimRight(d.initialCfg.ConsoleURL, "/") {
+	if strings.TrimRight(next.ConsoleURL, "/") != strings.TrimRight(initCfg.ConsoleURL, "/") {
+		d.mu.Unlock()
 		return Config{}, fmt.Errorf("%w: console_url cannot be changed via reload", errForbiddenConfigField)
 	}
-	d.mu.Lock()
 	if next.AllowUnsandboxed && !d.currentAllowUnsandboxed {
 		d.mu.Unlock()
 		return Config{}, fmt.Errorf("%w: allow_unsandboxed_exec cannot be enabled via reload", errForbiddenConfigField)
@@ -213,35 +295,41 @@ func (d *DaemonController) Reload() (Config, error) {
 
 // Snapshot returns the real-time runtime state snapshot for /local/v1/status.
 func (d *DaemonController) Snapshot() DaemonStateSnapshot {
-	snap := DaemonStateSnapshot{
-		State:  "starting",
-		Paused: d.paused.Load(),
-	}
-	if d.runner != nil {
-		snap.State = d.runner.StreamState()
-		snap.BootEpoch = d.runner.BootEpoch()
-		snap.RTTMillis = d.runner.RTTMillis()
-		snap.ClockSkewMS = d.runner.ClockSkewMS()
-		snap.PolicyRevision = d.runner.PolicyRevision()
-		snap.TokenExpiresAt = d.runner.TokenExpiresAt()
-		snap.HealthWarnings = d.runner.HealthWarnings()
-		snap.HealthSnapshot = d.runner.HealthSnapshot()
-		snap.ActiveCalls = d.runner.ActiveCalls()
-	}
-	if snap.Paused {
-		snap.State = "paused"
-	}
 	d.mu.Lock()
+	r := d.runner
+	lastErr := d.lastError
+	var pending []PendingLocalApproval
 	if len(d.approvals) > 0 {
-		snap.PendingApprovals = make([]PendingLocalApproval, 0, len(d.approvals))
+		pending = make([]PendingLocalApproval, 0, len(d.approvals))
 		for _, w := range d.approvals {
-			snap.PendingApprovals = append(snap.PendingApprovals, w.info)
+			pending = append(pending, w.info)
 		}
-		slices.SortFunc(snap.PendingApprovals, func(a, b PendingLocalApproval) int {
+		slices.SortFunc(pending, func(a, b PendingLocalApproval) int {
 			return strings.Compare(a.ApprovalID, b.ApprovalID)
 		})
 	}
 	d.mu.Unlock()
+
+	snap := DaemonStateSnapshot{
+		State:            "starting",
+		Paused:           d.paused.Load(),
+		LastError:        lastErr,
+		PendingApprovals: pending,
+	}
+	if r != nil {
+		snap.State = r.StreamState()
+		snap.BootEpoch = r.BootEpoch()
+		snap.RTTMillis = r.RTTMillis()
+		snap.ClockSkewMS = r.ClockSkewMS()
+		snap.PolicyRevision = r.PolicyRevision()
+		snap.TokenExpiresAt = r.TokenExpiresAt()
+		snap.HealthWarnings = r.HealthWarnings()
+		snap.HealthSnapshot = r.HealthSnapshot()
+		snap.ActiveCalls = r.ActiveCalls()
+	}
+	if snap.Paused {
+		snap.State = "paused"
+	}
 	return snap
 }
 
