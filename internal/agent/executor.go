@@ -203,3 +203,11 @@ func (a *ToolsExecutorAdapter) RunningTaskIDs() []string {
 	}
 	return a.Executor.RunningTaskIDs()
 }
+
+// KillTask cancels an active background task triggered by a control-plane task_kill event.
+func (a *ToolsExecutorAdapter) KillTask(taskID string) bool {
+	if a == nil || a.Executor == nil {
+		return false
+	}
+	return a.Executor.KillTask(taskID)
+}
