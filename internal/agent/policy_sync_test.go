@@ -41,10 +41,11 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 			doc protocol.PolicyDocument
 		}{
 			{id: "9", doc: protocol.PolicyDocument{Revision: 0, DefaultMode: "turbo"}}, // non-positive, must be ignored
-			{id: "10", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "ask", TierOverrides: map[string]bool{"A": true}, CommandRules: []protocol.CommandRule{{Program: "git", Prefix: []string{"status"}}}}},
-			{id: "10b", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "turbo"}}, // duplicate revision, must be ignored
-			{id: "11", doc: protocol.PolicyDocument{Revision: 3, DefaultMode: "turbo"}},  // stale, must be ignored
-			{id: "12", doc: protocol.PolicyDocument{Revision: 7, DefaultMode: "review", TierOverrides: map[string]bool{"A": true}, CommandRules: []protocol.CommandRule{{Program: "go", Prefix: []string{"test"}}}}},
+			{id: "10", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "ask", TierOverrides: map[string]bool{"A": true}, CommandRules: []protocol.CommandRule{{Effect: "allow", Program: "git", Prefix: []string{"status"}}}}},
+			{id: "10b", doc: protocol.PolicyDocument{Revision: 5, DefaultMode: "turbo"}},                                                                                 // duplicate revision, must be ignored
+			{id: "11", doc: protocol.PolicyDocument{Revision: 3, DefaultMode: "turbo"}},                                                                                  // stale, must be ignored
+			{id: "11b", doc: protocol.PolicyDocument{Revision: 6, DefaultMode: "turbo", CommandRules: []protocol.CommandRule{{Program: "rm", Prefix: []string{"-rf"}}}}}, // missing effect, must be rejected by ValidatePolicyDocument
+			{id: "12", doc: protocol.PolicyDocument{Revision: 7, DefaultMode: "review", TierOverrides: map[string]bool{"A": true}, CommandRules: []protocol.CommandRule{{Effect: "allow", Program: "go", Prefix: []string{"test"}}}}},
 		}
 		for _, ev := range events {
 			_ = protocol.WriteSSEJSON(w, ev.id, protocol.EventPolicySync, ev.doc)
@@ -143,7 +144,7 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 		t.Fatalf("expected 2 policy_sync audit records (rev 5 & 7), got %v", syncEvents)
 	}
 	joined := strings.Join(syncEvents, " | ")
-	if !strings.Contains(joined, "revision=5") || !strings.Contains(joined, "revision=7") || strings.Contains(joined, "revision=3") {
+	if !strings.Contains(joined, "revision=5") || !strings.Contains(joined, "revision=7") || strings.Contains(joined, "revision=3") || strings.Contains(joined, "revision=6") {
 		t.Fatalf("unexpected policy_sync audit actions: %v", syncEvents)
 	}
 	if !strings.Contains(logBuf.String(), "console reports newer policy revision") {

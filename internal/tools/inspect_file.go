@@ -339,7 +339,7 @@ func execInspectStructuredQuery(ws workspace.Workspace, root *os.Root, cleaned s
 	}
 	encoded, _ := json.Marshal(val)
 	truncated := false
-	var resultVal any = val
+	resultVal := val
 	if len(encoded) > maxInspectDiffBytes {
 		resultVal = string(encoded[:maxInspectDiffBytes]) + "... [truncated at 48 KiB]"
 		truncated = true
