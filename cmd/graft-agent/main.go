@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -168,6 +169,7 @@ func cmdLogin(args []string) error {
 	if err != nil {
 		return err
 	}
+	origConsoleURL := strings.TrimRight(strings.TrimSpace(cfg.ConsoleURL), "/")
 	if *consoleURL != "" {
 		cfg.ConsoleURL = *consoleURL
 	}
@@ -215,10 +217,14 @@ func cmdLogin(args []string) error {
 		if !strings.HasPrefix(rawTok, protocol.AgentTokenPrefix) {
 			return errors.New("token from stdin must start with " + protocol.AgentTokenPrefix)
 		}
+		deviceID := cfg.AgentID
+		if origConsoleURL != "" && origConsoleURL != cfg.ConsoleURL {
+			deviceID = ""
+		}
 		tok = protocol.DeviceTokenResponse{
 			Token:     rawTok,
 			TokenType: "Bearer",
-			DeviceID:  cfg.AgentID,
+			DeviceID:  deviceID,
 		}
 	} else if rawAuthKey != "" {
 		reg, rErr := agent.RegisterWithAuthKey(ctx, cfg.ConsoleURL, rawAuthKey, protocol.AuthKeyRegisterRequest{
@@ -475,13 +481,112 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			adapter.SetPermissions(next.Permissions)
 			logger.Info("hot-reloaded safe config fields", "permissions", len(next.Permissions), "max_mode", next.MaxMode)
 		})
-		runner.SetOnStateChange(func() {
-			dc.Publish("status", dc.Snapshot())
-		})
-		runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
+		policySyncFn := func(doc protocol.PolicyDocument) {
 			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
 			dc.Publish("policy_updated", doc)
-		})
+		}
+		wireRunner := func(r *agent.Runner) {
+			r.SetOnStateChange(func() {
+				if dc.Runner() == r {
+					dc.Publish("status", dc.Snapshot())
+				}
+			})
+			r.SetPolicySyncHandler(policySyncFn)
+		}
+		wireRunner(runner)
+
+		var (
+			runMu     sync.Mutex
+			runCancel context.CancelFunc
+			runDone   chan struct{}
+			runGen    uint64
+		)
+		startSupervisedRunner := func(r *agent.Runner) {
+			rCtx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			runMu.Lock()
+			runGen++
+			gen := runGen
+			runCancel = cancel
+			runDone = done
+			runMu.Unlock()
+			go func() {
+				defer func() {
+					cancel()
+					runMu.Lock()
+					if runGen == gen {
+						runCancel = nil
+						runDone = nil
+					}
+					runMu.Unlock()
+					close(done)
+				}()
+				runErr := r.Run(rCtx)
+				if errors.Is(runErr, context.Canceled) || ctx.Err() != nil {
+					return
+				}
+				if runErr != nil {
+					dc.SetLastError(runErr.Error())
+					if deviceauth.IsFatalAuthError(runErr) {
+						logger.Error("daemon tunnel stopped due to fatal auth/quota error; keeping LocalAPI open for re-pairing", "error", runErr)
+					} else {
+						logger.Error("daemon tunnel exited unexpectedly; keeping LocalAPI open", "error", runErr)
+					}
+					dc.Publish("status", dc.Snapshot())
+				}
+			}()
+		}
+		stopSupervisedRunner := func() {
+			runMu.Lock()
+			cancel := runCancel
+			done := runDone
+			runMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			if done != nil {
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}
+		restartSupervisedRunner := func() error {
+			nextCfg, lErr := agent.LoadConfig(*cfgPath)
+			if lErr != nil {
+				return lErr
+			}
+			if vErr := agent.ValidateConfig(nextCfg); vErr != nil {
+				return vErr
+			}
+			nextTok, tErr := agent.LoadToken(nextCfg.TokenFile)
+			if tErr != nil {
+				return fmt.Errorf("%w: %w", agent.ErrNotPaired, tErr)
+			}
+			if agent.IsLoopbackURL(nextCfg.ConsoleURL) != agent.IsLoopbackURL(cfg.ConsoleURL) {
+				return errors.New("switching between loopback HTTP and remote HTTPS console URL requires restarting `graft-agent daemon`")
+			}
+			if redactor != nil {
+				redactor.RegisterSecret(nextTok)
+			}
+			stopSupervisedRunner()
+			nextRunnerCfg := nextCfg
+			nextRunnerCfg.Capabilities = rt.Bridges.EffectiveCaps
+			nextRunner, nErr := agent.NewRunner(nextRunnerCfg, nextTok, version, adapter, logger)
+			if nErr != nil {
+				return nErr
+			}
+			nextRunner.SetActivityStore(act)
+			nextRunner.SetPluginHost(rt.PluginHost)
+			nextRunner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
+			wireRunner(nextRunner)
+			dc.UpdateConfig(nextCfg)
+			dc.SetRunner(nextRunner)
+			startSupervisedRunner(nextRunner)
+			dc.Publish("status", dc.Snapshot())
+			return nil
+		}
+		dc.SetTunnelControl(stopSupervisedRunner, restartSupervisedRunner)
 
 		gitStore, gErr := agent.NewGitHostStore(stateDir)
 		if gErr != nil {
@@ -506,6 +611,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		ipcInfo := agent.DaemonRuntimeInfo{PID: os.Getpid(), Token: apiToken}
 		var closers []func()
 		defer func() {
+			stopSupervisedRunner()
 			for i := len(closers) - 1; i >= 0; i-- {
 				closers[i]()
 			}
@@ -550,6 +656,24 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			return wErr
 		}
 		logger.Info("daemon LocalAPI ready", "socket", ipcInfo.Socket, "addr", ipcInfo.Addr)
+		_ = act.RecordOperation(agent.OperationRecord{
+			Event:       "agent_start",
+			AgentID:     cfg.AgentID,
+			SandboxTier: string(tier),
+			Action:      cfg.ConsoleURL,
+			Status:      "ok",
+		})
+		logger.Info("starting graft-agent",
+			"name", cfg.AgentName,
+			"agent_id", cfg.AgentID,
+			"os", runtime.GOOS,
+			"arch", runtime.GOARCH,
+			"sandbox_tier", string(tier),
+			"logs_dir", act.Dir(),
+		)
+		startSupervisedRunner(runner)
+		<-ctx.Done()
+		return nil
 	}
 	_ = act.RecordOperation(agent.OperationRecord{
 		Event:       "agent_start",
@@ -572,11 +696,6 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		return nil
 	}
 	if deviceauth.IsFatalAuthError(err) {
-		if enableDaemonAPI {
-			logger.Error("daemon tunnel stopped due to fatal auth/quota error; keeping LocalAPI open for re-pairing", "error", err)
-			<-ctx.Done()
-			return nil
-		}
 		return fmt.Errorf("%w (re-run `graft-agent login --console %s`)", err, cfg.ConsoleURL)
 	}
 	return err
@@ -1040,7 +1159,8 @@ func cmdHistory(args []string) error {
 	if err != nil {
 		return err
 	}
-	act, _, err := openActivity(cfg)
+	existingTok, _ := agent.LoadToken(cfg.TokenFile)
+	act, _, err := openActivity(cfg, existingTok)
 	if err != nil {
 		return err
 	}
@@ -1221,7 +1341,8 @@ func cmdLogs(args []string) error {
 	if err != nil {
 		return err
 	}
-	act, _, err := openActivity(cfg)
+	existingTok, _ := agent.LoadToken(cfg.TokenFile)
+	act, _, err := openActivity(cfg, existingTok)
 	if err != nil {
 		return err
 	}
@@ -1362,7 +1483,8 @@ func cmdUIAPI(args []string) error {
 	if err != nil {
 		return err
 	}
-	act, _, err := openActivity(cfg)
+	existingTok, _ := agent.LoadToken(cfg.TokenFile)
+	act, _, err := openActivity(cfg, existingTok)
 	if err != nil {
 		return err
 	}

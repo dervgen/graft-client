@@ -135,13 +135,14 @@ $demoData = Join-Path $demoRoot "data"
 $demoTok  = Join-Path $demoRoot "agent.token"
 $bin      = Resolve-Path ".\bin\graft-agent.exe"
 
-# 1. 初始化隔离 agent.json 并验证纯 CLI 配置命令
-@{
+# 1. 初始化隔离 agent.json 并验证纯 CLI 配置命令（UTF-8 无 BOM，兼容 pwsh 7 与 PowerShell 5.1）
+$demoJson = @{
   agent_name = "demo-local-agent"
   data_dir   = $demoData
   token_file = $demoTok
   max_mode   = "read"
-} | ConvertTo-Json | Set-Content -Path $demoCfg -Encoding utf8 -NoNewline
+} | ConvertTo-Json
+[System.IO.File]::WriteAllText($demoCfg, $demoJson, [System.Text.UTF8Encoding]::new($false))
 
 & $bin config set --config $demoCfg --max-memory-mb 2048 --log-level info --log-retention-days 14 --log-payload-mode preview
 & $bin config show --config $demoCfg
@@ -157,7 +158,7 @@ for ($i = 0; $i -lt 20; $i++) {
 }
 Get-Content $mockLog
 
-# 3. 配对（auto-approve 会自动通过）
+# 3. 配对（auto-approve 会自动通过；加 --open 可自动打开浏览器）
 & $bin login --config $demoCfg --console http://127.0.0.1:18790 --name demo-local-agent
 
 # 4. 启动出站隧道执行演示调用（mock console 下发 2 个调用后自动退出）
@@ -171,10 +172,12 @@ if (-not $agentProc.HasExited) { Stop-Process -Id $agentProc.Id -Force }
 & $bin history --config $demoCfg --limit 20
 & $bin logs    --config $demoCfg --lines 50
 
-# 6. 验证回环 ui-api（模拟 Electron IPC 后端）
+# 6. 验证回环 ui-api（模拟 Electron IPC 后端；兼容 pwsh 7 与 PowerShell 5.1）
 $tokBytes = New-Object byte[] 24
-[System.Security.Cryptography.RandomNumberGenerator]::Fill($tokBytes)
-$uiTok = [Convert]::ToHexString($tokBytes)
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($tokBytes)
+$rng.Dispose()
+$uiTok = [System.BitConverter]::ToString($tokBytes).Replace("-", "").ToLowerInvariant()
 $psi = [System.Diagnostics.ProcessStartInfo]::new($bin, "ui-api --config `"$demoCfg`" --listen 127.0.0.1:0 --token-stdin")
 $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
 $uiProc = [System.Diagnostics.Process]::Start($psi)
@@ -186,7 +189,8 @@ Invoke-RestMethod -Uri "http://$addr/local/v1/operations" -Headers $hdr | Conver
 Invoke-RestMethod -Uri "http://$addr/local/v1/logs"       -Headers $hdr | ConvertTo-Json -Depth 4
 $uiProc.Kill()
 
-# 7. （可选）启动 Electron 桌面端可视化查看本次演示记录与日志
+# 7. （可选）启动 Electron 桌面端可视化查看本次演示记录与日志，或直接在桌面端 Account & Tunnel Session 卡片完成登录/连接/轮换/登出
+# （交互演示配对时可给 demo_mock_console 加 --stay 保持常驻）
 # $env:GRAFT_AGENT_CONFIG = $demoCfg
 # & $bin ui --config $demoCfg
 
@@ -264,12 +268,12 @@ wait "${AGENT_PID}" 2>/dev/null || true
 ## 5. 连接真实 `graft-server` 与 Session 服务策略
 
 1. 在服务端个人门户（`/console/app`）登录 OIDC 账号。
-2. 本机执行：
+2. 本机执行（可加 `--open` 自动打开浏览器；无头环境可用 `--auth-key-file <path>` 或通过 `--token-stdin` 传入既有 `gagt1_*` 令牌；也可以直接启动可选 `graft-agent ui` 在 **Account & Tunnel Session** 卡片完成配对、连接/断开、轮换与登出）：
    ```bash
    ./bin/graft-agent login --console https://<your-graft-server> --name my-laptop
    ```
    将终端打印的 `XXXX-XXXX` 配对码填入个人门户 **Allow Pairing** 并点击 **Allow Access**。
-3. 启动 `./bin/graft-agent run`，并在需要时通过 `./bin/graft-agent history`、`./bin/graft-agent logs --follow` 或可选 `./bin/graft-agent ui` 查看操作记录与运行日志。
+3. 启动 `./bin/graft-agent run`（或 `graft-agent daemon`），并在需要时通过 `./bin/graft-agent status --verify`、`./bin/graft-agent history`、`./bin/graft-agent logs --follow` 或 `./bin/graft-agent logout` 管理连接与本地审计记录。
 
 ### Session 套餐策略速查
 

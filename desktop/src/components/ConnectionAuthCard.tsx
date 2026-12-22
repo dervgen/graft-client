@@ -84,6 +84,7 @@ export function ConnectionAuthCard({
   const isPending = pairing.state === "pending";
   const hasServerURL = Boolean(consoleURL.trim());
   const effectiveState = status.daemon ? status.state : status.tunnel_state;
+  const effectiveError = status.daemon ? status.last_error : status.tunnel_error;
   const needsRepair =
     status.paired && (effectiveState === "auth_required" || effectiveState === "quota_exceeded");
   const badge = tunnelBadge(status);
@@ -141,7 +142,7 @@ export function ConnectionAuthCard({
                 {effectiveState === "quota_exceeded"
                   ? "Online session quota reached or trial expired. Upgrade your plan or disconnect another device."
                   : "Device credentials were rejected or revoked by graft-console. Sign in again to reconnect."}
-                {status.tunnel_error ? ` (${status.tunnel_error})` : ""}
+                {effectiveError ? ` (${effectiveError})` : ""}
               </span>
             </div>
             <div className="banner-actions">
@@ -152,7 +153,7 @@ export function ConnectionAuthCard({
           </div>
         ) : null}
 
-        {!status.paired && isPending ? (
+        {isPending ? (
           <div className="pair-code-box" role="status" aria-live="polite">
             <div className="pair-code-header">
               <div>
@@ -194,18 +195,19 @@ export function ConnectionAuthCard({
           </div>
         ) : null}
 
+        {!isPending && (pairing.state === "denied" || pairing.state === "expired" || pairing.state === "error") && pairing.error ? (
+          <div className="banner banner--warn" role="alert">
+            <div className="banner-body">
+              <IconWarning />
+              <span>
+                Previous pairing {pairing.state}: {pairing.error}
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         {!status.paired && !isPending ? (
           <>
-            {(pairing.state === "denied" || pairing.state === "expired" || pairing.state === "error") && pairing.error ? (
-              <div className="banner banner--warn" role="alert">
-                <div className="banner-body">
-                  <IconWarning />
-                  <span>
-                    Previous pairing {pairing.state}: {pairing.error}
-                  </span>
-                </div>
-              </div>
-            ) : null}
             <div className="auth-actions">
               <button
                 type="button"

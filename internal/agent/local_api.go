@@ -67,7 +67,15 @@ func (s *LocalAPIServer) getPairing() *PairingManager {
 func (s *LocalAPIServer) SetDaemonController(dc *DaemonController) {
 	s.actMu.Lock()
 	s.daemon = dc
+	pm := s.pairing
 	s.actMu.Unlock()
+	if pm != nil && dc != nil {
+		pm.SetOnPaired(func() {
+			if err := dc.RestartTunnel(); err != nil {
+				slog.Warn("agent: failed to restart daemon tunnel after pairing", "error", err)
+			}
+		})
+	}
 }
 
 func (s *LocalAPIServer) getDaemon() *DaemonController {
@@ -116,6 +124,7 @@ func NewLocalAPIServer(configPath, token, version string, hasBwrap bool, gitStor
 		gitStore:   gitStore,
 	}
 	srv.pairing = NewPairingManager(configPath, version, hasBwrap, srv.getActivity)
+	srv.pairing.SetConfigMutex(&srv.cfgMu)
 	return srv, nil
 }
 
@@ -233,6 +242,53 @@ func decodeLocalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
+func decodeOptionalLocalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	defer func() { _ = r.Body.Close() }()
+	r.Body = http.MaxBytesReader(w, r.Body, 256*1024)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(dst); err != nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
+		return false
+	}
+	var extra struct{}
+	if err := dec.Decode(&extra); err != io.EOF {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
+		return false
+	}
+	return true
+}
+
+func pairErrorStatus(err error) int {
+	var apiErr *deviceauth.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusTooManyRequests:
+			return apiErr.StatusCode
+		default:
+			if apiErr.StatusCode >= 500 {
+				return http.StatusBadGateway
+			}
+			return http.StatusBadRequest
+		}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return http.StatusBadGateway
+	}
+	return http.StatusBadRequest
+}
+
 func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
@@ -278,6 +334,9 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		resp["daemon"] = true
 		resp["state"] = snap.State
 		resp["paused"] = snap.Paused
+		if snap.LastError != "" {
+			resp["last_error"] = snap.LastError
+		}
 		resp["boot_epoch"] = snap.BootEpoch
 		resp["rtt_ms"] = snap.RTTMillis
 		resp["clock_skew_ms"] = snap.ClockSkewMS
@@ -316,39 +375,57 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *LocalAPIServer) handlePairStart(w http.ResponseWriter, r *http.Request) {
-	var in StartPairingInput
-	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
-		if !decodeLocalJSON(w, r, &in) {
-			return
-		}
+	pm := s.getPairing()
+	if pm == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "pairing_unavailable", "pairing manager is not initialized")
+		return
 	}
-	snap, err := s.getPairing().Start(r.Context(), in)
+	var in StartPairingInput
+	if !decodeOptionalLocalJSON(w, r, &in) {
+		return
+	}
+	snap, err := pm.Start(r.Context(), in)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "pair_start_failed", err.Error())
+		httpx.WriteErrorJSON(w, pairErrorStatus(err), "pair_start_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 
 func (s *LocalAPIServer) handlePairAuthKey(w http.ResponseWriter, r *http.Request) {
+	pm := s.getPairing()
+	if pm == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "pairing_unavailable", "pairing manager is not initialized")
+		return
+	}
 	var in AuthKeyPairingInput
 	if !decodeLocalJSON(w, r, &in) {
 		return
 	}
-	snap, err := s.getPairing().PairWithAuthKey(r.Context(), in)
+	snap, err := pm.PairWithAuthKey(r.Context(), in)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "pair_auth_key_failed", err.Error())
+		httpx.WriteErrorJSON(w, pairErrorStatus(err), "pair_auth_key_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
 }
 
 func (s *LocalAPIServer) handlePairStatus(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, s.getPairing().Status())
+	pm := s.getPairing()
+	if pm == nil {
+		httpx.WriteJSON(w, http.StatusOK, PairingSnapshot{State: "idle"})
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, pm.Status())
 }
 
 func (s *LocalAPIServer) handlePairCancel(w http.ResponseWriter, _ *http.Request) {
-	httpx.WriteJSON(w, http.StatusOK, s.getPairing().Cancel())
+	pm := s.getPairing()
+	if pm == nil {
+		httpx.WriteJSON(w, http.StatusOK, PairingSnapshot{State: "idle"})
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, pm.Cancel())
 }
 
 func (s *LocalAPIServer) handleAuthRotate(w http.ResponseWriter, r *http.Request) {
@@ -371,9 +448,11 @@ func (s *LocalAPIServer) handleAuthRotate(w http.ResponseWriter, r *http.Request
 		httpx.WriteErrorJSON(w, status, "rotate_failed", err.Error())
 		return
 	}
-	if dc := s.getDaemon(); dc != nil && dc.runner != nil {
-		dc.runner.setToken(rot.Token)
-		dc.runner.updateTokenExpiry(rot.ExpiresAt, false)
+	if dc := s.getDaemon(); dc != nil {
+		if dr := dc.Runner(); dr != nil {
+			dr.setToken(rot.Token)
+			dr.updateTokenExpiry(rot.ExpiresAt, false)
+		}
 	}
 	if tm := s.getTunnel(); tm != nil {
 		tm.mu.Lock()
@@ -386,6 +465,7 @@ func (s *LocalAPIServer) handleAuthRotate(w http.ResponseWriter, r *http.Request
 	}
 	if act := s.getActivity(); act != nil {
 		if act.redactor != nil {
+			act.redactor.RegisterSecret(tok)
 			act.redactor.RegisterSecret(rot.Token)
 		}
 		_ = act.RecordOperation(OperationRecord{
@@ -410,13 +490,13 @@ func (s *LocalAPIServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if tm := s.getTunnel(); tm != nil {
 		tm.Stop()
 	}
-	if dc := s.getDaemon(); dc != nil && dc.runner != nil {
-		dc.Pause()
-		dc.runner.setToken("")
-		dc.runner.setStreamState("auth_required")
-		dc.runner.cancelAllInFlight()
+	if dc := s.getDaemon(); dc != nil {
+		dc.SetLastError("")
+		dc.StopTunnel()
 	}
+	s.cfgMu.Lock()
 	res, err := LogoutAgent(r.Context(), s.configPath, s.getActivity())
+	s.cfgMu.Unlock()
 	if err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logout_failed", err.Error())
 		return
@@ -435,7 +515,15 @@ func (s *LocalAPIServer) handleTunnelStart(w http.ResponseWriter, _ *http.Reques
 	tm := s.getTunnel()
 	if tm == nil {
 		if dc := s.getDaemon(); dc != nil {
-			dc.Resume()
+			snap := dc.Snapshot()
+			if snap.State == "auth_required" || snap.State == "quota_exceeded" || snap.State == "stopped" || snap.State == "error" {
+				if err := dc.RestartTunnel(); err != nil {
+					httpx.WriteErrorJSON(w, http.StatusBadRequest, "tunnel_start_failed", err.Error())
+					return
+				}
+			} else {
+				dc.Resume()
+			}
 			httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
 			return
 		}
@@ -557,9 +645,11 @@ func (s *LocalAPIServer) handleNetcheck(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	tok, _ := LoadToken(cfg.TokenFile)
-	if dc := s.getDaemon(); dc != nil && dc.runner != nil {
-		if live := dc.runner.getToken(); live != "" {
-			tok = live
+	if dc := s.getDaemon(); dc != nil {
+		if dr := dc.Runner(); dr != nil {
+			if live := dr.getToken(); live != "" {
+				tok = live
+			}
 		}
 	}
 	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)

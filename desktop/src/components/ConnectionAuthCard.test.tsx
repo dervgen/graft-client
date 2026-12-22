@@ -112,4 +112,28 @@ describe("ConnectionAuthCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm Sign Out" }));
     expect(props.onLogout).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps pending pairing code visible during re-pair when already paired and shows daemon last_error", () => {
+    const props = makeProps({
+      status: {
+        ...baseStatus,
+        daemon: true,
+        paired: true,
+        agent_id: "agt_daemon_01",
+        state: "quota_exceeded",
+        last_error: "HTTP 402: session limit reached",
+      },
+      pairing: {
+        state: "pending",
+        user_code: "RPAR-9876",
+        verification_uri: "https://graft.example.com/console/pair?code=RPAR-9876",
+        expires_at: new Date(Date.now() + 90_000).toISOString(),
+      },
+    });
+    render(<ConnectionAuthCard {...props} />);
+    expect(screen.getByText(/HTTP 402: session limit reached/)).toBeInTheDocument();
+    expect(screen.getByText("RPAR-9876")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open in Browser/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  });
 });

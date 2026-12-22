@@ -38,6 +38,7 @@ export interface AgentStatus {
   daemon?: boolean;
   state?: string;
   paused?: boolean;
+  last_error?: string;
   boot_epoch?: string;
   rtt_ms?: number;
   clock_skew_ms?: number;
@@ -177,8 +178,19 @@ export function validateConfigDraft(cfg: AgentConfig): Record<string, string> {
   if (url) {
     try {
       const parsed = new URL(url);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        errs.console_url = "Server URL must start with https:// or http://.";
+      if (parsed.protocol === "https:") {
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+          errs.console_url = "Server URL must not contain userinfo, query, or fragment.";
+        }
+      } else if (parsed.protocol === "http:") {
+        const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") {
+          errs.console_url = "Remote Server URL must use https:// (http:// is allowed on loopback only).";
+        } else if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+          errs.console_url = "Server URL must not contain userinfo, query, or fragment.";
+        }
+      } else {
+        errs.console_url = "Server URL must start with https:// or loopback http://.";
       }
     } catch {
       errs.console_url = "Enter a valid URL, e.g. https://graft.example.com.";
