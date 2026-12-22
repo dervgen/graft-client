@@ -481,7 +481,10 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		adapter.ApprovalHandler = dc.RequestApproval
 		dc.SetReloadHandler(func(next agent.Config) {
 			adapter.SetPermissions(next.Permissions)
-			logger.Info("hot-reloaded safe config fields", "permissions", len(next.Permissions), "max_mode", next.MaxMode)
+			if r := dc.Runner(); r != nil {
+				r.SetRemoteViewEnabled(next.RemoteViewEnabled())
+			}
+			logger.Info("hot-reloaded safe config fields", "permissions", len(next.Permissions), "max_mode", next.MaxMode, "allow_remote_view", next.RemoteViewEnabled())
 		})
 		policySyncFn := func(doc protocol.PolicyDocument) {
 			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))

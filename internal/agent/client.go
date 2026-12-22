@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -50,15 +51,17 @@ const (
 
 // Runner maintains an outbound SSE tunnel and heartbeat loop against graft-console.
 type Runner struct {
-	cfg      Config
-	token    string
-	version  string
-	exec     LocalExecutor
-	httpCli  *http.Client
-	sseCli   *http.Client
-	logger   *slog.Logger
-	activity *ActivityStore
-	plugins  *PluginHost
+	cfg       Config
+	token     string
+	version   string
+	exec      LocalExecutor
+	httpCli   *http.Client
+	sseCli    *http.Client
+	logger    *slog.Logger
+	activity  *ActivityStore
+	plugins   *PluginHost
+	rtc       *RTCViewerManager
+	startedAt time.Time
 
 	clk                clock.Clock
 	bo                 *backoff.Backoff
@@ -330,6 +333,17 @@ func (r *Runner) SetPaused(p bool) {
 	r.notifyStateChange()
 }
 
+// SetRemoteViewEnabled dynamically toggles WebRTC read-only task viewing on reload.
+func (r *Runner) SetRemoteViewEnabled(enabled bool) {
+	v := enabled
+	r.mu.Lock()
+	r.cfg.AllowRemoteView = &v
+	r.mu.Unlock()
+	if !enabled && r.rtc != nil {
+		r.rtc.CloseActiveSessions("remote_view_disabled")
+	}
+}
+
 // IsPaused reports whether remote tool execution is currently paused locally.
 func (r *Runner) IsPaused() bool {
 	return r.paused.Load()
@@ -532,7 +546,72 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		callSem:            make(chan struct{}, max(4, slots*2)),
 		rejectSem:          make(chan struct{}, 2),
 		healthTracker:      NewHealthTracker(nil),
+		startedAt:          time.Now().UTC(),
 	}
+	r.rtc = NewRTCViewerManager(RTCViewerOptions{
+		Enabled: func() bool {
+			r.mu.Lock()
+			enabled := r.cfg.RemoteViewEnabled()
+			r.mu.Unlock()
+			return enabled
+		},
+		Activity: r.getActivity,
+		Meta: func() RTCAgentMeta {
+			r.mu.Lock()
+			id := r.cfg.AgentID
+			name := r.cfg.AgentName
+			dataDir := r.cfg.DataDir
+			maxMem := r.cfg.Resources.MaxMemoryMB
+			maxDisk := r.cfg.Resources.MaxDiskGB
+			maxConc := r.cfg.MaxExecConcurrency
+			maxMode := r.cfg.MaxMode
+			activeCalls := len(r.inFlight)
+			r.mu.Unlock()
+
+			hostname, _ := os.Hostname()
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			var freeDisk uint64
+			if strings.TrimSpace(dataDir) != "" {
+				if avail, dErr := diskfree.AvailableBytes(dataDir); dErr == nil {
+					freeDisk = avail
+				}
+			}
+			uptime := int64(time.Since(r.startedAt).Seconds())
+			if uptime < 0 {
+				uptime = 0
+			}
+			return RTCAgentMeta{
+				AgentID:   id,
+				AgentName: name,
+				Hostname:  strings.TrimSpace(hostname),
+				OS:        runtime.GOOS,
+				Arch:      runtime.GOARCH,
+				Version:   r.version,
+				Resources: RTCAgentResources{
+					CPUCount:       runtime.NumCPU(),
+					Goroutines:     runtime.NumGoroutine(),
+					HeapAllocBytes: ms.HeapAlloc,
+					HeapSysBytes:   ms.HeapSys,
+					FreeDiskBytes:  freeDisk,
+					UptimeSeconds:  uptime,
+					ActiveCalls:    activeCalls,
+					RunningTasks:   len(r.exec.RunningTaskIDs()),
+					MaxMemoryMB:    maxMem,
+					MaxDiskGB:      maxDisk,
+					MaxConcurrency: maxConc,
+					SandboxTier:    string(r.exec.SandboxTier()),
+					MaxMode:        maxMode,
+				},
+			}
+		},
+		Signal: func(ctx context.Context, sessionID string, msg protocol.RTCSignalMessage) error {
+			escaped := url.PathEscape(sessionID)
+			return doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/rtc/sessions/"+escaped+"/signal", r.getToken(), msg, nil)
+		},
+		Logger:          logger,
+		IncludeLoopback: true,
+	})
 	if exec.SandboxTier() == protocol.SandboxUnsandboxedTrusted {
 		r.healthTracker.SetWithSeverity(protocol.HealthSandboxDegraded, "info", "running without kernel sandbox")
 	}
@@ -671,6 +750,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	}()
 	defer func() {
 		runCancel()
+		if r.rtc != nil {
+			r.rtc.Close()
+		}
 		r.cancelAllInFlight()
 		<-hbDone
 		<-nmDone
@@ -789,7 +871,19 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	r.mu.Lock()
 	localRev := r.policyRevision
+	remoteViewEnabled := r.cfg.RemoteViewEnabled()
 	r.mu.Unlock()
+	extCaps := []string{
+		protocol.CapSSEHelloV1,
+		protocol.CapPolicyPullV1,
+		protocol.CapTaskKillV1,
+		protocol.CapTokenRotateV1,
+		protocol.CapHealthReportV1,
+		protocol.CapAuthKeyV1,
+	}
+	if remoteViewEnabled {
+		extCaps = append(extCaps, protocol.CapWebRTCViewV1)
+	}
 	var freeDisk uint64
 	if strings.TrimSpace(r.cfg.DataDir) != "" {
 		if avail, dErr := diskfree.AvailableBytes(r.cfg.DataDir); dErr == nil {
@@ -797,30 +891,23 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		}
 	}
 	hb := protocol.AgentHeartbeatRequest{
-		Version:         r.version,
-		SandboxTier:     r.exec.SandboxTier(),
-		MaxMode:         r.cfg.MaxMode,
-		Capabilities:    r.cfg.Capabilities,
-		AllowedCommands: r.cfg.AllowedCommands,
-		CommandProfiles: effectiveProfiles,
-		Plugins:         activePlugins,
-		PluginTools:     pluginTools,
-		Projects:        projects,
-		Workspaces:      r.exec.Workspaces(),
-		InFlightCallIDs: inFlight,
-		RunningTaskIDs:  r.exec.RunningTaskIDs(),
-		FreeDiskBytes:   freeDisk,
-		RTTMillis:       r.rttMS.Load(),
-		ClockSkewMS:     r.clockSkewMS.Load(),
-		CapVer:          protocol.CapVerCurrent,
-		CapabilitiesExt: []string{
-			protocol.CapSSEHelloV1,
-			protocol.CapPolicyPullV1,
-			protocol.CapTaskKillV1,
-			protocol.CapTokenRotateV1,
-			protocol.CapHealthReportV1,
-			protocol.CapAuthKeyV1,
-		},
+		Version:             r.version,
+		SandboxTier:         r.exec.SandboxTier(),
+		MaxMode:             r.cfg.MaxMode,
+		Capabilities:        r.cfg.Capabilities,
+		AllowedCommands:     r.cfg.AllowedCommands,
+		CommandProfiles:     effectiveProfiles,
+		Plugins:             activePlugins,
+		PluginTools:         pluginTools,
+		Projects:            projects,
+		Workspaces:          r.exec.Workspaces(),
+		InFlightCallIDs:     inFlight,
+		RunningTaskIDs:      r.exec.RunningTaskIDs(),
+		FreeDiskBytes:       freeDisk,
+		RTTMillis:           r.rttMS.Load(),
+		ClockSkewMS:         r.clockSkewMS.Load(),
+		CapVer:              protocol.CapVerCurrent,
+		CapabilitiesExt:     extCaps,
 		HealthCodes:         r.HealthWarnings(),
 		LocalPolicyRevision: localRev,
 	}
@@ -1208,6 +1295,18 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				continue
 			}
 			r.applyPolicySync(ctx, doc)
+		case protocol.EventRTCSignal:
+			if r.rtc == nil {
+				continue
+			}
+			var sig protocol.RTCSignalMessage
+			if err := json.Unmarshal([]byte(ev.Data), &sig); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed rtc_signal payload", "error", err)
+				}
+				continue
+			}
+			r.rtc.EnqueueSignal(sig)
 		}
 	}
 }

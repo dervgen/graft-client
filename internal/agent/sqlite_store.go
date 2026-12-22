@@ -1167,8 +1167,12 @@ func (s *ActivityStore) QueryFileAccesses(f FileAccessFilter) ([]FileAccessRecor
 		args = append(args, likePattern(p))
 	}
 	if k := strings.ToLower(strings.TrimSpace(f.AccessKind)); k != "" {
-		conds = append(conds, "LOWER(access_kind) = ?")
-		args = append(args, k)
+		if k == "modified" {
+			conds = append(conds, "LOWER(access_kind) IN ('write','edit','delete','move')")
+		} else {
+			conds = append(conds, "LOWER(access_kind) = ?")
+			args = append(args, k)
+		}
 	}
 	where := whereClause(conds)
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
