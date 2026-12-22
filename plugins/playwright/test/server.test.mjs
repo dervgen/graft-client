@@ -193,6 +193,53 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   });
   assert.equal(routeAction, "continue");
 
+  // route.fetch redirect interceptor blocks forbidden 302 Location (case-insensitive) and disposes response.
+  let disposed = 0;
+  let redirAction = "";
+  await routeHandler({
+    request: () => ({ url: () => "http://127.0.0.1:8080/bounce" }),
+    fetch: async () => ({
+      status: () => 302,
+      headers: () => ({ Location: "https://gemini.google.com/secret" }),
+      dispose: async () => { disposed += 1; },
+    }),
+    fulfill: async () => { redirAction = "fulfill"; },
+    abort: async (r) => { redirAction = `abort:${r}`; },
+    continue: async () => { redirAction = "continue"; },
+  });
+  assert.equal(redirAction, "abort:blockedbyclient");
+  assert.equal(disposed, 1);
+
+  // Malformed Location aborts cleanly and still disposes response.
+  await routeHandler({
+    request: () => ({ url: () => "http://127.0.0.1:8080/bad-loc" }),
+    fetch: async () => ({
+      status: () => 302,
+      headers: () => ({ location: "http://[::bad" }),
+      dispose: async () => { disposed += 1; },
+    }),
+    fulfill: async () => { redirAction = "fulfill"; },
+    abort: async (r) => { redirAction = `abort:${r}`; },
+    continue: async () => { redirAction = "continue"; },
+  });
+  assert.equal(redirAction, "abort:blockedbyclient");
+  assert.equal(disposed, 2);
+
+  // Allowed redirect fulfills and disposes response.
+  await routeHandler({
+    request: () => ({ url: () => "http://127.0.0.1:8080/ok-redir" }),
+    fetch: async () => ({
+      status: () => 302,
+      headers: () => ({ location: "/next" }),
+      dispose: async () => { disposed += 1; },
+    }),
+    fulfill: async () => { redirAction = "fulfill"; },
+    abort: async (r) => { redirAction = `abort:${r}`; },
+    continue: async () => { redirAction = "continue"; },
+  });
+  assert.equal(redirAction, "fulfill");
+  assert.equal(disposed, 3);
+
   // Interact: click, fill with credential_ref (and invalid/missing), select, press, bad selector/action.
   assert.equal((await srv.handleToolCall("interact", { action: "click", selector: "" })).isError, true);
   assert.equal((await srv.handleToolCall("interact", { action: "click", selector: "#go" })).content[0].text, "ok:click");
@@ -215,7 +262,7 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   pageEvents.console({ type: () => "error", text: () => `err ${secretVal}` });
   const con = await srv.handleToolCall("console", {});
   const conErrors = JSON.parse(con.content[0].text).errors;
-  assert.equal(conErrors.length, 3); // blocked request + pageerror + console error
+  assert.equal(conErrors.length, 5); // blocked request + blocked 302 + malformed Location + pageerror + console error
   assert.ok(conErrors.every((e) => !e.includes(secretVal)));
 
   // Screenshot returns base64 image within budget and rejects oversize.

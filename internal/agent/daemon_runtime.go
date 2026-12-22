@@ -115,14 +115,15 @@ type DaemonController struct {
 
 	paused atomic.Bool
 
-	mu          sync.Mutex
-	runner      *Runner
-	lastError   string
-	stopFn      func()
-	restartFn   func() error
-	subscribers map[chan DaemonEvent]struct{}
-	noSubsCh    chan struct{}
-	approvals   map[string]*localApprovalWaiter
+	tunnelLifeMu sync.Mutex
+	mu           sync.Mutex
+	runner       *Runner
+	lastError    string
+	stopFn       func()
+	restartFn    func() error
+	subscribers  map[chan DaemonEvent]struct{}
+	noSubsCh     chan struct{}
+	approvals    map[string]*localApprovalWaiter
 }
 
 // NewDaemonController constructs a controller attached to a running Runner.
@@ -199,8 +200,10 @@ func (d *DaemonController) SetTunnelControl(stopFn func(), restartFn func() erro
 	d.mu.Unlock()
 }
 
-// StopTunnel stops the supervised daemon tunnel if wired, otherwise pauses and clears the active runner token.
+// StopTunnel stops the supervised daemon tunnel if wired, otherwise clears the active runner token.
 func (d *DaemonController) StopTunnel() {
+	d.tunnelLifeMu.Lock()
+	defer d.tunnelLifeMu.Unlock()
 	d.mu.Lock()
 	stopFn := d.stopFn
 	r := d.runner
@@ -208,8 +211,12 @@ func (d *DaemonController) StopTunnel() {
 	if stopFn != nil {
 		stopFn()
 	}
-	d.Pause()
+	d.paused.Store(false)
+	d.mu.Lock()
+	d.lastError = ""
+	d.mu.Unlock()
 	if r != nil {
+		r.SetPaused(false)
 		r.setToken("")
 		r.setStreamState("auth_required")
 		r.cancelAllInFlight()
@@ -219,6 +226,8 @@ func (d *DaemonController) StopTunnel() {
 
 // RestartTunnel restarts the supervised daemon tunnel using the latest committed credentials on disk.
 func (d *DaemonController) RestartTunnel() error {
+	d.tunnelLifeMu.Lock()
+	defer d.tunnelLifeMu.Unlock()
 	d.mu.Lock()
 	restartFn := d.restartFn
 	d.mu.Unlock()

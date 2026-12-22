@@ -199,6 +199,7 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
       context = await browser.newContext({
         viewport: { width: vp.width || 1280, height: vp.height || 800 },
         acceptDownloads: false,
+        serviceWorkers: "block",
       });
       if (typeof context.setDefaultTimeout === "function") {
         context.setDefaultTimeout(DEFAULT_ACTION_TIMEOUT_MS);
@@ -214,8 +215,45 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
           return;
         }
         try {
+          if (typeof route.fetch === "function" && typeof route.fulfill === "function") {
+            let resp;
+            try {
+              resp = await route.fetch({ maxRedirects: 0 });
+              const status = resp.status();
+              const hdrs = resp.headers?.() || {};
+              const locKey = Object.keys(hdrs).find((k) => k.toLowerCase() === "location");
+              const loc = locKey ? hdrs[locKey] : undefined;
+              if (status >= 300 && status < 400 && typeof loc === "string" && loc.trim()) {
+                let target;
+                try {
+                  target = new URL(loc, reqUrl).toString();
+                } catch {
+                  pushConsoleError("blocked malformed redirect location");
+                  await route.abort("blockedbyclient");
+                  return;
+                }
+                const hopCheck = await resolveAndValidateTargetURL(target, policy, (h) => dns.lookup(h, { all: true }));
+                if (!hopCheck.ok) {
+                  pushConsoleError(`blocked redirect: ${hopCheck.reason}`);
+                  await route.abort("blockedbyclient");
+                  return;
+                }
+              }
+              await route.fulfill({ response: resp });
+            } finally {
+              if (resp && typeof resp.dispose === "function") {
+                await resp.dispose().catch(() => {});
+              }
+            }
+            return;
+          }
           await route.continue();
-        } catch { /* ignore closed page race */ }
+        } catch (err) {
+          pushConsoleError(`route handling failed: ${err?.message || String(err)}`);
+          try {
+            await route.abort("failed");
+          } catch { /* ignore closed page race */ }
+        }
       });
       page = await context.newPage();
       page.on("pageerror", (err) => pushConsoleError(err.message));
@@ -314,7 +352,7 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
     }
   }
 
-  return { handleToolCall, closeBrowser, pushConsoleError };
+  return { handleToolCall, closeBrowser, pushConsoleError, redact };
 }
 
 function runStdio() {
@@ -345,7 +383,7 @@ function runStdio() {
         write({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: `method not found: ${req.method}` } });
       }
     } catch (err) {
-      write({ jsonrpc: "2.0", id: req.id, result: errText(redactSensitiveText(err?.message || String(err), [])) });
+      write({ jsonrpc: "2.0", id: req.id, result: errText(srv.redact(err?.message || String(err))) });
     }
   }
 

@@ -38,12 +38,47 @@ function resolveAgentBinary(): string {
   return exe;
 }
 
-function isLoopbackHost(addr: string): boolean {
+function parseLoopbackOrigin(addr: string): string | null {
   const trimmed = addr.trim();
-  const lastColon = trimmed.lastIndexOf(":");
-  if (lastColon <= 0) return false;
-  const host = trimmed.slice(0, lastColon).replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (
+    !trimmed ||
+    /\s/.test(trimmed) ||
+    trimmed.includes("@") ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#")
+  ) {
+    return null;
+  }
+  const m = trimmed.match(/^(\[[^\]]+\]|[^:]+):([0-9]{1,5})$/);
+  if (!m) return null;
+  const port = Number(m[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const rawHost = m[1].replace(/^\[|\]$/g, "").toLowerCase();
+  // Reject alternate IPv4 literals (hex/octal/decimal/shorthand) while allowing canonical 127.0.0.1, localhost, and IPv6 loopback.
+  if (rawHost !== "127.0.0.1" && rawHost !== "localhost") {
+    try {
+      const u = new URL(`http://${trimmed}`);
+      if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) return null;
+      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      if (host !== "::1") return null;
+      return u.origin;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const u = new URL(`http://${trimmed}`);
+    if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) return null;
+    return u.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHost(addr: string): boolean {
+  return parseLoopbackOrigin(addr) !== null;
 }
 
 function candidateDaemonInfoPaths(): string[] {
@@ -223,10 +258,16 @@ function startWatchStream(): void {
             headers: { Authorization: `Bearer ${localToken}`, Accept: "text/event-stream" },
             signal: ctrl.signal,
           });
-          if (resp.status === 501 || !resp.ok || !resp.body) {
+          if (resp.status === 501) {
             daemonMode = false;
             updateTrayMenu();
             return;
+          }
+          if (!resp.ok || !resp.body) {
+            if (resp.status === 401 && attachedToExternalDaemon) {
+              await tryAttachRunningDaemon();
+            }
+            break;
           }
           const reader = resp.body.getReader();
           const decoder = new TextDecoder();
@@ -289,40 +330,65 @@ async function startLocalAPI(): Promise<void> {
   const child = spawn(bin, args, {
     stdio: ["pipe", "pipe", "pipe"],
   });
+  let captureStderr = true;
+  let stderrTail = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    if (!captureStderr) return;
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+  });
   agentProc = child;
   child.stdin.write(localToken + "\n");
   child.stdin.end();
 
   await new Promise<void>((resolve, reject) => {
     const rl = readline.createInterface({ input: child.stdout });
-    const timer = setTimeout(() => {
-      rl.close();
-      reject(new Error("Timed out waiting for graft-agent ui-api startup"));
-    }, 10_000);
-    rl.once("line", (line) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       rl.close();
+      captureStderr = false;
+      try {
+        child.kill();
+      } catch { /* ignore */ }
+      if (agentProc === child) {
+        agentProc = null;
+      }
+      reject(err);
+    };
+    const timer = setTimeout(() => {
+      fail(new Error("Timed out waiting for graft-agent ui-api startup"));
+    }, 10_000);
+    rl.once("line", (line) => {
+      if (settled) return;
       try {
         const parsed = JSON.parse(line) as { addr?: string };
-        if (!parsed.addr) throw new Error("missing addr");
-        localBaseURL = `http://${parsed.addr}`;
+        const origin = parsed.addr ? parseLoopbackOrigin(parsed.addr) : null;
+        if (!origin) throw new Error(parsed.addr ? "invalid non-loopback ui-api addr" : "missing ui-api addr");
+        settled = true;
+        clearTimeout(timer);
+        rl.close();
+        captureStderr = false;
+        stderrTail = "";
+        localBaseURL = origin;
+        child.stdout.resume();
         resolve();
       } catch (err) {
-        reject(err);
+        fail(err instanceof Error ? err : new Error(String(err)));
       }
     });
     child.once("error", (err) => {
-      clearTimeout(timer);
-      rl.close();
-      reject(err);
+      fail(err);
     });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      rl.close();
+    child.once("close", (code) => {
       agentRunning = false;
+      if (agentProc === child) {
+        agentProc = null;
+      }
       updateTrayMenu();
       if (!localBaseURL) {
-        reject(new Error(`graft-agent ui-api exited early with code ${code ?? "null"}`));
+        fail(new Error(`graft-agent ui-api exited early with code ${code ?? "null"}${stderrTail.trim() ? `: ${stderrTail.trim()}` : ""}`));
       }
     });
   });
@@ -366,7 +432,17 @@ async function callLocalAPI(method: string, route: string, body?: unknown): Prom
   } else {
     throw new Error("Local graft-agent API is not running");
   }
-  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : null;
+  let parsed: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (!ok) {
+        throw new Error(`HTTP ${status}: ${text.slice(0, 200)}`);
+      }
+      throw new Error(`Invalid JSON response (HTTP ${status})`);
+    }
+  }
   if (!ok) {
     throw new Error(String(parsed?.message ?? parsed?.error ?? `HTTP ${status}`));
   }
@@ -562,7 +638,8 @@ function registerIPC(): void {
   });
   ipcMain.handle("graft:clearLogs", () => callLocalAPI("DELETE", "/local/v1/logs"));
   ipcMain.handle("graft:pickDirectory", async () => {
-    const res = await dialog.showOpenDialog(mainWin!, { properties: ["openDirectory"] });
+    const opts = { properties: ["openDirectory"] as ("openDirectory")[] };
+    const res = mainWin && !mainWin.isDestroyed() ? await dialog.showOpenDialog(mainWin, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0] ?? null;
   });

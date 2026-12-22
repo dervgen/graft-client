@@ -452,7 +452,39 @@ func (pm *PairingManager) PairWithAuthKey(ctx context.Context, in AuthKeyPairing
 	if err != nil {
 		return PairingSnapshot{}, err
 	}
-	reg, err := RegisterWithAuthKey(ctx, cfg.ConsoleURL, rawKey, protocol.AuthKeyRegisterRequest{
+	pm.mu.Lock()
+	if pm.pollCancel != nil {
+		pm.pollCancel()
+		pm.pollCancel = nil
+	}
+	pm.pollGen++
+	gen := pm.pollGen
+	pairCtx, pairCancel := context.WithCancel(ctx)
+	pm.pollCancel = pairCancel
+	pm.mu.Unlock()
+	defer func() {
+		pairCancel()
+		pm.mu.Lock()
+		if pm.pollGen == gen {
+			pm.pollCancel = nil
+		}
+		pm.mu.Unlock()
+	}()
+	failPair := func(err error) (PairingSnapshot, error) {
+		pm.mu.Lock()
+		if pm.pollGen == gen {
+			if errors.Is(err, context.Canceled) {
+				if pm.snap.State == "pending" {
+					pm.snap = PairingSnapshot{State: "idle"}
+				}
+			} else {
+				pm.snap = PairingSnapshot{State: "error", Error: err.Error()}
+			}
+		}
+		pm.mu.Unlock()
+		return PairingSnapshot{}, err
+	}
+	reg, err := RegisterWithAuthKey(pairCtx, cfg.ConsoleURL, rawKey, protocol.AuthKeyRegisterRequest{
 		Name:             cfg.AgentName,
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
@@ -474,13 +506,15 @@ func (pm *PairingManager) PairWithAuthKey(ctx context.Context, in AuthKeyPairing
 		},
 	})
 	if err != nil {
-		return PairingSnapshot{}, err
+		return failPair(err)
 	}
-	savedCfg, _, err := pm.commitPairedCredentials(nil, cfg, reg.DeviceID, reg.Token)
+	savedCfg, stale, err := pm.commitPairedCredentials(&gen, cfg, reg.DeviceID, reg.Token)
 	if err != nil {
-		return PairingSnapshot{}, err
+		return failPair(err)
 	}
-	pm.Cancel()
+	if stale {
+		return PairingSnapshot{}, context.Canceled
+	}
 	pm.recordPairAudit(savedCfg, tier, reg.Token, rawKey)
 	snap := PairingSnapshot{
 		State:          "approved",
@@ -491,6 +525,10 @@ func (pm *PairingManager) PairWithAuthKey(ctx context.Context, in AuthKeyPairing
 		ApprovalStatus: reg.ApprovalStatus,
 	}
 	pm.mu.Lock()
+	if pm.pollGen != gen {
+		pm.mu.Unlock()
+		return PairingSnapshot{}, context.Canceled
+	}
 	pm.snap = snap
 	onPaired := pm.onPaired
 	pm.mu.Unlock()

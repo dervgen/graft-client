@@ -507,11 +507,15 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			rCtx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			runMu.Lock()
+			prevCancel := runCancel
 			runGen++
 			gen := runGen
 			runCancel = cancel
 			runDone = done
 			runMu.Unlock()
+			if prevCancel != nil {
+				prevCancel()
+			}
 			go func() {
 				defer func() {
 					cancel()
@@ -528,6 +532,12 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 					return
 				}
 				if runErr != nil {
+					runMu.Lock()
+					stale := runGen != gen
+					runMu.Unlock()
+					if stale {
+						return
+					}
 					dc.SetLastError(runErr.Error())
 					if deviceauth.IsFatalAuthError(runErr) {
 						logger.Error("daemon tunnel stopped due to fatal auth/quota error; keeping LocalAPI open for re-pairing", "error", runErr)
@@ -538,8 +548,9 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 				}
 			}()
 		}
-		stopSupervisedRunner := func() {
+		stopSupervisedRunnerWait := func() bool {
 			runMu.Lock()
+			runGen++
 			cancel := runCancel
 			done := runDone
 			runMu.Unlock()
@@ -549,9 +560,15 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			if done != nil {
 				select {
 				case <-done:
+					return true
 				case <-time.After(5 * time.Second):
+					return false
 				}
 			}
+			return true
+		}
+		stopSupervisedRunner := func() {
+			_ = stopSupervisedRunnerWait()
 		}
 		restartSupervisedRunner := func() error {
 			nextCfg, lErr := agent.LoadConfig(*cfgPath)
@@ -565,17 +582,27 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			if tErr != nil {
 				return fmt.Errorf("%w: %w", agent.ErrNotPaired, tErr)
 			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if agent.IsLoopbackURL(nextCfg.ConsoleURL) != agent.IsLoopbackURL(cfg.ConsoleURL) {
 				return errors.New("switching between loopback HTTP and remote HTTPS console URL requires restarting `graft-agent daemon`")
+			}
+			if nextCfg.MaxMode != cfg.MaxMode {
+				return errors.New("changing max_mode across re-pairing requires restarting `graft-agent daemon`")
 			}
 			if redactor != nil {
 				redactor.RegisterSecret(nextTok)
 			}
-			stopSupervisedRunner()
+			if !stopSupervisedRunnerWait() {
+				return errors.New("previous daemon tunnel is still shutting down; retry shortly")
+			}
+			adapter.SetPermissions(nextCfg.Permissions)
 			nextRunnerCfg := nextCfg
 			nextRunnerCfg.Capabilities = rt.Bridges.EffectiveCaps
 			nextRunner, nErr := agent.NewRunner(nextRunnerCfg, nextTok, version, adapter, logger)
 			if nErr != nil {
+				dc.SetRunner(nil)
 				return nErr
 			}
 			nextRunner.SetActivityStore(act)

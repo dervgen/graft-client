@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/envelope"
 )
 
 // GitProvider identifies a supported Git hosting platform.
@@ -78,6 +79,7 @@ type GitHostStore struct {
 	path    string
 	key     []byte
 	httpCli *http.Client
+	loopCli *http.Client
 	now     func() time.Time
 	items   map[string]gitAccountRecord
 }
@@ -98,9 +100,27 @@ func loadOrCreateLocalKey(keyPath string) ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := atomicfile.WriteFile0600(keyPath, []byte(hex.EncodeToString(key)+"\n")); err != nil {
-		return nil, err
+	f, oErr := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if oErr != nil {
+		if errors.Is(oErr, os.ErrExist) {
+			return loadOrCreateLocalKey(keyPath)
+		}
+		return nil, oErr
 	}
+	if _, wErr := f.WriteString(hex.EncodeToString(key) + "\n"); wErr != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, wErr
+	}
+	if sErr := f.Sync(); sErr != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, sErr
+	}
+	if cErr := f.Close(); cErr != nil {
+		return nil, cErr
+	}
+	_ = atomicfile.SyncDir(filepath.Dir(keyPath))
 	return key, nil
 }
 
@@ -117,16 +137,12 @@ func NewGitHostStore(stateDir string) (*GitHostStore, error) {
 		return nil, err
 	}
 	st := &GitHostStore{
-		path: filepath.Join(stateDir, "git-hosts.enc"),
-		key:  key,
-		httpCli: &http.Client{
-			Timeout: 15 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-		now:   func() time.Time { return time.Now().UTC() },
-		items: make(map[string]gitAccountRecord),
+		path:    filepath.Join(stateDir, "git-hosts.enc"),
+		key:     key,
+		httpCli: envelope.NewSafeHTTPClient(15 * time.Second),
+		loopCli: newLoopbackOnlyHTTPClient(15 * time.Second),
+		now:     func() time.Time { return time.Now().UTC() },
+		items:   make(map[string]gitAccountRecord),
 	}
 	if err := st.load(); err != nil {
 		return nil, err
@@ -362,7 +378,11 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 		req.Header.Set("Accept", "application/vnd.github+json")
 	}
 
-	resp, err := s.httpCli.Do(req)
+	httpCli := s.httpCli
+	if IsLoopbackURL(endpoint) && s.loopCli != nil {
+		httpCli = s.loopCli
+	}
+	resp, err := httpCli.Do(req)
 	status := "verified"
 	username := ""
 	lastErr := ""
