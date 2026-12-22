@@ -23,7 +23,11 @@ func (e *ClassifiedHostError) Error() string {
 	if e == nil || e.Err == nil {
 		return ""
 	}
-	return e.Err.Error()
+	base := e.Err.Error()
+	if e.Failure.Hint != "" && !strings.Contains(strings.ToLower(base), strings.ToLower(e.Failure.Hint)) {
+		return base + " (" + e.Failure.Hint + ")"
+	}
+	return base
 }
 
 func (e *ClassifiedHostError) Unwrap() error {

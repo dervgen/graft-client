@@ -102,19 +102,20 @@ type activityListenerEntry struct {
 // under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
-	mu          sync.RWMutex
-	dir         string
-	dbPath      string
-	db          *sql.DB
-	hasSQLite   bool
-	closed      bool
-	opsPath     string
-	logPath     string
-	cfg         LoggingConfig
-	redactor    *telemetry.Redactor
-	now         func() time.Time
-	listenerSeq int64
-	listeners   []activityListenerEntry
+	mu            sync.RWMutex
+	dir           string
+	dbPath        string
+	db            *sql.DB
+	hasSQLite     bool
+	dbQuarantined bool
+	closed        bool
+	opsPath       string
+	logPath       string
+	cfg           LoggingConfig
+	redactor      *telemetry.Redactor
+	now           func() time.Time
+	listenerSeq   int64
+	listeners     []activityListenerEntry
 }
 
 // NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
@@ -146,20 +147,30 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redacto
 		return nil, fmt.Errorf("agent: create logs dir %q: %w", cleanDir, err)
 	}
 	dbPath := filepath.Join(cleanDir, auditDBFileName)
+	dbQuarantined := false
 	db, err := openAuditSQLite(dbPath)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrAuditDBCorrupted) {
+			// openAuditSQLite quarantined the corrupted file to .corrupt.<ts>; reopen a clean DB
+			// so daemon/CLI startup degrades visibly instead of crashing.
+			dbQuarantined = true
+			db, err = openAuditSQLite(dbPath)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	st := &ActivityStore{
-		dir:       cleanDir,
-		dbPath:    dbPath,
-		db:        db,
-		hasSQLite: true,
-		opsPath:   filepath.Join(cleanDir, operationsFileName),
-		logPath:   filepath.Join(cleanDir, agentLogFileName),
-		cfg:       cfg,
-		redactor:  redactor,
-		now:       func() time.Time { return time.Now().UTC() },
+		dir:           cleanDir,
+		dbPath:        dbPath,
+		db:            db,
+		hasSQLite:     true,
+		dbQuarantined: dbQuarantined,
+		opsPath:       filepath.Join(cleanDir, operationsFileName),
+		logPath:       filepath.Join(cleanDir, agentLogFileName),
+		cfg:           cfg,
+		redactor:      redactor,
+		now:           func() time.Time { return time.Now().UTC() },
 	}
 	st.backfillLegacyOperations()
 	st.pruneExpiredSQLite()
@@ -170,6 +181,16 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redacto
 
 // Dir returns the local logs directory path.
 func (s *ActivityStore) Dir() string { return s.dir }
+
+// WasDBQuarantined reports whether an unreadable SQLite DB was quarantined during startup.
+func (s *ActivityStore) WasDBQuarantined() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dbQuarantined
+}
 
 // OperationsPath returns the active operations JSONL file path.
 func (s *ActivityStore) OperationsPath() string { return s.opsPath }
