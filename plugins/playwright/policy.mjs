@@ -20,6 +20,7 @@ const FORBIDDEN_HOST_SUFFIXES = [
   ".gemini.google.com",
   ".bard.google.com",
   ".metadata.google.internal",
+  ".metadata.goog",
 ];
 
 const REDIRECT_HOST_RE = /^oauth-redirect(?:-[a-z0-9-]+)?\.googleusercontent\.com$/i;
@@ -74,9 +75,11 @@ function isForbiddenIPv4Int(n) {
   const c = (u >>> 8) & 0xff;
   const d = u & 0xff;
   if (a === 0) return true; // 0.0.0.0/8 unspecified
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT / Tailscale
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / IMDS
   if (a === 100 && b === 100 && c === 100 && d === 200) return true; // Alibaba Cloud IMDS
   if (a === 168 && b === 63 && c === 129 && d === 16) return true; // Azure WireServer
+  if (a >= 224) return true; // multicast & reserved (224.0.0.0/4, 240.0.0.0/4)
   return false;
 }
 
@@ -153,13 +156,27 @@ function isForbiddenIPv6(words) {
     const v4 = ((words[6] << 16) | words[7]) >>> 0;
     return isForbiddenIPv4Int(v4);
   }
-  // NAT64 well-known prefix 64:ff9b::/96.
+  // IPv4-translated ::ffff:0:0:0/96 unwrapped to IPv4 rules.
+  if (
+    words[0] === 0 && words[1] === 0 && words[2] === 0 &&
+    words[3] === 0 && words[4] === 0xffff && words[5] === 0
+  ) {
+    const v4 = ((words[6] << 16) | words[7]) >>> 0;
+    return isForbiddenIPv4Int(v4);
+  }
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48) prefixes.
   if (
     words[0] === 0x0064 && words[1] === 0xff9b &&
-    words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0
+    ((words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0) || words[2] === 1)
   ) {
     return true;
   }
+  // 6to4 (2002::/16) and Teredo (2001::/32).
+  if (words[0] === 0x2002) return true;
+  if (words[0] === 0x2001 && words[1] === 0x0000) return true;
+  // Site-local fec0::/10 and multicast ff00::/8.
+  if ((words[0] & 0xffc0) === 0xfec0) return true;
+  if ((words[0] & 0xff00) === 0xff00) return true;
   // Unique Local Addresses fc00::/7 (incl. AWS IPv6 IMDS fd00:ec2::254).
   if ((words[0] & 0xfe00) === 0xfc00) return true;
   // Link-local fe80::/10.

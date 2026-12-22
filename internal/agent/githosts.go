@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/envelope"
 )
 
 // GitProvider identifies a supported Git hosting platform.
@@ -117,16 +118,11 @@ func NewGitHostStore(stateDir string) (*GitHostStore, error) {
 		return nil, err
 	}
 	st := &GitHostStore{
-		path: filepath.Join(stateDir, "git-hosts.enc"),
-		key:  key,
-		httpCli: &http.Client{
-			Timeout: 15 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-		now:   func() time.Time { return time.Now().UTC() },
-		items: make(map[string]gitAccountRecord),
+		path:    filepath.Join(stateDir, "git-hosts.enc"),
+		key:     key,
+		httpCli: envelope.NewSafeHTTPClient(15 * time.Second),
+		now:     func() time.Time { return time.Now().UTC() },
+		items:   make(map[string]gitAccountRecord),
 	}
 	if err := st.load(); err != nil {
 		return nil, err
@@ -362,7 +358,16 @@ func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary
 		req.Header.Set("Accept", "application/vnd.github+json")
 	}
 
-	resp, err := s.httpCli.Do(req)
+	httpCli := s.httpCli
+	if IsLoopbackURL(endpoint) {
+		httpCli = &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+	}
+	resp, err := httpCli.Do(req)
 	status := "verified"
 	username := ""
 	lastErr := ""

@@ -191,10 +191,10 @@ func (c *pipeOverlappedConn) SetReadDeadline(t time.Time) error {
 	}
 	c.olMu.Lock()
 	ol := c.activeReadOL
-	c.olMu.Unlock()
-	if ol != nil && !t.IsZero() && time.Until(t) <= 0 {
+	if ol != nil && !c.closed.Load() && !t.IsZero() && time.Until(t) <= 0 {
 		_, _, _ = procCancelIoEx.Call(uintptr(c.h), uintptr(unsafe.Pointer(ol)))
 	}
+	c.olMu.Unlock()
 	return nil
 }
 
@@ -206,10 +206,10 @@ func (c *pipeOverlappedConn) SetWriteDeadline(t time.Time) error {
 	}
 	c.olMu.Lock()
 	ol := c.activeWriteOL
-	c.olMu.Unlock()
-	if ol != nil && !t.IsZero() && time.Until(t) <= 0 {
+	if ol != nil && !c.closed.Load() && !t.IsZero() && time.Until(t) <= 0 {
 		_, _, _ = procCancelIoEx.Call(uintptr(c.h), uintptr(unsafe.Pointer(ol)))
 	}
+	c.olMu.Unlock()
 	return nil
 }
 

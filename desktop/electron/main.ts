@@ -40,10 +40,20 @@ function resolveAgentBinary(): string {
 
 function isLoopbackHost(addr: string): boolean {
   const trimmed = addr.trim();
-  const lastColon = trimmed.lastIndexOf(":");
-  if (lastColon <= 0) return false;
-  const host = trimmed.slice(0, lastColon).replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("@") || trimmed.includes("/") || trimmed.includes("?") || trimmed.includes("#")) {
+    return false;
+  }
+  try {
+    const u = new URL(`http://${trimmed}`);
+    if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) return false;
+    if (!u.port) return false;
+    const port = Number(u.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
+  }
 }
 
 function candidateDaemonInfoPaths(): string[] {
@@ -289,6 +299,10 @@ async function startLocalAPI(): Promise<void> {
   const child = spawn(bin, args, {
     stdio: ["pipe", "pipe", "pipe"],
   });
+  let stderrTail = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-4096);
+  });
   agentProc = child;
   child.stdin.write(localToken + "\n");
   child.stdin.end();
@@ -304,8 +318,9 @@ async function startLocalAPI(): Promise<void> {
       rl.close();
       try {
         const parsed = JSON.parse(line) as { addr?: string };
-        if (!parsed.addr) throw new Error("missing addr");
+        if (!parsed.addr || !isLoopbackHost(parsed.addr)) throw new Error("invalid non-loopback ui-api addr");
         localBaseURL = `http://${parsed.addr}`;
+        child.stdout.resume();
         resolve();
       } catch (err) {
         reject(err);
@@ -322,7 +337,7 @@ async function startLocalAPI(): Promise<void> {
       agentRunning = false;
       updateTrayMenu();
       if (!localBaseURL) {
-        reject(new Error(`graft-agent ui-api exited early with code ${code ?? "null"}`));
+        reject(new Error(`graft-agent ui-api exited early with code ${code ?? "null"}${stderrTail.trim() ? `: ${stderrTail.trim()}` : ""}`));
       }
     });
   });

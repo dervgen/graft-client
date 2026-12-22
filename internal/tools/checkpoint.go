@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -51,16 +52,23 @@ func NewCheckpointStore() *CheckpointStore {
 }
 
 func runGitSafeBytes(ctx context.Context, dir string, extraEnv []string, stdin []byte, args ...string) ([]byte, error) {
-	fullArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)
+	fullArgs := append(gitx.SafeBaseArgs(), args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Dir = dir
-	env := append(os.Environ(),
+	env := append([]string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=/dev/null",
+		"LC_ALL=C",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
-	)
-	cmd.Env = append(env, extraEnv...)
+	}, extraEnv...)
+	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+		env = append(env, "SystemRoot="+sysRoot)
+	}
+	cmd.Env = env
 	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

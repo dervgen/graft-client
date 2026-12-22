@@ -45,6 +45,13 @@ test("permanently blocks gemini.google.com, OAuth redirect, trailing-dot, IPv6/I
     "http://[fc00::1]/",
     "http://[fd00:ec2::254]/latest/meta-data/",
     "http://[fe80::1]/",
+    "http://100.64.0.5/",
+    "http://[2002:a9fe:a9fe::]/",
+    "http://[2001:0000::1]/",
+    "http://[64:ff9b:1::1]/",
+    "http://[fec0::1]/",
+    "http://[::ffff:0:169.254.169.254]/",
+    "http://foo.metadata.goog/",
   ];
   const permissive = {
     allowed_origins: [
