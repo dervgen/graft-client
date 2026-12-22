@@ -303,7 +303,11 @@ func sqlMigrationChecksum(raw string) string {
 }
 
 func loadAuditMigrations() ([]sqliteMigration, error) {
-	entries, err := fs.ReadDir(auditMigrationsFS, "migrations")
+	return parseAuditMigrationsFS(auditMigrationsFS)
+}
+
+func parseAuditMigrationsFS(fsys fs.FS) ([]sqliteMigration, error) {
+	entries, err := fs.ReadDir(fsys, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("agent: read sqlite migrations: %w", err)
 	}
@@ -320,7 +324,7 @@ func loadAuditMigrations() ([]sqliteMigration, error) {
 		if err != nil || ver <= 0 {
 			return nil, fmt.Errorf("agent: invalid sqlite migration version %q", entry.Name())
 		}
-		raw, err := fs.ReadFile(auditMigrationsFS, "migrations/"+entry.Name())
+		raw, err := fs.ReadFile(fsys, "migrations/"+entry.Name())
 		if err != nil {
 			return nil, fmt.Errorf("agent: read sqlite migration %q: %w", entry.Name(), err)
 		}
