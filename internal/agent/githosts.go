@@ -167,7 +167,9 @@ func (s *GitHostStore) load() error {
 	if err != nil {
 		return fmt.Errorf("agent: decode git vault: %w", err)
 	}
-	blk, err := aes.NewCipher(deriveVaultKey(s.key))
+	vk := deriveVaultKey(s.key)
+	defer clear(vk)
+	blk, err := aes.NewCipher(vk)
 	if err != nil {
 		return err
 	}
@@ -183,6 +185,7 @@ func (s *GitHostStore) load() error {
 	if err != nil {
 		return fmt.Errorf("agent: decrypt git vault: %w", err)
 	}
+	defer clear(pt)
 	var payload gitVaultPayload
 	if err := json.Unmarshal(pt, &payload); err != nil {
 		return err
@@ -205,7 +208,10 @@ func (s *GitHostStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	blk, err := aes.NewCipher(deriveVaultKey(s.key))
+	defer clear(pt)
+	vk := deriveVaultKey(s.key)
+	defer clear(vk)
+	blk, err := aes.NewCipher(vk)
 	if err != nil {
 		return err
 	}

@@ -128,6 +128,17 @@ func NewLocalAPIServer(configPath, token, version string, hasBwrap bool, gitStor
 	return srv, nil
 }
 
+// WithConfigLock runs fn while holding LocalAPIServer's config mutex so remote config_sync
+// writes cannot race with LocalAPI config updates.
+func (s *LocalAPIServer) WithConfigLock(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	fn()
+}
+
 // IsLoopbackBind reports whether addr strictly targets localhost / loopback.
 func IsLoopbackBind(addr string) bool {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))

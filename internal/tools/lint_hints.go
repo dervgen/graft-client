@@ -189,10 +189,11 @@ func (e *Executor) runSandboxedRuffHints(ctx context.Context, ws workspace.Works
 	if e == nil || limit <= 0 || len(pyPaths) == 0 {
 		return nil
 	}
-	if !hasRuffAvailable(e.cfg) {
+	cfgSnap := e.cfgSnapshot()
+	if !hasRuffAvailable(cfgSnap) {
 		return nil
 	}
-	if err := ValidateCommandArgv([]string{"ruff"}, e.cfg.AllowedCommands); err != nil {
+	if err := ValidateCommandArgv([]string{"ruff"}, cfgSnap.AllowedCommands); err != nil {
 		return nil
 	}
 	if e.execSem != nil {
@@ -217,7 +218,7 @@ func (e *Executor) runSandboxedRuffHints(ctx context.Context, ws workspace.Works
 	defer cancel()
 
 	outBuf := newTaskOutputBuffer()
-	res, runErr := runSandboxedCommand(runCtx, e.cfg, ws.Root, "", nil, argv, outBuf)
+	res, runErr := runSandboxedCommand(runCtx, cfgSnap, ws.Root, "", nil, argv, outBuf)
 	if runErr != nil || res.ExitCode == 0 {
 		return nil
 	}

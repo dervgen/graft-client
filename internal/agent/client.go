@@ -79,27 +79,30 @@ type Runner struct {
 	paused             atomic.Bool
 	streamState        atomic.Value
 
-	mu               sync.Mutex
-	onStateChange    func()
-	inFlight         map[string]context.CancelFunc
-	callSem          chan struct{}
-	rejectSem        chan struct{}
-	callWG           sync.WaitGroup
-	lastID           string
-	bootEpoch        string
-	policyPath       string
-	lastPolicy       *protocol.PolicyDocument
-	policyRevision   int64
-	onPolicySync     func(protocol.PolicyDocument)
-	appliedConfigRev int64
-	sealingPubkey    string
-	hasBwrap         bool
-	gitStore         *GitHostStore
-	onConfigSync     func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest
-	onSecretPush     func(context.Context, protocol.SecretSealedPushEvent)
-	onControlAction  func(context.Context, protocol.ControlActionEvent)
-	tokenExpiresAt   time.Time
-	healthTracker    *HealthTracker
+	mu                   sync.Mutex
+	onStateChange        func()
+	inFlight             map[string]context.CancelFunc
+	callSem              chan struct{}
+	rejectSem            chan struct{}
+	callWG               sync.WaitGroup
+	lastID               string
+	bootEpoch            string
+	policyPath           string
+	lastPolicy           *protocol.PolicyDocument
+	policyRevision       int64
+	onPolicySync         func(protocol.PolicyDocument)
+	appliedConfigRev     int64
+	pendingRestartFields []string
+	remoteStateDir       string
+	ticketReplay         *TicketReplayGuard
+	sealingPubkey        string
+	hasBwrap             bool
+	gitStore             *GitHostStore
+	onConfigSync         func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest
+	onSecretPush         func(context.Context, protocol.SecretSealedPushEvent)
+	onControlAction      func(context.Context, protocol.ControlActionEvent)
+	tokenExpiresAt       time.Time
+	healthTracker        *HealthTracker
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -160,6 +163,71 @@ func (r *Runner) SetPolicySyncHandler(fn func(protocol.PolicyDocument)) {
 	r.mu.Lock()
 	r.onPolicySync = fn
 	r.mu.Unlock()
+}
+
+// SetRemoteConfigStateDir loads persisted remote config revision state (clearing stale
+// pending_restart_fields on fresh process boot) and initializes the secret ticket replay guard.
+func (r *Runner) SetRemoteConfigStateDir(stateDir string) {
+	if strings.TrimSpace(stateDir) == "" {
+		return
+	}
+	st, err := LoadRemoteConfigState(stateDir)
+	if err != nil && r.logger != nil {
+		r.logger.Warn("failed to load remote config state; starting fresh", "error", err)
+	}
+	r.mu.Lock()
+	r.remoteStateDir = stateDir
+	if st.AppliedConfigRev > r.appliedConfigRev {
+		r.appliedConfigRev = st.AppliedConfigRev
+	}
+	// Process just booted, so previous restart-required fields are now active.
+	r.pendingRestartFields = nil
+	r.ticketReplay = NewTicketReplayGuard(stateDir, st.ConsumedSecretTickets)
+	r.mu.Unlock()
+}
+
+// AppliedConfigRevision returns the highest applied remote configuration revision.
+func (r *Runner) AppliedConfigRevision() int64 {
+	r.mu.Lock()
+	rev := r.appliedConfigRev
+	r.mu.Unlock()
+	return rev
+}
+
+// TicketReplayGuard returns the Runner's replay guard for secret_sealed_push events.
+func (r *Runner) TicketReplayGuard() *TicketReplayGuard {
+	r.mu.Lock()
+	g := r.ticketReplay
+	r.mu.Unlock()
+	return g
+}
+
+// PersistRemoteConfigState writes applied revision, pending restart fields, and consumed tickets.
+func (r *Runner) PersistRemoteConfigState() {
+	r.mu.Lock()
+	dir := r.remoteStateDir
+	st := RemoteConfigState{
+		AppliedConfigRev:     r.appliedConfigRev,
+		PendingRestartFields: append([]string(nil), r.pendingRestartFields...),
+	}
+	g := r.ticketReplay
+	r.mu.Unlock()
+	if dir == "" {
+		return
+	}
+	if g != nil {
+		st.ConsumedSecretTickets = g.Snapshot()
+	}
+	if err := SaveRemoteConfigState(dir, st); err != nil && r.logger != nil {
+		r.logger.Warn("failed to persist remote config state", "error", err)
+	}
+}
+
+func (r *Runner) cfgSnapshot() Config {
+	r.mu.Lock()
+	cp := r.cfg
+	r.mu.Unlock()
+	return cp
 }
 
 // SetRemoteConfigSupport attaches metadata and handlers for remote agent config sync,
@@ -327,7 +395,8 @@ func (r *Runner) setToken(tok string) {
 }
 
 func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
-	tokFile := strings.TrimSpace(r.cfg.TokenFile)
+	cfgSnap := r.cfgSnapshot()
+	tokFile := strings.TrimSpace(cfgSnap.TokenFile)
 	if tokFile == "" {
 		return
 	}
@@ -341,12 +410,12 @@ func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
 	}
 	r.lastRotateAttempt.Store(nowUnix)
 	r.callWG.Add(1)
-	go func() {
+	go func(consoleURL string) {
 		defer r.callWG.Done()
 		defer r.rotateInFlight.Store(false)
 		rotCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		rot, err := RotateTokenWithVerify(rotCtx, r.cfg.ConsoleURL, tokFile, r.getToken(), r.httpCli)
+		rot, err := RotateTokenWithVerify(rotCtx, consoleURL, tokFile, r.getToken(), r.httpCli)
 		if err != nil {
 			if r.logger != nil && ctx.Err() == nil {
 				r.logger.WarnContext(ctx, "automatic token rotation failed; keeping existing token", "error", err)
@@ -358,7 +427,7 @@ func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
 		if r.logger != nil {
 			r.logger.InfoContext(ctx, "rotated agent token seamlessly", "expires_at", rot.ExpiresAt)
 		}
-	}()
+	}(cfgSnap.ConsoleURL)
 }
 
 // SetPaused toggles local execution pause (/local/v1/down & /local/v1/up).
@@ -885,8 +954,21 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	r.mu.Unlock()
 
-	projects := make([]protocol.ProjectSummary, 0, len(r.cfg.Projects))
-	for _, p := range r.cfg.Projects {
+	r.mu.Lock()
+	localRev := r.policyRevision
+	appliedCfgRev := r.appliedConfigRev
+	pendingRestart := append([]string(nil), r.pendingRestartFields...)
+	sealingPub := r.sealingPubkey
+	hasBwrap := r.hasBwrap
+	gitStore := r.gitStore
+	cfgSnap := r.cfg
+	hasCfgHandlers := r.onConfigSync != nil
+	hasSecHandler := r.onSecretPush != nil
+	remoteViewEnabled := cfgSnap.RemoteViewEnabled()
+	r.mu.Unlock()
+
+	projects := make([]protocol.ProjectSummary, 0, len(cfgSnap.Projects))
+	for _, p := range cfgSnap.Projects {
 		projects = append(projects, protocol.ProjectSummary{
 			Alias:       p.Alias,
 			DefaultMode: p.DefaultMode,
@@ -902,22 +984,14 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		activePlugins = ph.EnabledNames()
 		pluginTools = ph.ToolsSummary()
 	}
-	effectiveProfiles := r.cfg.CommandProfiles
-	if len(effectiveProfiles) == 0 {
+	effectiveProfiles := cfgSnap.CommandProfiles
+	if cfgSnap.CommandProfiles == nil {
 		effectiveProfiles = tools.DefaultEnabledProfileIDs()
 	}
-	r.mu.Lock()
-	localRev := r.policyRevision
-	appliedCfgRev := r.appliedConfigRev
-	sealingPub := r.sealingPubkey
-	hasBwrap := r.hasBwrap
-	gitStore := r.gitStore
-	cfgSnap := r.cfg
-	remoteViewEnabled := cfgSnap.RemoteViewEnabled()
-	r.mu.Unlock()
+	allowRemoteCfg := cfgSnap.Capabilities.AllowRemoteConfig && hasCfgHandlers
 	var snapJSON string
-	if cfgSnap.Capabilities.AllowRemoteConfig {
-		snap := BuildConfigSnapshot(cfgSnap, gitStore, hasBwrap, sealingPub, appliedCfgRev, nil)
+	if allowRemoteCfg {
+		snap := BuildConfigSnapshot(cfgSnap, gitStore, hasBwrap, sealingPub, appliedCfgRev, pendingRestart)
 		if rawSnap, mErr := json.Marshal(snap); mErr == nil && len(rawSnap) <= 64*1024 {
 			snapJSON = string(rawSnap)
 		}
@@ -935,17 +1009,24 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		protocol.CapTokenRotateV1,
 		protocol.CapHealthReportV1,
 		protocol.CapAuthKeyV1,
-		protocol.CapRemoteConfigReadV1,
-		protocol.CapRemoteConfigApplyV1,
-		protocol.CapConfigProposalV1,
-		protocol.CapHotReloadFullV1,
-		protocol.CapGitLabBridgeV1,
+	}
+	if cfgSnap.Capabilities.AllowGitLab {
+		capsExt = append(capsExt, protocol.CapGitLabBridgeV1)
+	}
+	if allowRemoteCfg {
+		capsExt = append(capsExt,
+			protocol.CapRemoteConfigReadV1,
+			protocol.CapRemoteConfigApplyV1,
+			protocol.CapConfigProposalV1,
+		)
 	}
 	if remoteViewEnabled {
 		capsExt = append(capsExt, protocol.CapWebRTCViewV1)
 	}
-	if sealingPub != "" {
+	advPub := ""
+	if cfgSnap.Capabilities.AllowRemoteConfig && hasSecHandler && sealingPub != "" {
 		capsExt = append(capsExt, protocol.CapSecretIntakeE2EV1)
+		advPub = sealingPub
 	}
 	hb := protocol.AgentHeartbeatRequest{
 		Version:             r.version,
@@ -967,13 +1048,13 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		CapabilitiesExt:     capsExt,
 		HealthCodes:         r.HealthWarnings(),
 		LocalPolicyRevision: localRev,
-		SealingPubkey:       sealingPub,
+		SealingPubkey:       advPub,
 		AppliedConfigRev:    appliedCfgRev,
 		ConfigSnapshotJSON:  snapJSON,
 	}
 	tSend := time.Now().UTC()
 	var resp protocol.AgentHeartbeatResponse
-	if err := doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/heartbeat", r.getToken(), hb, &resp); err != nil {
+	if err := doJSON(ctx, r.httpCli, http.MethodPost, cfgSnap.ConsoleURL+"/api/v1/agent/heartbeat", r.getToken(), hb, &resp); err != nil {
 		if strings.Contains(err.Error(), "captive portal") {
 			r.setHealthWarning("captive-portal")
 		} else {
@@ -1032,7 +1113,7 @@ func (r *Runner) pullPolicy(ctx context.Context, sinceRev int64) {
 		return
 	}
 	defer r.pullInFlight.Store(false)
-	endpoint := r.cfg.ConsoleURL + "/api/v1/agent/policy"
+	endpoint := r.cfgSnapshot().ConsoleURL + "/api/v1/agent/policy"
 	if sinceRev > 0 {
 		endpoint += "?since_revision=" + strconv.FormatInt(sinceRev, 10)
 	}
@@ -1267,7 +1348,8 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				}
 				continue
 			}
-			if call.AgentID != "" && r.cfg.AgentID != "" && call.AgentID != r.cfg.AgentID {
+			snapCfg := r.cfgSnapshot()
+			if call.AgentID != "" && snapCfg.AgentID != "" && call.AgentID != snapCfg.AgentID {
 				if r.logger != nil {
 					r.logger.WarnContext(ctx, "rejecting tool_call addressed to another agent", "call_id", call.CallID, "target_agent_id", call.AgentID)
 				}
@@ -1275,15 +1357,15 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			}
 			if r.IsPaused() {
 				r.callWG.Add(1)
-				go func(callID string) {
+				go func(callID, baseURL string) {
 					defer r.callWG.Done()
 					escaped := url.PathEscape(callID)
-					_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
+					_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
 						Text:      "agent paused locally via LocalAPI /down",
 						IsError:   true,
 						ErrorCode: protocol.ErrCodeAgentDenied,
 					}, nil)
-				}(call.CallID)
+				}(call.CallID, snapCfg.ConsoleURL)
 				continue
 			}
 			select {
@@ -1301,16 +1383,16 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				select {
 				case r.rejectSem <- struct{}{}:
 					r.callWG.Add(1)
-					go func(callID string) {
+					go func(callID, baseURL string) {
 						defer r.callWG.Done()
 						defer func() { <-r.rejectSem }()
 						escaped := url.PathEscape(callID)
-						_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
+						_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
 							Text:      "agent busy: maximum concurrent tool calls reached",
 							IsError:   true,
 							ErrorCode: protocol.ErrCodeAgentDenied,
 						}, nil)
-					}(call.CallID)
+					}(call.CallID, snapCfg.ConsoleURL)
 				default:
 				}
 			}
@@ -1336,7 +1418,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				}
 				if recErr := act.RecordOperation(OperationRecord{
 					Event:   "task_kill",
-					AgentID: r.cfg.AgentID,
+					AgentID: r.cfgSnapshot().AgentID,
 					Action:  killEv.TaskID,
 					Status:  status,
 				}); recErr != nil && r.logger != nil {
@@ -1365,6 +1447,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			}
 			r.mu.Lock()
 			cfgFn := r.onConfigSync
+			consoleURL := r.cfg.ConsoleURL
 			r.mu.Unlock()
 			if cfgFn != nil {
 				ack := cfgFn(ctx, cfgEv)
@@ -1373,11 +1456,21 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 					if cfgEv.Revision > r.appliedConfigRev {
 						r.appliedConfigRev = cfgEv.Revision
 					}
+					if len(ack.RestartRequiredFields) > 0 {
+						r.pendingRestartFields = append([]string(nil), ack.RestartRequiredFields...)
+					} else {
+						r.pendingRestartFields = nil
+					}
 					r.mu.Unlock()
+					r.PersistRemoteConfigState()
 				}
-				go func(a protocol.ConfigAckRequest) {
-					_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/config/ack", r.getToken(), a, nil)
-				}(ack)
+				r.callWG.Add(1)
+				go func(a protocol.ConfigAckRequest, baseURL string) {
+					defer r.callWG.Done()
+					if err := doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/config/ack", r.getToken(), a, nil); err != nil && r.logger != nil && ctx.Err() == nil {
+						r.logger.WarnContext(ctx, "config ack POST failed", "revision", a.Revision, "status", a.Status, "error", err)
+					}
+				}(ack, consoleURL)
 			}
 		case protocol.EventSecretSealedPush:
 			var secEv protocol.SecretSealedPushEvent
@@ -1391,7 +1484,12 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			secFn := r.onSecretPush
 			r.mu.Unlock()
 			if secFn != nil {
-				go secFn(ctx, secEv)
+				r.callWG.Add(1)
+				go func(e protocol.SecretSealedPushEvent) {
+					defer r.callWG.Done()
+					secFn(ctx, e)
+					r.PersistRemoteConfigState()
+				}(secEv)
 			}
 		case protocol.EventControlAction:
 			var actEv protocol.ControlActionEvent
@@ -1405,7 +1503,11 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			actFn := r.onControlAction
 			r.mu.Unlock()
 			if actFn != nil {
-				go actFn(ctx, actEv)
+				r.callWG.Add(1)
+				go func(e protocol.ControlActionEvent) {
+					defer r.callWG.Done()
+					actFn(ctx, e)
+				}(actEv)
 			}
 		case protocol.EventRTCSignal:
 			if r.rtc == nil {
@@ -1454,7 +1556,7 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 	if act := r.getActivity(); act != nil {
 		if recErr := act.RecordOperation(OperationRecord{
 			Event:   "policy_sync",
-			AgentID: r.cfg.AgentID,
+			AgentID: r.cfgSnapshot().AgentID,
 			Action:  fmt.Sprintf("revision=%d mode=%s", doc.Revision, doc.DefaultMode),
 			Status:  "ok",
 		}); recErr != nil && r.logger != nil {
@@ -1491,9 +1593,10 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 	}()
 
 	escapedCallID := url.PathEscape(call.CallID)
+	callCfg := r.cfgSnapshot()
 
 	// Fast ack before invoking tool logic.
-	_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.getToken(), protocol.CallAckRequest{
+	_ = doJSON(callCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.getToken(), protocol.CallAckRequest{
 		AcceptedAt: time.Now().UnixMilli(),
 	}, nil)
 
@@ -1508,7 +1611,7 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		s := seq
 		seq++
 		chunkMu.Unlock()
-		_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.getToken(), protocol.CallChunkRequest{
+		_ = doJSON(callCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.getToken(), protocol.CallChunkRequest{
 			Seq:    s,
 			Stream: stream,
 			Data:   data,
@@ -1544,7 +1647,7 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			Event:         "tool_call",
 			CallID:        call.CallID,
 			SessionID:     call.SessionID,
-			AgentID:       r.cfg.AgentID,
+			AgentID:       callCfg.AgentID,
 			WorkspaceID:   wsID,
 			Repo:          res.Telemetry.Repo,
 			Tool:          call.Tool,
@@ -1592,7 +1695,7 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			ErrorCode: protocol.ErrCodeAgentDenied,
 		}
 	}
-	if err := doJSON(parentCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/result", r.getToken(), res, nil); err != nil && r.logger != nil {
+	if err := doJSON(parentCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/result", r.getToken(), res, nil); err != nil && r.logger != nil {
 		r.logger.WarnContext(parentCtx, "failed to submit call result", "call_id", call.CallID, "error", err)
 	}
 }
@@ -1607,7 +1710,7 @@ func (r *Runner) cancelCall(callID string) {
 			if recErr := act.RecordOperation(OperationRecord{
 				Event:   "call_cancel",
 				CallID:  callID,
-				AgentID: r.cfg.AgentID,
+				AgentID: r.cfgSnapshot().AgentID,
 				Status:  "killed",
 			}); recErr != nil && r.logger != nil {
 				r.logger.Warn("failed to record call_cancel audit event", "call_id", callID, "error", recErr)

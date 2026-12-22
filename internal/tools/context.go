@@ -168,8 +168,8 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 	}
 	if includeToolchain {
 		resp["toolchain"] = probeWorkspaceToolchain(ws.Root, root)
-		profiles := e.cfg.CommandProfiles
-		if len(profiles) == 0 {
+		profiles := e.cfgSnapshot().CommandProfiles
+		if profiles == nil {
 			profiles = DefaultEnabledProfileIDs()
 		}
 		resp["command_profiles"] = DetectInstalledProfiles(nil, profiles)

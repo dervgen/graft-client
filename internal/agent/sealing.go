@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/dervgen/graft-client/protocol"
@@ -29,6 +30,7 @@ func LoadOrCreateSealingKey(stateDir string) (priv *ecdh.PrivateKey, pubB64 stri
 	keyPath := filepath.Join(stateDir, sealingKeyFileName)
 	raw, err := atomicfile.ReadFileNoFollow(keyPath, 4096)
 	if err == nil {
+		defer clear(raw)
 		priv, decErr := envelope.DecodeSealingPrivateKey(strings.TrimSpace(string(raw)))
 		if decErr != nil {
 			return nil, "", fmt.Errorf("agent: corrupted sealing key %q: %w", keyPath, decErr)
@@ -42,30 +44,83 @@ func LoadOrCreateSealingKey(stateDir string) (priv *ecdh.PrivateKey, pubB64 stri
 	if err != nil {
 		return nil, "", err
 	}
-	enc := envelope.EncodeSealingPrivateKey(priv) + "\n"
-	if err := atomicfile.WriteFile0600(keyPath, []byte(enc)); err != nil {
+	enc := []byte(envelope.EncodeSealingPrivateKey(priv) + "\n")
+	defer clear(enc)
+	if err := atomicfile.WriteFile0600(keyPath, enc); err != nil {
 		return nil, "", fmt.Errorf("agent: persist sealing key %q: %w", keyPath, err)
 	}
 	return priv, pubB64, nil
 }
 
-// OpenSealedSecret decrypts a SecretSealedPushEvent using priv and decodes its JSON map.
-// Callers must discard/zero secret values immediately after persisting to encrypted vaults.
-func OpenSealedSecret(priv *ecdh.PrivateKey, ev protocol.SecretSealedPushEvent) (map[string]any, error) {
-	if priv == nil {
-		return nil, errors.New("agent: sealing private key not initialized")
+// SealedSecretEnvelope binds ticket identity and non-secret routing metadata inside the
+// AEAD ciphertext so an untrusted relay cannot swap target_meta (e.g. host URL) or replay across tickets.
+type SealedSecretEnvelope struct {
+	TargetKind string         `json:"_target_kind"`
+	TicketID   string         `json:"_ticket_id"`
+	TargetMeta map[string]any `json:"_target_meta"`
+	Payload    map[string]any `json:"payload"`
+}
+
+func normalizeJSONMap(in map[string]any) (map[string]any, error) {
+	if len(in) == 0 {
+		return map[string]any{}, nil
 	}
-	plain, err := envelope.OpenSealedBox(priv, ev.DomainInfo, ev.Box)
+	raw, err := json.Marshal(in)
 	if err != nil {
 		return nil, err
 	}
-	defer clear(plain)
 	var out map[string]any
-	if err := json.Unmarshal(plain, &out); err != nil {
-		return nil, fmt.Errorf("agent: decode sealed secret payload: %w", err)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
 	}
 	if out == nil {
-		return nil, errors.New("agent: sealed secret payload must be a JSON object")
+		out = map[string]any{}
 	}
 	return out, nil
+}
+
+// OpenSealedSecret decrypts a SecretSealedPushEvent using priv, verifies canonical DomainInfo
+// ("<target_kind>:<ticket_id>"), verifies embedded ticket/kind/target_meta authenticity inside
+// the AEAD plaintext, and returns the authenticated targetMeta and secret payload.
+func OpenSealedSecret(priv *ecdh.PrivateKey, ev protocol.SecretSealedPushEvent) (authMeta, payload map[string]any, err error) {
+	if priv == nil {
+		return nil, nil, errors.New("agent: sealing private key not initialized")
+	}
+	kind := strings.TrimSpace(ev.TargetKind)
+	ticketID := strings.TrimSpace(ev.TicketID)
+	if kind == "" || ticketID == "" {
+		return nil, nil, errors.New("agent: sealed secret missing target_kind or ticket_id")
+	}
+	wantDomain := kind + ":" + ticketID
+	if ev.DomainInfo != wantDomain {
+		return nil, nil, fmt.Errorf("agent: sealed secret domain mismatch: got %q, want %q", ev.DomainInfo, wantDomain)
+	}
+	plain, err := envelope.OpenSealedBox(priv, wantDomain, ev.Box)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer clear(plain)
+
+	var env SealedSecretEnvelope
+	if err := json.Unmarshal(plain, &env); err != nil {
+		return nil, nil, fmt.Errorf("agent: decode sealed secret payload: %w", err)
+	}
+	if env.TargetKind != kind || env.TicketID != ticketID {
+		return nil, nil, errors.New("agent: sealed secret inner ticket/kind mismatch")
+	}
+	if env.Payload == nil {
+		return nil, nil, errors.New("agent: sealed secret payload must be a JSON object")
+	}
+	innerMeta, err := normalizeJSONMap(env.TargetMeta)
+	if err != nil {
+		return nil, nil, fmt.Errorf("agent: normalize inner target_meta: %w", err)
+	}
+	outerMeta, err := normalizeJSONMap(ev.TargetMeta)
+	if err != nil {
+		return nil, nil, fmt.Errorf("agent: normalize outer target_meta: %w", err)
+	}
+	if !reflect.DeepEqual(innerMeta, outerMeta) {
+		return nil, nil, errors.New("agent: sealed secret target_meta does not match authenticated envelope")
+	}
+	return innerMeta, env.Payload, nil
 }

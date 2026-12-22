@@ -480,28 +480,51 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if enableDaemonAPI {
 		dc := agent.NewDaemonController(*cfgPath, cfg, runner, logger)
 		adapter.ApprovalHandler = dc.RequestApproval
+		var localAPI *agent.LocalAPIServer
 		applyHotReload := func(next agent.Config) {
 			adapter.SetPermissions(next.Permissions)
+			effCaps := agent.EffectiveCapabilities(next.Capabilities, rt.Bridges.Wired)
 			if parsedMode, mErr := workspace.ParseMode(next.MaxMode); mErr == nil {
 				effProfiles := next.CommandProfiles
-				if len(effProfiles) == 0 {
+				if next.CommandProfiles == nil {
 					effProfiles = tools.DefaultEnabledProfileIDs()
 				}
 				effAllowed := next.AllowedCommands
-				if len(effAllowed) == 0 {
+				if next.AllowedCommands == nil {
 					effAllowed = tools.ResolveProfileCommands(effProfiles, next.CustomCommands)
+				}
+				var ghRead, ghWrite *bool
+				allowAnyGit := effCaps.AllowGitHub || effCaps.AllowGitLab
+				if allowAnyGit {
+					r := (effCaps.AllowGitHub && effCaps.AllowGitHubRead) || (effCaps.AllowGitLab && effCaps.AllowGitLabRead)
+					w := (effCaps.AllowGitHub && effCaps.AllowGitHubWrite) || (effCaps.AllowGitLab && effCaps.AllowGitLabWrite)
+					ghRead, ghWrite = &r, &w
+				}
+				capPol := tools.CapabilityPolicy{
+					AllowMCPFork:        effCaps.AllowFork,
+					AllowMCPGitHub:      allowAnyGit,
+					AllowMCPGitHubRead:  ghRead,
+					AllowMCPGitHubWrite: ghWrite,
+					AllowMCPInitEnv:     effCaps.AllowInitEnv,
+					AllowMCPSSH:         effCaps.AllowSSH,
+					AllowMCPColab:       effCaps.AllowColab,
+					AllowMCPFleet:       effCaps.AllowFleet,
 				}
 				rt.Executor.ApplyRuntimeLimits(
 					parsedMode,
 					int64(next.Resources.MaxMemoryMB)*1024*1024,
 					int64(next.Resources.MaxDiskGB)*1024*1024*1024,
+					next.Resources.CommandTimeoutSeconds,
+					&capPol,
 					effAllowed,
 					effProfiles,
 					next.CustomCommands,
 				)
 			}
 			if live := dc.Runner(); live != nil {
-				live.UpdateConfigSnapshot(next)
+				runnerNext := next
+				runnerNext.Capabilities = effCaps
+				live.UpdateConfigSnapshot(runnerNext)
 				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
 			}
 			logger.Info("hot-reloaded safe config fields",
@@ -518,11 +541,25 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			dc.Publish("policy_updated", doc)
 		}
 		configSyncFn := func(_ context.Context, ev protocol.ConfigSyncEvent) protocol.ConfigAckRequest {
-			curCfg, lErr := agent.LoadConfig(*cfgPath)
-			if lErr != nil {
-				return protocol.ConfigAckRequest{Revision: ev.Revision, Status: "rejected", Error: lErr.Error()}
+			var nextCfg agent.Config
+			var ack protocol.ConfigAckRequest
+			runSync := func() {
+				curCfg, lErr := agent.LoadConfig(*cfgPath)
+				if lErr != nil {
+					ack = protocol.ConfigAckRequest{Revision: ev.Revision, Status: "rejected", Error: lErr.Error()}
+					return
+				}
+				var appliedRev int64
+				if live := dc.Runner(); live != nil {
+					appliedRev = live.AppliedConfigRevision()
+				}
+				nextCfg, ack = agent.ApplyRemoteConfigSync(*cfgPath, curCfg, appliedRev, ev, hasBwrap)
 			}
-			nextCfg, ack := agent.ApplyRemoteConfigSync(*cfgPath, curCfg, ev, hasBwrap)
+			if localAPI != nil {
+				localAPI.WithConfigLock(runSync)
+			} else {
+				runSync()
+			}
 			if ack.Status == "applied" || ack.Status == "pending_restart" {
 				applyHotReload(nextCfg)
 				dc.UpdateConfig(nextCfg)
@@ -531,8 +568,17 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			return ack
 		}
 		secretPushFn := func(pCtx context.Context, ev protocol.SecretSealedPushEvent) {
+			curCfg, lErr := agent.LoadConfig(*cfgPath)
+			if lErr != nil {
+				logger.Warn("failed to load config for sealed secret push", "ticket_id", ev.TicketID, "error", lErr)
+				return
+			}
 			rrStore, _ := rt.Bridges.RemoteRunner.(*remoterun.Store)
-			if sErr := agent.ApplySealedSecret(pCtx, ev, rt.SealingPriv, rt.Bridges.GitHosts, rrStore); sErr != nil {
+			var replay *agent.TicketReplayGuard
+			if live := dc.Runner(); live != nil {
+				replay = live.TicketReplayGuard()
+			}
+			if sErr := agent.ApplySealedSecret(pCtx, ev, curCfg, rt.SealingPriv, rt.Bridges.GitHosts, rrStore, replay); sErr != nil {
 				logger.Warn("failed to apply sealed secret push", "ticket_id", ev.TicketID, "target_kind", ev.TargetKind, "error", sErr)
 				return
 			}
@@ -540,6 +586,11 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			dc.Publish("secret_applied", map[string]any{"ticket_id": ev.TicketID, "target_kind": ev.TargetKind})
 		}
 		controlActionFn := func(_ context.Context, ev protocol.ControlActionEvent) {
+			curCfg, lErr := agent.LoadConfig(*cfgPath)
+			if lErr != nil || !curCfg.Capabilities.AllowRemoteConfig {
+				logger.Warn("ignoring remote control action while allow_remote_config=false", "action", ev.Action)
+				return
+			}
 			switch strings.ToLower(strings.TrimSpace(ev.Action)) {
 			case "pause":
 				dc.Pause()
@@ -655,7 +706,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			if agent.IsLoopbackURL(nextCfg.ConsoleURL) != agent.IsLoopbackURL(cfg.ConsoleURL) {
 				return errors.New("switching between loopback HTTP and remote HTTPS console URL requires restarting `graft-agent daemon`")
 			}
-			if nextCfg.MaxMode != cfg.MaxMode {
+			if nextCfg.MaxMode != dc.CurrentConfig().MaxMode {
 				return errors.New("changing max_mode across re-pairing requires restarting `graft-agent daemon`")
 			}
 			if redactor != nil {
@@ -666,7 +717,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			}
 			adapter.SetPermissions(nextCfg.Permissions)
 			nextRunnerCfg := nextCfg
-			nextRunnerCfg.Capabilities = rt.Bridges.EffectiveCaps
+			nextRunnerCfg.Capabilities = agent.EffectiveCapabilities(nextCfg.Capabilities, rt.Bridges.Wired)
 			nextRunner, nErr := agent.NewRunner(nextRunnerCfg, nextTok, version, adapter, logger)
 			if nErr != nil {
 				dc.SetRunner(nil)
@@ -675,6 +726,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			nextRunner.SetActivityStore(act)
 			nextRunner.SetPluginHost(rt.PluginHost)
 			nextRunner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
+			nextRunner.SetRemoteConfigStateDir(stateDir)
 			wireRunner(nextRunner)
 			dc.UpdateConfig(nextCfg)
 			dc.SetRunner(nextRunner)
@@ -684,16 +736,21 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		}
 		dc.SetTunnelControl(stopSupervisedRunner, restartSupervisedRunner)
 
-		gitStore, gErr := agent.NewGitHostStore(stateDir)
-		if gErr != nil {
-			return gErr
+		gitStore := rt.Bridges.GitHosts
+		if gitStore == nil {
+			var gErr error
+			gitStore, gErr = agent.NewGitHostStore(stateDir)
+			if gErr != nil {
+				return gErr
+			}
 		}
 		var tokBuf [24]byte
 		if _, rErr := rand.Read(tokBuf[:]); rErr != nil {
 			return rErr
 		}
 		apiToken := hex.EncodeToString(tokBuf[:])
-		localAPI, aErr := agent.NewLocalAPIServer(*cfgPath, apiToken, version, hasBwrap, gitStore)
+		var aErr error
+		localAPI, aErr = agent.NewLocalAPIServer(*cfgPath, apiToken, version, hasBwrap, gitStore)
 		if aErr != nil {
 			return aErr
 		}
