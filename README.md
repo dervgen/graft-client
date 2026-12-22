@@ -91,9 +91,53 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
 
 ### 环境前置要求
 
-- **必需**：`Go 1.27.4+`（编译 `graft-agent`；运行期零依赖）、`git`
-- **推荐**：`ripgrep` (`rg`)；Linux 上安装 `bubblewrap` (`bwrap`) 以启用内核级断网沙箱 `linux_bwrap`
-- **可选**：`Node.js 22+` 与 `pnpm 10+`（仅 Electron 桌面端）、`Chrome 114+`（仅侧边栏插件）
+- **使用预编译二进制（推荐）**：运行时**零依赖**（零 CGO、无需 Go/Node/Python）；推荐安装 `git`（worktree / PR 工具），可选 `rg`（加速检索）与 Linux `bwrap`（启用内核级断网沙箱 `linux_bwrap`）。
+- **从源码编译 / 可选组件**：`Go 1.27.4+`（仅编译 `graft-agent`）、`Node.js 22+` 与 `pnpm 10+`（仅 Electron 桌面端）、`Chrome 114+`（仅侧边栏插件）。
+
+### 3.0 预编译二进制直接安装（推荐，`v1.2.0`）
+
+完整中英双语安装说明见 [`https://graft.somlab.top/install.html`](https://graft.somlab.top/install.html)；以下均从 `https://graft.somlab.top/downloads/v1.2.0/` 拉取并校验 `SHA256SUMS`（所有 `v1.2.0` 二进制已内置 Ed25519 发布公钥 `445c82390dd8ee09dc41bd394fca54442c022654d6067935af26c7b33bee3ed7`）：
+
+- **macOS（自动识别 Apple Silicon `arm64` / Intel `amd64`）**：
+  ```bash
+  ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
+  PKG="graft-agent-1.2.0-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/SHA256SUMS"
+  grep "  ${PKG}$" SHA256SUMS | shasum -a 256 -c -
+  tar -xzf "${PKG}"
+  xattr -d com.apple.quarantine ./graft-agent 2>/dev/null || true
+  install -d ~/.local/bin && install -m 0755 ./graft-agent ~/.local/bin/graft-agent
+  graft-agent version && graft-agent doctor
+  ```
+- **Linux（自动识别 `amd64` / `arm64`）**：
+  ```bash
+  ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
+  PKG="graft-agent-1.2.0-linux-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.2.0/SHA256SUMS"
+  grep "  ${PKG}$" SHA256SUMS | sha256sum -c -
+  tar -xzf "${PKG}"
+  sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
+  graft-agent version && graft-agent doctor
+  ```
+- **Windows（`pwsh`，自动识别 `amd64` / `ARM64`）**：
+  ```powershell
+  $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
+  $pkg  = "graft-agent-1.2.0-windows-$arch.zip"
+  $base = "https://graft.somlab.top/downloads/v1.2.0"
+  Invoke-WebRequest "$base/$pkg" -OutFile $pkg
+  Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
+  $expected = ((Select-String -Path SHA256SUMS -SimpleMatch "  $pkg").Line -split '\s+')[0]
+  if ((Get-FileHash $pkg -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw "SHA256 mismatch" }
+  $dst = Join-Path $env:LOCALAPPDATA "Programs\graft-agent"
+  New-Item -ItemType Directory -Force -Path $dst | Out-Null
+  Expand-Archive $pkg -DestinationPath $dst -Force
+  & (Join-Path $dst "graft-agent.exe") version
+  & (Join-Path $dst "graft-agent.exe") doctor
+  ```
+
+> 组织成员也可直接从 [GitHub Releases `v1.2.0`](https://github.com/dervgen/graft-client/releases/tag/v1.2.0) 下载；更新检查示例：`graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.2.0/manifest.json --check`。
 
 ### 3.1 使用 Antigravity 直接完成安装（推荐）
 
@@ -184,23 +228,45 @@ cd ..
   ```
   > Windows 注意：请直接指向 `node.exe` / `python.exe` / `uvx.exe` 与脚本入口，避免 `.cmd` / `.bat` / `.ps1` shim。
 
-### 3.5 快速配对与使用
+### 3.5 快速配对、后台常驻与日常运维
 
 ```bash
-# 纯 CLI 配置资源上限、允许目录与日志策略
-./bin/graft-agent config set --max-mode exec --max-memory-mb 4096 --log-level info --log-retention-days 30 --log-payload-mode preview
-./bin/graft-agent config show
+# 纯 CLI 配置允许目录、资源上限与日志策略
+graft-agent config set \
+  --add-allowed-root /path/to/your/workspaces \
+  --max-mode read \
+  --max-memory-mb 4096 \
+  --log-level info \
+  --log-retention-days 30 \
+  --log-payload-mode preview
+graft-agent config show
 
-# 与真实 graft-server 配对（在网页 /console/pair 输入终端显示的 XXXX-XXXX）并启动出站隧道
-./bin/graft-agent login --console https://graft.example.com --name my-laptop
-./bin/graft-agent run
+# 与真实 graft-server 配对（在网页 /console/pair 输入终端显示的 XXXX-XXXX）
+graft-agent login --console https://graft.somlab.top --name my-laptop
+# 无头服务器/可信主机如需 exec 且无 bwrap：追加 --max-mode exec --allow-unsandboxed-exec
+# 预授权密钥免交互配对：追加 --auth-key-file /path/to/gkey1-file（可选 --ephemeral）
 
-# 查看本地状态、SQLite 审计记录与日志（无需 Electron）
-./bin/graft-agent status
-./bin/graft-agent history --limit 50
-./bin/graft-agent history --view commands --json
-./bin/graft-agent logs --lines 100 --level info
-./bin/graft-agent logs --follow
+# 前台调试运行
+graft-agent run
+
+# 或注册为原生用户级后台服务（Linux systemd / macOS launchd / Windows 任务计划程序）
+# Linux 无头服务器先执行：sudo loginctl enable-linger "$USER"
+graft-agent service install --print-only
+graft-agent service install
+graft-agent service status
+
+# 查看状态、网络连通性、SQLite 审计记录与日志（无需 Electron）
+graft-agent status --verify
+graft-agent netcheck
+graft-agent history --limit 50
+graft-agent history --view commands --json
+graft-agent logs --lines 100 --level info
+graft-agent logs --follow
+
+# 轮换设备令牌（24h 双令牌宽限） / 检查签名更新 / 卸载
+graft-agent auth rotate
+graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.2.0/manifest.json --check
+graft-agent service uninstall && graft-agent logout
 ```
 
 > 没有远端服务器时，可使用 `scripts/demo_mock_console.go` 在本机完成零依赖端到端演示，详见 [PLAYBOOK.md](PLAYBOOK.md)。
@@ -215,8 +281,13 @@ cd ..
 | `logout` | 吊销远端令牌、删除本地 `agent.token` 并清空 `agent_id` |
 | `run [--log-level <lvl>]` | 启动出站 SSE + POST 隧道（遇到 `401`/`403 account_disabled`/`402 plan_limit_exceeded` 快速退出并提示重登） |
 | `daemon [--socket <path>] [--listen 127.0.0.1:0]` | 单进程守护模式（Unix Socket / Named Pipe LocalAPI、`/watch` SSE；遇到致命认证/配额错误记录 `last_error` 并保留 LocalAPI 供重配热重启） |
+| `service <install\|uninstall\|status\|start\|stop> [--print-only] [--no-start] [--name <name>] [--json]` | 安装、启停、查看或卸载原生用户级后台服务（Linux `systemd` / macOS `launchd` / Windows `schtasks`；Linux 无头服务器需 `loginctl enable-linger`） |
+| `auth rotate [--config <path>]` | 轮换设备令牌（`.next` 验证切换 + 24h 双令牌宽限） |
 | `status [--json] [--verify]` | 查看配对状态、沙箱档位、本地操作记录/日志条数与路径（`--verify` 可选校验远端令牌有效性） |
 | `doctor` | 检查 OS、`git`、`rg`、`bwrap`、沙箱档位、日志目录与可选 Electron 状态 |
+| `netcheck [--console <url>] [--json]` | 探测控制面可达性、协议版本与延迟 |
+| `bugreport [--out <path>] [--no-netcheck]` | 生成严格脱敏的诊断报告包（`0600`） |
+| `update --manifest-url <url> [--track stable\|canary] [--check] [--auto-update off\|notify\|apply] [--json]` | 校验证书化 Ed25519 签名清单与 SHA-256 并原子自更新（支持失败自动回滚） |
 | `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
 | `history [--view ops\|sessions\|commands\|files\|prs] [--limit N] [--tool T] [--status S] [--session ID] [--workspace WS] [--repo R] [--path P] [--kind K] [--q Q] [--json] [--clear]` | 按视图查询、筛选或清空本地 SQLite 审计库（`agent.db`） |
 | `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |
