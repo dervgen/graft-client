@@ -19,12 +19,13 @@ import (
 
 const (
 	maxRTCInboundMsgBytes  = 32 * 1024
-	maxRTCChunkSliceBytes  = 32 * 1024
+	maxRTCChunkSliceBytes  = 16 * 1024
 	maxRTCTotalRespBytes   = 2 * 1024 * 1024
 	maxRTCRPCQueryLimit    = 200
 	defaultRTCRPCQueryLim  = 50
 	rtcSignalQueueCapacity = 64
 	maxRTCPendingSignals   = 64
+	rtcCloseSignalTimeout  = 2 * time.Second
 )
 
 // RTCAgentResources captures zero-CGO process/sandbox resource metrics sent only over WebRTC.
@@ -107,6 +108,7 @@ type rtcViewerSession struct {
 	pc        *webrtc.PeerConnection
 	startedAt time.Time
 	live      atomic.Bool
+	eventSeq  atomic.Uint64
 
 	mu            sync.Mutex
 	dc            *webrtc.DataChannel
@@ -424,9 +426,17 @@ func (m *RTCViewerManager) handleOffer(ctx context.Context, msg protocol.RTCSign
 	m.sessions[msg.SessionID] = sess
 	m.mu.Unlock()
 
-	sess.ttlTimer = time.AfterFunc(m.opts.SessionTTL, func() {
+	ttlTimer := time.AfterFunc(m.opts.SessionTTL, func() {
 		sess.close("session_ttl_expired", true)
 	})
+	sess.mu.Lock()
+	if sess.closed {
+		sess.mu.Unlock()
+		ttlTimer.Stop()
+		return
+	}
+	sess.ttlTimer = ttlTimer
+	sess.mu.Unlock()
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
@@ -547,6 +557,7 @@ func (s *rtcViewerSession) attachDataChannel(dc *webrtc.DataChannel, act *Activi
 		s.mu.Lock()
 		if !s.auditedOpen {
 			s.auditedOpen = true
+			s.startedAt = time.Now().UTC()
 			s.mu.Unlock()
 			meta := s.manager.getMeta()
 			_ = act.RecordOperation(OperationRecord{
@@ -565,7 +576,11 @@ func (s *rtcViewerSession) attachDataChannel(dc *webrtc.DataChannel, act *Activi
 	})
 
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if msg.IsString == false && len(msg.Data) == 0 {
+		if !msg.IsString {
+			s.sendError("", "invalid_frame", "expected UTF-8 text frame")
+			return
+		}
+		if len(msg.Data) == 0 {
 			return
 		}
 		if len(msg.Data) > maxRTCInboundMsgBytes {
@@ -631,7 +646,10 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			Repo        string `json:"repo"`
 			Status      string `json:"status"`
 		}
-		_ = decodeOptionalRTCParams(req.Params, &p)
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QuerySessions(SessionFilter{
 			Limit: lim, WorkspaceID: p.WorkspaceID, Repo: p.Repo, Status: p.Status,
@@ -649,7 +667,10 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			SessionID string `json:"session_id"`
 			Query     string `json:"q"`
 		}
-		_ = decodeOptionalRTCParams(req.Params, &p)
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QueryOperations(OperationFilter{
 			Limit: lim, Tool: p.Tool, Status: p.Status, SessionID: p.SessionID, Query: p.Query,
@@ -667,7 +688,10 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			Status      string `json:"status"`
 			Query       string `json:"q"`
 		}
-		_ = decodeOptionalRTCParams(req.Params, &p)
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QueryCommands(CommandFilter{
 			Limit: lim, SessionID: p.SessionID, WorkspaceID: p.WorkspaceID, Status: p.Status, Query: p.Query,
@@ -685,7 +709,10 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			Path        string `json:"path"`
 			Kind        string `json:"kind"`
 		}
-		_ = decodeOptionalRTCParams(req.Params, &p)
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QueryFileAccesses(FileAccessFilter{
 			Limit: lim, SessionID: p.SessionID, WorkspaceID: p.WorkspaceID, Path: p.Path, AccessKind: p.Kind,
@@ -703,7 +730,10 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			Repo        string `json:"repo"`
 			Status      string `json:"status"`
 		}
-		_ = decodeOptionalRTCParams(req.Params, &p)
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QueryPullRequests(PRFilter{
 			Limit: lim, SessionID: p.SessionID, WorkspaceID: p.WorkspaceID, Repo: p.Repo, Status: p.Status,
@@ -719,7 +749,10 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			Level string `json:"level"`
 			Query string `json:"q"`
 		}
-		_ = decodeOptionalRTCParams(req.Params, &p)
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QueryLogs(LogFilter{
 			Limit: lim, Level: p.Level, Query: p.Query,
@@ -797,9 +830,55 @@ func (s *rtcViewerSession) sendError(id, code, message string) {
 	s.sendFramed(id, raw)
 }
 
+func marshalChunkedFrames(id string, raw []byte, initialSliceBytes, maxWireBytes int) ([][]byte, error) {
+	if initialSliceBytes <= 0 {
+		initialSliceBytes = maxRTCChunkSliceBytes
+	}
+	sliceBytes := initialSliceBytes
+	for sliceBytes >= 512 {
+		parts := splitUTF8Chunks(string(raw), sliceBytes)
+		total := len(parts)
+		frames := make([][]byte, 0, total)
+		oversized := false
+		for i, part := range parts {
+			frame, err := json.Marshal(rtcDataChunk{
+				Type:  "chunk",
+				ID:    id,
+				Seq:   i,
+				Total: total,
+				Data:  part,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if len(frame) > maxWireBytes {
+				oversized = true
+				break
+			}
+			frames = append(frames, frame)
+		}
+		if !oversized {
+			return frames, nil
+		}
+		sliceBytes /= 2
+	}
+	return nil, errors.New("chunk frame exceeds maximum DataChannel message size")
+}
+
 func (s *rtcViewerSession) sendEvent(event string, data any) {
 	raw, err := json.Marshal(rtcDataEvent{Type: "event", Event: event, Data: data})
-	if err != nil || len(raw) > maxRTCChunkSliceBytes {
+	if err != nil {
+		return
+	}
+	if len(raw) > maxRTCTotalRespBytes {
+		if s.manager.opts.Logger != nil {
+			s.manager.opts.Logger.Debug("rtc viewer dropping oversized live event", "session_id", s.id, "event", event, "bytes", len(raw))
+		}
+		return
+	}
+	if len(raw) > protocol.MaxRTCDataMessageBytes {
+		evID := fmt.Sprintf("ev_%d", s.eventSeq.Add(1))
+		s.sendFramed(evID, raw)
 		return
 	}
 	s.mu.Lock()
@@ -826,23 +905,20 @@ func (s *rtcViewerSession) sendFramed(id string, raw []byte) {
 	}
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	if len(raw) <= maxRTCChunkSliceBytes {
-		_ = dc.SendText(string(raw))
+	if len(raw) <= protocol.MaxRTCDataMessageBytes {
+		if err := dc.SendText(string(raw)); err != nil && !errors.Is(err, webrtc.ErrConnectionClosed) && s.manager.opts.Logger != nil {
+			s.manager.opts.Logger.Debug("rtc viewer send failed", "session_id", s.id, "error", err)
+		}
 		return
 	}
-	parts := splitUTF8Chunks(string(raw), maxRTCChunkSliceBytes)
-	total := len(parts)
-	for i, part := range parts {
-		frame, err := json.Marshal(rtcDataChunk{
-			Type:  "chunk",
-			ID:    id,
-			Seq:   i,
-			Total: total,
-			Data:  part,
-		})
-		if err != nil {
-			return
+	frames, err := marshalChunkedFrames(id, raw, maxRTCChunkSliceBytes, protocol.MaxRTCDataMessageBytes)
+	if err != nil {
+		if s.manager.opts.Logger != nil {
+			s.manager.opts.Logger.Debug("rtc viewer chunk framing failed", "session_id", s.id, "error", err)
 		}
+		return
+	}
+	for _, frame := range frames {
 		if err := dc.SendText(string(frame)); err != nil {
 			return
 		}
@@ -883,10 +959,14 @@ func (s *rtcViewerSession) close(reason string, notifyPeer bool) {
 			_ = dc.SendText(string(raw))
 			s.sendMu.Unlock()
 		}
-		s.manager.emitSignal(context.Background(), s.id, protocol.RTCSignalMessage{
+	}
+	if notifyPeer && reason != "agent_shutdown" {
+		sigCtx, sigCancel := context.WithTimeout(context.Background(), rtcCloseSignalTimeout)
+		s.manager.emitSignal(sigCtx, s.id, protocol.RTCSignalMessage{
 			Kind:   "close",
 			Reason: reason,
 		})
+		sigCancel()
 	}
 	if dc != nil {
 		_ = dc.Close()
