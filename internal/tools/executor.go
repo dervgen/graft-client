@@ -284,6 +284,7 @@ func (e *Executor) ApplyRuntimeLimits(
 	}
 	if caps != nil {
 		e.cfg.Capabilities = *caps
+		e.catalog = CatalogWithCapabilityOptions(*caps)
 	}
 	if allowedCmds != nil {
 		e.cfg.AllowedCommands = append([]string(nil), allowedCmds...)
@@ -328,16 +329,17 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		return res
 	}
 
-	spec, ok := FindSpec(e.catalog, name)
+	e.cfgMu.RLock()
+	catalog := e.catalog
+	maxMode := e.cfg.MaxMode
+	e.cfgMu.RUnlock()
+	spec, ok := FindSpec(catalog, name)
 	if !ok {
 		return finalize(errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name), WorkspaceSnapshot{})
 	}
 	if !callerCeiling.Valid() {
 		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: invalid caller permission mode %q", callerCeiling), WorkspaceSnapshot{})
 	}
-	e.cfgMu.RLock()
-	maxMode := e.cfg.MaxMode
-	e.cfgMu.RUnlock()
 	ceiling := workspace.CapMode(maxMode, callerCeiling)
 	if !ceiling.Allows(spec.RequiredMode) {
 		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: tool %q requires %q mode (server/token ceiling is %q)", name, spec.RequiredMode, ceiling), WorkspaceSnapshot{})
@@ -361,8 +363,14 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if name == "task_status" {
 		return finalize(e.execTaskStatus(args, ceiling), WorkspaceSnapshot{})
 	}
+	if name == "task_cancel" {
+		return finalize(e.execTaskCancel(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
 	if name == "ssh_list_targets" {
 		return finalize(e.execSSHListTargets(ctx), WorkspaceSnapshot{})
+	}
+	if name == "ssh_run_task" {
+		return finalize(e.execSSHRunTask(ctx, args, ceiling), WorkspaceSnapshot{})
 	}
 	if name == "ssh_exec" {
 		return finalize(e.execSSHTool(ctx, args, ceiling), WorkspaceSnapshot{})
@@ -372,6 +380,9 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	}
 	if name == "colab_apply" {
 		return finalize(e.execColabApply(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "colab_run_task" {
+		return finalize(e.execColabRunTask(ctx, args, ceiling), WorkspaceSnapshot{})
 	}
 	if name == "colab_exec" {
 		return finalize(e.execColabExecTool(ctx, args, ceiling), WorkspaceSnapshot{})
@@ -417,7 +428,22 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if notesAction == "" {
 		notesAction = "get"
 	}
-	if ws.Immutable && (name == "edit_file" || name == "init_workspace_env" || name == "github_submit_pr" || name == "github_merge_pr" || name == "github_rebase" || name == "github_pr_comment" || (name == "run_command" && runCmdAction == "run") || (name == "workspace_notes" && (notesAction == "set" || notesAction == "clear"))) {
+	immutableMutating := name == "edit_file" ||
+		name == "init_workspace_env" ||
+		name == "github_submit_pr" ||
+		name == "github_merge_pr" ||
+		name == "github_rebase" ||
+		name == "github_pr_comment" ||
+		name == "run_tests" ||
+		name == "run_check" ||
+		name == "format_code" ||
+		name == "build_project" ||
+		name == "run_recipe" ||
+		name == "manage_deps" ||
+		name == "run_custom" ||
+		(name == "run_command" && runCmdAction == "run") ||
+		(name == "workspace_notes" && (notesAction == "set" || notesAction == "clear"))
+	if ws.Immutable && immutableMutating {
 		return finalize(errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
 	}
 
@@ -433,10 +459,26 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		res = e.execReadFile(ws, args)
 	case "search_text":
 		res = e.execSearchText(ctx, ws, args)
+	case "inspect_file":
+		res = e.execInspectFile(ws, args)
 	case "git_inspect":
 		res = e.execGitInspect(ctx, ws, args)
 	case "edit_file":
 		res = e.execEditFileLocked(ctx, ws, args, ceiling)
+	case "run_tests":
+		res = e.execRunTests(ctx, ws, args, ceiling)
+	case "run_check":
+		res = e.execRunCheck(ctx, ws, args, ceiling)
+	case "format_code":
+		res = e.execFormatCode(ctx, ws, args, ceiling)
+	case "build_project":
+		res = e.execBuildProject(ctx, ws, args, ceiling)
+	case "run_recipe":
+		res = e.execRunRecipe(ctx, ws, args, ceiling)
+	case "manage_deps":
+		res = e.execManageDeps(ctx, ws, args, ceiling)
+	case "run_custom":
+		res = e.execRunCustom(ctx, ws, args, ceiling)
 	case "run_command":
 		res = e.execRunCommand(ctx, ws, args, ceiling)
 	case "github_pr_status":

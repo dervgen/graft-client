@@ -183,7 +183,7 @@ func TestRemoteCatalog_DeclaresSwitchWorkspace(t *testing.T) {
 	t.Parallel()
 
 	specs := append(SSHRemoteCatalog(), ColabCatalog()...)
-	for _, name := range []string{"ssh_exec", "colab_apply", "colab_exec"} {
+	for _, name := range []string{"ssh_run_task", "colab_apply", "colab_run_task"} {
 		spec, ok := FindSpec(specs, name)
 		if !ok {
 			t.Fatalf("missing remote tool %q in catalog", name)
@@ -231,14 +231,15 @@ func TestRemoteTaskCancelWorkspace_NoDeadlockDuringDestroy(t *testing.T) {
 	}
 	defer ex.Close()
 
-	res := ex.Execute(context.Background(), "ssh_exec", map[string]any{
+	res := ex.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"target_id":    "ubuntu-dev2",
 		"workspace_id": "ws_remote_lock",
+		"category":     "test",
 		"argv":         []any{"go", "test", "./..."},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 	if res.IsError {
-		t.Fatalf("expected detached ssh_exec to start, got %+v", res)
+		t.Fatalf("expected detached ssh_run_task to start, got %+v", res)
 	}
 
 	select {

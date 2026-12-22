@@ -48,17 +48,30 @@
     return parsed.origin + parsed.pathname.replace(/\/+$/, "");
   }
 
+  const SANDBOX_EXEC_TOOLS = new Set([
+    "run_command",
+    "run_tests",
+    "run_check",
+    "format_code",
+    "build_project",
+    "run_recipe",
+    "manage_deps",
+    "run_custom",
+  ]);
+  const TIER_RANK = { A: 1, B: 2, C: 3 };
+
   function effectiveRiskTierForAgent(toolName, baseTier, sandboxTier) {
     if (toolName === "github_merge_pr" || toolName === "colab_apply") {
       return "C";
     }
-    if (toolName !== "run_command") {
-      // Fail closed to Tier C when baseTier is missing or invalid.
-      return typeof baseTier === "string" && VALID_TIERS.has(baseTier) ? baseTier : "C";
+    const safeBase = typeof baseTier === "string" && VALID_TIERS.has(baseTier) ? baseTier : "C";
+    if (!SANDBOX_EXEC_TOOLS.has(toolName)) {
+      return safeBase;
     }
-    return typeof sandboxTier === "string" && Object.hasOwn(SANDBOX_RUN_CMD_TIER, sandboxTier)
+    const sbTier = typeof sandboxTier === "string" && Object.hasOwn(SANDBOX_RUN_CMD_TIER, sandboxTier)
       ? SANDBOX_RUN_CMD_TIER[sandboxTier]
       : "C";
+    return TIER_RANK[sbTier] > TIER_RANK[safeBase] ? sbTier : safeBase;
   }
 
   function requireNonEmpty(value, label) {

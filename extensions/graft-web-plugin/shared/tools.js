@@ -1,24 +1,30 @@
 (function initWebAntigravityTools(root) {
   "use strict";
 
-  // Canonical 29 MCP tools mirrored from internal/tools/catalog.go.
+  // Canonical 37 agent MCP tools mirrored from graft-common/toolspec/catalog.go & protocol/tools.json.
   // Tiers reflect local sandbox blast radius:
-  //   A (22): read-only inspection & isolated/local workspace operations
-  //   B  (5): allowlisted remote execution & non-default-branch external actions
+  //   A (28): read-only inspection & isolated/local workspace operations
+  //   B  (7): deps/custom commands, categorized remote tasks & non-default-branch external ops
   //   C  (2): irreversible merges & paid GPU VM allocation
   const TOOLS = Object.freeze([
-    // Tier A — Read-only & local/isolated (22)
+    // Tier A — Read-only & local/isolated (28)
     Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", summaryZh: "列出基线工作区与能力", summaryEn: "List baseline workspaces and capabilities" }),
     Object.freeze({ name: "fork_workspace", title: "Fork Workspace", tier: "A", summaryZh: "派生隔离会话工作区", summaryEn: "Fork isolated session workspace" }),
-    Object.freeze({ name: "workspace_context", title: "Workspace Context", tier: "A", summaryZh: "读取规则、技能与工具链", summaryEn: "Read rules, skills, and toolchains" }),
+    Object.freeze({ name: "workspace_context", title: "Workspace Context", tier: "A", summaryZh: "读取规则、技能、工具链与配方", summaryEn: "Read rules, skills, toolchains, and recipes" }),
     Object.freeze({ name: "list_files", title: "List Files", tier: "A", summaryZh: "列出目录文件", summaryEn: "List files in directory" }),
     Object.freeze({ name: "read_file", title: "Read File", tier: "A", summaryZh: "读取文件或图片", summaryEn: "Read text file or image" }),
     Object.freeze({ name: "search_text", title: "Search Text", tier: "A", summaryZh: "搜索代码与文档", summaryEn: "Search code and documentation" }),
+    Object.freeze({ name: "inspect_file", title: "Inspect File", tier: "A", summaryZh: "纯 Go 文件元数据/哈希/行数/结构化查询", summaryEn: "Pure-Go file metadata, hash, wc, diff, and JSON/YAML query" }),
     Object.freeze({ name: "git_inspect", title: "Inspect Git", tier: "A", summaryZh: "查看 Git 状态与 Diff", summaryEn: "Inspect Git status and diffs" }),
     Object.freeze({ name: "edit_file", title: "Edit File", tier: "A", summaryZh: "编辑隔离工作区文件", summaryEn: "Edit files in isolated workspace" }),
-    Object.freeze({ name: "run_command", title: "Run Command", tier: "A", summaryZh: "断网 bwrap 沙箱执行命令", summaryEn: "Run command in offline bwrap sandbox" }),
-    Object.freeze({ name: "task_status", title: "Poll Task Status", tier: "A", summaryZh: "只读轮询异步任务状态与日志", summaryEn: "Poll async task status and logs" }),
     Object.freeze({ name: "workspace_notes", title: "Workspace Notes", tier: "A", summaryZh: "读写工作区外挂便签", summaryEn: "Read or write workspace notes" }),
+    Object.freeze({ name: "run_tests", title: "Run Tests", tier: "A", summaryZh: "运行分类受限的测试套件", summaryEn: "Run categorized test suites in sandbox" }),
+    Object.freeze({ name: "run_check", title: "Run Checks", tier: "A", summaryZh: "只读运行 Lint/类型/Vet/安全检查", summaryEn: "Run read-only lint, typecheck, vet, and security checks" }),
+    Object.freeze({ name: "format_code", title: "Format Code", tier: "A", summaryZh: "按白名单格式化代码", summaryEn: "Format source files with allowlisted formatter" }),
+    Object.freeze({ name: "build_project", title: "Build Project", tier: "A", summaryZh: "在隔离沙箱中编译构建项目", summaryEn: "Build project targets in sandbox" }),
+    Object.freeze({ name: "run_recipe", title: "Run Project Recipe", tier: "A", summaryZh: "执行已探测的 just/make/package.json 配方", summaryEn: "Execute declared just/make/task/package.json recipe" }),
+    Object.freeze({ name: "task_status", title: "Poll Task Status", tier: "A", summaryZh: "只读轮询异步任务状态与日志", summaryEn: "Poll async task status and logs" }),
+    Object.freeze({ name: "task_cancel", title: "Cancel Background Task", tier: "A", summaryZh: "终止本地或远端异步任务", summaryEn: "Cancel local or remote background task" }),
     Object.freeze({ name: "github_list_repos", title: "List GitHub Repos", tier: "A", summaryZh: "列出可访问 GitHub 仓库", summaryEn: "List accessible GitHub repositories" }),
     Object.freeze({ name: "github_clone", title: "Clone GitHub Repo", tier: "A", summaryZh: "克隆仓库到隔离工作区", summaryEn: "Clone repo into isolated workspace" }),
     Object.freeze({ name: "github_pr_status", title: "GitHub PR Status", tier: "A", summaryZh: "查询 PR 状态与 CI", summaryEn: "Query PR status and checks" }),
@@ -31,11 +37,13 @@
     Object.freeze({ name: "fleet_inspect", title: "Inspect Repo Fleet", tier: "A", summaryZh: "跨仓只读总览与搜索", summaryEn: "Read-only cross-repo overview and search" }),
     Object.freeze({ name: "review_ledger", title: "Cross-Repo Review Ledger", tier: "A", summaryZh: "读写跨仓审查账本", summaryEn: "Read or update cross-repo review ledger" }),
 
-    // Tier B — Allowlisted remote execution & non-default-branch external ops (5)
+    // Tier B — Deps/custom scripts, categorized remote execution & external PR ops (7)
+    Object.freeze({ name: "manage_deps", title: "Manage Dependencies", tier: "B", summaryZh: "锁文件依赖检查与安全同步", summaryEn: "Verify or safely sync locked dependencies" }),
+    Object.freeze({ name: "run_custom", title: "Run Custom Command", tier: "B", summaryZh: "执行 agent.json 预注册具名命令", summaryEn: "Run pre-registered custom_commands alias" }),
     Object.freeze({ name: "github_submit_pr", title: "Submit GitHub PR", tier: "B", summaryZh: "推送特性分支并创建/更新 PR", summaryEn: "Push feature branch and create/update PR" }),
     Object.freeze({ name: "github_pr_comment", title: "Comment on GitHub PR", tier: "B", summaryZh: "发表或回复 PR 评论", summaryEn: "Post or reply to PR comments" }),
-    Object.freeze({ name: "ssh_exec", title: "Run Test via SSH Target", tier: "B", summaryZh: "在白名单 SSH 靶机执行命令", summaryEn: "Execute command on allowlisted SSH target" }),
-    Object.freeze({ name: "colab_exec", title: "Run Test on Colab Lease", tier: "B", summaryZh: "在已租用 Colab VM 执行命令", summaryEn: "Execute command on leased Colab VM" }),
+    Object.freeze({ name: "ssh_run_task", title: "Run Task via SSH Target", tier: "B", summaryZh: "在白名单 SSH 靶机执行分类任务", summaryEn: "Run categorized task on allowlisted SSH target" }),
+    Object.freeze({ name: "colab_run_task", title: "Run Task on Colab Lease", tier: "B", summaryZh: "在已租用 Colab VM 执行分类任务", summaryEn: "Run categorized task on leased Colab VM" }),
     Object.freeze({ name: "colab_release", title: "Release Colab Lease", tier: "B", summaryZh: "停止并释放 Colab VM", summaryEn: "Stop and release Colab VM lease" }),
 
     // Tier C — Irreversible merges & paid compute allocation (2)

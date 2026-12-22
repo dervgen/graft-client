@@ -356,7 +356,7 @@ test("diagnostics cap at 8 with blockedTool, skip dedupe tracks blockedTool, wak
 
   // Skip dedupe re-reports when blockedTool changes on same container.
   h.docEl.replaceChildren();
-  const skipD = makeDialog("Allow graft to call ssh_exec?", [{ label: "Deny" }, { label: "Allow once" }]);
+  const skipD = makeDialog("Allow graft to call ssh_run_task?", [{ label: "Deny" }, { label: "Allow once" }]);
   h.docEl.append(skipD.dialog);
   await h.sendMessage({ type: "RESCAN_NOW" });
   await h.sendMessage({ type: "RESCAN_NOW" });

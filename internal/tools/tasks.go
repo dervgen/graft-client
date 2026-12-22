@@ -307,18 +307,18 @@ func busyTaskMessage(wsID, busyID string, busyTask *commandTask) string {
 		}
 		switch {
 		case strings.HasPrefix(busyTask.wsID, "ssh:"):
-			return fmt.Sprintf("workspace %q already has running ssh_exec task %q%s; poll with task_status(workspace_id=%q, task_id=%q, runner='ssh') or cancel with ssh_exec(action='kill', workspace_id=%q, task_id=%q) first", ownerWS, busyID, depNote, ownerWS, busyID, ownerWS, busyID)
+			return fmt.Sprintf("workspace %q already has running ssh task %q%s; poll with task_status(workspace_id=%q, task_id=%q, runner='ssh') or cancel with task_cancel(workspace_id=%q, task_id=%q, runner='ssh') first", ownerWS, busyID, depNote, ownerWS, busyID, ownerWS, busyID)
 		case strings.HasPrefix(busyTask.wsID, "colab:"):
-			return fmt.Sprintf("workspace %q already has running colab_exec task %q%s; poll with task_status(workspace_id=%q, task_id=%q, runner='colab') or cancel with colab_exec(action='kill', workspace_id=%q, task_id=%q) first", ownerWS, busyID, depNote, ownerWS, busyID, ownerWS, busyID)
+			return fmt.Sprintf("workspace %q already has running colab task %q%s; poll with task_status(workspace_id=%q, task_id=%q, runner='colab') or cancel with task_cancel(workspace_id=%q, task_id=%q, runner='colab') first", ownerWS, busyID, depNote, ownerWS, busyID, ownerWS, busyID)
 		}
 		if depNote != "" {
 			if isRoDepHolder {
-				return fmt.Sprintf("workspace %q is mounted as an active ro_dep by running task %q in workspace %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with run_command(action='kill', workspace_id=%q, task_id=%q) first", wsID, busyID, ownerWS, ownerWS, busyID, ownerWS, busyID)
+				return fmt.Sprintf("workspace %q is mounted as an active ro_dep by running task %q in workspace %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with task_cancel(workspace_id=%q, task_id=%q) first", wsID, busyID, ownerWS, ownerWS, busyID, ownerWS, busyID)
 			}
-			return fmt.Sprintf("requested ro_dep %q already has running task %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with run_command(action='kill', workspace_id=%q, task_id=%q) first", ownerWS, busyID, ownerWS, busyID, ownerWS, busyID)
+			return fmt.Sprintf("requested ro_dep %q already has running task %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with task_cancel(workspace_id=%q, task_id=%q) first", ownerWS, busyID, ownerWS, busyID, ownerWS, busyID)
 		}
 	}
-	return fmt.Sprintf("workspace %q already has running task %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with run_command(action='kill', workspace_id=%q, task_id=%q) first", wsID, busyID, wsID, busyID, wsID, busyID)
+	return fmt.Sprintf("workspace %q already has running task %q; poll with task_status(workspace_id=%q, task_id=%q) or cancel with task_cancel(workspace_id=%q, task_id=%q) first", wsID, busyID, wsID, busyID, wsID, busyID)
 }
 
 func (t *commandTask) closeDone() {

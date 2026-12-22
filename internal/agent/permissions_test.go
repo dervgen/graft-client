@@ -51,6 +51,36 @@ func TestExtractPermissionResource(t *testing.T) {
 	if got := ExtractPermissionResource("ext_playwright_navigate", map[string]any{"url": "http://127.0.0.1:5173/"}); got != "http://127.0.0.1:5173/" {
 		t.Errorf("got %q", got)
 	}
+	res := ExtractPermissionResources("inspect_file", map[string]any{
+		"path":         "a.json",
+		"compare_path": `dir\..\b.json`,
+	})
+	wantContains := func(list []string, target string) {
+		t.Helper()
+		for _, item := range list {
+			if item == target {
+				return
+			}
+		}
+		t.Errorf("ExtractPermissionResources = %v, missing %q", list, target)
+	}
+	wantContains(res, "a.json")
+	wantContains(res, "b.json")
+
+	res = ExtractPermissionResources("run_check", map[string]any{
+		"checks": []any{
+			map[string]any{"tool": "golangci-lint", "targets": []any{"./..."}},
+		},
+		"recipe":    "check",
+		"name":      "custom-lint",
+		"runner":    "ssh",
+		"category":  "check",
+		"ecosystem": "go",
+		"paths":     []any{"cmd/main.go"},
+	})
+	for _, want := range []string{"check", "custom-lint", "ssh", "go", "cmd/main.go", "./...", "golangci-lint"} {
+		wantContains(res, want)
+	}
 }
 
 func TestEvaluateToolPermissionsPreventsBatchAndRenameBypass(t *testing.T) {

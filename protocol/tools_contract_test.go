@@ -15,37 +15,42 @@ func TestToolsContractValidAndInvariants(t *testing.T) {
 	}
 
 	var agentCount, connectorCount int
-	var runCmd *ToolContractSpec
-	for i := range c.ActiveTools {
-		tool := &c.ActiveTools[i]
+	seen := make(map[string]ToolContractSpec, len(c.ActiveTools))
+	for _, tool := range c.ActiveTools {
 		switch tool.Scope {
 		case "agent":
 			agentCount++
 		case "connector":
 			connectorCount++
 		}
-		if tool.Name == "run_command" {
-			runCmd = tool
+		seen[tool.Name] = tool
+	}
+	if agentCount != 37 || connectorCount != 2 {
+		t.Fatalf("unexpected active tool counts: agent=%d connector=%d (want 37/2)", agentCount, connectorCount)
+	}
+	for _, legacy := range []string{"run_command", "ssh_exec", "colab_exec"} {
+		if _, exists := seen[legacy]; exists {
+			t.Fatalf("deprecated tool %q must not appear in default active_tools", legacy)
 		}
 	}
-	if agentCount != 29 || connectorCount != 2 {
-		t.Fatalf("unexpected active tool counts: agent=%d connector=%d (want 29/2)", agentCount, connectorCount)
+	for _, required := range []string{
+		"inspect_file", "run_tests", "run_check", "format_code", "build_project",
+		"run_recipe", "manage_deps", "run_custom", "task_status", "task_cancel",
+		"ssh_run_task", "colab_run_task",
+	} {
+		if _, ok := seen[required]; !ok {
+			t.Fatalf("missing semantic tool %q in tools.json", required)
+		}
 	}
-	if runCmd == nil {
-		t.Fatal("missing run_command in tools.json")
+	if got := seen["github_merge_pr"].EffectiveRiskTier(SandboxLinuxBwrap); got != "C" {
+		t.Errorf("github_merge_pr risk tier = %q, want C", got)
 	}
-	if got := runCmd.EffectiveRiskTier(SandboxLinuxBwrap); got != "A" {
-		t.Errorf("run_command on linux_bwrap = %q, want A", got)
-	}
-	if got := runCmd.EffectiveRiskTier(SandboxMacOSSeatbelt); got != "B" {
-		t.Errorf("run_command on macos_seatbelt = %q, want B", got)
-	}
-	if got := runCmd.EffectiveRiskTier(SandboxUnsandboxedTrusted); got != "C" {
-		t.Errorf("run_command on unsandboxed_trusted = %q, want C", got)
+	if got := seen["colab_apply"].EffectiveRiskTier(SandboxLinuxBwrap); got != "C" {
+		t.Errorf("colab_apply risk tier = %q, want C", got)
 	}
 
 	// Ensure irreversible v2 tools remain separate Tier C entries with confirm_required=true.
-	mustBeC := map[string]bool{"pr_merge": false, "release_publish": false, "run_command": false}
+	mustBeC := map[string]bool{"pr_merge": false, "release_publish": false}
 	for _, v := range c.V2LifecycleBlueprint {
 		if _, ok := mustBeC[v.Name]; ok {
 			if v.DefaultTier != "C" || !v.ConfirmRequired {

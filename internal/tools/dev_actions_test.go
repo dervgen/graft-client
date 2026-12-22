@@ -1,0 +1,236 @@
+package tools
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dervgen/graft-common/workspace"
+)
+
+func newTestSemanticExecutor(t *testing.T, caps CapabilityPolicy, custom []CustomCommandSpec) (*Executor, string, string) {
+	t.Helper()
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	wsDir := t.TempDir()
+	baseDir := t.TempDir()
+	for _, ws := range []workspace.Workspace{
+		{ID: "ws_dev", Repo: "demo", Branch: "feat/x", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: "ws_base", Repo: "demo", Branch: "main", Root: baseDir, Mode: workspace.ModeExec, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+		{ID: "ws_read", Repo: "demo", Branch: "main", Root: baseDir, Mode: workspace.ModeRead, Kind: workspace.KindSession, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if err := reg.Register(ws); err != nil {
+			t.Fatalf("register %s: %v", ws.ID, err)
+		}
+	}
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry:         reg,
+		MaxMode:          workspace.ModeExec,
+		Capabilities:     caps,
+		CustomCommands:   custom,
+		UnsafeNoSandbox:  true,
+		IsLoopbackListen: true,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	t.Cleanup(execSvc.Close)
+	return execSvc, wsDir, baseDir
+}
+
+func TestInspectFileActionsAndSecurity(t *testing.T) {
+	execSvc, wsDir, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, nil)
+	sample := "alpha beta\ngamma delta\n"
+	if err := os.WriteFile(filepath.Join(wsDir, "a.txt"), []byte(sample), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "b.txt"), []byte("alpha beta\ngamma changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "pkg.json"), []byte(`{"scripts":{"test":"vitest"},"items":[{"name":"first"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "cfg.yaml"), []byte("server:\n  port: 8080\ntags:\n  - alpha\n  - beta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".env"), []byte("SECRET=123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// stat
+	statRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "stat", "path": "a.txt",
+	}, workspace.ModeRead)
+	if statRes.IsError || !strings.Contains(statRes.Text, `"kind": "file"`) {
+		t.Fatalf("stat failed: %+v", statRes)
+	}
+
+	// wc
+	wcRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "wc", "path": "a.txt",
+	}, workspace.ModeRead)
+	if wcRes.IsError {
+		t.Fatalf("wc failed: %+v", wcRes)
+	}
+	var wcDoc map[string]any
+	if err := json.Unmarshal([]byte(wcRes.Text), &wcDoc); err != nil {
+		t.Fatal(err)
+	}
+	if wcDoc["lines"] != float64(2) || wcDoc["words"] != float64(4) {
+		t.Fatalf("unexpected wc doc: %+v", wcDoc)
+	}
+
+	// sha256
+	sum := sha256.Sum256([]byte(sample))
+	wantHex := hex.EncodeToString(sum[:])
+	shaRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "sha256", "path": "a.txt",
+	}, workspace.ModeRead)
+	if shaRes.IsError || !strings.Contains(shaRes.Text, wantHex) {
+		t.Fatalf("sha256 failed (want %s): %+v", wantHex, shaRes)
+	}
+
+	// diff_files
+	diffRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "diff_files", "path": "a.txt", "compare_path": "b.txt",
+	}, workspace.ModeRead)
+	if diffRes.IsError || !strings.Contains(diffRes.Text, "-gamma delta") || !strings.Contains(diffRes.Text, "+gamma changed") {
+		t.Fatalf("diff_files unexpected: %+v", diffRes)
+	}
+
+	// json_query
+	jqRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "json_query", "path": "pkg.json", "query": "items[0].name",
+	}, workspace.ModeRead)
+	if jqRes.IsError || !strings.Contains(jqRes.Text, `"first"`) {
+		t.Fatalf("json_query failed: %+v", jqRes)
+	}
+
+	// yaml_query
+	yqRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "yaml_query", "path": "cfg.yaml", "query": "server.port",
+	}, workspace.ModeRead)
+	if yqRes.IsError || !strings.Contains(yqRes.Text, `8080`) {
+		t.Fatalf("yaml_query failed: %+v", yqRes)
+	}
+
+	// sensitive path rejected
+	secRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
+		"workspace_id": "ws_dev", "action": "stat", "path": ".env",
+	}, workspace.ModeRead)
+	if !secRes.IsError || secRes.Telemetry.ErrorCode != ErrCodeSensitivePath {
+		t.Fatalf("expected E_SENSITIVE_PATH, got %+v", secRes)
+	}
+}
+
+func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
+	execSvc, wsDir, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, []CustomCommandSpec{
+		{Name: "custom-lint", Categories: []CommandCategory{CategoryCheck}, RiskTier: "B"},
+	})
+	if err := os.WriteFile(filepath.Join(wsDir, "justfile"), []byte("check:\n\t@echo ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "package.json"), []byte(`{"scripts":{"lint":"eslint ."}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Generic run_command fails closed by default.
+	legacyRes := execSvc.Execute(context.Background(), "run_command", map[string]any{
+		"workspace_id": "ws_dev", "argv": []string{"go", "version"},
+	}, workspace.ModeExec)
+	if !legacyRes.IsError || legacyRes.Telemetry.ErrorCode != ErrCodeUnknownTool {
+		t.Fatalf("expected E_UNKNOWN_TOOL for disabled run_command, got %+v", legacyRes)
+	}
+
+	// Immutable baseline blocks semantic mutating/exec tools.
+	for _, toolName := range []string{"run_tests", "run_check", "format_code", "build_project", "run_recipe", "manage_deps", "run_custom"} {
+		args := map[string]any{"workspace_id": "ws_base"}
+		switch toolName {
+		case "run_recipe":
+			args["runner"] = "just"
+			args["recipe"] = "check"
+		case "manage_deps":
+			args["action"] = "verify"
+		case "run_custom":
+			args["name"] = "custom-lint"
+		}
+		res := execSvc.Execute(context.Background(), toolName, args, workspace.ModeExec)
+		if !res.IsError || res.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+			t.Fatalf("%s on immutable baseline = %+v, want E_BASELINE_IMMUTABLE", toolName, res)
+		}
+	}
+
+	// run_check rejects diag-only binary (jq) with E_CATEGORY_DENIED.
+	catErr := execSvc.Execute(context.Background(), "run_check", map[string]any{
+		"workspace_id": "ws_dev", "tool": "jq",
+	}, workspace.ModeExec)
+	if !catErr.IsError || catErr.Telemetry.ErrorCode != ErrCodeCategoryDenied {
+		t.Fatalf("run_check(tool=jq) = %+v, want E_CATEGORY_DENIED", catErr)
+	}
+
+	// run_recipe rejects undeclared recipes and leading dashes.
+	badRecipe := execSvc.Execute(context.Background(), "run_recipe", map[string]any{
+		"workspace_id": "ws_dev", "runner": "just", "recipe": "not-declared",
+	}, workspace.ModeExec)
+	if !badRecipe.IsError || badRecipe.Telemetry.ErrorCode != ErrCodeRecipeNotFound {
+		t.Fatalf("undeclared recipe = %+v, want E_RECIPE_NOT_FOUND", badRecipe)
+	}
+	flagRecipe := execSvc.Execute(context.Background(), "run_recipe", map[string]any{
+		"workspace_id": "ws_dev", "runner": "just", "recipe": "--eval",
+	}, workspace.ModeExec)
+	if !flagRecipe.IsError || flagRecipe.Telemetry.ErrorCode != ErrCodeInvalidParams {
+		t.Fatalf("flag-like recipe = %+v, want E_INVALID_PARAMS", flagRecipe)
+	}
+
+	// run_custom rejects unregistered command alias.
+	badCustom := execSvc.Execute(context.Background(), "run_custom", map[string]any{
+		"workspace_id": "ws_dev", "name": "bash",
+	}, workspace.ModeExec)
+	if !badCustom.IsError || badCustom.Telemetry.ErrorCode != ErrCodeCustomCmdNotFound {
+		t.Fatalf("unregistered custom cmd = %+v, want E_CUSTOM_CMD_NOT_FOUND", badCustom)
+	}
+
+	// workspace_context surfaces recipes and custom_commands aliases.
+	ctxRes := execSvc.Execute(context.Background(), "workspace_context", map[string]any{
+		"workspace_id": "ws_dev", "include": []any{"toolchain"},
+	}, workspace.ModeRead)
+	if ctxRes.IsError || !strings.Contains(ctxRes.Text, `"recipes"`) || !strings.Contains(ctxRes.Text, `"custom-lint"`) {
+		t.Fatalf("workspace_context missing recipes/custom_commands: %+v", ctxRes)
+	}
+}
+
+func TestTaskCancelIsolationAndAction(t *testing.T) {
+	execSvc, _, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	task, busyID, err := execSvc.tasks.Reserve("ws_dev", []string{"go", "test", "./..."}, cancel)
+	if err != nil || busyID != "" {
+		t.Fatalf("reserve: busy=%q err=%v", busyID, err)
+	}
+
+	// Cross-workspace cancel rejected.
+	cross := execSvc.Execute(context.Background(), "task_cancel", map[string]any{
+		"workspace_id": "ws_base", "task_id": task.id, "runner": "local",
+	}, workspace.ModeExec)
+	if !cross.IsError || cross.Telemetry.ErrorCode != ErrCodeNotFound {
+		t.Fatalf("cross-workspace task_cancel = %+v, want E_NOT_FOUND", cross)
+	}
+
+	// Complete task asynchronously when context cancels.
+	go func() {
+		<-ctx.Done()
+		execSvc.tasks.Complete(task, commandExecResult{ExitCode: -1, Killed: true, DurationMS: 10}, nil)
+	}()
+
+	okRes := execSvc.Execute(context.Background(), "task_cancel", map[string]any{
+		"workspace_id": "ws_dev", "task_id": task.id, "runner": "local",
+	}, workspace.ModeExec)
+	if okRes.IsError || !strings.Contains(okRes.Text, `"killed"`) {
+		t.Fatalf("task_cancel failed: %+v", okRes)
+	}
+}

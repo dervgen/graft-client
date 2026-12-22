@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,55 @@ func (e *Executor) execSSHListTargets(_ context.Context) CallResult {
 		Action: "ssh_list_targets",
 		Engine: "ssh",
 	})
+}
+
+func (e *Executor) execSSHRunTask(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
+	}
+	category := strings.ToLower(strings.TrimSpace(optionalString(args, "category", "")))
+	var cmdCat CommandCategory
+	switch category {
+	case "test":
+		cmdCat = CategoryTest
+	case "build":
+		cmdCat = CategoryBuild
+	case "check":
+		cmdCat = CategoryCheck
+	case "diag":
+		cmdCat = CategoryDiag
+	default:
+		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"category\" must be test, build, check, or diag")
+	}
+	argv, err := parseArgv(args["argv"])
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	targetID := strings.TrimSpace(optionalString(args, "target_id", ""))
+	wsRoot := ""
+	if wsID != "" {
+		if ws, gErr := e.cfg.Registry.Get(wsID); gErr == nil {
+			wsRoot = ws.Root
+		}
+	}
+	cfgSnap := e.cfgSnapshot()
+	profiles := cfgSnap.CommandProfiles
+	if profiles == nil {
+		profiles = DefaultEnabledProfileIDs()
+	}
+	if cmdCat == CategoryDiag && !slices.Contains(profiles, "gpu-diag") {
+		profiles = append(slices.Clone(profiles), "gpu-diag")
+	}
+	if vErr := ValidateCommandForCategory(wsRoot, argv, cmdCat, profiles, cfgSnap.CustomCommands); vErr != nil {
+		return errorResultWithCode(classifyCategoryValidationErr(vErr), "%s", vErr.Error())
+	}
+	res := e.execSSHRunStart(ctx, targetID, wsID, args, ceiling)
+	res.Telemetry.Action = "ssh_run_task:" + category
+	if res.Telemetry.Engine == "" {
+		res.Telemetry.Engine = "ssh"
+	}
+	return res
 }
 
 func (e *Executor) execSSHTool(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
@@ -205,7 +255,7 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 		if snap.ID != "" {
 			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
 		}
-		return errorResultWithCode(ErrCodeBusyTask, "SSH target %q (%s) already has running task %q; poll with task_status(task_id=%q, runner='ssh') or cancel with ssh_exec(action='kill', task_id=%q) first", tgt.ID, effectiveWSID, busyID, busyID, busyID)
+		return errorResultWithCode(ErrCodeBusyTask, "SSH target %q (%s) already has running task %q; poll with task_status(task_id=%q, runner='ssh') or cancel with task_cancel(task_id=%q, runner='ssh') first", tgt.ID, effectiveWSID, busyID, busyID, busyID)
 	}
 
 	releaseSlot, queueWaitMS, slotErrRes, ok := e.acquireRemoteExecSlot(ctx, waitSec, "ssh_exec")
@@ -356,7 +406,7 @@ func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceil
 	return jsonResultWithTelemetry(map[string]any{
 		"lease":    lease,
 		"lease_id": lease.ID,
-		"note":     fmt.Sprintf("Colab VM %s (%s) leased until %s; call colab_exec(lease_id=%q, ...) and ALWAYS call colab_release(lease_id=%q) when finished.", lease.SessionName, lease.Accelerator, lease.ExpiresAt.Format(time.RFC3339), lease.ID, lease.ID),
+		"note":     fmt.Sprintf("Colab VM %s (%s) leased until %s; call colab_run_task(lease_id=%q, category=..., argv=...) and ALWAYS call colab_release(lease_id=%q) when finished.", lease.SessionName, lease.Accelerator, lease.ExpiresAt.Format(time.RFC3339), lease.ID, lease.ID),
 	}, CallTelemetry{
 		Workspace: snap,
 		Action:    "colab_apply",
@@ -380,6 +430,55 @@ func (e *Executor) execColabRelease(ctx context.Context, args map[string]any) Ca
 		Action: "colab_release",
 		Engine: "colab",
 	})
+}
+
+func (e *Executor) execColabRunTask(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+	if e.cfg.RemoteRunner == nil {
+		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+	}
+	category := strings.ToLower(strings.TrimSpace(optionalString(args, "category", "")))
+	var cmdCat CommandCategory
+	switch category {
+	case "test":
+		cmdCat = CategoryTest
+	case "build":
+		cmdCat = CategoryBuild
+	case "check":
+		cmdCat = CategoryCheck
+	case "gpu_diag":
+		cmdCat = CategoryDiag
+	default:
+		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"category\" must be test, build, check, or gpu_diag")
+	}
+	argv, err := parseArgv(args["argv"])
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	leaseID := strings.TrimSpace(optionalString(args, "lease_id", ""))
+	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	wsRoot := ""
+	if wsID != "" {
+		if ws, gErr := e.cfg.Registry.Get(wsID); gErr == nil {
+			wsRoot = ws.Root
+		}
+	}
+	cfgSnap := e.cfgSnapshot()
+	profiles := cfgSnap.CommandProfiles
+	if profiles == nil {
+		profiles = DefaultEnabledProfileIDs()
+	}
+	if cmdCat == CategoryDiag && !slices.Contains(profiles, "gpu-diag") {
+		profiles = append(slices.Clone(profiles), "gpu-diag")
+	}
+	if vErr := ValidateCommandForCategory(wsRoot, argv, cmdCat, profiles, cfgSnap.CustomCommands); vErr != nil {
+		return errorResultWithCode(classifyCategoryValidationErr(vErr), "%s", vErr.Error())
+	}
+	res := e.execColabRunStart(ctx, leaseID, wsID, args, ceiling)
+	res.Telemetry.Action = "colab_run_task:" + category
+	if res.Telemetry.Engine == "" {
+		res.Telemetry.Engine = "colab"
+	}
+	return res
 }
 
 func (e *Executor) execColabExecTool(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {

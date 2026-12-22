@@ -86,6 +86,20 @@
       "confirm_required": false
     },
     {
+      "name": "inspect_file",
+      "title": "Inspect File",
+      "scope": "agent",
+      "category": "workspace",
+      "required_mode": "read",
+      "default_tier": "A",
+      "network_class": "none",
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "confirm_required": false
+    },
+    {
       "name": "git_inspect",
       "title": "Inspect Git",
       "scope": "agent",
@@ -115,27 +129,116 @@
       "confirm_required": false
     },
     {
-      "name": "run_command",
-      "title": "Run Command",
+      "name": "workspace_notes",
+      "title": "Workspace Notes",
       "scope": "agent",
-      "category": "exec",
+      "category": "workspace",
+      "required_mode": "write",
+      "default_tier": "A",
+      "network_class": "none",
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "confirm_required": false
+    },
+    {
+      "name": "run_tests",
+      "title": "Run Tests",
+      "scope": "agent",
+      "category": "test",
       "required_mode": "exec",
       "default_tier": "A",
-      "tier_by_sandbox": {
-        "linux_bwrap": "A",
-        "windows_wsl2_bwrap": "A",
-        "macos_seatbelt": "B",
-        "windows_appcontainer_job": "B",
-        "windows_job_restricted": "B",
-        "unsandboxed_trusted": "C"
-      },
-      "network_class": "offline",
+      "network_class": "none",
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "confirm_required": false
+    },
+    {
+      "name": "run_check",
+      "title": "Run Checks",
+      "scope": "agent",
+      "category": "check",
+      "required_mode": "exec",
+      "default_tier": "A",
+      "network_class": "none",
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "confirm_required": false
+    },
+    {
+      "name": "format_code",
+      "title": "Format Code",
+      "scope": "agent",
+      "category": "check",
+      "required_mode": "exec",
+      "default_tier": "A",
+      "network_class": "none",
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "confirm_required": false
+    },
+    {
+      "name": "build_project",
+      "title": "Build Project",
+      "scope": "agent",
+      "category": "build",
+      "required_mode": "exec",
+      "default_tier": "A",
+      "network_class": "none",
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "confirm_required": false
+    },
+    {
+      "name": "run_recipe",
+      "title": "Run Project Recipe",
+      "scope": "agent",
+      "category": "build",
+      "required_mode": "exec",
+      "default_tier": "A",
+      "network_class": "none",
       "read_only": false,
       "destructive": true,
       "idempotent": false,
       "open_world": false,
-      "confirm_required": false,
-      "v2_target": "build|test|check|run_command"
+      "confirm_required": false
+    },
+    {
+      "name": "manage_deps",
+      "title": "Manage Dependencies",
+      "scope": "agent",
+      "category": "deps",
+      "required_mode": "exec",
+      "default_tier": "B",
+      "network_class": "optional_offline_cache",
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": true,
+      "confirm_required": false
+    },
+    {
+      "name": "run_custom",
+      "title": "Run Custom Command",
+      "scope": "agent",
+      "category": "custom",
+      "required_mode": "exec",
+      "default_tier": "B",
+      "network_class": "configurable",
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "confirm_required": false
     },
     {
       "name": "task_status",
@@ -152,16 +255,16 @@
       "confirm_required": false
     },
     {
-      "name": "workspace_notes",
-      "title": "Workspace Notes",
+      "name": "task_cancel",
+      "title": "Cancel Background Task",
       "scope": "agent",
-      "category": "workspace",
-      "required_mode": "write",
+      "category": "exec",
+      "required_mode": "exec",
       "default_tier": "A",
       "network_class": "none",
       "read_only": false,
-      "destructive": false,
-      "idempotent": false,
+      "destructive": true,
+      "idempotent": true,
       "open_world": false,
       "confirm_required": false
     },
@@ -315,13 +418,13 @@
       "confirm_required": false
     },
     {
-      "name": "ssh_exec",
-      "title": "Run Test via SSH Target",
+      "name": "ssh_run_task",
+      "title": "Run Task via SSH Target",
       "scope": "agent",
       "category": "remote",
       "required_mode": "exec",
       "default_tier": "B",
-      "network_class": "remote_ssh",
+      "network_class": "ssh_allowlisted",
       "read_only": false,
       "destructive": true,
       "idempotent": false,
@@ -357,13 +460,13 @@
       "confirm_required": true
     },
     {
-      "name": "colab_exec",
-      "title": "Run Test on Colab Lease",
+      "name": "colab_run_task",
+      "title": "Run Task on Colab Lease",
       "scope": "agent",
       "category": "remote",
       "required_mode": "exec",
       "default_tier": "B",
-      "network_class": "cloud_api",
+      "network_class": "colab_allowlisted",
       "read_only": false,
       "destructive": true,
       "idempotent": false,
@@ -471,7 +574,9 @@
       },
       "network_class": "offline",
       "confirm_required": false,
-      "replaces": ["run_command"]
+      "replaces": [
+        "run_command"
+      ]
     },
     {
       "name": "test",
@@ -492,7 +597,9 @@
       },
       "network_class": "offline",
       "confirm_required": false,
-      "replaces": ["run_command"]
+      "replaces": [
+        "run_command"
+      ]
     },
     {
       "name": "check",
@@ -504,7 +611,9 @@
       },
       "network_class": "offline",
       "confirm_required": false,
-      "replaces": ["run_command"]
+      "replaces": [
+        "run_command"
+      ]
     },
     {
       "name": "deps",
@@ -517,7 +626,9 @@
       },
       "network_class": "deps_proxy",
       "confirm_required": false,
-      "replaces": ["init_workspace_env"]
+      "replaces": [
+        "init_workspace_env"
+      ]
     },
     {
       "name": "git",
@@ -531,7 +642,9 @@
       },
       "network_class": "none",
       "confirm_required": false,
-      "replaces": ["git_inspect"]
+      "replaces": [
+        "git_inspect"
+      ]
     },
     {
       "name": "repo",
@@ -540,7 +653,10 @@
       "default_tier": "A",
       "network_class": "host_api",
       "confirm_required": false,
-      "replaces": ["github_list_repos", "github_clone"]
+      "replaces": [
+        "github_list_repos",
+        "github_clone"
+      ]
     },
     {
       "name": "pr",
@@ -554,7 +670,13 @@
       },
       "network_class": "host_api",
       "confirm_required": false,
-      "replaces": ["github_pr_status", "github_issue", "github_submit_pr", "github_pr_comment", "github_rebase"]
+      "replaces": [
+        "github_pr_status",
+        "github_issue",
+        "github_submit_pr",
+        "github_pr_comment",
+        "github_rebase"
+      ]
     },
     {
       "name": "pr_merge",
@@ -563,7 +685,9 @@
       "default_tier": "C",
       "network_class": "host_api",
       "confirm_required": true,
-      "replaces": ["github_merge_pr"]
+      "replaces": [
+        "github_merge_pr"
+      ]
     },
     {
       "name": "release",
@@ -595,14 +719,6 @@
       "network_class": "allowlisted_http",
       "confirm_required": false,
       "opt_in": true
-    },
-    {
-      "name": "run_command",
-      "category": "fallback",
-      "required_mode": "exec",
-      "default_tier": "C",
-      "network_class": "configurable",
-      "confirm_required": true
     }
   ]
 }

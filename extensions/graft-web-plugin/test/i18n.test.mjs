@@ -36,8 +36,8 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   assert.equal(i18n.resolveLocale("zh-CN", "en-US"), "zh-CN");
   assert.equal(i18n.resolveLocale("en", "zh-CN"), "en");
 
-  assert.equal(i18n.t("zh-CN", "tiersHeading", { count: 29 }), "权限分档（29 个工具）");
-  assert.equal(i18n.t("en", "tiersHeading", { count: 29 }), "Permission Tiers (29 tools)");
+  assert.equal(i18n.t("zh-CN", "tiersHeading", { count: 37 }), "权限分档（37 个工具）");
+  assert.equal(i18n.t("en", "tiersHeading", { count: 37 }), "Permission Tiers (37 tools)");
   assert.equal(i18n.t("en", "nonexistent_key"), "nonexistent_key");
   assert.equal(i18n.t("unknown-locale", "statusOn"), "Active");
   assert.equal(i18n.t("zh-CN", "nonexistent_key"), "nonexistent_key");
@@ -84,7 +84,7 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   }
 });
 
-test("toolSummary returns localized text for all 29 tools", () => {
+test("toolSummary returns localized text for all 37 tools", () => {
   for (const tool of TOOLS) {
     const zh = i18n.toolSummary("zh-CN", tool);
     const en = i18n.toolSummary("en", tool);

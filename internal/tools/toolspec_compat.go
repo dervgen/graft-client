@@ -33,6 +33,9 @@ const (
 	ErrCodeEditNoMatch        = toolspec.ErrCodeEditNoMatch
 	ErrCodeEditAmbiguous      = toolspec.ErrCodeEditAmbiguous
 	ErrCodeCmdAllowlist       = toolspec.ErrCodeCmdAllowlist
+	ErrCodeCategoryDenied     = toolspec.ErrCodeCategoryDenied
+	ErrCodeRecipeNotFound     = toolspec.ErrCodeRecipeNotFound
+	ErrCodeCustomCmdNotFound  = toolspec.ErrCodeCustomCmdNotFound
 	ErrCodeExecSlotsFull      = toolspec.ErrCodeExecSlotsFull
 	ErrCodeBusyTask           = toolspec.ErrCodeBusyTask
 	ErrCodeCmdTimeout         = toolspec.ErrCodeCmdTimeout
@@ -81,8 +84,11 @@ func FilterByMode(catalog []ToolSpec, maxMode workspace.PermissionMode) []ToolSp
 func FindSpec(catalog []ToolSpec, name string) (ToolSpec, bool) {
 	return toolspec.FindSpec(catalog, name)
 }
-func SSHRemoteCatalog() []ToolSpec { return toolspec.SSHRemoteCatalog() }
-func ColabCatalog() []ToolSpec     { return toolspec.ColabCatalog() }
+func SSHRemoteCatalog() []ToolSpec        { return toolspec.SSHRemoteCatalog() }
+func ColabCatalog() []ToolSpec            { return toolspec.ColabCatalog() }
+func LegacyRunCommandCatalog() []ToolSpec { return toolspec.LegacyRunCommandCatalog() }
+func LegacySSHExecCatalog() []ToolSpec    { return toolspec.LegacySSHExecCatalog() }
+func LegacyColabExecCatalog() []ToolSpec  { return toolspec.LegacyColabExecCatalog() }
 func SecurityDenialReason(code ErrorCode) string {
 	return toolspec.SecurityDenialReason(code)
 }

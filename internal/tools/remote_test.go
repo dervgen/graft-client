@@ -242,7 +242,7 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
-		Capabilities: CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
+		Capabilities: CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true, AllowLegacyRunCommand: true},
 		RemoteRunner: fake,
 	})
 	if err != nil {

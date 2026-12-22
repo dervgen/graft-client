@@ -247,7 +247,7 @@ func TestPlan0013_RemoteExecReportsBusyBeforeSlotWaitAndAbortsOnFullSlot(t *test
 		RemoteRunner:       spy,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowMCPSSH: true},
+		Capabilities:       CapabilityPolicy{AllowMCPSSH: true, AllowLegacyRunCommand: true},
 	})
 	if err != nil {
 		t.Fatalf("NewExecutor: %v", err)
