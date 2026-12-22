@@ -305,3 +305,102 @@ test("resolveAndValidateTargetURL blocks DNS rebinding to private and metadata I
   const allowed = await resolveAndValidateTargetURL("https://rebind.example.com/a", policy, async () => [{ address: "93.184.216.34" }]);
   assert.equal(allowed.ok, true);
 });
+
+test("createPinnedLookup and pinnedHttpFetch pin resolved IP and preserve Host header", async () => {
+  const http = await import("node:http");
+  const { createPinnedLookup, pinnedHttpFetch } = await import("../server.mjs");
+
+  const lookupV4 = createPinnedLookup("93.184.216.34");
+  const single = await new Promise((res, rej) => lookupV4("ignored.test", {}, (e, addr, fam) => (e ? rej(e) : res({ addr, fam }))));
+  assert.deepEqual(single, { addr: "93.184.216.34", fam: 4 });
+  const multi = await new Promise((res, rej) => lookupV4("ignored.test", { all: true }, (e, list) => (e ? rej(e) : res(list))));
+  assert.deepEqual(multi, [{ address: "93.184.216.34", family: 4 }]);
+  assert.throws(() => createPinnedLookup("not-an-ip"));
+
+  let seenHost = "";
+  const srv = http.createServer((req, res) => {
+    seenHost = req.headers.host || "";
+    res.writeHead(302, { Location: "/next", "Content-Type": "text/plain" });
+    res.end("redirecting");
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = srv.address();
+    const res = await pinnedHttpFetch({
+      url: `http://nonexistent.invalid:${port}/start`,
+      method: "GET",
+      headers: { "x-demo": "1", connection: "keep-alive" },
+      pinnedIP: "127.0.0.1",
+      timeoutMs: 5000,
+    });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.location, "/next");
+    assert.equal(res.body.toString("utf8"), "redirecting");
+    assert.equal(seenHost, `nonexistent.invalid:${port}`);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test("route handler uses pinnedFetch for DNS-resolved domains and never falls back to route.fetch", async () => {
+  let routeHandler = null;
+  const fakePage = {
+    url: () => "https://pin.example.com/app",
+    title: async () => "Pinned",
+    goto: async () => {},
+    on: () => {},
+  };
+  const fakeContext = {
+    route: async (_pat, fn) => { routeHandler = fn; },
+    newPage: async () => fakePage,
+    close: async () => {},
+  };
+  const fakeBrowser = {
+    isConnected: () => true,
+    on: () => {},
+    newContext: async () => fakeContext,
+    close: async () => {},
+  };
+  let routeFetchCalls = 0;
+  let pinnedArgs = null;
+  let nextResp = { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("ok") };
+
+  const srv = createPlaywrightServer({
+    policy: { allowed_origins: ["https://pin.example.com"] },
+    loadPlaywright: async () => ({ chromium: { launch: async () => fakeBrowser } }),
+    lookupAll: async () => [{ address: "93.184.216.34" }],
+    pinnedFetch: async (args) => {
+      pinnedArgs = args;
+      return nextResp;
+    },
+  });
+
+  const nav = await srv.handleToolCall("navigate", { url: "https://pin.example.com/app" });
+  assert.equal(nav.isError, undefined);
+
+  let fulfilled = null;
+  let aborted = "";
+  await routeHandler({
+    request: () => ({ url: () => "https://pin.example.com/api", method: () => "GET", headers: () => ({}) }),
+    fetch: async () => { routeFetchCalls += 1; throw new Error("route.fetch must not be called"); },
+    fulfill: async (r) => { fulfilled = r; },
+    abort: async (r) => { aborted = r; },
+  });
+  assert.equal(routeFetchCalls, 0);
+  assert.equal(aborted, "");
+  assert.equal(pinnedArgs.pinnedIP, "93.184.216.34");
+  assert.equal(fulfilled.status, 200);
+
+  // Forbidden redirect from pinned fetch aborts before fulfill.
+  fulfilled = null;
+  nextResp = { status: 302, headers: { location: "https://gemini.google.com/secret" }, body: Buffer.alloc(0) };
+  await routeHandler({
+    request: () => ({ url: () => "https://pin.example.com/bounce", method: () => "GET", headers: () => ({}) }),
+    fetch: async () => { routeFetchCalls += 1; throw new Error("route.fetch must not be called"); },
+    fulfill: async (r) => { fulfilled = r; },
+    abort: async (r) => { aborted = r; },
+  });
+  assert.equal(routeFetchCalls, 0);
+  assert.equal(fulfilled, null);
+  assert.equal(aborted, "blockedbyclient");
+});
