@@ -1,9 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 100 100" fill="none">
-  <rect x="1.5" y="1.5" width="97" height="97" rx="21.5" fill="#ffffff" stroke="#e2e8f0" stroke-width="3"/>
-  <g>
-    <path d="M 17.33 29.86 Q 15.59 28.86 17.33 27.86 L 48.27 10.00 Q 50.00 9.00 51.73 10.00 L 71.70 21.53 Q 73.43 22.53 72.14 24.05 L 65.87 31.39 Q 64.58 32.91 62.84 31.91 L 51.73 25.50 Q 50.00 24.50 48.27 25.50 L 30.75 35.61 Q 29.02 36.61 27.28 35.61 Z" fill="#ea4335"/>
-    <path d="M 16.23 31.77 Q 14.49 30.77 14.49 32.77 L 14.49 67.23 Q 14.49 69.23 16.23 68.23 L 26.18 62.48 Q 27.92 61.48 27.92 59.48 L 27.92 40.52 Q 27.92 38.52 26.18 37.52 Z" fill="#fbbc05"/>
-    <path d="M 17.33 70.14 Q 15.59 71.14 17.33 72.14 L 48.27 90.00 Q 50.00 91.00 51.73 90.00 L 82.67 72.14 Q 84.41 71.14 82.67 70.14 L 72.72 64.39 Q 70.98 63.39 69.25 64.39 L 51.73 74.50 Q 50.00 75.50 48.27 74.50 L 30.75 64.39 Q 29.02 63.39 27.28 64.39 Z" fill="#34a853"/>
-    <path fill-rule="evenodd" clip-rule="evenodd" d="M 83.86 68.28 Q 85.51 69.23 85.51 67.33 L 85.51 45.19 Q 85.51 43.29 83.61 43.29 L 64.98 43.29 Q 64.29 43.29 64.29 42.60 L 64.29 42.44 Q 64.29 41.75 63.69 41.40 L 51.65 34.45 Q 50.00 33.50 48.35 34.45 L 37.36 40.80 Q 35.71 41.75 35.71 43.65 L 35.71 56.35 Q 35.71 58.25 37.36 59.20 L 48.35 65.55 Q 50.00 66.50 51.65 65.55 L 63.69 58.60 Q 64.29 58.25 64.29 57.56 L 64.29 57.40 Q 64.29 56.71 64.98 56.71 L 70.18 56.71 Q 72.08 56.71 72.08 58.61 L 72.08 59.58 Q 72.08 61.48 73.73 62.43 Z M 49.13 43.50 Q 50.00 43.00 50.87 43.50 L 55.20 46.00 Q 56.06 46.50 56.06 47.50 L 56.06 52.50 Q 56.06 53.50 55.20 54.00 L 50.87 56.50 Q 50.00 57.00 49.13 56.50 L 44.80 54.00 Q 43.94 53.50 43.94 52.50 L 43.94 47.50 Q 43.94 46.50 44.80 46.00 Z" fill="#4285f4"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="graft-hex" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="55%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="graft-tl" x1="23" y1="21" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#93c5fd"/>
+    </linearGradient>
+    <linearGradient id="graft-tr" x1="32" y1="21" x2="41" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="graft-bl" x1="23" y1="32" x2="32" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="graft-br" x1="32" y1="32" x2="41" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="#0f172a"/>
+  <rect x="3.75" y="3.75" width="56.5" height="56.5" rx="14.25" stroke="#334155" stroke-opacity="0.72" stroke-width="1.5"/>
+  <path d="M41.8 17.7L34.3 13.3C32.9 12.5 31.1 12.5 29.7 13.3L16.9 20.7C15.5 21.5 14.7 23 14.7 24.6V39.4C14.7 41 15.5 42.5 16.9 43.3L29.7 50.7C31.1 51.5 32.9 51.5 34.3 50.7L47.1 43.3C48.5 42.5 49.3 41 49.3 39.4V30.4" stroke="url(#graft-hex)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="49.3" cy="22" r="5" fill="#10b981"/>
+  <circle cx="49.3" cy="22" r="1.9" fill="#0f172a"/>
+  <path d="M32 20.5L22.8 32H32V20.5Z" fill="url(#graft-tl)"/>
+  <path d="M32 20.5L41.2 32H32V20.5Z" fill="url(#graft-tr)"/>
+  <path d="M22.8 32L32 43.5V32H22.8Z" fill="url(#graft-bl)"/>
+  <path d="M41.2 32L32 43.5V32H41.2Z" fill="url(#graft-br)"/>
+  <path d="M32 20.5V43.5M22.8 32H41.2" stroke="#0f172a" stroke-opacity="0.32" stroke-width="1.2"/>
 </svg>
