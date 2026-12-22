@@ -524,6 +524,9 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	}
 	wsID := "ws_" + hex.EncodeToString(rawID)
 	wsBase := filepath.Join(b.dataDir, "workspaces")
+	if abs, aErr := filepath.Abs(wsBase); aErr == nil {
+		wsBase = abs
+	}
 	if err := os.MkdirAll(wsBase, 0o700); err != nil {
 		return workspace.Workspace{}, err
 	}
@@ -543,12 +546,16 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	args = append(args, cloneURL, dstRoot)
 	authEnv := gitAuthExtraEnv(acc.Summary.Host, acc.Token)
 	authCfg := gitAuthConfigArgs()
-	if _, err := gitx.Run(ctx, gitx.Options{
+	cloneOpts := gitx.Options{
 		ConfigArgs:  authCfg,
 		ExtraEnv:    authEnv,
 		StdoutLimit: gitOutputLimitBytes,
 		StderrLimit: gitOutputLimitBytes,
-	}, args...); err != nil {
+	}
+	if filepath.IsAbs(wsBase) {
+		cloneOpts.Dir = wsBase
+	}
+	if _, err := gitx.Run(ctx, cloneOpts, args...); err != nil {
 		return workspace.Workspace{}, fmt.Errorf("%w: git clone %s failed: %w", tools.ErrGitHubAPI, fullName, err)
 	}
 	if isSHA {

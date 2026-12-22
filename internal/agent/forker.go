@@ -180,10 +180,17 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 	}
 	wsID := "ws_" + hex.EncodeToString(b)
 	wsBase := filepath.Join(f.dataDir, "workspaces")
+	if abs, aErr := filepath.Abs(wsBase); aErr == nil {
+		wsBase = abs
+	}
 	if err := os.MkdirAll(wsBase, 0o700); err != nil {
 		return workspace.Workspace{}, err
 	}
 	dstRoot := filepath.Join(wsBase, wsID)
+	srcRoot := src.Root
+	if abs, aErr := filepath.Abs(srcRoot); aErr == nil {
+		srcRoot = abs
+	}
 	cleanupDir := true
 	defer func() {
 		if cleanupDir {
@@ -250,12 +257,17 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	} else {
 		// Isolate writable forks via --local --no-hardlinks so edits never leak into source.
+		// Run with Dir=wsBase so a deleted inherited process cwd never breaks git clone helpers.
 		cloneCfg := append(gitx.SafeBaseArgs(), "-c", "protocol.file.allow=always")
-		if _, err := gitx.Run(ctx, gitx.Options{
+		cloneOpts := gitx.Options{
 			ConfigArgs:  cloneCfg,
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
-		}, "clone", "--local", "--no-hardlinks", src.Root, dstRoot); err != nil {
+		}
+		if filepath.IsAbs(wsBase) && filepath.IsAbs(srcRoot) {
+			cloneOpts.Dir = wsBase
+		}
+		if _, err := gitx.Run(ctx, cloneOpts, "clone", "--local", "--no-hardlinks", srcRoot, dstRoot); err != nil {
 			return workspace.Workspace{}, fmt.Errorf("%w: git clone --local failed: %w", tools.ErrForkInvalid, err)
 		}
 		cloneHEAD := ""

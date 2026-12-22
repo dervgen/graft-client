@@ -414,9 +414,27 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if abs, aErr := filepath.Abs(*cfgPath); aErr == nil {
+		*cfgPath = abs
+	}
+	if strings.TrimSpace(sockPath) != "" {
+		if abs, aErr := filepath.Abs(sockPath); aErr == nil {
+			sockPath = abs
+		}
+	}
 	cfg, err := agent.LoadConfig(*cfgPath)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		if abs, aErr := filepath.Abs(cfg.DataDir); aErr == nil {
+			cfg.DataDir = abs
+		}
+	}
+	if strings.TrimSpace(cfg.TokenFile) != "" {
+		if abs, aErr := filepath.Abs(cfg.TokenFile); aErr == nil {
+			cfg.TokenFile = abs
+		}
 	}
 	if strings.TrimSpace(*logLevel) != "" {
 		cfg.Logging.Level = strings.ToLower(strings.TrimSpace(*logLevel))
@@ -448,6 +466,18 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	}
 	defer func() { _ = act.Close() }()
 	logger := slog.New(act.NewLogHandler(os.Stdout))
+
+	// Anchor long-lived daemon (or any run with a deleted inherited cwd) to data_dir
+	// so subprocesses (git, rg, bwrap, ssh, plugins) never fail with getcwd() errors
+	// after the launcher deletes a temporary directory.
+	_, wdErr := os.Getwd()
+	if (enableDaemonAPI || wdErr != nil) && cfg.DataDir != "" {
+		if chErr := os.Chdir(cfg.DataDir); chErr != nil {
+			logger.Warn("failed to switch working directory to data_dir", "dir", cfg.DataDir, "error", chErr)
+		} else if wdErr != nil {
+			logger.Warn("inherited working directory is unavailable; switched to data_dir", "dir", cfg.DataDir, "error", wdErr)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
