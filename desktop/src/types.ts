@@ -3,7 +3,7 @@ import type { AgentConfig, LoggingConfig, PairingSnapshot } from "./env";
 export type Tab = "overview" | "proposals" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
 export type ThemePreference = "system" | "light" | "dark";
-export type ColorPalette = "teal" | "white" | "paper" | "sky" | "sage" | "rose";
+export type ColorPalette = "indigo" | "teal" | "white" | "paper" | "sky" | "sage" | "rose";
 
 export interface PaletteOption {
   id: ColorPalette;
@@ -12,6 +12,7 @@ export interface PaletteOption {
 }
 
 export const PALETTE_OPTIONS: PaletteOption[] = [
+  { id: "indigo", name: "Graft Indigo", desc: "Unified brand" },
   { id: "teal", name: "Slate Teal", desc: "Cool neutral" },
   { id: "white", name: "Pure White", desc: "Minimal monochrome" },
   { id: "paper", name: "Warm Paper", desc: "Daylight alabaster" },
@@ -73,7 +74,7 @@ export const DEFAULT_LOGGING: Required<LoggingConfig> = {
 export const THEME_STORAGE_KEY = "graft-color-scheme";
 export const PALETTE_STORAGE_KEY = "graft-color-palette";
 
-const VALID_PALETTES = new Set<ColorPalette>(["teal", "white", "paper", "sky", "sage", "rose"]);
+const VALID_PALETTES = new Set<ColorPalette>(["indigo", "teal", "white", "paper", "sky", "sage", "rose"]);
 
 export function readStoredPalette(): ColorPalette {
   try {
@@ -82,13 +83,13 @@ export function readStoredPalette(): ColorPalette {
   } catch {
     // Ignore storage failures.
   }
-  return "teal";
+  return "indigo";
 }
 
 export function applyColorPalette(palette: ColorPalette): void {
   document.documentElement.dataset.palette = palette;
   try {
-    if (palette === "teal") {
+    if (palette === "indigo") {
       window.localStorage.removeItem(PALETTE_STORAGE_KEY);
     } else {
       window.localStorage.setItem(PALETTE_STORAGE_KEY, palette);

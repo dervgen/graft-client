@@ -1,0 +1,44 @@
+/* GENERATED FROM graft-common/design-tokens/tokens.json (schema v1). DO NOT EDIT MANUALLY. */
+:root {
+  --bg-light: #f7f8fb;
+  --bg-dark: #0c0d10;
+  --surface-light: #ffffff;
+  --surface-dark: #1b1c23;
+  --surface-alt-light: #f2f3f7;
+  --surface-alt-dark: #252734;
+  --border-light: #dce2ea;
+  --border-dark: #2a2d3a;
+  --text-light: #15161c;
+  --text-dark: #eceef5;
+  --muted-light: #5e6476;
+  --muted-dark: #959bad;
+  --accent-light: #4f46e5;
+  --accent-dark: #5258e2;
+  --accent-on-light: #ffffff;
+  --accent-on-dark: #ffffff;
+  --accent-bg-light: #eef0ff;
+  --accent-bg-dark: #20234d;
+  --turbo-light: #1e40af;
+  --turbo-dark: #93c5fd;
+  --turbo-bg-light: #eff6ff;
+  --turbo-bg-dark: #102a3c;
+  --warn-light: #92400e;
+  --warn-dark: #fcd34d;
+  --warn-bg-light: #fffbeb;
+  --warn-bg-dark: #2c2211;
+  --danger-light: #991b1b;
+  --danger-dark: #ffb4c0;
+  --danger-bg-light: #fef2f2;
+  --danger-bg-dark: #2d161b;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-stat: 15px;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-full: 999px;
+}
