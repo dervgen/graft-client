@@ -57,7 +57,7 @@ func printPluginUsage() {
 
 func cmdPluginCatalog(args []string) error {
 	fs := flag.NewFlagSet("plugin catalog", flag.ContinueOnError)
-	category := fs.String("category", "", "Filter by category (browser, dcc-3d, game-engine, aigc, docs, database)")
+	category := fs.String("category", "", "Filter by category (browser, design, dcc-3d, game-engine, aigc, docs, database)")
 	asJSON := fs.Bool("json", false, "Emit JSON catalog")
 	if err := fs.Parse(args); err != nil {
 		return err

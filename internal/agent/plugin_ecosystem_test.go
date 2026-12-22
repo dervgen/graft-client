@@ -33,6 +33,7 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	want := []string{
 		"playwright", "chrome-devtools", "blender", "unity", "unreal",
 		"godot", "houdini", "comfyui", "context7", "postgres", "sqlite",
+		"figma", "meshy", "tripo",
 	}
 	seen := make(map[string]PluginPreset, len(doc.Presets))
 	for _, p := range doc.Presets {
@@ -59,6 +60,18 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	}
 	if got := seen["blender"].ToolTierOverrides["execute_blender_code"]; got != "C" {
 		t.Fatalf("blender execute_blender_code must be locked to Tier C, got %q", got)
+	}
+	if got := seen["figma"].DefaultMaxTier; got != "A" {
+		t.Fatalf("figma preset must default to read-only Tier A, got %q", got)
+	}
+	if seen["figma"].SecretEnv["FIGMA_API_KEY"] != "FIGMA_API_KEY" {
+		t.Fatalf("figma preset must wire FIGMA_API_KEY via secret_env")
+	}
+	if seen["meshy"].SecretEnv["MESHY_API_KEY"] != "MESHY_API_KEY" || seen["meshy"].ToolTierOverrides["*delete*"] != "C" {
+		t.Fatalf("meshy preset must wire MESHY_API_KEY via secret_env and clamp *delete* to Tier C")
+	}
+	if seen["tripo"].SecretEnv["TRIPO_API_KEY"] != "TRIPO_API_KEY" || seen["tripo"].ToolTierOverrides["*delete*"] != "C" {
+		t.Fatalf("tripo preset must wire TRIPO_API_KEY via secret_env and clamp *delete* to Tier C")
 	}
 	if len(seen["houdini"].RecommendedInclude) == 0 {
 		t.Fatal("houdini preset should ship recommended_include to guard context budget")

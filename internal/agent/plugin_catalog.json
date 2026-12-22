@@ -268,6 +268,72 @@
         "append_insight": "B"
       },
       "install_hint": "Pass --db-path <absolute-path-to-sqlite.db> when adding the preset (`graft-agent plugin add sqlite --db-path /path/to/app.db`)."
+    },
+    {
+      "id": "figma",
+      "name": "Figma Context MCP (GLips/Figma-Context-MCP)",
+      "category": "design",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Read-only Figma layout, style, and design-token extraction for design-to-code workflows using a local host env PAT (FIGMA_API_KEY).",
+      "upstream_url": "https://github.com/GLips/Figma-Context-MCP",
+      "license": "MIT",
+      "default_max_tier": "A",
+      "timeout_seconds": 60,
+      "max_tools": 16,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-figma-developer-mcp>/dist/bin.js", "--stdio"],
+      "secret_env": {
+        "FIGMA_API_KEY": "FIGMA_API_KEY"
+      },
+      "install_hint": "Install figma-developer-mcp locally and pass dist/bin.js via --arg (avoid npx.cmd shim on Windows). Export FIGMA_API_KEY (read-only file_content:read PAT) on the agent host; never commit it into agent.json. Note: official remote https://mcp.figma.com/mcp uses interactive OAuth."
+    },
+    {
+      "id": "meshy",
+      "name": "Meshy 3D MCP (@meshy-ai/meshy-mcp-server)",
+      "category": "aigc",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Text-to-3D, Image-to-3D, retexturing, auto-rigging, and asset export via Meshy API using a local host env key (MESHY_API_KEY).",
+      "upstream_url": "https://github.com/meshy-dev/meshy-mcp-server",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 300,
+      "max_tools": 24,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-@meshy-ai/meshy-mcp-server>/dist/index.js"],
+      "secret_env": {
+        "MESHY_API_KEY": "MESHY_API_KEY"
+      },
+      "tool_tier_overrides": {
+        "*delete*": "C",
+        "*install*": "C",
+        "*cancel*": "B"
+      },
+      "install_hint": "Install @meshy-ai/meshy-mcp-server locally and pass dist/index.js via --arg (avoid npx.cmd shim on Windows). Export MESHY_API_KEY (msy_...) on the agent host; never commit it into agent.json. Note: hosted https://mcp.meshy.ai/mcp uses OAuth."
+    },
+    {
+      "id": "tripo",
+      "name": "Tripo 3D MCP (Tripo-Developer/tripo-mcp)",
+      "category": "aigc",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Generate 3D assets from text or images with Tripo AI and bridge into a local Blender session with the Tripo AI Blender addon.",
+      "upstream_url": "https://github.com/Tripo-Developer/tripo-mcp",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 300,
+      "max_tools": 16,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["tripo-mcp"],
+      "secret_env": {
+        "TRIPO_API_KEY": "TRIPO_API_KEY"
+      },
+      "tool_tier_overrides": {
+        "*delete*": "C",
+        "*execute*": "C"
+      },
+      "install_hint": "Ensure uvx (uvx.exe on Windows, not a .cmd shim) and Python 3.10+ are installed, keep the Tripo AI Blender addon active locally, and export TRIPO_API_KEY if required by your server version. Note: Tripo Studio remote https://msapi.tripo3d.ai/mcp uses OAuth."
     }
   ]
 }
