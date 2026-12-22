@@ -113,6 +113,23 @@ func TestActivitySQLiteSessionsCommandsFilesPRs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RecordOperation github_submit_pr update: %v", err)
 	}
+	if !isCommandTool("run_tests") || !isCommandTool("run_check") || !isCommandTool("format_code") ||
+		!isCommandTool("build_project") || !isCommandTool("run_recipe") || !isCommandTool("manage_deps") ||
+		!isCommandTool("run_custom") || !isCommandTool("ssh_run_task") || !isCommandTool("colab_run_task") {
+		t.Fatal("expected all semantic exec tools to be classified as command tools")
+	}
+	if isCommandTool("read_file") || isCommandTool("inspect_file") || isCommandTool("task_status") {
+		t.Fatal("read-only tools must not be classified as command tools")
+	}
+	if got := commandRunnerFor("ssh_run_task", "linux_bwrap"); got != "ssh" {
+		t.Fatalf("commandRunnerFor(ssh_run_task) = %q, want ssh", got)
+	}
+	if got := commandRunnerFor("colab_run_task", "linux_bwrap"); got != "colab" {
+		t.Fatalf("commandRunnerFor(colab_run_task) = %q, want colab", got)
+	}
+	if got := commandRunnerFor("run_tests", "linux_bwrap"); got != "linux_bwrap" {
+		t.Fatalf("commandRunnerFor(run_tests) = %q, want linux_bwrap", got)
+	}
 
 	// Verify session summary counters.
 	sessions, sessTotal, err := st.QuerySessions(SessionFilter{Limit: 10})

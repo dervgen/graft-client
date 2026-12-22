@@ -408,7 +408,10 @@ func classifyFileAccessKind(tool, action string) string {
 
 func isCommandTool(tool string) bool {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "run_command", "ssh_exec", "colab_exec":
+	case "run_tests", "run_check", "format_code", "build_project",
+		"run_recipe", "manage_deps", "run_custom",
+		"ssh_run_task", "colab_run_task",
+		"run_command", "ssh_exec", "colab_exec":
 		return true
 	default:
 		return false
@@ -417,9 +420,9 @@ func isCommandTool(tool string) bool {
 
 func commandRunnerFor(tool, sandboxTier string) string {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "ssh_exec":
+	case "ssh_exec", "ssh_run_task":
 		return "ssh"
-	case "colab_exec":
+	case "colab_exec", "colab_run_task":
 		return "colab"
 	default:
 		if sandboxTier != "" {

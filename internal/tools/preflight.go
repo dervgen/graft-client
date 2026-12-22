@@ -998,7 +998,7 @@ func EvaluatePreflight(ctx context.Context, wsRoot string, in PreflightInput) Pr
 	var blocking []string
 	var warnings []string
 	if verifyStale {
-		msg := "edits or worktree changes occurred without a passing non-trivial run_command on the current tree fingerprint; re-run applicable verification gates and update the PR body"
+		msg := "edits or worktree changes occurred without a passing non-trivial verification run (run_tests, run_check, build_project, or run_recipe) on the current tree fingerprint; re-run applicable verification gates and update the PR body"
 		blocking = append(blocking, msg)
 		warnings = append(warnings, msg)
 	}

@@ -609,7 +609,7 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 		if snap.ID != "" {
 			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
 		}
-		return errorResultWithCode(ErrCodeBusyTask, "Colab lease %q already has running task %q; poll with task_status(task_id=%q, runner='colab') or cancel with colab_exec(action='kill', task_id=%q) first", leaseID, busyID, busyID, busyID)
+		return errorResultWithCode(ErrCodeBusyTask, "Colab lease %q already has running task %q; poll with task_status(task_id=%q, runner='colab') or cancel with task_cancel(task_id=%q, runner='colab') first", leaseID, busyID, busyID, busyID)
 	}
 
 	releaseSlot, queueWaitMS, slotErrRes, ok := e.acquireRemoteExecSlot(ctx, waitSec, "colab_exec")
