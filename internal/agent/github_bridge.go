@@ -26,6 +26,7 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/gitx"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -50,6 +51,7 @@ type localGitHubBridge struct {
 	dataDir       string
 	registry      *workspace.Registry
 	store         *GitHostStore
+	deps          *DependencyTracker
 	safeClient    *http.Client
 	loopClient    *http.Client
 	maxWorkspaces int
@@ -298,7 +300,47 @@ func truncateSnippet(raw []byte, limit int) string {
 	return s[:limit] + "...(truncated)"
 }
 
+func (b *localGitHubBridge) recordDepFailure(acc gitAccountRecord, f toolspec.FailureInfo) {
+	if b.deps != nil {
+		b.deps.RecordFailure(toolspec.DomainGitHub, f)
+		if acc.Summary.ID != "" {
+			b.deps.RecordFailure(toolspec.DomainGitHub+":"+acc.Summary.ID, f)
+		}
+	}
+	if b.store != nil && acc.Summary.ID != "" && f.ErrorClass != toolspec.ErrClassNotFound {
+		b.store.RecordHostStatus(acc.Summary.ID, "error", FormatClassifiedHint(toolspec.DomainGitHub, f))
+	}
+}
+
+func (b *localGitHubBridge) recordDepSuccess(acc gitAccountRecord) {
+	if b.deps != nil {
+		b.deps.RecordSuccess(toolspec.DomainGitHub)
+		if acc.Summary.ID != "" {
+			b.deps.RecordSuccess(toolspec.DomainGitHub + ":" + acc.Summary.ID)
+		}
+	}
+	if b.store != nil && acc.Summary.ID != "" {
+		b.store.RecordHostStatus(acc.Summary.ID, "verified", "")
+	}
+}
+
 func (b *localGitHubBridge) doAPI(ctx context.Context, acc gitAccountRecord, method, apiPath string, body any, out any) (int, error) {
+	if b.deps != nil && acc.Summary.ID != "" {
+		if limited, rem := b.deps.IsRateLimited(toolspec.DomainGitHub + ":" + acc.Summary.ID); limited {
+			info := toolspec.FailureInfo{
+				Domain:       toolspec.DomainGitHub,
+				ErrorClass:   toolspec.ErrClassRateLimited,
+				HTTPStatus:   http.StatusTooManyRequests,
+				Retryable:    true,
+				RetryAfterMS: rem.Milliseconds(),
+				Hint:         fmt.Sprintf("GitHub API rate limit cooldown active for %s", rem.Round(time.Second)),
+			}
+			return http.StatusTooManyRequests, &ClassifiedHostError{
+				Err:     fmt.Errorf("%w: %s cooldown active (%s remaining)", tools.ErrGitHubAPI, apiPath, rem.Round(time.Second)),
+				Failure: info,
+			}
+		}
+	}
 	endpoint := b.apiBaseURL(acc.Summary.Host) + apiPath
 	var rdr io.Reader
 	if body != nil {
@@ -320,33 +362,62 @@ func (b *localGitHubBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 	}
 	resp, err := b.clientForHost(acc.Summary.Host).Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %s %s: %w", tools.ErrGitHubAPI, method, apiPath, err)
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitHub, err)
+		b.recordDepFailure(acc, info)
+		return 0, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: %s %s: %w", tools.ErrGitHubAPI, method, apiPath, err),
+			Failure: info,
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubRespBytes))
 	if err != nil {
-		return resp.StatusCode, fmt.Errorf("%w: read %s: %w", tools.ErrGitHubAPI, apiPath, err)
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitHub, err)
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: read %s: %w", tools.ErrGitHubAPI, apiPath, err),
+			Failure: info,
+		}
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return resp.StatusCode, fmt.Errorf("%w: %s returned 404", tools.ErrGitHubNotFound, apiPath)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		return resp.StatusCode, fmt.Errorf("%w: %s returned HTTP 401 (check GitHub credential)", tools.ErrGitHubAPI, apiPath)
+		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitHub, resp.StatusCode, resp.Header.Get("X-RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("X-RateLimit-Reset"), string(raw), b.now())
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: %s returned HTTP 401 (check GitHub credential)", tools.ErrGitHubAPI, apiPath),
+			Failure: info,
+		}
 	}
 	if resp.StatusCode == http.StatusForbidden {
-		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			return resp.StatusCode, fmt.Errorf("%w: %s rate-limited (HTTP 403)", tools.ErrGitHubAPI, apiPath)
+		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitHub, resp.StatusCode, resp.Header.Get("X-RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("X-RateLimit-Reset"), string(raw), b.now())
+		b.recordDepFailure(acc, info)
+		if info.ErrorClass == toolspec.ErrClassRateLimited {
+			return resp.StatusCode, &ClassifiedHostError{
+				Err:     fmt.Errorf("%w: %s rate-limited (HTTP 403)", tools.ErrGitHubAPI, apiPath),
+				Failure: info,
+			}
 		}
-		return resp.StatusCode, fmt.Errorf("%w: %s returned HTTP 403", tools.ErrGitHubForbidden, apiPath)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: %s returned HTTP 403 (%s)", tools.ErrGitHubForbidden, apiPath, info.ErrorClass),
+			Failure: info,
+		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("%w: %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, truncateSnippet(raw, maxGitHubErrBytes))
+		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitHub, resp.StatusCode, resp.Header.Get("X-RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("X-RateLimit-Reset"), string(raw), b.now())
+		b.recordDepFailure(acc, info)
+		return resp.StatusCode, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, truncateSnippet(raw, maxGitHubErrBytes)),
+			Failure: info,
+		}
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
 			return resp.StatusCode, fmt.Errorf("%w: decode %s: %w", tools.ErrGitHubAPI, apiPath, err)
 		}
 	}
+	b.recordDepSuccess(acc)
 	return resp.StatusCode, nil
 }
 
@@ -555,8 +626,13 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	if filepath.IsAbs(wsBase) {
 		cloneOpts.Dir = wsBase
 	}
-	if _, err := gitx.Run(ctx, cloneOpts, args...); err != nil {
-		return workspace.Workspace{}, fmt.Errorf("%w: git clone %s failed: %w", tools.ErrGitHubAPI, fullName, err)
+	if res, err := gitx.Run(ctx, cloneOpts, args...); err != nil {
+		info := toolspec.ClassifyGitStderr(toolspec.DomainGitHub, res.Stderr)
+		b.recordDepFailure(acc, info)
+		return workspace.Workspace{}, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: git clone %s failed: %w", tools.ErrGitHubAPI, fullName, err),
+			Failure: info,
+		}
 	}
 	if isSHA {
 		if _, err := gitx.Run(ctx, gitx.Options{
@@ -930,14 +1006,19 @@ func (b *localGitHubBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 		}
 	}
 	pushArgs = append(pushArgs, pushURL, "HEAD:refs/heads/"+branch)
-	if _, err := gitx.Run(ctx, gitx.Options{
+	if res, err := gitx.Run(ctx, gitx.Options{
 		Dir:         ws.Root,
 		ConfigArgs:  authCfg,
 		ExtraEnv:    authEnv,
 		StdoutLimit: gitOutputLimitBytes,
 		StderrLimit: gitOutputLimitBytes,
 	}, pushArgs...); err != nil {
-		return tools.GitHubSubmitPRResult{}, fmt.Errorf("%w: git push failed: %w", tools.ErrGitHubAPI, err)
+		info := toolspec.ClassifyGitStderr(toolspec.DomainGitHub, res.Stderr)
+		b.recordDepFailure(acc, info)
+		return tools.GitHubSubmitPRResult{}, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: git push failed: %w", tools.ErrGitHubAPI, err),
+			Failure: info,
+		}
 	}
 
 	var rawPR rawPRPayload

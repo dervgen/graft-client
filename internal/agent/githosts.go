@@ -429,6 +429,29 @@ func (s *GitHostStore) Delete(id string) error {
 	return nil
 }
 
+// RecordHostStatus updates runtime health status for an account in memory and persists it best-effort.
+func (s *GitHostStore) RecordHostStatus(id, status, lastErr string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.mu.Lock()
+	cur, ok := s.items[id]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	if cur.Summary.Status == status && cur.Summary.LastError == lastErr {
+		s.mu.Unlock()
+		return
+	}
+	cur.Summary.Status = status
+	cur.Summary.LastError = lastErr
+	cur.Summary.UpdatedAt = s.now()
+	s.items[id] = cur
+	_ = s.saveLocked()
+	s.mu.Unlock()
+}
+
 // Verify checks credentials against GitHub (/user) or GitLab (/api/v4/user).
 func (s *GitHostStore) Verify(ctx context.Context, id string) (GitAccountSummary, error) {
 	s.mu.RLock()

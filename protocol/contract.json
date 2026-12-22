@@ -28,6 +28,7 @@
     "agent_call_chunk": "POST /api/v1/agent/calls/{id}/chunk",
     "agent_call_result": "POST /api/v1/agent/calls/{id}/result",
     "agent_rtc_signal": "POST /api/v1/agent/rtc/sessions/{id}/signal",
+    "agent_diag_result": "POST /api/v1/agent/diag/{id}",
     "agent_logout": "POST /api/v1/agent/logout",
     "me_rtc_config": "GET /api/v1/me/rtc/config",
     "me_rtc_sessions_create": "POST /api/v1/me/rtc/sessions",
@@ -62,7 +63,8 @@
     "approval_request",
     "approval_decided",
     "policy_updated",
-    "rtc_signal"
+    "rtc_signal",
+    "diag_probe"
   ],
   "sandbox_tiers": {
     "linux_bwrap": "A",

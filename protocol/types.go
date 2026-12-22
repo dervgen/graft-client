@@ -11,8 +11,9 @@ const (
 	// HeaderCapVer negotiates fine-grained monotonic protocol capabilities (absent header = 1).
 	HeaderCapVer = "X-Graft-Cap-Ver"
 	// CapVerCurrent is the highest capability version implemented by this build.
-	// CapVer 4 is reserved for optional policy_sig_v1 (RFC-0016 §3); CapVer 5 adds remote config & E2E secret intake.
-	CapVerCurrent = 5
+	// CapVer 4 is reserved for optional policy_sig_v1 (RFC-0016 §3); CapVer 5 adds remote config & E2E secret intake;
+	// CapVer 6 adds RFC-0019 dependency health, incident sync, diagnostic probes, and supervised workers.
+	CapVerCurrent = 6
 
 	// AgentTokenPrefix prefixes per-agent device tokens issued by graft-console.
 	AgentTokenPrefix = "gagt1_"
@@ -182,6 +183,7 @@ const (
 	EventApprovalDecided  = "approval_decided"
 	EventPolicyUpdated    = "policy_updated"
 	EventRTCSignal        = "rtc_signal"
+	EventDiagProbe        = "diag_probe"
 )
 
 // AgentCapabilities mirrors the positive-polarity capability ceiling declared by an agent.
@@ -233,41 +235,49 @@ type HelloEvent struct {
 
 // AgentSummary is the public per-user summary of a connected or offline graft-agent.
 type AgentSummary struct {
-	ID               string              `json:"id"`
-	Name             string              `json:"name"`
-	UserID           string              `json:"user_id"`
-	OS               string              `json:"os"`
-	Arch             string              `json:"arch"`
-	Version          string              `json:"version"`
-	Status           AgentStatus         `json:"status"`
-	SandboxTier      SandboxTier         `json:"sandbox_tier"`
-	MaxMode          string              `json:"max_mode"`
-	Capabilities     AgentCapabilities   `json:"capabilities"`
-	AllowedCommands  []string            `json:"allowed_commands,omitempty"`
-	CommandProfiles  []string            `json:"command_profiles,omitempty"`
-	Plugins          []string            `json:"plugins,omitempty"`
-	PluginTools      []PluginToolSummary `json:"plugin_tools,omitempty"`
-	Projects         []ProjectSummary    `json:"projects,omitempty"`
-	Workspaces       []WorkspaceBrief    `json:"workspaces,omitempty"`
-	Labels           []string            `json:"labels,omitempty"`
-	ActiveCalls      int                 `json:"active_calls"`
-	RunningTasks     int                 `json:"running_tasks"`
-	FreeDiskBytes    uint64              `json:"free_disk_bytes,omitempty"`
-	RTTMillis        int64               `json:"rtt_ms,omitempty"`
-	ClockSkewMS      int64               `json:"clock_skew_ms,omitempty"`
-	CapVer           int                 `json:"cap_ver,omitempty"`
-	CapabilitiesExt  []string            `json:"capabilities_ext,omitempty"`
-	HealthCodes      []string            `json:"health_codes,omitempty"`
-	SealingPubkey    string              `json:"sealing_pubkey,omitempty"`
-	DesiredConfigRev int64               `json:"desired_config_rev,omitempty"`
-	AppliedConfigRev int64               `json:"applied_config_rev,omitempty"`
-	ExpiresAt        time.Time           `json:"expires_at,omitzero"`
-	Ephemeral        bool                `json:"ephemeral,omitempty"`
-	Tags             []string            `json:"tags,omitempty"`
-	ApprovalStatus   string              `json:"approval_status,omitempty"`
-	LastHeartbeatAt  time.Time           `json:"last_heartbeat_at,omitzero"`
-	ConnectedSince   time.Time           `json:"connected_since,omitzero"`
-	CreatedAt        time.Time           `json:"created_at,omitzero"`
+	ID                   string                      `json:"id"`
+	Name                 string                      `json:"name"`
+	UserID               string                      `json:"user_id"`
+	OS                   string                      `json:"os"`
+	Arch                 string                      `json:"arch"`
+	Version              string                      `json:"version"`
+	Status               AgentStatus                 `json:"status"`
+	SandboxTier          SandboxTier                 `json:"sandbox_tier"`
+	MaxMode              string                      `json:"max_mode"`
+	Capabilities         AgentCapabilities           `json:"capabilities"`
+	AllowedCommands      []string                    `json:"allowed_commands,omitempty"`
+	CommandProfiles      []string                    `json:"command_profiles,omitempty"`
+	Plugins              []string                    `json:"plugins,omitempty"`
+	PluginTools          []PluginToolSummary         `json:"plugin_tools,omitempty"`
+	Projects             []ProjectSummary            `json:"projects,omitempty"`
+	Workspaces           []WorkspaceBrief            `json:"workspaces,omitempty"`
+	Labels               []string                    `json:"labels,omitempty"`
+	ActiveCalls          int                         `json:"active_calls"`
+	RunningTasks         int                         `json:"running_tasks"`
+	FreeDiskBytes        uint64                      `json:"free_disk_bytes,omitempty"`
+	RTTMillis            int64                       `json:"rtt_ms,omitempty"`
+	ClockSkewMS          int64                       `json:"clock_skew_ms,omitempty"`
+	CapVer               int                         `json:"cap_ver,omitempty"`
+	CapabilitiesExt      []string                    `json:"capabilities_ext,omitempty"`
+	HealthCodes          []string                    `json:"health_codes,omitempty"`
+	RunState             AgentRunState               `json:"run_state,omitempty"`
+	LastDisconnectReason string                      `json:"last_disconnect_reason,omitempty"`
+	LastOfflineAt        time.Time                   `json:"last_offline_at,omitzero"`
+	LastBeaconAt         time.Time                   `json:"last_beacon_at,omitzero"`
+	HealthSnapshot       []HealthSnapshotItem        `json:"health_snapshot,omitempty"`
+	Dependencies         map[string]DependencyHealth `json:"dependencies,omitempty"`
+	WorkerStatus         *WorkerStatus               `json:"worker_status,omitempty"`
+	DegradedCapabilities []string                    `json:"degraded_capabilities,omitempty"`
+	SealingPubkey        string                      `json:"sealing_pubkey,omitempty"`
+	DesiredConfigRev     int64                       `json:"desired_config_rev,omitempty"`
+	AppliedConfigRev     int64                       `json:"applied_config_rev,omitempty"`
+	ExpiresAt            time.Time                   `json:"expires_at,omitzero"`
+	Ephemeral            bool                        `json:"ephemeral,omitempty"`
+	Tags                 []string                    `json:"tags,omitempty"`
+	ApprovalStatus       string                      `json:"approval_status,omitempty"`
+	LastHeartbeatAt      time.Time                   `json:"last_heartbeat_at,omitzero"`
+	ConnectedSince       time.Time                   `json:"connected_since,omitzero"`
+	CreatedAt            time.Time                   `json:"created_at,omitzero"`
 }
 
 // DeviceCodeRequest initiates pairing for either graft-agent or graft-web-plugin.
@@ -312,28 +322,34 @@ type DeviceTokenResponse struct {
 
 // AgentHeartbeatRequest reports live state from graft-agent to graft-console.
 type AgentHeartbeatRequest struct {
-	Version             string              `json:"version,omitempty"`
-	SandboxTier         SandboxTier         `json:"sandbox_tier,omitempty"`
-	MaxMode             string              `json:"max_mode,omitempty"`
-	Capabilities        AgentCapabilities   `json:"capabilities"`
-	AllowedCommands     []string            `json:"allowed_commands,omitempty"`
-	CommandProfiles     []string            `json:"command_profiles,omitempty"`
-	Plugins             []string            `json:"plugins,omitempty"`
-	PluginTools         []PluginToolSummary `json:"plugin_tools,omitempty"`
-	Projects            []ProjectSummary    `json:"projects,omitempty"`
-	Workspaces          []WorkspaceBrief    `json:"workspaces,omitempty"`
-	InFlightCallIDs     []string            `json:"in_flight_call_ids,omitempty"`
-	RunningTaskIDs      []string            `json:"running_task_ids,omitempty"`
-	FreeDiskBytes       uint64              `json:"free_disk_bytes,omitempty"`
-	RTTMillis           int64               `json:"rtt_ms,omitempty"`
-	ClockSkewMS         int64               `json:"clock_skew_ms,omitempty"`
-	CapVer              int                 `json:"cap_ver,omitempty"`
-	CapabilitiesExt     []string            `json:"capabilities_ext,omitempty"`
-	HealthCodes         []string            `json:"health_codes,omitempty"`
-	LocalPolicyRevision int64               `json:"local_policy_revision,omitempty"`
-	SealingPubkey       string              `json:"sealing_pubkey,omitempty"`
-	AppliedConfigRev    int64               `json:"applied_config_rev,omitempty"`
-	ConfigSnapshotJSON  string              `json:"config_snapshot_json,omitempty"`
+	Version             string                      `json:"version,omitempty"`
+	SandboxTier         SandboxTier                 `json:"sandbox_tier,omitempty"`
+	MaxMode             string                      `json:"max_mode,omitempty"`
+	Capabilities        AgentCapabilities           `json:"capabilities"`
+	AllowedCommands     []string                    `json:"allowed_commands,omitempty"`
+	CommandProfiles     []string                    `json:"command_profiles,omitempty"`
+	Plugins             []string                    `json:"plugins,omitempty"`
+	PluginTools         []PluginToolSummary         `json:"plugin_tools,omitempty"`
+	Projects            []ProjectSummary            `json:"projects,omitempty"`
+	Workspaces          []WorkspaceBrief            `json:"workspaces,omitempty"`
+	InFlightCallIDs     []string                    `json:"in_flight_call_ids,omitempty"`
+	RunningTaskIDs      []string                    `json:"running_task_ids,omitempty"`
+	FreeDiskBytes       uint64                      `json:"free_disk_bytes,omitempty"`
+	RTTMillis           int64                       `json:"rtt_ms,omitempty"`
+	ClockSkewMS         int64                       `json:"clock_skew_ms,omitempty"`
+	CapVer              int                         `json:"cap_ver,omitempty"`
+	CapabilitiesExt     []string                    `json:"capabilities_ext,omitempty"`
+	HealthCodes         []string                    `json:"health_codes,omitempty"`
+	BeaconMode          bool                        `json:"beacon_mode,omitempty"`
+	RunState            AgentRunState               `json:"run_state,omitempty"`
+	HealthSnapshot      []HealthSnapshotItem        `json:"health_snapshot,omitempty"`
+	Dependencies        map[string]DependencyHealth `json:"dependencies,omitempty"`
+	WorkerStatus        *WorkerStatus               `json:"worker_status,omitempty"`
+	RecentIncidents     []AgentIncident             `json:"recent_incidents,omitempty"`
+	LocalPolicyRevision int64                       `json:"local_policy_revision,omitempty"`
+	SealingPubkey       string                      `json:"sealing_pubkey,omitempty"`
+	AppliedConfigRev    int64                       `json:"applied_config_rev,omitempty"`
+	ConfigSnapshotJSON  string                      `json:"config_snapshot_json,omitempty"`
 }
 
 // AgentHeartbeatResponse acknowledges a heartbeat and advertises current policy revision.
@@ -345,6 +361,7 @@ type AgentHeartbeatResponse struct {
 	RotateTokenRecommended bool           `json:"rotate_token_recommended,omitempty"`
 	TokenExpiresAt         time.Time      `json:"token_expires_at,omitzero"`
 	ApprovalStatus         string         `json:"approval_status,omitempty"`
+	AckedIncidentIDs       []string       `json:"acked_incident_ids,omitempty"`
 	ServerCaps             map[string]any `json:"server_caps,omitempty"`
 }
 
@@ -487,6 +504,7 @@ type CallResult struct {
 	Images    []CallImage   `json:"images,omitempty"`
 	IsError   bool          `json:"is_error,omitempty"`
 	ErrorCode ErrorCode     `json:"error_code,omitempty"`
+	Failure   *FailureInfo  `json:"failure,omitempty"`
 	Telemetry CallTelemetry `json:"telemetry,omitempty"`
 }
 
