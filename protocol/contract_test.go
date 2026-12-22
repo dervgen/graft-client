@@ -29,6 +29,7 @@ func TestContractMatchesGoConstants(t *testing.T) {
 	}
 	wantEvents := []string{
 		EventHello, EventPing, EventToolCall, EventCallCancel, EventTaskKill, EventPolicySync,
+		EventConfigSync, EventSecretSealedPush, EventControlAction,
 		EventAgentStatus, EventCallStarted, EventCallChunk, EventCallFinished,
 		EventApprovalRequest, EventApprovalDecided, EventPolicyUpdated, EventRTCSignal,
 	}

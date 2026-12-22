@@ -79,20 +79,27 @@ type Runner struct {
 	paused             atomic.Bool
 	streamState        atomic.Value
 
-	mu             sync.Mutex
-	onStateChange  func()
-	inFlight       map[string]context.CancelFunc
-	callSem        chan struct{}
-	rejectSem      chan struct{}
-	callWG         sync.WaitGroup
-	lastID         string
-	bootEpoch      string
-	policyPath     string
-	lastPolicy     *protocol.PolicyDocument
-	policyRevision int64
-	onPolicySync   func(protocol.PolicyDocument)
-	tokenExpiresAt time.Time
-	healthTracker  *HealthTracker
+	mu               sync.Mutex
+	onStateChange    func()
+	inFlight         map[string]context.CancelFunc
+	callSem          chan struct{}
+	rejectSem        chan struct{}
+	callWG           sync.WaitGroup
+	lastID           string
+	bootEpoch        string
+	policyPath       string
+	lastPolicy       *protocol.PolicyDocument
+	policyRevision   int64
+	onPolicySync     func(protocol.PolicyDocument)
+	appliedConfigRev int64
+	sealingPubkey    string
+	hasBwrap         bool
+	gitStore         *GitHostStore
+	onConfigSync     func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest
+	onSecretPush     func(context.Context, protocol.SecretSealedPushEvent)
+	onControlAction  func(context.Context, protocol.ControlActionEvent)
+	tokenExpiresAt   time.Time
+	healthTracker    *HealthTracker
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -152,6 +159,33 @@ func (r *Runner) SetPluginHost(host *PluginHost) {
 func (r *Runner) SetPolicySyncHandler(fn func(protocol.PolicyDocument)) {
 	r.mu.Lock()
 	r.onPolicySync = fn
+	r.mu.Unlock()
+}
+
+// SetRemoteConfigSupport attaches metadata and handlers for remote agent config sync,
+// E2E-sealed secret intake, and bounded daemon control actions.
+func (r *Runner) SetRemoteConfigSupport(
+	sealingPubkey string,
+	hasBwrap bool,
+	gitStore *GitHostStore,
+	onConfigSync func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest,
+	onSecretPush func(context.Context, protocol.SecretSealedPushEvent),
+	onControlAction func(context.Context, protocol.ControlActionEvent),
+) {
+	r.mu.Lock()
+	r.sealingPubkey = strings.TrimSpace(sealingPubkey)
+	r.hasBwrap = hasBwrap
+	r.gitStore = gitStore
+	r.onConfigSync = onConfigSync
+	r.onSecretPush = onSecretPush
+	r.onControlAction = onControlAction
+	r.mu.Unlock()
+}
+
+// UpdateConfigSnapshot replaces the cached agent Config used for heartbeat snapshots.
+func (r *Runner) UpdateConfigSnapshot(cfg Config) {
+	r.mu.Lock()
+	r.cfg = cfg
 	r.mu.Unlock()
 }
 
@@ -871,31 +905,51 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	r.mu.Lock()
 	localRev := r.policyRevision
-	remoteViewEnabled := r.cfg.RemoteViewEnabled()
+	appliedCfgRev := r.appliedConfigRev
+	sealingPub := r.sealingPubkey
+	hasBwrap := r.hasBwrap
+	gitStore := r.gitStore
+	cfgSnap := r.cfg
+	remoteViewEnabled := cfgSnap.RemoteViewEnabled()
 	r.mu.Unlock()
-	extCaps := []string{
+	var snapJSON string
+	if cfgSnap.Capabilities.AllowRemoteConfig {
+		snap := BuildConfigSnapshot(cfgSnap, gitStore, hasBwrap, sealingPub, appliedCfgRev, nil)
+		if rawSnap, mErr := json.Marshal(snap); mErr == nil && len(rawSnap) <= 64*1024 {
+			snapJSON = string(rawSnap)
+		}
+	}
+	var freeDisk uint64
+	if strings.TrimSpace(cfgSnap.DataDir) != "" {
+		if avail, dErr := diskfree.AvailableBytes(cfgSnap.DataDir); dErr == nil {
+			freeDisk = avail
+		}
+	}
+	capsExt := []string{
 		protocol.CapSSEHelloV1,
 		protocol.CapPolicyPullV1,
 		protocol.CapTaskKillV1,
 		protocol.CapTokenRotateV1,
 		protocol.CapHealthReportV1,
 		protocol.CapAuthKeyV1,
+		protocol.CapRemoteConfigReadV1,
+		protocol.CapRemoteConfigApplyV1,
+		protocol.CapConfigProposalV1,
+		protocol.CapHotReloadFullV1,
+		protocol.CapGitLabBridgeV1,
 	}
 	if remoteViewEnabled {
-		extCaps = append(extCaps, protocol.CapWebRTCViewV1)
+		capsExt = append(capsExt, protocol.CapWebRTCViewV1)
 	}
-	var freeDisk uint64
-	if strings.TrimSpace(r.cfg.DataDir) != "" {
-		if avail, dErr := diskfree.AvailableBytes(r.cfg.DataDir); dErr == nil {
-			freeDisk = avail
-		}
+	if sealingPub != "" {
+		capsExt = append(capsExt, protocol.CapSecretIntakeE2EV1)
 	}
 	hb := protocol.AgentHeartbeatRequest{
 		Version:             r.version,
 		SandboxTier:         r.exec.SandboxTier(),
-		MaxMode:             r.cfg.MaxMode,
-		Capabilities:        r.cfg.Capabilities,
-		AllowedCommands:     r.cfg.AllowedCommands,
+		MaxMode:             cfgSnap.MaxMode,
+		Capabilities:        cfgSnap.Capabilities,
+		AllowedCommands:     cfgSnap.AllowedCommands,
 		CommandProfiles:     effectiveProfiles,
 		Plugins:             activePlugins,
 		PluginTools:         pluginTools,
@@ -907,9 +961,12 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		RTTMillis:           r.rttMS.Load(),
 		ClockSkewMS:         r.clockSkewMS.Load(),
 		CapVer:              protocol.CapVerCurrent,
-		CapabilitiesExt:     extCaps,
+		CapabilitiesExt:     capsExt,
 		HealthCodes:         r.HealthWarnings(),
 		LocalPolicyRevision: localRev,
+		SealingPubkey:       sealingPub,
+		AppliedConfigRev:    appliedCfgRev,
+		ConfigSnapshotJSON:  snapJSON,
 	}
 	tSend := time.Now().UTC()
 	var resp protocol.AgentHeartbeatResponse
@@ -1295,6 +1352,58 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				continue
 			}
 			r.applyPolicySync(ctx, doc)
+		case protocol.EventConfigSync:
+			var cfgEv protocol.ConfigSyncEvent
+			if err := json.Unmarshal([]byte(ev.Data), &cfgEv); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed config_sync payload", "error", err)
+				}
+				continue
+			}
+			r.mu.Lock()
+			cfgFn := r.onConfigSync
+			r.mu.Unlock()
+			if cfgFn != nil {
+				ack := cfgFn(ctx, cfgEv)
+				if ack.Status == "applied" || ack.Status == "pending_restart" {
+					r.mu.Lock()
+					if cfgEv.Revision > r.appliedConfigRev {
+						r.appliedConfigRev = cfgEv.Revision
+					}
+					r.mu.Unlock()
+				}
+				go func(a protocol.ConfigAckRequest) {
+					_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/config/ack", r.getToken(), a, nil)
+				}(ack)
+			}
+		case protocol.EventSecretSealedPush:
+			var secEv protocol.SecretSealedPushEvent
+			if err := json.Unmarshal([]byte(ev.Data), &secEv); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed secret_sealed_push payload", "error", err)
+				}
+				continue
+			}
+			r.mu.Lock()
+			secFn := r.onSecretPush
+			r.mu.Unlock()
+			if secFn != nil {
+				go secFn(ctx, secEv)
+			}
+		case protocol.EventControlAction:
+			var actEv protocol.ControlActionEvent
+			if err := json.Unmarshal([]byte(ev.Data), &actEv); err != nil {
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "malformed control_action payload", "error", err)
+				}
+				continue
+			}
+			r.mu.Lock()
+			actFn := r.onControlAction
+			r.mu.Unlock()
+			if actFn != nil {
+				go actFn(ctx, actEv)
+			}
 		case protocol.EventRTCSignal:
 			if r.rtc == nil {
 				continue

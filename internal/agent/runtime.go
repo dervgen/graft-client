@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/ecdh"
 	"fmt"
 	"log/slog"
 	"os"
@@ -29,14 +30,16 @@ type RuntimeOptions struct {
 
 // Runtime holds all initialized stores, bridges, plugins, and the outbound Runner.
 type Runtime struct {
-	StateDir   string
-	Tier       protocol.SandboxTier
-	Registry   *workspace.Registry
-	Bridges    RuntimeBridges
-	Executor   *tools.Executor
-	PluginHost *PluginHost
-	Adapter    *ToolsExecutorAdapter
-	Runner     *Runner
+	StateDir      string
+	Tier          protocol.SandboxTier
+	Registry      *workspace.Registry
+	Bridges       RuntimeBridges
+	Executor      *tools.Executor
+	PluginHost    *PluginHost
+	Adapter       *ToolsExecutorAdapter
+	Runner        *Runner
+	SealingPriv   *ecdh.PrivateKey
+	SealingPubkey string
 }
 
 // Close shuts down plugins, executor resources, and runtime bridges in reverse order.
@@ -199,6 +202,11 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	runner.SetPluginHost(pluginHost)
 	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
+	sealPriv, sealPub, sealErr := LoadOrCreateSealingKey(stateDir)
+	if sealErr != nil {
+		logger.Warn("failed to initialize X25519 sealing key; E2E secret intake disabled", "error", sealErr)
+	}
+	runner.SetRemoteConfigSupport(sealPub, opts.HasBwrap, bridges.GitHosts, nil, nil, nil)
 	if opts.OnPolicySync != nil {
 		runner.SetPolicySyncHandler(opts.OnPolicySync)
 	} else {
@@ -207,13 +215,15 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		})
 	}
 	return &Runtime{
-		StateDir:   stateDir,
-		Tier:       tier,
-		Registry:   reg,
-		Bridges:    bridges,
-		Executor:   execSvc,
-		PluginHost: pluginHost,
-		Adapter:    adapter,
-		Runner:     runner,
+		StateDir:      stateDir,
+		Tier:          tier,
+		Registry:      reg,
+		Bridges:       bridges,
+		Executor:      execSvc,
+		PluginHost:    pluginHost,
+		Adapter:       adapter,
+		Runner:        runner,
+		SealingPriv:   sealPriv,
+		SealingPubkey: sealPub,
 	}, nil
 }

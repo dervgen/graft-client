@@ -65,7 +65,8 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
 | `<ConfigDir>/agent.token` | `gagt1_*` 设备令牌（支持 `auth rotate` `.next` 原子验证切换与 24h 双令牌宽限） | `0600` 原子写入 |
 | `<DataDir>/state/daemon.json` | 运行中 `graft-agent daemon` 的 PID / Socket / loopback 发现信息（停机自动清理） | `0600` 原子写入 |
 | `<DataDir>/state/policy.json` | 控制面下发/拉取的最新权威策略快照（按 `policy_revision` 单调收敛） | `0600` 原子写入 |
-| `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT | AES-256-GCM，`0600` |
+| `<DataDir>/state/sealing.key` | 本机 X25519 私钥（用于解密带外录入的 GitHub/GitLab/SSH/Colab 密封信封，仅上报公钥 `sealing_pubkey`） | `0600` 原子写入 |
+| `<DataDir>/state/git-hosts.enc` (+ `.key`) | 本地 GitHub / GitLab PAT（`localGitHubBridge` + `localGitLabBridge` API v4 桥接，均受 `repo_allowlist` 限制） | AES-256-GCM，`0600` |
 | `<DataDir>/logs/agent.db` | 本地 SQLite (WAL) 结构化审计库（`sessions`、`operations`、`command_runs`、`file_accesses`、`pull_requests`；`secure_delete(ON)`，启动幂等回填旧 `operations.jsonl`） | `0600`（含 `-wal`/`-shm`），按 `retention_days` 自动清理 |
 | `<DataDir>/logs/operations.jsonl` | 兼容保留的旧版 JSONL 操作记录（自动导入 `agent.db`） | `0600` |
 | `<DataDir>/logs/agent.log` | 结构化运行日志（JSONL，stdout 与落盘双侧脱敏） | `0600`，按 `retention_days` / `max_file_mb` 保留 |
@@ -307,6 +308,7 @@ graft-agent service uninstall && graft-agent logout
 5. **诚实沙箱档位与完整宿主桥接**：`internal/agent/bridges.go` 的全部 7 项宿主桥接（Forker / GitHub / InitEnv / RemoteRunner / FleetStore / FleetSync / Reviews）均已接线；`DetectDefaultSandboxTier` 仅在 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`，其余平台如实上报 `unsandboxed_trusted`（待原生 Seatbelt/JobObject runner 接入后再启用对应档位）。
 6. **零 RPC 拦截**：`extensions/graft-web-plugin` 严禁拦截 `fetch`/`XHR` 或读取 Gemini Web Cookie/CDP/WebChannel。
 7. **插件最小权限与 SSRF 护栏**：MCP 插件默认关闭，工具风险档位与 `tool_tier_overrides` 只允许单调收紧；`env` 禁止覆盖系统/加载器/`GRAFT_*`/云与 Git 令牌，`secret_env` / `secret_header_env` 仅引用宿主环境变量名并自动脱敏；`streamable_http` 远端强制 HTTPS、拦截元数据 IP 与 `gemini.google.com` 等域名且限制同源重定向。
+8. **可选远程配置与诚实热重载（默认关闭，RFC-0017）**：`agent.json` 中 `capabilities.allow_remote_config` 默认为 `false`，且 `remote_config_max_auto_tier` 仅允许 `0`（全人工）或 `1`（仅单调收紧自动生效）；Tier 2 扩权与 Tier 3 硬锁定字段由执行端二次拦截。`sealing.key`（X25519）仅上报公钥，带外推送的 GitHub/GitLab/SSH/Colab 凭据在内存解密后落盘本地加密库（`localGitLabBridge` 已挂载 `RuntimeBridges.GitLab`）。`EnforcementMap` 诚实区分 `systemd_run_cgroup_v2_or_advisory` / `advisory` / `bwrap_tmpfs` / `post_command_check` / `enforced`；`daemon` 支持热重载 `permissions`、`max_mode`、`max_memory_mb`、`max_disk_gb`、`command_profiles`、`allowed_commands` 与 `custom_commands`，而 `max_exec_concurrency` 与 `tmpfs_mb` 需重启生效。
 
 ---
 

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/agent"
+	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/atomicfile"
@@ -479,16 +480,78 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if enableDaemonAPI {
 		dc := agent.NewDaemonController(*cfgPath, cfg, runner, logger)
 		adapter.ApprovalHandler = dc.RequestApproval
-		dc.SetReloadHandler(func(next agent.Config) {
+		applyHotReload := func(next agent.Config) {
 			adapter.SetPermissions(next.Permissions)
-			if r := dc.Runner(); r != nil {
-				r.SetRemoteViewEnabled(next.RemoteViewEnabled())
+			if parsedMode, mErr := workspace.ParseMode(next.MaxMode); mErr == nil {
+				effProfiles := next.CommandProfiles
+				if len(effProfiles) == 0 {
+					effProfiles = tools.DefaultEnabledProfileIDs()
+				}
+				effAllowed := next.AllowedCommands
+				if len(effAllowed) == 0 {
+					effAllowed = tools.ResolveProfileCommands(effProfiles, next.CustomCommands)
+				}
+				rt.Executor.ApplyRuntimeLimits(
+					parsedMode,
+					int64(next.Resources.MaxMemoryMB)*1024*1024,
+					int64(next.Resources.MaxDiskGB)*1024*1024*1024,
+					effAllowed,
+					effProfiles,
+					next.CustomCommands,
+				)
 			}
-			logger.Info("hot-reloaded safe config fields", "permissions", len(next.Permissions), "max_mode", next.MaxMode, "allow_remote_view", next.RemoteViewEnabled())
-		})
+			if live := dc.Runner(); live != nil {
+				live.UpdateConfigSnapshot(next)
+				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
+			}
+			logger.Info("hot-reloaded safe config fields",
+				"permissions", len(next.Permissions),
+				"max_mode", next.MaxMode,
+				"max_memory_mb", next.Resources.MaxMemoryMB,
+				"max_disk_gb", next.Resources.MaxDiskGB,
+				"allow_remote_view", next.RemoteViewEnabled(),
+			)
+		}
+		dc.SetReloadHandler(applyHotReload)
 		policySyncFn := func(doc protocol.PolicyDocument) {
 			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
 			dc.Publish("policy_updated", doc)
+		}
+		configSyncFn := func(_ context.Context, ev protocol.ConfigSyncEvent) protocol.ConfigAckRequest {
+			curCfg, lErr := agent.LoadConfig(*cfgPath)
+			if lErr != nil {
+				return protocol.ConfigAckRequest{Revision: ev.Revision, Status: "rejected", Error: lErr.Error()}
+			}
+			nextCfg, ack := agent.ApplyRemoteConfigSync(*cfgPath, curCfg, ev, hasBwrap)
+			if ack.Status == "applied" || ack.Status == "pending_restart" {
+				applyHotReload(nextCfg)
+				dc.UpdateConfig(nextCfg)
+				dc.Publish("config_reloaded", map[string]any{"revision": ev.Revision, "status": ack.Status})
+			}
+			return ack
+		}
+		secretPushFn := func(pCtx context.Context, ev protocol.SecretSealedPushEvent) {
+			rrStore, _ := rt.Bridges.RemoteRunner.(*remoterun.Store)
+			if sErr := agent.ApplySealedSecret(pCtx, ev, rt.SealingPriv, rt.Bridges.GitHosts, rrStore); sErr != nil {
+				logger.Warn("failed to apply sealed secret push", "ticket_id", ev.TicketID, "target_kind", ev.TargetKind, "error", sErr)
+				return
+			}
+			logger.Info("applied E2E sealed secret", "ticket_id", ev.TicketID, "target_kind", ev.TargetKind)
+			dc.Publish("secret_applied", map[string]any{"ticket_id": ev.TicketID, "target_kind": ev.TargetKind})
+		}
+		controlActionFn := func(_ context.Context, ev protocol.ControlActionEvent) {
+			switch strings.ToLower(strings.TrimSpace(ev.Action)) {
+			case "pause":
+				dc.Pause()
+			case "resume":
+				dc.Resume()
+			case "reload":
+				if _, rErr := dc.Reload(); rErr != nil {
+					logger.Warn("remote control reload failed", "error", rErr)
+				}
+			default:
+				logger.Warn("ignoring unsupported remote control action", "action", ev.Action)
+			}
 		}
 		wireRunner := func(r *agent.Runner) {
 			r.SetOnStateChange(func() {
@@ -497,6 +560,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 				}
 			})
 			r.SetPolicySyncHandler(policySyncFn)
+			r.SetRemoteConfigSupport(rt.SealingPubkey, hasBwrap, rt.Bridges.GitHosts, configSyncFn, secretPushFn, controlActionFn)
 		}
 		wireRunner(runner)
 
