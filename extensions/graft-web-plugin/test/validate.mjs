@@ -156,13 +156,15 @@ const commonDir = execFileSync(
 assert.ok(commonDir, "failed to resolve github.com/dervgen/graft-common via go list -m");
 const catalogPath = path.join(commonDir, "toolspec/catalog.go");
 const catalogText = fs.readFileSync(catalogPath, "utf8");
+const activeCatalogText = catalogText
+  .replace(/func Legacy\w+Catalog\(\)[\s\S]*?\n\}/g, "");
 const catalogTools = new Map();
-const nameLines = [...catalogText.matchAll(/^\s*Name:\s*"([^"]+)"/gm)];
+const nameLines = [...activeCatalogText.matchAll(/^\s*Name:\s*"([^"]+)"/gm)];
 for (let i = 0; i < nameLines.length; i += 1) {
   const start = nameLines[i].index ?? 0;
-  const end = i + 1 < nameLines.length ? (nameLines[i + 1].index ?? catalogText.length) : catalogText.length;
-  const block = catalogText.slice(start, end);
-  const titleMatch = block.match(/(?:Title:\s*"([^"]+)"|(?:readOnly|destructive)(?:ToolAnnotations|Ann)\("([^"]+)"\))/);
+  const end = i + 1 < nameLines.length ? (nameLines[i + 1].index ?? activeCatalogText.length) : activeCatalogText.length;
+  const block = activeCatalogText.slice(start, end);
+  const titleMatch = block.match(/(?:Title:\s*"([^"]+)"|(?:readOnly|destructive|safeExec)(?:ToolAnnotations|Ann)\("([^"]+)"\))/);
   assert.ok(titleMatch, `catalog.go entry ${nameLines[i][1]} is missing Title/Annotations`);
   catalogTools.set(nameLines[i][1], titleMatch[1] || titleMatch[2]);
 }

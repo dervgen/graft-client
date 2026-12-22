@@ -167,12 +167,41 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 		resp["skills_count"] = len(skills)
 	}
 	if includeToolchain {
-		resp["toolchain"] = probeWorkspaceToolchain(ws.Root, root)
-		profiles := e.cfgSnapshot().CommandProfiles
+		tcProbe := probeWorkspaceToolchain(ws.Root, root)
+		resp["toolchain"] = tcProbe
+		cfgSnap := e.cfgSnapshot()
+		profiles := cfgSnap.CommandProfiles
 		if profiles == nil {
 			profiles = DefaultEnabledProfileIDs()
 		}
 		resp["command_profiles"] = DetectInstalledProfiles(nil, profiles)
+		recipes := map[string]any{}
+		if len(tcProbe.JustRecipes) > 0 {
+			recipes["just"] = tcProbe.JustRecipes
+		}
+		if len(tcProbe.MakeTargets) > 0 {
+			recipes["make"] = tcProbe.MakeTargets
+		}
+		if taskTargets := probeTaskfileTargets(ws.Root); len(taskTargets) > 0 {
+			recipes["task"] = taskTargets
+		}
+		if len(tcProbe.PackageScripts) > 0 {
+			recipes["npm_scripts"] = sortedMapKeys(tcProbe.PackageScripts)
+		}
+		if len(recipes) > 0 {
+			resp["recipes"] = recipes
+		}
+		if len(cfgSnap.CustomCommands) > 0 {
+			customNames := make([]map[string]any, 0, len(cfgSnap.CustomCommands))
+			for _, cc := range cfgSnap.CustomCommands {
+				customNames = append(customNames, map[string]any{
+					"name":       cc.Name,
+					"categories": cc.Categories,
+					"risk_tier":  cc.RiskTier,
+				})
+			}
+			resp["custom_commands"] = customNames
+		}
 	}
 	if includeNotes && e.cfg.Notes != nil {
 		if notes, ok, nErr := e.cfg.Notes.Get(ws.ID); nErr == nil && ok {

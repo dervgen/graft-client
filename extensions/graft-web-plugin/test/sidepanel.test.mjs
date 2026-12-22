@@ -368,7 +368,7 @@ test("sidepanel Policy tab manages tierOverrides badge, tool filter, Review disa
   assert.ok(overrideBadges.length >= 1, "overridden tier header must display Override badge");
 
   // Filter tools narrows rendered tool items.
-  p.byId.get("tool-filter").value = "ssh_exec";
+  p.byId.get("tool-filter").value = "ssh_run_task";
   await p.byId.get("tool-filter").dispatch("input");
   assert.equal(findByClass(p.byId.get("tiers-container"), "tool-item").length, 1);
 

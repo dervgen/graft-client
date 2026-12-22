@@ -59,7 +59,7 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{AllowMCPFork: true},
+		Capabilities:     CapabilityPolicy{AllowMCPFork: true, AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 		Forker: stubForker{fn: func(_ context.Context, req ForkRequest) (workspace.Workspace, error) {

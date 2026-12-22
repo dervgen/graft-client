@@ -27,8 +27,8 @@ func TestPR4aReserveWithSourceCrossToolConflict(t *testing.T) {
 	if err != nil || conflictID != sshTask.id || conflictTask != sshTask {
 		t.Fatalf("expected local conflict against ssh task %q, got id=%q task=%v err=%v", sshTask.id, conflictID, conflictTask, err)
 	}
-	if msg := busyTaskMessage("ws_a", conflictID, conflictTask); !strings.Contains(msg, "ssh_exec") {
-		t.Fatalf("expected ssh_exec hint in busy message, got %q", msg)
+	if msg := busyTaskMessage("ws_a", conflictID, conflictTask); !strings.Contains(msg, "ssh task") || !strings.Contains(msg, "task_cancel") {
+		t.Fatalf("expected ssh task and task_cancel hint in busy message, got %q", msg)
 	}
 
 	// Colab exec on ws_a must also conflict with running ssh_exec sourced from ws_a.
@@ -65,7 +65,7 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 		Registry:        reg,
 		RemoteRunner:    fake,
 		MaxMode:         workspace.ModeExec,
-		Capabilities:    CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
+		Capabilities:    CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true, AllowLegacyRunCommand: true},
 		UnsafeNoSandbox: true,
 	})
 	if err != nil {

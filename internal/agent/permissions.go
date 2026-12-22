@@ -166,16 +166,75 @@ func ExtractPermissionResources(tool string, args map[string]any) []string {
 		}
 	}
 	for _, key := range []string{
-		"url", "path", "rename_to", "repo_url", "target_id",
+		"url", "path", "compare_path", "rename_to", "repo_url", "target_id",
 		"action", "cwd", "subdir", "workspace_id", "source_workspace_id",
 		"repo", "base_ref", "head_ref", "branch", "onto",
 		"fleet_id", "review_id", "lease_id",
+		"runner", "recipe", "name", "tool", "category", "ecosystem",
 	} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
-			if key == "path" || key == "rename_to" || key == "cwd" || key == "subdir" {
+			if key == "path" || key == "compare_path" || key == "rename_to" || key == "cwd" || key == "subdir" {
 				add(cleanRulePath(v))
 			} else {
 				add(v)
+			}
+		}
+	}
+	for _, listKey := range []string{"targets", "paths", "checks"} {
+		switch items := args[listKey].(type) {
+		case []any:
+			for _, item := range items {
+				switch v := item.(type) {
+				case string:
+					if strings.TrimSpace(v) != "" {
+						if listKey == "paths" {
+							add(cleanRulePath(v))
+						} else {
+							add(v)
+						}
+					}
+				case map[string]any:
+					if listKey != "checks" {
+						continue
+					}
+					if toolName, ok := v["tool"].(string); ok && strings.TrimSpace(toolName) != "" {
+						add(toolName)
+					}
+					for _, subKey := range []string{"targets", "paths"} {
+						switch sub := v[subKey].(type) {
+						case []any:
+							for _, si := range sub {
+								if s, ok := si.(string); ok && strings.TrimSpace(s) != "" {
+									if subKey == "paths" {
+										add(cleanRulePath(s))
+									} else {
+										add(s)
+									}
+								}
+							}
+						case []string:
+							for _, s := range sub {
+								if strings.TrimSpace(s) != "" {
+									if subKey == "paths" {
+										add(cleanRulePath(s))
+									} else {
+										add(s)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		case []string:
+			for _, s := range items {
+				if strings.TrimSpace(s) != "" {
+					if listKey == "paths" {
+						add(cleanRulePath(s))
+					} else {
+						add(s)
+					}
+				}
 			}
 		}
 	}

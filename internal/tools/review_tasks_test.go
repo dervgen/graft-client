@@ -554,6 +554,7 @@ func TestAsyncSlow(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
+		Capabilities:     CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 	})
@@ -759,6 +760,7 @@ func TestRunCommandSlotNotLeakedOnEarlyError(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
+		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -811,6 +813,7 @@ func TestRunCommandPrechecksPermissionBeforeSemaphoreWait(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
+		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -859,6 +862,7 @@ func TestRunCommandQuotaExceededDoesNotLeakTaskOrDeadlockClose(t *testing.T) {
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
 		MaxWorkspaceBytes:  512,
+		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -1280,6 +1284,7 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
+		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -1380,6 +1385,7 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
+		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})

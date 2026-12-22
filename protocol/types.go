@@ -188,18 +188,19 @@ const (
 
 // AgentCapabilities mirrors the positive-polarity capability ceiling declared by an agent.
 type AgentCapabilities struct {
-	AllowFork         bool `json:"allow_fork"`
-	AllowGitHub       bool `json:"allow_github"`
-	AllowGitHubRead   bool `json:"allow_github_read"`
-	AllowGitHubWrite  bool `json:"allow_github_write"`
-	AllowGitLab       bool `json:"allow_gitlab,omitempty"`
-	AllowGitLabRead   bool `json:"allow_gitlab_read,omitempty"`
-	AllowGitLabWrite  bool `json:"allow_gitlab_write,omitempty"`
-	AllowInitEnv      bool `json:"allow_initenv"`
-	AllowSSH          bool `json:"allow_ssh"`
-	AllowColab        bool `json:"allow_colab"`
-	AllowFleet        bool `json:"allow_fleet"`
-	AllowRemoteConfig bool `json:"allow_remote_config,omitempty"`
+	AllowFork             bool `json:"allow_fork"`
+	AllowGitHub           bool `json:"allow_github"`
+	AllowGitHubRead       bool `json:"allow_github_read"`
+	AllowGitHubWrite      bool `json:"allow_github_write"`
+	AllowGitLab           bool `json:"allow_gitlab,omitempty"`
+	AllowGitLabRead       bool `json:"allow_gitlab_read,omitempty"`
+	AllowGitLabWrite      bool `json:"allow_gitlab_write,omitempty"`
+	AllowInitEnv          bool `json:"allow_initenv"`
+	AllowSSH              bool `json:"allow_ssh"`
+	AllowColab            bool `json:"allow_colab"`
+	AllowFleet            bool `json:"allow_fleet"`
+	AllowRemoteConfig     bool `json:"allow_remote_config,omitempty"`
+	AllowLegacyRunCommand bool `json:"allow_legacy_run_command,omitempty"`
 }
 
 // ProjectSummary describes a registered local repository exposed by alias (never host path).

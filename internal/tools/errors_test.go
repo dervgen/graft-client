@@ -51,6 +51,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		Metrics:            metrics,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 2,
+		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})

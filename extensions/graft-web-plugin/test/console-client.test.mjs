@@ -36,6 +36,9 @@ test("effectiveRiskTierForAgent escalates run_command based on real sandbox_tier
   assert.equal(effectiveRiskTierForAgent("run_command", "A", "__proto__"), "C");
   assert.equal(effectiveRiskTierForAgent("run_command", "A", "hasOwnProperty"), "C");
   assert.equal(effectiveRiskTierForAgent("github_merge_pr", "C", "linux_bwrap"), "C");
+  assert.equal(effectiveRiskTierForAgent("run_tests", "A", "unsandboxed_trusted"), "C");
+  assert.equal(effectiveRiskTierForAgent("manage_deps", "B", "linux_bwrap"), "B");
+  assert.equal(effectiveRiskTierForAgent("manage_deps", "B", "unsandboxed_trusted"), "C");
   assert.equal(effectiveRiskTierForAgent("read_file", "A", "unsandboxed_trusted"), "A");
   assert.equal(effectiveRiskTierForAgent("unknown_tool", undefined, "linux_bwrap"), "C");
   assert.equal(effectiveRiskTierForAgent("unknown_tool", "", "linux_bwrap"), "C");

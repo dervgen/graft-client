@@ -812,28 +812,34 @@ func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detache
 			if pollTool == "" {
 				pollTool = "run_command"
 			}
-			var pollHint string
+			var pollHint, cancelHint string
 			switch pollTool {
-			case "ssh_exec":
+			case "ssh_exec", "ssh_run_task":
 				if task != nil && task.sourceWSID != "" {
 					pollHint = fmt.Sprintf("task_status(workspace_id=%q, task_id=%q, runner='ssh')", task.sourceWSID, snap.ID)
+					cancelHint = fmt.Sprintf("task_cancel(workspace_id=%q, task_id=%q, runner='ssh')", task.sourceWSID, snap.ID)
 				} else {
 					pollHint = fmt.Sprintf("task_status(task_id=%q, runner='ssh')", snap.ID)
+					cancelHint = fmt.Sprintf("task_cancel(task_id=%q, runner='ssh')", snap.ID)
 				}
-			case "colab_exec":
+			case "colab_exec", "colab_run_task":
 				if task != nil && task.sourceWSID != "" {
 					pollHint = fmt.Sprintf("task_status(workspace_id=%q, task_id=%q, runner='colab')", task.sourceWSID, snap.ID)
+					cancelHint = fmt.Sprintf("task_cancel(workspace_id=%q, task_id=%q, runner='colab')", task.sourceWSID, snap.ID)
 				} else {
 					pollHint = fmt.Sprintf("task_status(task_id=%q, runner='colab')", snap.ID)
+					cancelHint = fmt.Sprintf("task_cancel(task_id=%q, runner='colab')", snap.ID)
 				}
 			default:
 				if wsID != "" {
 					pollHint = fmt.Sprintf("task_status(workspace_id=%q, task_id=%q)", wsID, snap.ID)
+					cancelHint = fmt.Sprintf("task_cancel(workspace_id=%q, task_id=%q)", wsID, snap.ID)
 				} else {
 					pollHint = fmt.Sprintf("task_status(task_id=%q)", snap.ID)
+					cancelHint = fmt.Sprintf("task_cancel(task_id=%q)", snap.ID)
 				}
 			}
-			body["message"] = fmt.Sprintf("command exceeded wait window and continues running in background; poll read-only %s (or %s with action='status') until completion", pollHint, pollTool)
+			body["message"] = fmt.Sprintf("command exceeded wait window and continues running in background; poll read-only %s or cancel with %s", pollHint, cancelHint)
 		}
 	} else {
 		body["exit_code"] = snap.ExitCode

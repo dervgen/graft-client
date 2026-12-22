@@ -329,6 +329,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	strictExec, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
+		Capabilities:     CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:  false,
 		IsLoopbackListen: true,
 	})
@@ -359,6 +360,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	localExec, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
+		Capabilities:     CapabilityPolicy{AllowLegacyRunCommand: true},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 	})

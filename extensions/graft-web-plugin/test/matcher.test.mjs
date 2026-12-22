@@ -9,10 +9,10 @@ const matcherMod = require("../shared/matcher.js");
 const { TOOLS, cloneDefaults, normalizeSettings } = toolsMod;
 const { classifyButtonLabel, matchTools, evaluatePrompt } = matcherMod;
 
-test("tool catalog contains 29 tools split into 22 A / 5 B / 2 C with bilingual summaries", () => {
-  assert.equal(TOOLS.length, 29);
-  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 22);
-  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 5);
+test("tool catalog contains 37 tools split into 28 A / 7 B / 2 C with bilingual summaries", () => {
+  assert.equal(TOOLS.length, 37);
+  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 28);
+  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 7);
   assert.equal(TOOLS.filter((t) => t.tier === "C").length, 2);
   for (const tool of TOOLS) {
     assert.ok(tool.summaryZh && tool.summaryZh.trim().length > 0, `${tool.name} missing summaryZh`);
@@ -50,7 +50,7 @@ test("classifyButtonLabel handles bilingual buttons and rejects negative labels"
   assert.equal(classifyButtonLabel("确认"), "none");
 });
 
-test("all 29 tools match by snake_case name and by catalog Title", () => {
+test("all 37 tools match by snake_case name and by catalog Title", () => {
   for (const tool of TOOLS) {
     const byName = matchTools(`Allow graft to run ${tool.name} on workspace?`);
     assert.ok(byName.some((m) => m.name === tool.name), `expected ${tool.name} to match by name`);
@@ -68,7 +68,7 @@ test("does not match partial identifiers", () => {
 test("default Auto mode approves Tier A preferring Always allow and blocks Tier B/C", () => {
   const settings = cloneDefaults();
 
-  for (const toolName of ["read_file", "edit_file", "run_command"]) {
+  for (const toolName of ["read_file", "edit_file", "run_tests", "run_recipe"]) {
     const res = evaluatePrompt({
       text: `Allow graft to call ${toolName}?`,
       buttons: [
@@ -87,8 +87,10 @@ test("default Auto mode approves Tier A preferring Always allow and blocks Tier 
   for (const toolName of [
     "github_submit_pr",
     "github_pr_comment",
-    "ssh_exec",
-    "colab_exec",
+    "manage_deps",
+    "run_custom",
+    "ssh_run_task",
+    "colab_run_task",
     "colab_release",
     "github_merge_pr",
     "colab_apply",
@@ -162,7 +164,7 @@ test("4-tier modes: Review blocks unconditionally, Ask forces single Allow, Turb
   assert.equal(ask.mode, "ask");
 
   const turboB = evaluatePrompt({
-    text: "Allow graft to call ssh_exec?",
+    text: "Allow graft to call ssh_run_task?",
     buttons,
     isExplicitDialog: true,
     settings,
@@ -189,7 +191,7 @@ test("4-tier modes: Review blocks unconditionally, Ask forces single Allow, Turb
 
 test("default policy falls back to single Allow when Always allow button is absent", () => {
   const res = evaluatePrompt({
-    text: "允许 graft 调用 run_command 吗？",
+    text: "允许 graft 调用 run_tests 吗？",
     buttons: [
       { label: "拒绝", ref: "deny" },
       { label: "允许", ref: "allow" },
@@ -221,7 +223,7 @@ test("per-tool and tier overrides take precedence cleanly", () => {
   const settings = normalizeSettings({
     defaultMode: "auto",
     tierOverrides: { B: true },
-    toolOverrides: { colab_apply: true, ssh_exec: false },
+    toolOverrides: { colab_apply: true, ssh_run_task: false },
   });
 
   const colab = evaluatePrompt({
@@ -236,7 +238,7 @@ test("per-tool and tier overrides take precedence cleanly", () => {
   assert.equal(colab.action, "approve");
 
   const ssh = evaluatePrompt({
-    text: "Allow graft to call ssh_exec?",
+    text: "Allow graft to call ssh_run_task?",
     buttons: [
       { label: "Deny", ref: "deny" },
       { label: "Allow", ref: "allow" },
@@ -245,7 +247,7 @@ test("per-tool and tier overrides take precedence cleanly", () => {
     settings,
   });
   assert.equal(ssh.action, "skip");
-  assert.equal(ssh.blockedTool, "ssh_exec");
+  assert.equal(ssh.blockedTool, "ssh_run_task");
 });
 
 test("singleAllowForNonA and allow_only never click Always allow on restricted tools", () => {
@@ -255,7 +257,7 @@ test("singleAllowForNonA and allow_only never click Always allow on restricted t
     singleAllowForNonA: true,
   });
   const resB = evaluatePrompt({
-    text: "Allow graft to run ssh_exec?",
+    text: "Allow graft to run ssh_run_task?",
     buttons: [
       { label: "Deny", ref: "deny" },
       { label: "Allow", ref: "allow" },
@@ -573,16 +575,16 @@ test("evaluatePrompt handles disabled, oversized text, missing allow/context, no
   assert.deepEqual(zhAppRes.matchedApps, ["工作区助手"]);
 
   // Multi-tool A+B allowed in Turbo, blocked in Auto; B+C blocked in Turbo.
-  const abText = "Allow graft to run read_file and ssh_exec?";
+  const abText = "Allow graft to run read_file and ssh_run_task?";
   assert.equal(
     evaluatePrompt({ text: abText, buttons, isExplicitDialog: true, settings: normalizeSettings({ defaultMode: "auto" }) }).blockedTool,
-    "ssh_exec",
+    "ssh_run_task",
   );
   assert.equal(
     evaluatePrompt({ text: abText, buttons, isExplicitDialog: true, settings: normalizeSettings({ defaultMode: "turbo" }) }).action,
     "approve",
   );
-  const bcText = "Allow graft to run ssh_exec and colab_apply?";
+  const bcText = "Allow graft to run ssh_run_task and colab_apply?";
   const bcRes = evaluatePrompt({
     text: bcText,
     buttons,
@@ -606,8 +608,8 @@ test("golden regression corpus for Gemini confirmation dialogs and false-positiv
       expectKind: "always",
     },
     {
-      name: "Chinese inline prompt for run_command",
-      text: "是否允许 graft 执行 run_command 工具？",
+      name: "Chinese inline prompt for run_tests",
+      text: "是否允许 graft 执行 run_tests 工具？",
       buttons: [{ label: "拒绝", ref: "d" }, { label: "仅允许一次", ref: "o" }],
       isExplicitDialog: false,
       expectAction: "approve",
