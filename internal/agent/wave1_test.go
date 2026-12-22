@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -212,8 +213,8 @@ func TestRunnerHelloPullPolicyPersistTaskKillAndTelemetry(t *testing.T) {
 	capHdr := gotCapHdr
 	hb := gotHB
 	mu.Unlock()
-	if capHdr != "2" {
-		t.Fatalf("expected X-Graft-Cap-Ver=2, got %q", capHdr)
+	if capHdr != strconv.Itoa(protocol.CapVerCurrent) {
+		t.Fatalf("expected X-Graft-Cap-Ver=%d, got %q", protocol.CapVerCurrent, capHdr)
 	}
 	if !gotPull.Load() || runner.PolicyRevision() != 5 {
 		t.Fatalf("expected pulled policy revision 5 (gotPull=%v rev=%d)", gotPull.Load(), runner.PolicyRevision())

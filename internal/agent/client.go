@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,6 +69,7 @@ type Runner struct {
 	rttMS              atomic.Int64
 	clockSkewMS        atomic.Int64
 	pullInFlight       atomic.Bool
+	rotateRecommended  atomic.Bool
 
 	mu             sync.Mutex
 	inFlight       map[string]context.CancelFunc
@@ -82,7 +82,8 @@ type Runner struct {
 	lastPolicy     *protocol.PolicyDocument
 	policyRevision int64
 	onPolicySync   func(protocol.PolicyDocument)
-	health         map[string]struct{}
+	tokenExpiresAt time.Time
+	healthTracker  *HealthTracker
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -229,32 +230,77 @@ func (r *Runner) setHealthWarning(code string) {
 		return
 	}
 	r.mu.Lock()
-	if r.health == nil {
-		r.health = make(map[string]struct{})
+	ht := r.healthTracker
+	if ht == nil {
+		ht = NewHealthTracker(nil)
+		r.healthTracker = ht
 	}
-	r.health[code] = struct{}{}
 	r.mu.Unlock()
+	ht.Set(code, "")
 }
 
 func (r *Runner) clearHealthWarning(code string) {
 	r.mu.Lock()
-	delete(r.health, code)
+	ht := r.healthTracker
 	r.mu.Unlock()
+	if ht != nil {
+		ht.Clear(code)
+	}
 }
 
 // HealthWarnings returns sorted active client-side health warning codes.
 func (r *Runner) HealthWarnings() []string {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.health) == 0 {
+	ht := r.healthTracker
+	r.mu.Unlock()
+	if ht == nil {
 		return nil
 	}
-	out := make([]string, 0, len(r.health))
-	for k := range r.health {
-		out = append(out, k)
+	return ht.Codes()
+}
+
+// HealthSnapshot returns detailed structured health warnings.
+func (r *Runner) HealthSnapshot() []HealthWarning {
+	r.mu.Lock()
+	ht := r.healthTracker
+	r.mu.Unlock()
+	if ht == nil {
+		return nil
 	}
-	slices.Sort(out)
-	return out
+	return ht.Snapshot()
+}
+
+// TokenExpiresAt returns the latest token expiry announced by graft-console, if any.
+func (r *Runner) TokenExpiresAt() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tokenExpiresAt
+}
+
+// updateTokenExpiry records server-reported expiry and raises token-expiring-soon when <= 14d remain.
+func (r *Runner) updateTokenExpiry(exp time.Time, recommended bool) {
+	if !exp.IsZero() {
+		r.mu.Lock()
+		r.tokenExpiresAt = exp.UTC()
+		r.mu.Unlock()
+	}
+	r.rotateRecommended.Store(recommended)
+	if recommended || (!exp.IsZero() && time.Until(exp) <= protocol.DefaultRotateBeforeWindow) {
+		r.setHealthWarning(protocol.HealthTokenExpiringSoon)
+	} else if !exp.IsZero() {
+		r.clearHealthWarning(protocol.HealthTokenExpiringSoon)
+	}
+}
+
+func (r *Runner) checkServerVersionHints(minVer, recVer string) {
+	if (minVer != "" && CompareSemVer(r.version, minVer) < 0) ||
+		(recVer != "" && CompareSemVer(r.version, recVer) < 0) {
+		r.setHealthWarning(protocol.HealthClientOutdated)
+		return
+	}
+	if minVer != "" || recVer != "" {
+		r.clearHealthWarning(protocol.HealthClientOutdated)
+	}
 }
 
 func (r *Runner) getClock() clock.Clock {
@@ -359,7 +405,7 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 	if slots <= 0 {
 		slots = 2
 	}
-	return &Runner{
+	r := &Runner{
 		cfg:                cfg,
 		token:              strings.TrimSpace(token),
 		version:            version,
@@ -376,8 +422,12 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		inFlight:           make(map[string]context.CancelFunc),
 		callSem:            make(chan struct{}, max(4, slots*2)),
 		rejectSem:          make(chan struct{}, 2),
-		health:             make(map[string]struct{}),
-	}, nil
+		healthTracker:      NewHealthTracker(nil),
+	}
+	if exec.SandboxTier() == protocol.SandboxUnsandboxedTrusted {
+		r.healthTracker.SetWithSeverity(protocol.HealthSandboxDegraded, "info", "running without kernel sandbox")
+	}
+	return r, nil
 }
 
 // StartDevicePairing initiates RFC 8628-style pairing with graft-console.
@@ -616,23 +666,31 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		}
 	}
 	hb := protocol.AgentHeartbeatRequest{
-		Version:             r.version,
-		SandboxTier:         r.exec.SandboxTier(),
-		MaxMode:             r.cfg.MaxMode,
-		Capabilities:        r.cfg.Capabilities,
-		AllowedCommands:     r.cfg.AllowedCommands,
-		CommandProfiles:     effectiveProfiles,
-		Plugins:             activePlugins,
-		PluginTools:         pluginTools,
-		Projects:            projects,
-		Workspaces:          r.exec.Workspaces(),
-		InFlightCallIDs:     inFlight,
-		RunningTaskIDs:      r.exec.RunningTaskIDs(),
-		FreeDiskBytes:       freeDisk,
-		RTTMillis:           r.rttMS.Load(),
-		ClockSkewMS:         r.clockSkewMS.Load(),
-		CapVer:              protocol.CapVerCurrent,
-		CapabilitiesExt:     []string{protocol.CapSSEHelloV1, protocol.CapPolicyPullV1, protocol.CapTaskKillV1},
+		Version:         r.version,
+		SandboxTier:     r.exec.SandboxTier(),
+		MaxMode:         r.cfg.MaxMode,
+		Capabilities:    r.cfg.Capabilities,
+		AllowedCommands: r.cfg.AllowedCommands,
+		CommandProfiles: effectiveProfiles,
+		Plugins:         activePlugins,
+		PluginTools:     pluginTools,
+		Projects:        projects,
+		Workspaces:      r.exec.Workspaces(),
+		InFlightCallIDs: inFlight,
+		RunningTaskIDs:  r.exec.RunningTaskIDs(),
+		FreeDiskBytes:   freeDisk,
+		RTTMillis:       r.rttMS.Load(),
+		ClockSkewMS:     r.clockSkewMS.Load(),
+		CapVer:          protocol.CapVerCurrent,
+		CapabilitiesExt: []string{
+			protocol.CapSSEHelloV1,
+			protocol.CapPolicyPullV1,
+			protocol.CapTaskKillV1,
+			protocol.CapTokenRotateV1,
+			protocol.CapHealthReportV1,
+			protocol.CapAuthKeyV1,
+		},
+		HealthCodes:         r.HealthWarnings(),
 		LocalPolicyRevision: localRev,
 	}
 	tSend := time.Now().UTC()
@@ -661,6 +719,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		midpoint := tSend.Add(rtt / 2)
 		r.updateClockSkew(resp.ServerTime.Sub(midpoint))
 	}
+	r.updateTokenExpiry(resp.TokenExpiresAt, resp.RotateTokenRecommended)
 	if resp.PolicyRevision > 0 {
 		r.mu.Lock()
 		localRev = r.policyRevision
@@ -890,6 +949,8 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			if !hello.ServerTime.IsZero() {
 				r.updateClockSkew(hello.ServerTime.Sub(time.Now().UTC()))
 			}
+			r.updateTokenExpiry(hello.TokenExpiresAt, false)
+			r.checkServerVersionHints(hello.MinAgentVersion, hello.RecommendedAgentVersion)
 			if hello.PolicyRevision > 0 && hello.PolicyRevision > r.PolicyRevision() {
 				localRev := r.PolicyRevision()
 				r.callWG.Add(1)

@@ -2,7 +2,8 @@
   "protocol_version": "2026-12-21",
   "token_prefixes": {
     "agent": "gagt1_",
-    "plugin": "gplg1_"
+    "plugin": "gplg1_",
+    "auth_key": "gkey1_"
   },
   "headers": {
     "protocol_version": "X-Graft-Protocol",
@@ -17,12 +18,16 @@
     "agent_stream": "GET /api/v1/agent/stream",
     "agent_heartbeat": "POST /api/v1/agent/heartbeat",
     "agent_policy_get": "GET /api/v1/agent/policy",
+    "agent_token_rotate": "POST /api/v1/agent/token/rotate",
+    "agent_register_auth_key": "POST /api/v1/agent/register/auth-key",
+    "agent_netcheck_stream": "GET /api/v1/agent/netcheck-stream",
     "agent_call_ack": "POST /api/v1/agent/calls/{id}/ack",
     "agent_call_chunk": "POST /api/v1/agent/calls/{id}/chunk",
     "agent_call_result": "POST /api/v1/agent/calls/{id}/result",
     "agent_logout": "POST /api/v1/agent/logout",
     "plugin_device_code": "POST /api/v1/plugin/device/code",
     "plugin_device_token": "POST /api/v1/plugin/device/token",
+    "plugin_token_rotate": "POST /api/v1/plugin/token/rotate",
     "plugin_stream": "GET /api/v1/plugin/stream",
     "plugin_snapshot": "GET /api/v1/plugin/snapshot",
     "plugin_call_cancel": "POST /api/v1/plugin/calls/{id}/cancel",

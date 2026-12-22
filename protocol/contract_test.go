@@ -24,7 +24,7 @@ func TestContractMatchesGoConstants(t *testing.T) {
 	if spec.ProtocolVersion != ProtocolVersion {
 		t.Fatalf("protocol_version mismatch: contract=%q go=%q", spec.ProtocolVersion, ProtocolVersion)
 	}
-	if spec.TokenPrefixes["agent"] != AgentTokenPrefix || spec.TokenPrefixes["plugin"] != PluginTokenPrefix {
+	if spec.TokenPrefixes["agent"] != AgentTokenPrefix || spec.TokenPrefixes["plugin"] != PluginTokenPrefix || spec.TokenPrefixes["auth_key"] != AuthKeyPrefix {
 		t.Fatalf("token_prefixes mismatch: %+v", spec.TokenPrefixes)
 	}
 	wantEvents := []string{
