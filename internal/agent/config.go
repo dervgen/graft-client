@@ -52,7 +52,7 @@ type Config struct {
 	AllowUnsandboxed        bool                       `json:"allow_unsandboxed_exec,omitempty"`
 	AllowRemoteView         *bool                      `json:"allow_remote_view,omitempty"`
 	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
-	RemoteConfigMaxAutoTier int                        `json:"remote_config_max_auto_tier,omitempty"`
+	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`
 	Resources               ResourceConfig             `json:"resources"`
 	Logging                 LoggingConfig              `json:"logging"`
 	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`
@@ -147,6 +147,15 @@ func DefaultConfig() Config {
 	}
 }
 
+// EffectiveRemoteConfigMaxAutoTier returns the configured max auto-apply risk tier.
+// Defaults to 1 (monotonic tightening only) when omitted; explicit 0 enforces manual-only mode.
+func (c Config) EffectiveRemoteConfigMaxAutoTier() int {
+	if c.RemoteConfigMaxAutoTier == nil {
+		return 1
+	}
+	return *c.RemoteConfigMaxAutoTier
+}
+
 // RemoteViewEnabled reports whether direct P2P WebRTC viewing of redacted local audit records is enabled.
 // Defaults to true when omitted so the paired device owner can inspect records without server storage.
 func (c Config) RemoteViewEnabled() bool {
@@ -220,8 +229,8 @@ func ValidateConfig(cfg Config) error {
 	if cfg.MaxExecConcurrency < 1 || cfg.MaxExecConcurrency > 32 {
 		return fmt.Errorf("agent: max_exec_concurrency must be between 1 and 32 (got %d)", cfg.MaxExecConcurrency)
 	}
-	if cfg.RemoteConfigMaxAutoTier < 0 || cfg.RemoteConfigMaxAutoTier > 1 {
-		return fmt.Errorf("agent: remote_config_max_auto_tier must be 0 or 1 (got %d)", cfg.RemoteConfigMaxAutoTier)
+	if cfg.RemoteConfigMaxAutoTier != nil && (*cfg.RemoteConfigMaxAutoTier < 0 || *cfg.RemoteConfigMaxAutoTier > 1) {
+		return fmt.Errorf("agent: remote_config_max_auto_tier must be 0 or 1 (got %d)", *cfg.RemoteConfigMaxAutoTier)
 	}
 	if cfg.Resources.MaxMemoryMB < 128 || cfg.Resources.MaxMemoryMB > 1048576 {
 		return fmt.Errorf("agent: resources.max_memory_mb must be between 128 and 1048576 (got %d)", cfg.Resources.MaxMemoryMB)

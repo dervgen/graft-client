@@ -177,7 +177,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 	if slots <= 0 {
 		slots = defaultExecSlots
 	}
-	if len(cfg.AllowedCommands) == 0 {
+	if cfg.AllowedCommands == nil {
 		cfg.AllowedCommands = DefaultAllowedCommands()
 	}
 
@@ -243,10 +243,28 @@ func (e *Executor) RunningTaskIDs() []string {
 	return e.tasks.RunningIDs()
 }
 
-// ApplyRuntimeLimits atomically updates mutable runtime limits and command allowlists
-// during safe daemon hot-reload without restarting the process.
+func (e *Executor) cfgSnapshot() ExecutorConfig {
+	e.cfgMu.RLock()
+	cp := e.cfg
+	cp.AllowedCommands = append([]string(nil), e.cfg.AllowedCommands...)
+	cp.CommandProfiles = append([]string(nil), e.cfg.CommandProfiles...)
+	cp.CustomCommands = append([]CustomCommandSpec(nil), e.cfg.CustomCommands...)
+	e.cfgMu.RUnlock()
+	return cp
+}
+
+// ApplyRuntimeLimits atomically updates mutable runtime limits, capabilities, timeout,
+// and command allowlists during safe daemon hot-reload without restarting the process.
+// Pass nil slices to leave allowlists unchanged; explicit empty non-nil slices clear them.
 // Changes to MaxExecConcurrency or SandboxTmpfsBytes still require a daemon restart.
-func (e *Executor) ApplyRuntimeLimits(maxMode workspace.PermissionMode, maxMemBytes, maxWSBytes int64, allowedCmds, profiles []string, customCmds []CustomCommandSpec) {
+func (e *Executor) ApplyRuntimeLimits(
+	maxMode workspace.PermissionMode,
+	maxMemBytes, maxWSBytes int64,
+	defaultTimeoutSec int,
+	caps *CapabilityPolicy,
+	allowedCmds, profiles []string,
+	customCmds []CustomCommandSpec,
+) {
 	if e == nil {
 		return
 	}
@@ -261,10 +279,16 @@ func (e *Executor) ApplyRuntimeLimits(maxMode workspace.PermissionMode, maxMemBy
 	if maxWSBytes > 0 {
 		e.cfg.MaxWorkspaceBytes = maxWSBytes
 	}
-	if len(allowedCmds) > 0 {
+	if defaultTimeoutSec > 0 {
+		e.cfg.DefaultCommandWaitSeconds = defaultTimeoutSec
+	}
+	if caps != nil {
+		e.cfg.Capabilities = *caps
+	}
+	if allowedCmds != nil {
 		e.cfg.AllowedCommands = append([]string(nil), allowedCmds...)
 	}
-	if len(profiles) > 0 {
+	if profiles != nil {
 		e.cfg.CommandProfiles = append([]string(nil), profiles...)
 	}
 	if customCmds != nil {
@@ -437,7 +461,11 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 }
 
 func (e *Executor) checkWorkspaceQuota(wsID, wsRoot string, addedBytes int64) (CallResult, bool) {
-	if e == nil || e.cfg.MaxWorkspaceBytes <= 0 {
+	if e == nil {
+		return CallResult{}, false
+	}
+	maxBytes := e.cfgSnapshot().MaxWorkspaceBytes
+	if maxBytes <= 0 {
 		return CallResult{}, false
 	}
 	cur, err := workspace.DirSizeBytesChecked(wsRoot)
@@ -445,10 +473,10 @@ func (e *Executor) checkWorkspaceQuota(wsID, wsRoot string, addedBytes int64) (C
 		return errorResultWithCode(ErrCodeQuotaExceeded,
 			"workspace %q quota audit failed (unreadable path): %v", wsID, err), true
 	}
-	if cur+addedBytes > e.cfg.MaxWorkspaceBytes {
+	if cur+addedBytes > maxBytes {
 		return errorResultWithCode(ErrCodeQuotaExceeded,
 			"workspace %q disk usage (%d bytes + %d bytes) exceeds per-workspace quota (%d bytes)",
-			wsID, cur, addedBytes, e.cfg.MaxWorkspaceBytes), true
+			wsID, cur, addedBytes, maxBytes), true
 	}
 	return CallResult{}, false
 }

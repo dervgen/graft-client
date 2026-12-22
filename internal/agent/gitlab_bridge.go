@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -22,6 +24,11 @@ import (
 	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/workspace"
+)
+
+const (
+	gitlabGitStdoutLimit = 64 << 10
+	gitlabGitStderrLimit = 16 << 10
 )
 
 var _ tools.GitHubBridge = (*localGitLabBridge)(nil)
@@ -49,6 +56,52 @@ func newLocalGitLabBridge(dataDir string, reg *workspace.Registry, store *GitHos
 		maxWorkspaces: maxGitHubWorkspaces,
 		now:           func() time.Time { return time.Now().UTC() },
 	}
+}
+
+func redactGitLabToken(s, token string) string {
+	if s == "" || token == "" {
+		return s
+	}
+	out := strings.ReplaceAll(s, token, "[REDACTED]")
+	basic := base64.StdEncoding.EncodeToString([]byte("oauth2:" + token))
+	if basic != "" {
+		out = strings.ReplaceAll(out, basic, "[REDACTED]")
+	}
+	return out
+}
+
+func matchGitLabAllowlist(allowlist []string, fullName string) bool {
+	if len(allowlist) == 0 {
+		return true
+	}
+	target := strings.ToLower(strings.TrimSpace(fullName))
+	for _, pat := range allowlist {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		if p == target || p == "*" {
+			return true
+		}
+		if strings.HasSuffix(p, "/**") {
+			prefix := strings.TrimSuffix(p, "**")
+			if strings.HasPrefix(target, prefix) {
+				return true
+			}
+			continue
+		}
+		if strings.HasSuffix(p, "/*") {
+			prefix := strings.TrimSuffix(p, "*")
+			if strings.HasPrefix(target, prefix) {
+				return true
+			}
+			continue
+		}
+		if matched, err := path.Match(p, target); err == nil && matched {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *localGitLabBridge) resolveAccount(keyID, wantHost string) (gitAccountRecord, error) {
@@ -123,17 +176,26 @@ func parseGitLabProjectURL(raw string) (host, namespacePath string, err error) {
 		if strings.ContainsAny(s, "?#@\\ \t\r\n") {
 			return "", "", fmt.Errorf("%w: invalid gitlab project %q", tools.ErrGitHubInvalid, raw)
 		}
-		ns := strings.TrimSuffix(strings.Trim(s, "/"), ".git")
-		parts := strings.Split(ns, "/")
+		trimmed := strings.TrimSuffix(strings.Trim(s, "/"), ".git")
+		parts := strings.Split(trimmed, "/")
 		if len(parts) < 2 {
 			return "", "", fmt.Errorf("%w: invalid gitlab project path %q", tools.ErrGitHubInvalid, raw)
 		}
-		for _, seg := range parts {
-			if !isValidGitHubSegment(seg) {
-				return "", "", fmt.Errorf("%w: invalid path segment %q in %q", tools.ErrGitHubInvalid, seg, raw)
+		// Treat bare "<host>/<group>/<repo>" (when first segment looks like a domain/host:port)
+		// as self-hosted HTTPS instead of silently rewriting to gitlab.com.
+		if strings.Contains(parts[0], ".") || strings.Contains(parts[0], ":") {
+			if len(parts) < 3 {
+				return "", "", fmt.Errorf("%w: invalid self-hosted gitlab repo %q", tools.ErrGitHubInvalid, raw)
 			}
+			s = "https://" + s
+		} else {
+			for _, seg := range parts {
+				if !isValidGitHubSegment(seg) {
+					return "", "", fmt.Errorf("%w: invalid path segment %q in %q", tools.ErrGitHubInvalid, seg, raw)
+				}
+			}
+			return "https://gitlab.com", trimmed, nil
 		}
-		return "https://gitlab.com", ns, nil
 	}
 	u, pErr := url.Parse(s)
 	if pErr != nil || u.Host == "" {
@@ -193,12 +255,12 @@ func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 	}
 	resp, err := b.clientForHost(acc.Summary.Host).Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("%w: gitlab %s %s: %w", tools.ErrGitHubAPI, method, apiPath, err)
+		return 0, fmt.Errorf("%w: gitlab %s %s: %s", tools.ErrGitHubAPI, method, apiPath, redactGitLabToken(err.Error(), acc.Token))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubRespBytes))
 	if err != nil {
-		return resp.StatusCode, fmt.Errorf("%w: gitlab read %s: %w", tools.ErrGitHubAPI, apiPath, err)
+		return resp.StatusCode, fmt.Errorf("%w: gitlab read %s: %s", tools.ErrGitHubAPI, apiPath, redactGitLabToken(err.Error(), acc.Token))
 	}
 	switch resp.StatusCode {
 	case http.StatusNotFound:
@@ -209,7 +271,7 @@ func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned HTTP 403", tools.ErrGitHubForbidden, apiPath)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, truncateSnippet(raw, maxGitHubErrBytes))
+		return resp.StatusCode, fmt.Errorf("%w: gitlab %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, redactGitLabToken(truncateSnippet(raw, maxGitHubErrBytes), acc.Token))
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -229,47 +291,56 @@ func (b *localGitLabBridge) ListRepos(ctx context.Context, req tools.GitHubListR
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	q := url.Values{}
-	q.Set("membership", "true")
-	q.Set("simple", "true")
-	q.Set("per_page", strconv.Itoa(limit))
-	if !req.IncludeArchived {
-		q.Set("archived", "false")
-	}
-	if s := strings.TrimSpace(req.Query); s != "" {
-		q.Set("search", s)
-	}
-	var projects []struct {
-		PathWithNamespace string `json:"path_with_namespace"`
-		Path              string `json:"path"`
-		DefaultBranch     string `json:"default_branch"`
-		Description       string `json:"description"`
-		Visibility        string `json:"visibility"`
-		Archived          bool   `json:"archived"`
-	}
-	if _, err := b.doAPI(ctx, acc, http.MethodGet, "/projects?"+q.Encode(), nil, &projects); err != nil {
-		return nil, err
-	}
 	orgFilter := strings.ToLower(strings.TrimSpace(req.Org))
-	out := make([]tools.GitHubRepoSummary, 0, len(projects))
-	for _, p := range projects {
-		if !matchRepoAllowlist(acc.Summary.RepoAllowlist, p.PathWithNamespace) {
-			continue
+	out := make([]tools.GitHubRepoSummary, 0, limit)
+	for page := 1; page <= 5 && len(out) < limit; page++ {
+		q := url.Values{}
+		q.Set("membership", "true")
+		q.Set("simple", "true")
+		q.Set("per_page", "100")
+		q.Set("page", strconv.Itoa(page))
+		if !req.IncludeArchived {
+			q.Set("archived", "false")
 		}
-		ns, _, _ := strings.Cut(p.PathWithNamespace, "/")
-		if orgFilter != "" && !strings.EqualFold(ns, orgFilter) && !strings.HasPrefix(strings.ToLower(p.PathWithNamespace), orgFilter+"/") {
-			continue
+		if s := strings.TrimSpace(req.Query); s != "" {
+			q.Set("search", s)
 		}
-		out = append(out, tools.GitHubRepoSummary{
-			Host:          acc.Summary.Host,
-			FullName:      p.PathWithNamespace,
-			Owner:         ns,
-			Name:          p.Path,
-			DefaultBranch: p.DefaultBranch,
-			Description:   p.Description,
-			Private:       p.Visibility != "public",
-			Archived:      p.Archived,
-		})
+		var projects []struct {
+			PathWithNamespace string `json:"path_with_namespace"`
+			Path              string `json:"path"`
+			DefaultBranch     string `json:"default_branch"`
+			Description       string `json:"description"`
+			Visibility        string `json:"visibility"`
+			Archived          bool   `json:"archived"`
+		}
+		if _, err := b.doAPI(ctx, acc, http.MethodGet, "/projects?"+q.Encode(), nil, &projects); err != nil {
+			return nil, err
+		}
+		for _, p := range projects {
+			if !matchGitLabAllowlist(acc.Summary.RepoAllowlist, p.PathWithNamespace) {
+				continue
+			}
+			ns, _, _ := strings.Cut(p.PathWithNamespace, "/")
+			if orgFilter != "" && !strings.EqualFold(ns, orgFilter) && !strings.HasPrefix(strings.ToLower(p.PathWithNamespace), orgFilter+"/") {
+				continue
+			}
+			out = append(out, tools.GitHubRepoSummary{
+				Host:          normalizeHostURL(acc.Summary.Host),
+				FullName:      p.PathWithNamespace,
+				Owner:         ns,
+				Name:          p.Path,
+				DefaultBranch: p.DefaultBranch,
+				Description:   p.Description,
+				Private:       p.Visibility != "public",
+				Archived:      p.Archived,
+			})
+			if len(out) >= limit {
+				break
+			}
+		}
+		if len(projects) < 100 {
+			break
+		}
 	}
 	return out, nil
 }
@@ -287,12 +358,32 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	if err != nil {
 		return workspace.Workspace{}, err
 	}
-	if !matchRepoAllowlist(acc.Summary.RepoAllowlist, nsPath) {
+	if !matchGitLabAllowlist(acc.Summary.RepoAllowlist, nsPath) {
 		return workspace.Workspace{}, fmt.Errorf("%w: project %q not permitted by account allowlist", tools.ErrGitHubForbidden, nsPath)
 	}
+	mode := workspace.ModeRead
+	if strings.TrimSpace(req.Mode) != "" {
+		parsedMode, mErr := workspace.ParseMode(req.Mode)
+		if mErr != nil {
+			return workspace.Workspace{}, fmt.Errorf("%w: invalid mode %q", tools.ErrGitHubInvalid, req.Mode)
+		}
+		mode = parsedMode
+	}
+	if req.CallerMaxMode.Valid() && !req.CallerMaxMode.Allows(mode) {
+		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds caller ceiling %q", tools.ErrGitHubForbidden, mode, req.CallerMaxMode)
+	}
+	ttl := defaultCloneTTL
+	if rawTTL := strings.TrimSpace(req.TTL); rawTTL != "" {
+		d, pErr := time.ParseDuration(rawTTL)
+		if pErr != nil || d <= 0 || d > maxCloneTTL {
+			return workspace.Workspace{}, fmt.Errorf("%w: invalid ttl %q", tools.ErrGitHubInvalid, rawTTL)
+		}
+		ttl = d
+	}
+
 	b.cloneMu.Lock()
 	defer b.cloneMu.Unlock()
-	if len(b.registry.List()) >= b.maxWorkspaces {
+	if b.registry.CountActive() >= b.maxWorkspaces {
 		return workspace.Workspace{}, tools.ErrGitHubQuota
 	}
 	var idBytes [6]byte
@@ -301,7 +392,15 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	}
 	wsID := "gl_" + hex.EncodeToString(idBytes[:])
 	dst := filepath.Join(b.dataDir, "workspaces", wsID)
-	cloneURL := acc.Summary.Host + "/" + nsPath + ".git"
+	registered := false
+	defer func() {
+		if !registered {
+			_ = os.RemoveAll(dst)
+		}
+	}()
+
+	normHost := normalizeHostURL(acc.Summary.Host)
+	cloneURL := normHost + "/" + nsPath + ".git"
 	args := []string{"clone", "--depth", "1"}
 	if ref := strings.TrimSpace(req.Ref); ref != "" {
 		if !workspace.IsSafeGitRef(ref) {
@@ -311,44 +410,42 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	}
 	args = append(args, cloneURL, dst)
 	if res, gErr := gitx.Run(ctx, gitx.Options{
-		ConfigArgs: []string{"-c", "http.followRedirects=false"},
-		ExtraEnv:   gitlabAuthExtraEnv(acc.Summary.Host, acc.Token),
+		ConfigArgs:  []string{"-c", "http.followRedirects=false"},
+		ExtraEnv:    gitlabAuthExtraEnv(normHost, acc.Token),
+		StdoutLimit: gitlabGitStdoutLimit,
+		StderrLimit: gitlabGitStderrLimit,
 	}, args...); gErr != nil {
-		return workspace.Workspace{}, fmt.Errorf("%w: git clone failed: %s", tools.ErrGitHubAPI, truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes))
+		return workspace.Workspace{}, fmt.Errorf("%w: git clone failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
 	}
-	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst}, "rev-parse", "HEAD")
-	brRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst}, "rev-parse", "--abbrev-ref", "HEAD")
-	mode, mErr := workspace.ParseMode(req.Mode)
-	if mErr != nil {
-		mode = workspace.ModeRead
-	}
+	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "HEAD")
+	brRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "--abbrev-ref", "HEAD")
 	kind := workspace.KindSession
 	if strings.EqualFold(strings.TrimSpace(req.Kind), string(workspace.KindBaseline)) {
 		kind = workspace.KindBaseline
 	}
-	ttl := defaultCloneTTL
-	if rawTTL := strings.TrimSpace(req.TTL); rawTTL != "" {
-		if d, pErr := time.ParseDuration(rawTTL); pErr == nil && d > 0 && d <= maxCloneTTL {
-			ttl = d
-		}
-	}
 	now := b.now()
+	repoURL := normHost + "/" + nsPath
 	ws := workspace.Workspace{
-		ID:        wsID,
-		Repo:      acc.Summary.Host + "/" + nsPath,
-		Root:      dst,
-		Branch:    strings.TrimSpace(brRes.Stdout),
-		BaseSHA:   strings.TrimSpace(shaRes.Stdout),
-		Mode:      mode,
-		Kind:      kind,
-		Immutable: req.Immutable || kind == workspace.KindBaseline,
-		Purpose:   strings.TrimSpace(req.Purpose),
-		CreatedAt: now,
-		ExpiresAt: now.Add(ttl),
+		ID:         wsID,
+		Repo:       repoURL,
+		RepoURL:    repoURL,
+		BoundKeyID: acc.Summary.ID,
+		Root:       dst,
+		Branch:     strings.TrimSpace(brRes.Stdout),
+		BaseSHA:    strings.TrimSpace(shaRes.Stdout),
+		Mode:       mode,
+		Kind:       kind,
+		Immutable:  req.Immutable || kind == workspace.KindBaseline,
+		Purpose:    workspace.SanitizePurpose(req.Purpose),
+		CreatedAt:  now,
+		SyncedAt:   now,
+		LastUsedAt: now,
+		ExpiresAt:  now.Add(ttl),
 	}
 	if err := b.registry.Register(ws); err != nil {
 		return workspace.Workspace{}, err
 	}
+	registered = true
 	return ws, nil
 }
 
@@ -361,6 +458,9 @@ func (b *localGitLabBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 	encProj := url.PathEscape(nsPath)
 	mrIID := req.PullNumber
 	if mrIID <= 0 {
+		if strings.TrimSpace(ws.Branch) == "" {
+			return nil, ws, fmt.Errorf("%w: pull_number is required when workspace has no branch", tools.ErrGitHubInvalid)
+		}
 		q := url.Values{"source_branch": {ws.Branch}, "state": {"all"}, "per_page": {"1"}}
 		var list []struct {
 			IID int `json:"iid"`
@@ -427,7 +527,7 @@ func (b *localGitLabBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 	return info, ws, nil
 }
 
-// SubmitPR pushes a feature branch to GitLab and opens or reuses a Merge Request.
+// SubmitPR pushes a feature branch to the pinned GitLab repository URL and opens or reuses a Merge Request.
 func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmitPRRequest) (tools.GitHubSubmitPRResult, error) {
 	ws, acc, nsPath, err := b.resolveWorkspaceAndAccount(req.WorkspaceID, req.RepoURL, req.KeyID)
 	if err != nil {
@@ -440,35 +540,74 @@ func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 	if branch == "" {
 		branch = ws.Branch
 	}
-	if branch == "" || strings.EqualFold(branch, "main") || strings.EqualFold(branch, "master") {
-		return tools.GitHubSubmitPRResult{}, fmt.Errorf("%w: refusing to push protected branch %q", tools.ErrGitHubProtectedBranch, branch)
-	}
-	if !workspace.IsSafeGitRef(branch) {
+	if branch == "" || !gitx.IsSafeBranchName(branch) {
 		return tools.GitHubSubmitPRResult{}, fmt.Errorf("%w: invalid branch %q", tools.ErrGitHubInvalid, branch)
 	}
+	encProj := url.PathEscape(nsPath)
+	defaultBranch := "main"
+	var projInfo struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if _, pErr := b.doAPI(ctx, acc, http.MethodGet, "/projects/"+encProj, nil, &projInfo); pErr == nil && strings.TrimSpace(projInfo.DefaultBranch) != "" {
+		defaultBranch = strings.TrimSpace(projInfo.DefaultBranch)
+	}
+	if strings.EqualFold(branch, "main") || strings.EqualFold(branch, "master") || strings.EqualFold(branch, defaultBranch) {
+		return tools.GitHubSubmitPRResult{}, fmt.Errorf("%w: refusing to push protected branch %q", tools.ErrGitHubProtectedBranch, branch)
+	}
+	normHost := normalizeHostURL(acc.Summary.Host)
+	pushURL := normHost + "/" + nsPath + ".git"
 	pushArgs := []string{"push"}
 	if req.Force {
 		pushArgs = append(pushArgs, "--force-with-lease")
 	}
-	pushArgs = append(pushArgs, "origin", "HEAD:refs/heads/"+branch)
+	pushArgs = append(pushArgs, pushURL, "HEAD:refs/heads/"+branch)
 	if res, gErr := gitx.Run(ctx, gitx.Options{
-		Dir:        ws.Root,
-		ConfigArgs: []string{"-c", "http.followRedirects=false"},
-		ExtraEnv:   gitlabAuthExtraEnv(acc.Summary.Host, acc.Token),
+		Dir:         ws.Root,
+		ConfigArgs:  []string{"-c", "http.followRedirects=false"},
+		ExtraEnv:    gitlabAuthExtraEnv(normHost, acc.Token),
+		StdoutLimit: gitlabGitStdoutLimit,
+		StderrLimit: gitlabGitStderrLimit,
 	}, pushArgs...); gErr != nil {
-		return tools.GitHubSubmitPRResult{}, fmt.Errorf("%w: git push failed: %s", tools.ErrGitHubAPI, truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes))
+		return tools.GitHubSubmitPRResult{}, fmt.Errorf("%w: git push failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
 	}
-	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: ws.Root}, "rev-parse", "HEAD")
+	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: ws.Root, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "HEAD")
 	headSHA := strings.TrimSpace(shaRes.Stdout)
 	base := strings.TrimSpace(req.Base)
 	if base == "" {
-		base = "main"
+		base = defaultBranch
+	}
+	// Reuse existing open MR for the same source/target branch when present.
+	q := url.Values{"source_branch": {branch}, "target_branch": {base}, "state": {"opened"}, "per_page": {"1"}}
+	var existing []struct {
+		IID          int    `json:"iid"`
+		Title        string `json:"title"`
+		Description  string `json:"description"`
+		State        string `json:"state"`
+		WebURL       string `json:"web_url"`
+		SourceBranch string `json:"source_branch"`
+		TargetBranch string `json:"target_branch"`
+		SHA          string `json:"sha"`
+		Draft        bool   `json:"draft"`
+	}
+	if _, eErr := b.doAPI(ctx, acc, http.MethodGet, "/projects/"+encProj+"/merge_requests?"+q.Encode(), nil, &existing); eErr == nil && len(existing) > 0 {
+		mr := existing[0]
+		return tools.GitHubSubmitPRResult{
+			Pushed:  true,
+			Branch:  branch,
+			HeadSHA: headSHA,
+			PR: tools.GitHubPRInfo{
+				Number: mr.IID, Title: mr.Title, Body: mr.Description,
+				State: mr.State, HTMLURL: mr.WebURL,
+				HeadBranch: mr.SourceBranch, BaseBranch: mr.TargetBranch,
+				HeadSHA: mr.SHA, Draft: mr.Draft,
+			},
+			Workspace: ws,
+		}, nil
 	}
 	title := strings.TrimSpace(req.Title)
 	if req.Draft && !strings.HasPrefix(title, "Draft:") {
 		title = "Draft: " + title
 	}
-	encProj := url.PathEscape(nsPath)
 	var created struct {
 		IID          int    `json:"iid"`
 		Title        string `json:"title"`
@@ -505,6 +644,12 @@ func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 
 // MergePR merges a GitLab Merge Request using optimistic head SHA locking.
 func (b *localGitLabBridge) MergePR(ctx context.Context, req tools.GitHubMergePRRequest) (tools.GitHubMergePRResult, error) {
+	if req.PullNumber <= 0 {
+		return tools.GitHubMergePRResult{}, fmt.Errorf("%w: pull_number must be > 0", tools.ErrGitHubInvalid)
+	}
+	if strings.TrimSpace(req.SHA) == "" {
+		return tools.GitHubMergePRResult{}, fmt.Errorf("%w: sha is required for optimistic merge locking", tools.ErrGitHubInvalid)
+	}
 	ws, acc, nsPath, err := b.resolveWorkspaceAndAccount(req.WorkspaceID, req.RepoURL, req.KeyID)
 	if err != nil {
 		return tools.GitHubMergePRResult{}, err
@@ -540,56 +685,75 @@ func (b *localGitLabBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 		Merged:        merged.State == "merged",
 		SHA:           sha,
 		Message:       "merge request merged via GitLab API v4",
-		BranchDeleted: req.DeleteBranch,
+		BranchDeleted: merged.State == "merged" && merged.ShouldRemoveBranch,
 		Workspace:     ws,
 	}, nil
 }
 
-// Rebase runs host-side git rebase (start/continue/abort) using GitLab credentials.
+// Rebase runs host-side git rebase (start/continue/abort) using pinned GitLab repository URL.
 func (b *localGitLabBridge) Rebase(ctx context.Context, req tools.GitHubRebaseRequest) (tools.GitHubRebaseResult, error) {
-	ws, acc, _, err := b.resolveWorkspaceAndAccount(req.WorkspaceID, "", req.KeyID)
+	ws, acc, nsPath, err := b.resolveWorkspaceAndAccount(req.WorkspaceID, "", req.KeyID)
 	if err != nil {
 		return tools.GitHubRebaseResult{}, err
 	}
 	if ws.Immutable {
 		return tools.GitHubRebaseResult{}, tools.ErrGitHubBaselineImmutable
 	}
+	normHost := normalizeHostURL(acc.Summary.Host)
+	baseEnv := gitlabAuthExtraEnv(normHost, acc.Token)
 	opts := gitx.Options{
-		Dir:        ws.Root,
-		ConfigArgs: []string{"-c", "http.followRedirects=false"},
-		ExtraEnv:   gitlabAuthExtraEnv(acc.Summary.Host, acc.Token),
+		Dir:         ws.Root,
+		ConfigArgs:  []string{"-c", "http.followRedirects=false"},
+		ExtraEnv:    baseEnv,
+		StdoutLimit: gitlabGitStdoutLimit,
+		StderrLimit: gitlabGitStderrLimit,
 	}
-	switch req.Action {
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "start"
+	}
+	switch action {
 	case "abort":
 		if res, gErr := gitx.Run(ctx, opts, "rebase", "--abort"); gErr != nil {
-			return tools.GitHubRebaseResult{}, fmt.Errorf("%w: rebase abort failed: %s", tools.ErrGitHubAPI, truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes))
+			return tools.GitHubRebaseResult{}, fmt.Errorf("%w: rebase abort failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
 		}
 		return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "abort", Status: "aborted", Workspace: ws}, nil
 	case "continue":
-		if res, gErr := gitx.Run(ctx, opts, "rebase", "--continue"); gErr != nil {
-			return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "continue", Status: "conflict", Message: truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), Workspace: ws}, tools.ErrGitHubRebaseConflict
+		contOpts := opts
+		contOpts.ExtraEnv = append(append([]string(nil), baseEnv...), "GIT_EDITOR=true")
+		if res, gErr := gitx.Run(ctx, contOpts, "rebase", "--continue"); gErr != nil {
+			return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "continue", Status: "conflict", Message: redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token), Workspace: ws}, tools.ErrGitHubRebaseConflict
 		}
 		return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "continue", Status: "continued", Workspace: ws}, nil
-	default:
+	case "start":
 		onto := strings.TrimSpace(req.Onto)
 		if onto == "" {
 			onto = "origin/main"
 		}
+		if strings.HasPrefix(onto, "-") || !workspace.IsSafeGitRef(onto) {
+			return tools.GitHubRebaseResult{}, fmt.Errorf("%w: invalid onto ref %q", tools.ErrGitHubInvalid, onto)
+		}
 		doFetch := req.Fetch == nil || *req.Fetch
 		if doFetch {
-			if res, gErr := gitx.Run(ctx, opts, "fetch", "origin"); gErr != nil {
-				return tools.GitHubRebaseResult{}, fmt.Errorf("%w: git fetch failed: %s", tools.ErrGitHubAPI, truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes))
+			fetchURL := normHost + "/" + nsPath + ".git"
+			if res, gErr := gitx.Run(ctx, opts, "fetch", fetchURL, "+refs/heads/*:refs/remotes/origin/*"); gErr != nil {
+				return tools.GitHubRebaseResult{}, fmt.Errorf("%w: git fetch failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
 			}
 		}
 		if res, gErr := gitx.Run(ctx, opts, "rebase", onto); gErr != nil {
-			return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "start", Status: "conflict", Onto: onto, Message: truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), Workspace: ws}, tools.ErrGitHubRebaseConflict
+			return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "start", Status: "conflict", Onto: onto, Message: redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token), Workspace: ws}, tools.ErrGitHubRebaseConflict
 		}
 		return tools.GitHubRebaseResult{WorkspaceID: ws.ID, Action: "start", Status: "clean", Onto: onto, Workspace: ws}, nil
+	default:
+		return tools.GitHubRebaseResult{}, fmt.Errorf("%w: unsupported rebase action %q", tools.ErrGitHubInvalid, req.Action)
 	}
 }
 
 // Issues lists or fetches GitLab project issues.
 func (b *localGitLabBridge) Issues(ctx context.Context, req tools.GitHubIssuesRequest) (tools.GitHubIssuesResult, error) {
+	if req.IssueNumber < 0 {
+		return tools.GitHubIssuesResult{}, fmt.Errorf("%w: issue_number must be >= 0", tools.ErrGitHubInvalid)
+	}
 	ws, acc, nsPath, err := b.resolveWorkspaceAndAccount(req.WorkspaceID, req.RepoURL, req.KeyID)
 	if err != nil {
 		return tools.GitHubIssuesResult{}, err
@@ -597,7 +761,7 @@ func (b *localGitLabBridge) Issues(ctx context.Context, req tools.GitHubIssuesRe
 	encProj := url.PathEscape(nsPath)
 	repoURL := ws.Repo
 	if repoURL == "" {
-		repoURL = acc.Summary.Host + "/" + nsPath
+		repoURL = normalizeHostURL(acc.Summary.Host) + "/" + nsPath
 	}
 	if req.IssueNumber > 0 {
 		var item struct {
@@ -670,6 +834,13 @@ func (b *localGitLabBridge) Issues(ctx context.Context, req tools.GitHubIssuesRe
 
 // PostPRComment posts a note on a GitLab Merge Request.
 func (b *localGitLabBridge) PostPRComment(ctx context.Context, req tools.GitHubPostPRCommentRequest) (tools.GitHubPostPRCommentResult, error) {
+	if req.PullNumber <= 0 {
+		return tools.GitHubPostPRCommentResult{}, fmt.Errorf("%w: pull_number must be > 0", tools.ErrGitHubInvalid)
+	}
+	body := strings.TrimSpace(req.Body)
+	if body == "" || len(body) > maxGitHubCommentBytes {
+		return tools.GitHubPostPRCommentResult{}, fmt.Errorf("%w: comment body must be non-empty and <= %d bytes", tools.ErrGitHubInvalid, maxGitHubCommentBytes)
+	}
 	ws, acc, nsPath, err := b.resolveWorkspaceAndAccount(req.WorkspaceID, req.RepoURL, req.KeyID)
 	if err != nil {
 		return tools.GitHubPostPRCommentResult{}, err
@@ -680,7 +851,7 @@ func (b *localGitLabBridge) PostPRComment(ctx context.Context, req tools.GitHubP
 		Body string `json:"body"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodPost, fmt.Sprintf("/projects/%s/merge_requests/%d/notes", encProj, req.PullNumber), map[string]any{
-		"body": req.Body,
+		"body": body,
 	}, &created); err != nil {
 		return tools.GitHubPostPRCommentResult{}, err
 	}
@@ -701,9 +872,19 @@ func (b *localGitLabBridge) resolveWorkspaceAndAccount(wsID, repoURL, keyID stri
 		}
 		ws = loaded
 	}
+	wsRepo := strings.TrimSpace(ws.RepoURL)
+	if wsRepo == "" {
+		wsRepo = strings.TrimSpace(ws.Repo)
+	}
 	target := strings.TrimSpace(repoURL)
+	if target != "" && wsRepo != "" && !strings.EqualFold(strings.TrimRight(target, "/"), strings.TrimRight(wsRepo, "/")) {
+		return ws, gitAccountRecord{}, "", fmt.Errorf("%w: repo_url %q does not match workspace repo %q", tools.ErrGitHubForbidden, target, wsRepo)
+	}
 	if target == "" {
-		target = ws.Repo
+		target = wsRepo
+	}
+	if strings.TrimSpace(keyID) == "" && ws.BoundKeyID != "" {
+		keyID = ws.BoundKeyID
 	}
 	host, nsPath, err := parseGitLabProjectURL(target)
 	if err != nil {
@@ -713,7 +894,7 @@ func (b *localGitLabBridge) resolveWorkspaceAndAccount(wsID, repoURL, keyID stri
 	if err != nil {
 		return ws, gitAccountRecord{}, "", err
 	}
-	if !matchRepoAllowlist(acc.Summary.RepoAllowlist, nsPath) {
+	if !matchGitLabAllowlist(acc.Summary.RepoAllowlist, nsPath) {
 		return ws, gitAccountRecord{}, "", fmt.Errorf("%w: project %q not permitted by account allowlist", tools.ErrGitHubForbidden, nsPath)
 	}
 	return ws, acc, nsPath, nil

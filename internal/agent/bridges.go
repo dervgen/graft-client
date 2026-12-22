@@ -81,6 +81,9 @@ func UnwiredCapabilities(requested protocol.AgentCapabilities, wired WiredBridge
 	if (requested.AllowGitHub || requested.AllowGitHubRead || requested.AllowGitHubWrite) && !wired.HasGitHub {
 		missing = append(missing, "allow_github")
 	}
+	if (requested.AllowGitLab || requested.AllowGitLabRead || requested.AllowGitLabWrite) && !wired.HasGitLab {
+		missing = append(missing, "allow_gitlab")
+	}
 	if requested.AllowInitEnv && !wired.HasInitEnv {
 		missing = append(missing, "allow_initenv")
 	}
@@ -196,8 +199,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		}
 		if reg != nil && cfg.DataDir != "" {
 			ghLocal = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
-			ghBridge = ghLocal
 			glBridge = newLocalGitLabBridge(cfg.DataDir, reg, gitHosts)
+			ghBridge = newGitMuxBridge(ghLocal, glBridge, gitHosts, reg)
 		}
 	}
 	var fleetBridge *localFleetSyncBridge

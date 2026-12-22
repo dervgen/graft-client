@@ -55,7 +55,8 @@ func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspa
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
-	if err := ValidateCommandArgv(argv, e.cfg.AllowedCommands); err != nil {
+	cfgSnap := e.cfgSnapshot()
+	if err := ValidateCommandArgv(argv, cfgSnap.AllowedCommands); err != nil {
 		return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
 	}
 
@@ -101,13 +102,13 @@ func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspa
 			res.taskCancel()
 			res.releaseSlot()
 		}()
-		cmdRes, runErr := runSandboxedCommand(res.taskCtx, e.cfg, res.wsRoot, res.primaryMount, res.roDeps, argv, res.task.outBuf)
-		if runErr == nil && e.cfg.MaxWorkspaceBytes > 0 {
+		cmdRes, runErr := runSandboxedCommand(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, argv, res.task.outBuf)
+		if runErr == nil && cfgSnap.MaxWorkspaceBytes > 0 {
 			used, sizeErr := workspace.DirSizeBytesChecked(res.wsRoot)
 			if sizeErr != nil {
 				runErr = fmt.Errorf("workspace %q quota audit failed (unreadable path): %w", ws.ID, sizeErr)
-			} else if used > e.cfg.MaxWorkspaceBytes {
-				runErr = fmt.Errorf("workspace %q reached %d bytes, exceeding per-workspace quota (%d bytes)", ws.ID, used, e.cfg.MaxWorkspaceBytes)
+			} else if used > cfgSnap.MaxWorkspaceBytes {
+				runErr = fmt.Errorf("workspace %q reached %d bytes, exceeding per-workspace quota (%d bytes)", ws.ID, used, cfgSnap.MaxWorkspaceBytes)
 			}
 		}
 		e.tasks.Complete(res.task, cmdRes, runErr, res.releaseSlot)

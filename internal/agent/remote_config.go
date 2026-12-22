@@ -6,16 +6,134 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/toolspec"
 )
+
+const (
+	remoteConfigStateFileName = "remote_config_state.json"
+	maxSeenTicketIDs          = 1024
+)
+
+var (
+	pluginCatalogOnce sync.Once
+	cachedCatalogIDs  []string
+)
+
+// RemoteConfigState persists the last applied remote config revision and any consumed secret tickets.
+type RemoteConfigState struct {
+	AppliedConfigRev      int64    `json:"applied_config_rev"`
+	PendingRestartFields  []string `json:"pending_restart_fields,omitempty"`
+	ConsumedSecretTickets []string `json:"consumed_secret_tickets,omitempty"`
+}
+
+// LoadRemoteConfigState reads persisted remote config revision state (missing file yields zero state).
+func LoadRemoteConfigState(stateDir string) (RemoteConfigState, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return RemoteConfigState{}, nil
+	}
+	p := filepath.Join(stateDir, remoteConfigStateFileName)
+	raw, err := atomicfile.ReadFileNoFollow(p, 256*1024)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return RemoteConfigState{}, nil
+		}
+		return RemoteConfigState{}, err
+	}
+	var st RemoteConfigState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return RemoteConfigState{}, fmt.Errorf("agent: parse %s: %w", remoteConfigStateFileName, err)
+	}
+	return st, nil
+}
+
+// SaveRemoteConfigState atomically writes remote config revision state (0600).
+func SaveRemoteConfigState(stateDir string, st RemoteConfigState) error {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil
+	}
+	if len(st.ConsumedSecretTickets) > maxSeenTicketIDs {
+		st.ConsumedSecretTickets = st.ConsumedSecretTickets[len(st.ConsumedSecretTickets)-maxSeenTicketIDs:]
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile0600(filepath.Join(stateDir, remoteConfigStateFileName), append(raw, '\n'))
+}
+
+// TicketReplayGuard rejects replayed secret_sealed_push ticket IDs.
+type TicketReplayGuard struct {
+	mu      sync.Mutex
+	seen    map[string]struct{}
+	order   []string
+	persist string
+}
+
+// NewTicketReplayGuard creates a replay guard optionally initialized with previously consumed IDs.
+func NewTicketReplayGuard(stateDir string, existing []string) *TicketReplayGuard {
+	g := &TicketReplayGuard{
+		seen:    make(map[string]struct{}, len(existing)),
+		order:   make([]string, 0, len(existing)),
+		persist: stateDir,
+	}
+	for _, id := range existing {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := g.seen[id]; !ok {
+			g.seen[id] = struct{}{}
+			g.order = append(g.order, id)
+		}
+	}
+	return g
+}
+
+// MarkAndCheck returns false if ticketID was already consumed.
+func (g *TicketReplayGuard) MarkAndCheck(ticketID string) bool {
+	if g == nil {
+		return true
+	}
+	id := strings.TrimSpace(ticketID)
+	if id == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, dup := g.seen[id]; dup {
+		return false
+	}
+	g.seen[id] = struct{}{}
+	g.order = append(g.order, id)
+	for len(g.order) > maxSeenTicketIDs {
+		oldest := g.order[0]
+		g.order = g.order[1:]
+		delete(g.seen, oldest)
+	}
+	return true
+}
+
+// Snapshot returns a copy of consumed ticket IDs in insertion order.
+func (g *TicketReplayGuard) Snapshot() []string {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.order...)
+}
 
 // EnforcementMap honestly reports real OS enforcement guarantees for sandbox and resource limits.
 func EnforcementMap(hasBwrap bool) map[string]string {
@@ -37,6 +155,7 @@ func EnforcementMap(hasBwrap bool) map[string]string {
 }
 
 // ConfigToRedactedMap converts Config into a JSON-normalized map strictly stripped of secrets.
+// Used internally for configspec.ClassifyConfigPatch comparisons where real base values are needed.
 func ConfigToRedactedMap(cfg Config) map[string]any {
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -47,6 +166,49 @@ func ConfigToRedactedMap(cfg Config) map[string]any {
 		return map[string]any{}
 	}
 	return m
+}
+
+// ConfigToSnapshotMap returns a redacted config map safe to report in heartbeats/ACKs,
+// stripping local host filesystem paths that the control plane does not need to store.
+func ConfigToSnapshotMap(cfg Config) map[string]any {
+	m := ConfigToRedactedMap(cfg)
+	delete(m, "token_file")
+	delete(m, "data_dir")
+	delete(m, "global_rules_path")
+	if rawRoots, ok := m["allowed_roots"].([]any); ok {
+		m["allowed_roots_count"] = len(rawRoots)
+		delete(m, "allowed_roots")
+	}
+	if rawProjs, ok := m["projects"].([]any); ok {
+		sanitized := make([]any, 0, len(rawProjs))
+		for _, item := range rawProjs {
+			if pm, ok := item.(map[string]any); ok {
+				cp := make(map[string]any, len(pm))
+				for k, v := range pm {
+					if k == "path" {
+						continue
+					}
+					cp[k] = v
+				}
+				sanitized = append(sanitized, cp)
+			}
+		}
+		m["projects"] = sanitized
+	}
+	return m
+}
+
+func loadPluginCatalogIDsCached() []string {
+	pluginCatalogOnce.Do(func() {
+		if cat, err := LoadPluginCatalog(); err == nil {
+			ids := make([]string, 0, len(cat.Presets))
+			for _, p := range cat.Presets {
+				ids = append(ids, p.ID)
+			}
+			cachedCatalogIDs = ids
+		}
+	})
+	return append([]string(nil), cachedCatalogIDs...)
 }
 
 // BuildConfigSnapshot constructs the redacted configuration snapshot reported to graft-console.
@@ -69,28 +231,27 @@ func BuildConfigSnapshot(cfg Config, gitStore *GitHostStore, hasBwrap bool, seal
 			})
 		}
 	}
-	var catalogIDs []string
-	if cat, err := LoadPluginCatalog(); err == nil {
-		for _, p := range cat.Presets {
-			catalogIDs = append(catalogIDs, p.ID)
-		}
+	profiles := append([]string(nil), cfg.CommandProfiles...)
+	if cfg.CommandProfiles == nil {
+		profiles = tools.DefaultEnabledProfileIDs()
 	}
 	return protocol.ConfigSnapshot{
-		Config:                ConfigToRedactedMap(cfg),
+		Config:                ConfigToSnapshotMap(cfg),
 		AppliedRevision:       appliedRev,
 		SealingPubkey:         sealingPubB64,
 		EnforcementMap:        EnforcementMap(hasBwrap),
-		RestartRequiredFields: restartFields,
+		RestartRequiredFields: append([]string(nil), restartFields...),
 		GitAccounts:           gitBriefs,
-		CommandProfiles:       tools.DefaultEnabledProfileIDs(),
-		PluginCatalogIDs:      catalogIDs,
+		CommandProfiles:       profiles,
+		PluginCatalogIDs:      loadPluginCatalogIDsCached(),
 		UpdatedAt:             time.Now().UTC(),
 	}
 }
 
-// ApplyRemoteConfigSync enforces local allow_remote_config, zero-secret, Tier 0-3 risk policy,
-// and ValidateConfig before atomically persisting an incoming ConfigSyncEvent to agent.json.
-func ApplyRemoteConfigSync(cfgPath string, current Config, ev protocol.ConfigSyncEvent, hasBwrap bool) (Config, protocol.ConfigAckRequest) {
+// ApplyRemoteConfigSync enforces local allow_remote_config, monotonic revision, zero-secret,
+// Tier 0-3 risk policy (honoring explicit remote_config_max_auto_tier=0), and ValidateConfig
+// before atomically persisting an incoming ConfigSyncEvent to agent.json.
+func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev protocol.ConfigSyncEvent, hasBwrap bool) (Config, protocol.ConfigAckRequest) {
 	ack := protocol.ConfigAckRequest{
 		Revision:       ev.Revision,
 		EnforcementMap: EnforcementMap(hasBwrap),
@@ -105,6 +266,12 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, ev protocol.ConfigSyn
 		ack.Status = "rejected"
 		ack.ErrorCode = string(toolspec.ErrCodeConfigValidation)
 		ack.Error = "invalid config_sync revision or empty patch"
+		return current, ack
+	}
+	if appliedRev > 0 && ev.Revision <= appliedRev {
+		ack.Status = "rejected"
+		ack.ErrorCode = string(toolspec.ErrCodeConfigRevConflict)
+		ack.Error = fmt.Sprintf("stale config_sync revision %d <= applied revision %d", ev.Revision, appliedRev)
 		return current, ack
 	}
 	baseMap := ConfigToRedactedMap(current)
@@ -127,14 +294,11 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, ev protocol.ConfigSyn
 		ack.Error = strings.Join(plan.Errors, "; ")
 		return current, ack
 	}
-	maxAuto := current.RemoteConfigMaxAutoTier
-	if maxAuto == 0 {
-		maxAuto = 1
-	}
+	maxAuto := current.EffectiveRemoteConfigMaxAutoTier()
 	if int(plan.MaxTier) > maxAuto && strings.TrimSpace(ev.ProposalID) == "" {
 		ack.Status = "rejected"
 		ack.ErrorCode = string(toolspec.ErrCodeConfigProposalReq)
-		ack.Error = "boundary-expanding config change requires an out-of-band approved proposal_id"
+		ack.Error = "change exceeds local remote_config_max_auto_tier and requires an out-of-band approved proposal_id"
 		return current, ack
 	}
 
@@ -181,16 +345,28 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, ev protocol.ConfigSyn
 	} else {
 		ack.Status = "applied"
 	}
-	if snapBytes, mErr := json.Marshal(ConfigToRedactedMap(next)); mErr == nil {
+	snap := BuildConfigSnapshot(next, nil, hasBwrap, "", ev.Revision, ack.RestartRequiredFields)
+	if snapBytes, mErr := json.Marshal(snap); mErr == nil {
 		ack.SnapshotJSON = string(snapBytes)
 	}
 	return next, ack
 }
 
-// ApplySealedSecret decrypts an E2E-sealed secret envelope and persists it directly into the
-// local encrypted git-hosts.enc or remoterun vault without ever writing plaintext to disk logs.
-func ApplySealedSecret(ctx context.Context, ev protocol.SecretSealedPushEvent, priv *ecdh.PrivateKey, gitStore *GitHostStore, rrStore *remoterun.Store) error {
-	payload, err := OpenSealedSecret(priv, ev)
+// ApplySealedSecret decrypts an authenticated E2E-sealed secret envelope, checks local policy
+// capabilities and replay guard, persists it into local encrypted vaults, and returns any verification error.
+func ApplySealedSecret(
+	ctx context.Context,
+	ev protocol.SecretSealedPushEvent,
+	cfg Config,
+	priv *ecdh.PrivateKey,
+	gitStore *GitHostStore,
+	rrStore *remoterun.Store,
+	replay *TicketReplayGuard,
+) error {
+	if !cfg.Capabilities.AllowRemoteConfig {
+		return errors.New("agent: remote secret intake disabled (capabilities.allow_remote_config=false)")
+	}
+	authMeta, payload, err := OpenSealedSecret(priv, ev)
 	if err != nil {
 		return err
 	}
@@ -199,6 +375,9 @@ func ApplySealedSecret(ctx context.Context, ev protocol.SecretSealedPushEvent, p
 			delete(payload, k)
 		}
 	}()
+	if replay != nil && !replay.MarkAndCheck(ev.TicketID) {
+		return fmt.Errorf("agent: replayed secret ticket %q rejected", ev.TicketID)
+	}
 	strVal := func(m map[string]any, key string) string {
 		if m == nil {
 			return ""
@@ -215,20 +394,21 @@ func ApplySealedSecret(ctx context.Context, ev protocol.SecretSealedPushEvent, p
 		if len(token) < 8 {
 			return errors.New("agent: sealed git token is missing or too short")
 		}
-		if replaceID := strVal(ev.TargetMeta, "account_id"); replaceID != "" {
-			_, err := gitStore.RotateToken(replaceID, token)
-			if err != nil {
+		if replaceID := strVal(authMeta, "account_id"); replaceID != "" {
+			if _, err := gitStore.RotateToken(replaceID, token); err != nil {
 				return err
 			}
-			_, _ = gitStore.Verify(ctx, replaceID)
+			if _, vErr := gitStore.Verify(ctx, replaceID); vErr != nil {
+				return fmt.Errorf("agent: rotated git token saved but verification failed: %w", vErr)
+			}
 			return nil
 		}
-		prov := GitProvider(strings.ToLower(strVal(ev.TargetMeta, "provider")))
-		host := strVal(ev.TargetMeta, "host")
-		label := strVal(ev.TargetMeta, "label")
-		isDefault, _ := ev.TargetMeta["is_default"].(bool)
+		prov := GitProvider(strings.ToLower(strVal(authMeta, "provider")))
+		host := strVal(authMeta, "host")
+		label := strVal(authMeta, "label")
+		isDefault, _ := authMeta["is_default"].(bool)
 		var allowlist []string
-		if rawList, ok := ev.TargetMeta["repo_allowlist"].([]any); ok {
+		if rawList, ok := authMeta["repo_allowlist"].([]any); ok {
 			for _, item := range rawList {
 				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
 					allowlist = append(allowlist, strings.TrimSpace(s))
@@ -246,15 +426,20 @@ func ApplySealedSecret(ctx context.Context, ev protocol.SecretSealedPushEvent, p
 		if err != nil {
 			return err
 		}
-		_, _ = gitStore.Verify(ctx, sum.ID)
+		if _, vErr := gitStore.Verify(ctx, sum.ID); vErr != nil {
+			return fmt.Errorf("agent: git account saved (%s) but verification failed: %w", sum.ID, vErr)
+		}
 		return nil
 	case "ssh_key":
+		if !cfg.Capabilities.AllowSSH {
+			return errors.New("agent: ssh_key secret intake disabled (capabilities.allow_ssh=false)")
+		}
 		if rrStore == nil {
 			return errors.New("agent: remote runner store unavailable")
 		}
 		privPEM := strVal(payload, "private_key_pem")
 		passphrase := strVal(payload, "passphrase")
-		if targetID := strVal(ev.TargetMeta, "target_id"); targetID != "" {
+		if targetID := strVal(authMeta, "target_id"); targetID != "" {
 			in := remoterun.UpdateSSHTargetInput{PrivateKeyPEM: &privPEM}
 			if passphrase != "" {
 				in.Passphrase = &passphrase
@@ -263,35 +448,38 @@ func ApplySealedSecret(ctx context.Context, ev protocol.SecretSealedPushEvent, p
 			return err
 		}
 		port := 22
-		if p, ok := ev.TargetMeta["port"].(float64); ok && p >= 1 && p <= 65535 {
+		if p, ok := authMeta["port"].(float64); ok && p >= 1 && p <= 65535 {
 			port = int(p)
 		}
-		isDefault, _ := ev.TargetMeta["is_default"].(bool)
+		isDefault, _ := authMeta["is_default"].(bool)
 		_, err := rrStore.AddSSHTarget(ctx, remoterun.AddSSHTargetInput{
-			Name:          strVal(ev.TargetMeta, "name"),
-			Host:          strVal(ev.TargetMeta, "host"),
+			Name:          strVal(authMeta, "name"),
+			Host:          strVal(authMeta, "host"),
 			Port:          port,
-			User:          strVal(ev.TargetMeta, "user"),
-			OS:            strVal(ev.TargetMeta, "os"),
-			WorkRoot:      strVal(ev.TargetMeta, "work_root"),
+			User:          strVal(authMeta, "user"),
+			OS:            strVal(authMeta, "os"),
+			WorkRoot:      strVal(authMeta, "work_root"),
 			PrivateKeyPEM: privPEM,
 			Passphrase:    passphrase,
 			IsDefault:     isDefault,
 		})
 		return err
 	case "colab_adc":
+		if !cfg.Capabilities.AllowColab {
+			return errors.New("agent: colab_adc secret intake disabled (capabilities.allow_colab=false)")
+		}
 		if rrStore == nil {
 			return errors.New("agent: remote runner store unavailable")
 		}
 		creds := strVal(payload, "credentials_json")
-		if accID := strVal(ev.TargetMeta, "account_id"); accID != "" {
+		if accID := strVal(authMeta, "account_id"); accID != "" {
 			_, err := rrStore.UpdateColabAccount(accID, remoterun.UpdateColabAccountInput{CredentialsJSON: &creds})
 			return err
 		}
-		isDefault, _ := ev.TargetMeta["is_default"].(bool)
+		isDefault, _ := authMeta["is_default"].(bool)
 		_, err := rrStore.AddColabAccount(remoterun.AddColabAccountInput{
-			Alias:           strVal(ev.TargetMeta, "alias"),
-			AuthMode:        strVal(ev.TargetMeta, "auth_mode"),
+			Alias:           strVal(authMeta, "alias"),
+			AuthMode:        strVal(authMeta, "auth_mode"),
 			CredentialsJSON: creds,
 			IsDefault:       isDefault,
 		})

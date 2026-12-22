@@ -89,11 +89,11 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 
 	effectiveProfiles := cfg.CommandProfiles
-	if len(effectiveProfiles) == 0 {
+	if cfg.CommandProfiles == nil {
 		effectiveProfiles = tools.DefaultEnabledProfileIDs()
 	}
 	effectiveAllowed := cfg.AllowedCommands
-	if len(effectiveAllowed) == 0 {
+	if cfg.AllowedCommands == nil {
 		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
 	}
 
@@ -105,36 +105,39 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		logger.Warn("some configured capabilities lack wired runtime bridges and will be reported disabled", "unwired", bridges.UnwiredCaps)
 	}
 	var ghRead, ghWrite *bool
-	if bridges.EffectiveCaps.AllowGitHub {
-		r, w := bridges.EffectiveCaps.AllowGitHubRead, bridges.EffectiveCaps.AllowGitHubWrite
+	allowAnyGit := bridges.EffectiveCaps.AllowGitHub || bridges.EffectiveCaps.AllowGitLab
+	if allowAnyGit {
+		r := (bridges.EffectiveCaps.AllowGitHub && bridges.EffectiveCaps.AllowGitHubRead) || (bridges.EffectiveCaps.AllowGitLab && bridges.EffectiveCaps.AllowGitLabRead)
+		w := (bridges.EffectiveCaps.AllowGitHub && bridges.EffectiveCaps.AllowGitHubWrite) || (bridges.EffectiveCaps.AllowGitLab && bridges.EffectiveCaps.AllowGitLabWrite)
 		ghRead, ghWrite = &r, &w
 	}
 
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
-		Registry:           reg,
-		Notes:              bridges.Notes,
-		Fleets:             bridges.Fleets,
-		Fleet:              bridges.Fleet,
-		Reviews:            bridges.Reviews,
-		Forker:             bridges.Forker,
-		MirrorLister:       bridges.MirrorLister,
-		GitHub:             bridges.GitHub,
-		InitEnv:            bridges.InitEnv,
-		RemoteRunner:       bridges.RemoteRunner,
-		MaxMode:            maxMode,
-		DataDir:            cfg.DataDir,
-		MaxExecConcurrency: cfg.MaxExecConcurrency,
-		SandboxTmpfsBytes:  int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
-		MaxMemoryBytes:     int64(cfg.Resources.MaxMemoryMB) * 1024 * 1024,
-		MaxWorkspaceBytes:  int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
-		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
-		IsLoopbackListen:   IsLoopbackURL(cfg.ConsoleURL),
-		AllowedCommands:    effectiveAllowed,
-		CommandProfiles:    effectiveProfiles,
-		CustomCommands:     cfg.CustomCommands,
+		Registry:                  reg,
+		Notes:                     bridges.Notes,
+		Fleets:                    bridges.Fleets,
+		Fleet:                     bridges.Fleet,
+		Reviews:                   bridges.Reviews,
+		Forker:                    bridges.Forker,
+		MirrorLister:              bridges.MirrorLister,
+		GitHub:                    bridges.GitHub,
+		InitEnv:                   bridges.InitEnv,
+		RemoteRunner:              bridges.RemoteRunner,
+		MaxMode:                   maxMode,
+		DataDir:                   cfg.DataDir,
+		MaxExecConcurrency:        cfg.MaxExecConcurrency,
+		DefaultCommandWaitSeconds: cfg.Resources.CommandTimeoutSeconds,
+		SandboxTmpfsBytes:         int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
+		MaxMemoryBytes:            int64(cfg.Resources.MaxMemoryMB) * 1024 * 1024,
+		MaxWorkspaceBytes:         int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
+		UnsafeNoSandbox:           cfg.AllowUnsandboxed,
+		IsLoopbackListen:          IsLoopbackURL(cfg.ConsoleURL),
+		AllowedCommands:           effectiveAllowed,
+		CommandProfiles:           effectiveProfiles,
+		CustomCommands:            cfg.CustomCommands,
 		Capabilities: tools.CapabilityPolicy{
 			AllowMCPFork:        bridges.EffectiveCaps.AllowFork,
-			AllowMCPGitHub:      bridges.EffectiveCaps.AllowGitHub,
+			AllowMCPGitHub:      allowAnyGit,
 			AllowMCPGitHubRead:  ghRead,
 			AllowMCPGitHubWrite: ghWrite,
 			AllowMCPInitEnv:     bridges.EffectiveCaps.AllowInitEnv,
@@ -206,6 +209,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	if sealErr != nil {
 		logger.Warn("failed to initialize X25519 sealing key; E2E secret intake disabled", "error", sealErr)
 	}
+	runner.SetRemoteConfigStateDir(stateDir)
 	runner.SetRemoteConfigSupport(sealPub, opts.HasBwrap, bridges.GitHosts, nil, nil, nil)
 	if opts.OnPolicySync != nil {
 		runner.SetPolicySyncHandler(opts.OnPolicySync)

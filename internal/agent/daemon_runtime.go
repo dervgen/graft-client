@@ -177,7 +177,15 @@ func (d *DaemonController) SetRunner(r *Runner) {
 	d.mu.Unlock()
 }
 
-// UpdateConfig refreshes the baseline config tracked by Reload after a committed re-pair.
+// CurrentConfig returns the latest validated config snapshot held by DaemonController.
+func (d *DaemonController) CurrentConfig() Config {
+	d.mu.Lock()
+	cp := d.initialCfg
+	d.mu.Unlock()
+	return cp
+}
+
+// UpdateConfig refreshes the baseline config tracked by Reload after a committed re-pair or remote sync.
 func (d *DaemonController) UpdateConfig(cfg Config) {
 	d.mu.Lock()
 	d.initialCfg = cfg

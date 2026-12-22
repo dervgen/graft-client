@@ -171,8 +171,15 @@ func (b *localGitHubBridge) resolveAccount(keyID, wantHost string) (gitAccountRe
 
 func normalizeHostURL(raw string) string {
 	h := strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
-	if h == "https://github.com:443" {
-		return "https://github.com"
+	if u, err := url.Parse(h); err == nil && u.Host != "" {
+		port := u.Port()
+		if (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80" && isLoopbackHostname(u.Hostname())) {
+			host := u.Hostname()
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			return u.Scheme + "://" + host
+		}
 	}
 	return h
 }
