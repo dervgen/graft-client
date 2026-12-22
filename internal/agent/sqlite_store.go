@@ -843,7 +843,7 @@ VALUES (?,?,?,?,?,?,?)`,
 INSERT INTO sessions (
     session_id, agent_id, workspace_id, repo, branch, mode, status,
     started_at, last_active_at, ended_at, op_count, cmd_count, file_count, pr_count, last_error
-) VALUES (?,?,?,?,?,?,'active',?,?,'',1,?,?,?,?)
+) VALUES (?,?,?,?,?,?,'active',?,?,NULL,1,?,?,?,?)
 ON CONFLICT (session_id) DO UPDATE SET
     agent_id = CASE WHEN EXCLUDED.agent_id != '' THEN EXCLUDED.agent_id ELSE sessions.agent_id END,
     workspace_id = CASE WHEN EXCLUDED.workspace_id != '' THEN EXCLUDED.workspace_id ELSE sessions.workspace_id END,
@@ -1173,7 +1173,7 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 	}
 	rows, err := tx.QueryContext(ctx, `
 SELECT session_id, agent_id, workspace_id, repo, branch, mode, status,
-       started_at, last_active_at, ended_at, op_count, cmd_count, file_count, pr_count, last_error
+       started_at, last_active_at, COALESCE(ended_at, ''), op_count, cmd_count, file_count, pr_count, last_error
 FROM sessions`+where+" ORDER BY last_active_at DESC, session_id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, 0, err

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,7 +192,7 @@ func (s *IncidentStore) recordSQLiteLocked(inc protocol.AgentIncident, _ time.Ti
 INSERT INTO agent_incidents (
     id, occurred_at, last_occurred_at, repeat_count, source, kind, severity,
     domain, error_class, summary_code, detail_json, dedup_key, synced, synced_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '')
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
 ON CONFLICT(dedup_key) DO UPDATE SET
     repeat_count = agent_incidents.repeat_count + 1,
     last_occurred_at = excluded.last_occurred_at,
@@ -219,7 +220,7 @@ func (s *IncidentStore) pruneSQLiteLocked(now time.Time) {
 	_, _ = s.db.ExecContext(ctx, "DELETE FROM agent_incidents WHERE occurred_at < ?", cutoff)
 	_, _ = s.db.ExecContext(ctx, `
 DELETE FROM agent_incidents WHERE id IN (
-    SELECT id FROM agent_incidents ORDER BY occurred_at DESC LIMIT -1 OFFSET ?
+    SELECT id FROM agent_incidents ORDER BY occurred_at DESC, id DESC LIMIT -1 OFFSET ?
 )`, incidentMaxRows)
 	// Prune terminal background_tasks while keeping all 'running' rows intact for crash reconciliation.
 	bgCutoff := formatSQLiteTime(now.AddDate(0, 0, -bgTaskRetentionDays))
@@ -308,7 +309,7 @@ SELECT id, occurred_at, last_occurred_at, repeat_count, source, kind, severity,
        domain, error_class, summary_code, detail_json, dedup_key
 FROM agent_incidents
 WHERE synced = 0
-ORDER BY occurred_at ASC
+ORDER BY occurred_at ASC, id ASC
 LIMIT ?`, limit)
 		if err == nil {
 			defer func() { _ = rows.Close() }()
@@ -323,7 +324,9 @@ LIMIT ?`, limit)
 				inc.OccurredAt = parseSQLiteTime(occ)
 				inc.LastOccurredAt = parseSQLiteTime(lastOcc)
 				if detailStr != "" && detailStr != "{}" {
-					_ = json.Unmarshal([]byte(detailStr), &inc.Detail)
+					if uErr := json.Unmarshal([]byte(detailStr), &inc.Detail); uErr != nil {
+						slog.Warn("agent: decode incident detail_json failed", "id", inc.ID, "error", uErr)
+					}
 				}
 				out = append(out, inc)
 			}
@@ -398,7 +401,7 @@ func (s *IncidentStore) List(limit int) []protocol.AgentIncident {
 SELECT id, occurred_at, last_occurred_at, repeat_count, source, kind, severity,
        domain, error_class, summary_code, detail_json, dedup_key
 FROM agent_incidents
-ORDER BY occurred_at DESC
+ORDER BY occurred_at DESC, id DESC
 LIMIT ?`, limit)
 		if err == nil {
 			defer func() { _ = rows.Close() }()
@@ -413,7 +416,9 @@ LIMIT ?`, limit)
 				inc.OccurredAt = parseSQLiteTime(occ)
 				inc.LastOccurredAt = parseSQLiteTime(lastOcc)
 				if detailStr != "" && detailStr != "{}" {
-					_ = json.Unmarshal([]byte(detailStr), &inc.Detail)
+					if uErr := json.Unmarshal([]byte(detailStr), &inc.Detail); uErr != nil {
+						slog.Warn("agent: decode incident detail_json failed", "id", inc.ID, "error", uErr)
+					}
 				}
 				out = append(out, inc)
 			}
