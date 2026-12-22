@@ -23,9 +23,21 @@ check_absent() {
   fi
 }
 
-check_absent "github\\.com/sautille-stroke/graft" "legacy private module import"
-check_absent "103\\.236\\.[0-9]+\\.[0-9]+" "internal server IP"
-check_absent "8\\.138\\.167\\.168" "edge gateway IP"
+decode_b64() {
+  printf '%s' "$1" | base64 -d
+}
+
+# Legacy private module and internal infrastructure patterns are base64-encoded
+# to avoid keeping plaintext literals in the open-source repository.
+check_absent "$(decode_b64 'Z2l0aHViXC5jb20vc2F1dGlsbGUtc3Ryb2tlL2dyYWZ0')" "legacy private module import"
+check_absent "$(decode_b64 'MTAzXC4yMzZcLlswLTldK1wuWzAtOV0r')" "internal server IP"
+check_absent "$(decode_b64 'OFwuMTM4XC4xNjdcLjE2OA==')" "edge gateway IP"
+if [[ -n "${GRAFT_OSS_DENY_PATTERNS:-}" ]]; then
+  while IFS= read -r extra_pattern; do
+    [[ -z "${extra_pattern}" ]] && continue
+    check_absent "${extra_pattern}" "extra deny pattern"
+  done <<< "${GRAFT_OSS_DENY_PATTERNS}"
+fi
 check_absent "-----BEGIN (RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----" "embedded private key"
 check_absent "(^|[^A-Za-z0-9_])(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}([^A-Za-z0-9_]|$)" "embedded GitHub token"
 check_absent "(^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}([^A-Za-z0-9_]|$)" "embedded GitHub fine-grained token"
