@@ -2,12 +2,14 @@
 // Optional MCP stdio server for @graft-client/plugin-playwright.
 // Loaded on demand by graft-agent PluginHost; keeps Go graft-agent zero-CGO and dependency-free.
 
+import dns from "node:dns/promises";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   checkImageBudget,
   redactSensitiveText,
+  resolveAndValidateTargetURL,
   validateCredentialRef,
   validateTargetURL,
 } from "./policy.mjs";
@@ -203,7 +205,7 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
       }
       await context.route("**/*", async (route) => {
         const reqUrl = route.request().url();
-        const check = validateTargetURL(reqUrl, policy);
+        const check = await resolveAndValidateTargetURL(reqUrl, policy, (h) => dns.lookup(h, { all: true }));
         if (!check.ok) {
           pushConsoleError(`blocked request: ${check.reason}`);
           try {
@@ -228,7 +230,7 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
     const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
     switch (name) {
       case "navigate": {
-        const check = validateTargetURL(args.url, policy);
+        const check = await resolveAndValidateTargetURL(args.url, policy, (h) => dns.lookup(h, { all: true }));
         if (!check.ok) return errText(`navigation blocked: ${check.reason}`);
         const p = await ensureBrowser(true);
         await p.goto(check.url, { waitUntil: args.wait_until || "domcontentloaded" });
@@ -258,10 +260,10 @@ export function createPlaywrightServer({ policy = parseConfigEnv(), loadPlaywrig
         else if (args.action === "fill") {
           let val = String(args.value || "");
           if (args.credential_ref) {
-            const refCheck = validateCredentialRef(args.credential_ref);
+            const refCheck = validateCredentialRef(args.credential_ref, policy);
             if (!refCheck.ok) return errText(`invalid credential_ref: ${refCheck.reason}`);
             val = env[refCheck.ref] || "";
-            if (!val) return errText(`credential_ref env var ${refCheck.ref} is not set`);
+            if (!val) return errText("configured credential_ref is unavailable");
             injectedSecrets.add(val);
           }
           await loc.fill(val);

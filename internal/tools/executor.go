@@ -111,6 +111,7 @@ type ExecutorConfig struct {
 	ManagedToolchainProvider  func() (bindDirs []string, pathDirs []string)
 	AcquireCacheReadLock      func() func()
 	SandboxTmpfsBytes         int64
+	MaxMemoryBytes            int64
 	MaxExecConcurrency        int
 	DefaultCommandWaitSeconds int
 	TaskRetention             time.Duration

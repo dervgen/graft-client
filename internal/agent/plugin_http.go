@@ -17,8 +17,45 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/telemetry"
 )
+
+func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOnly bool) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("plugin_http: host %q resolved to no addresses", host)
+	}
+	var allowed []net.IP
+	for _, ia := range ips {
+		ip := ia.IP
+		if loopbackOnly {
+			if !ip.IsLoopback() {
+				return nil, fmt.Errorf("plugin_http: bridge target %q resolved to non-loopback IP %s", host, ip)
+			}
+		} else if envelope.IsDisallowedDialIP(ip) {
+			return nil, fmt.Errorf("plugin_http: target %q resolved to disallowed IP %s", host, ip)
+		}
+		allowed = append(allowed, ip)
+	}
+	d := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	var lastErr error
+	for _, ip := range allowed {
+		conn, dErr := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if dErr == nil {
+			return conn, nil
+		}
+		lastErr = dErr
+	}
+	return nil, lastErr
+}
 
 const (
 	pluginProtocolVersion = "2025-03-26"
@@ -210,6 +247,14 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 		hdrs.Set(strings.TrimSpace(hdrName), val)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	loopbackOrigin := isLoopbackHost(u.Hostname())
+	tr.Proxy = nil
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if loopbackOrigin {
+			return dialPluginValidatedIP(ctx, network, addr, true)
+		}
+		return dialPluginValidatedIP(ctx, network, addr, false)
+	}
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   timeout,
@@ -490,7 +535,18 @@ func ProbePluginBridge(ctx context.Context, bridge *PluginBridgeConfig) error {
 		if err != nil {
 			return err
 		}
-		cli := &http.Client{Timeout: 2 * time.Second}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.Proxy = nil
+		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dialPluginValidatedIP(ctx, network, addr, true)
+		}
+		cli := &http.Client{
+			Transport: tr,
+			Timeout:   2 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		resp, err := cli.Do(req)
 		if err != nil {
 			return fmt.Errorf("bridge http %s unreachable: %w", target, err)

@@ -43,7 +43,22 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 			}
 			return commandExecResult{}, fmt.Errorf("bwrap sandbox preparation failed: %w", argErr)
 		}
-		cmd := exec.CommandContext(ctx, bwrapPath, bwrapArgs...)
+		var cmd *exec.Cmd
+		if cfg.MaxMemoryBytes > 0 {
+			if sdPath, sdErr := exec.LookPath("systemd-run"); sdErr == nil && hasSystemdUserBus() {
+				sdArgs := []string{
+					"--user", "--scope", "-q",
+					fmt.Sprintf("-pMemoryMax=%d", cfg.MaxMemoryBytes),
+					"-pTasksMax=512",
+					"--", bwrapPath,
+				}
+				sdArgs = append(sdArgs, bwrapArgs...)
+				cmd = exec.CommandContext(ctx, sdPath, sdArgs...)
+			}
+		}
+		if cmd == nil {
+			cmd = exec.CommandContext(ctx, bwrapPath, bwrapArgs...)
+		}
 		res, err := runCapturedCommand(ctx, cmd, argv[0], outBuf)
 		if err == nil && res.ExitCode != 0 && !res.TimedOut && !res.Killed {
 			if bwrapMsg := detectBwrapRuntimeFailure(res.Output); bwrapMsg != "" {
@@ -69,6 +84,15 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 	cmd.Dir = wsRoot
 	cmd.Env = unsafeLocalEnv(cfg.GomodCacheDir)
 	return runCapturedCommand(ctx, cmd, argv[0], outBuf)
+}
+
+func hasSystemdUserBus() bool {
+	if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
+		if info, err := os.Stat(filepath.Join(runtimeDir, "bus")); err == nil && info.Mode()&os.ModeSocket != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func unsafeLocalEnv(gomodCacheDir string) []string {

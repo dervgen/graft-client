@@ -244,7 +244,7 @@ func ExtractColabRunIDFromCmd(cmd *exec.Cmd) string {
 func ParseColabExitSentinelForRun(output, runID string) (exitCode int, found bool) {
 	cleanRun := strings.TrimSpace(runID)
 	if cleanRun == "" {
-		return ParseColabExitSentinel(output)
+		return -1, false
 	}
 	if !colabRunIDValidRe.MatchString(cleanRun) {
 		return -1, false

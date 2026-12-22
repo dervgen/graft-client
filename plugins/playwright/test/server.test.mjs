@@ -169,9 +169,9 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   };
 
   const srv = createPlaywrightServer({
-    policy: { allow_hosts: ["127.0.0.1"], max_image_bytes: 1024 },
+    policy: { allow_hosts: ["127.0.0.1"], allowed_credential_refs: ["DEMO_PASS"], max_image_bytes: 1024 },
     loadPlaywright: async () => ({ chromium: { launch: async () => fakeBrowser } }),
-    env: { DEMO_PASS: secretVal },
+    env: { DEMO_PASS: secretVal, GRAFT_AGENT_TOKEN: "gagt1_should_not_leak" },
   });
 
   // Navigate OK.
@@ -197,7 +197,8 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   assert.equal((await srv.handleToolCall("interact", { action: "click", selector: "" })).isError, true);
   assert.equal((await srv.handleToolCall("interact", { action: "click", selector: "#go" })).content[0].text, "ok:click");
   assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "bad-ref!" })).isError, true);
-  assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "UNSET_REF" })).isError, true);
+  assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "GRAFT_AGENT_TOKEN" })).isError, true);
+  assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "GRAFT_PLAYWRIGHT_CRED_MISSING" })).isError, true);
   assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "DEMO_PASS" })).content[0].text, "ok:fill");
   assert.equal((await srv.handleToolCall("interact", { action: "select", selector: "#role", value: "admin" })).content[0].text, "ok:select");
   assert.equal((await srv.handleToolCall("interact", { action: "press", selector: "#go", value: "Enter" })).content[0].text, "ok:press");
@@ -244,4 +245,16 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   const truncated = truncateUTF8("界界界界", 7);
   assert.match(truncated, /snapshot truncated at 7 bytes/);
   assert.ok(!truncated.includes("\uFFFD"));
+});
+
+test("resolveAndValidateTargetURL blocks DNS rebinding to private and metadata IPs", async () => {
+  const { resolveAndValidateTargetURL } = await import("../policy.mjs");
+  const policy = { allowed_origins: ["https://rebind.example.com"] };
+  const blocked = await resolveAndValidateTargetURL("https://rebind.example.com/a", policy, async () => [{ address: "169.254.169.254" }]);
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.reason, /forbidden IP/i);
+  const blockedRFC1918 = await resolveAndValidateTargetURL("https://rebind.example.com/a", policy, async () => [{ address: "10.0.0.5" }]);
+  assert.equal(blockedRFC1918.ok, false);
+  const allowed = await resolveAndValidateTargetURL("https://rebind.example.com/a", policy, async () => [{ address: "93.184.216.34" }]);
+  assert.equal(allowed.ok, true);
 });

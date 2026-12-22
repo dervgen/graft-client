@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 type peerCredListener struct {
@@ -56,12 +57,31 @@ func ListenLocalSocket(sockPath string) (net.Listener, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	dinfo, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if dinfo.Mode()&os.ModeSymlink != 0 || !dinfo.IsDir() {
+		return nil, fmt.Errorf("agent: refusing symlink or non-directory socket parent %q", dir)
+	}
+	if st, ok := dinfo.Sys().(*syscall.Stat_t); ok && st.Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("agent: socket directory %q is not owned by current user", dir)
+	}
+	if dinfo.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("agent: socket directory %q must be 0700: %w", dir, err)
+		}
+	}
 	if info, err := os.Lstat(sockPath); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("agent: refusing symlink at socket path %q", sockPath)
 		}
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, fmt.Errorf("agent: existing non-socket file at %q", sockPath)
+		}
+		if probe, dErr := net.DialTimeout("unix", sockPath, 150*time.Millisecond); dErr == nil {
+			_ = probe.Close()
+			return nil, fmt.Errorf("agent: refusing to replace live unix socket %q", sockPath)
 		}
 		if rmErr := os.Remove(sockPath); rmErr != nil {
 			return nil, rmErr
