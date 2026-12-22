@@ -265,3 +265,77 @@ func TestCaptivePortalDetection(t *testing.T) {
 		t.Fatalf("expected captive-portal warning, got %v", runner.HealthWarnings())
 	}
 }
+
+func TestRunnerHelloPingIntervalTightensWatchdogWithoutDroppingUpdate(t *testing.T) {
+	fc := clock.NewFake(time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC))
+	var conns atomic.Int32
+	reconn := make(chan struct{}, 1)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/agent/heartbeat", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(protocol.AgentHeartbeatResponse{OK: true, ServerTime: time.Now().UTC()})
+	})
+	mux.HandleFunc("GET /api/v1/agent/stream", func(w http.ResponseWriter, r *http.Request) {
+		n := conns.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_ = protocol.WriteSSEJSON(w, "", protocol.EventHello, protocol.HelloEvent{
+			BootEpoch:      "ep_tight",
+			PingIntervalMS: 2000, // 3*2s = 6s watchdog (must override 45s default)
+		})
+		if flusher != nil {
+			flusher.Flush()
+		}
+		if n >= 2 {
+			select {
+			case reconn <- struct{}{}:
+			default:
+			}
+		}
+		<-r.Context().Done()
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := DefaultConfig()
+	cfg.ConsoleURL = srv.URL
+	cfg.DataDir = t.TempDir()
+	runner, err := NewRunner(cfg, "gagt1_"+"testtoken1234567890", "1.1.0-test", stubExec{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.SetClock(fc)
+	runner.SetWatchdogTimeout(45 * time.Second)
+	runner.SetNetmonInterval(0)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && runner.BootEpoch() == "" {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if runner.BootEpoch() != "ep_tight" {
+		t.Fatalf("did not receive hello frame; BootEpoch=%q", runner.BootEpoch())
+	}
+
+	// Advancing only 7s (far below 45s default!) must trigger reconnect via 6s hello watchdog.
+	fc.Advance(7 * time.Second)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fc.Advance(2 * time.Second)
+		select {
+		case <-reconn:
+			cancel()
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatalf("runner exit: %v", err)
+			}
+			return
+		default:
+			time.Sleep(15 * time.Millisecond)
+		}
+	}
+	t.Fatal("watchdog did not tighten to hello ping_interval_ms*3 (6s)")
+}
