@@ -391,7 +391,14 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		return workspace.Workspace{}, err
 	}
 	wsID := "gl_" + hex.EncodeToString(idBytes[:])
-	dst := filepath.Join(b.dataDir, "workspaces", wsID)
+	wsBase := filepath.Join(b.dataDir, "workspaces")
+	if abs, aErr := filepath.Abs(wsBase); aErr == nil {
+		wsBase = abs
+	}
+	if err := os.MkdirAll(wsBase, 0o700); err != nil {
+		return workspace.Workspace{}, err
+	}
+	dst := filepath.Join(wsBase, wsID)
 	registered := false
 	defer func() {
 		if !registered {
@@ -409,12 +416,16 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		args = append(args, "--branch", ref)
 	}
 	args = append(args, cloneURL, dst)
-	if res, gErr := gitx.Run(ctx, gitx.Options{
+	cloneOpts := gitx.Options{
 		ConfigArgs:  []string{"-c", "http.followRedirects=false"},
 		ExtraEnv:    gitlabAuthExtraEnv(normHost, acc.Token),
 		StdoutLimit: gitlabGitStdoutLimit,
 		StderrLimit: gitlabGitStderrLimit,
-	}, args...); gErr != nil {
+	}
+	if filepath.IsAbs(wsBase) {
+		cloneOpts.Dir = wsBase
+	}
+	if res, gErr := gitx.Run(ctx, cloneOpts, args...); gErr != nil {
 		return workspace.Workspace{}, fmt.Errorf("%w: git clone failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
 	}
 	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "HEAD")
