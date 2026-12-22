@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
+	"sync"
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
@@ -19,8 +21,23 @@ type ToolsExecutorAdapter struct {
 	Redactor        *telemetry.Redactor
 	PluginHost      *PluginHost
 	Permissions     []PermissionRule
+	permMu          sync.RWMutex
 	ApprovalHandler func(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool
 	SandboxKind     protocol.SandboxTier
+}
+
+// SetPermissions safely replaces the active local permission rules at runtime (e.g. via LocalAPI /reload).
+func (a *ToolsExecutorAdapter) SetPermissions(rules []PermissionRule) {
+	a.permMu.Lock()
+	a.Permissions = slices.Clone(rules)
+	a.permMu.Unlock()
+}
+
+func (a *ToolsExecutorAdapter) getPermissions() []PermissionRule {
+	a.permMu.RLock()
+	out := slices.Clone(a.Permissions)
+	a.permMu.RUnlock()
+	return out
 }
 
 // DetectDefaultSandboxTier reports the real OS containment tier implemented on this host.
@@ -46,8 +63,8 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 	if emitChunk != nil {
 		emitChunk("status", "executing "+req.Tool)
 	}
-	if len(a.Permissions) > 0 {
-		eff, rule := EvaluateToolPermissions(a.Permissions, req.Tool, req.Arguments, EffectAllow)
+	if perms := a.getPermissions(); len(perms) > 0 {
+		eff, rule := EvaluateToolPermissions(perms, req.Tool, req.Arguments, EffectAllow)
 		switch eff {
 		case EffectAllow:
 		case EffectAsk:

@@ -8,6 +8,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -57,6 +59,8 @@ func main() {
 		err = cmdLogout(args)
 	case "run":
 		err = cmdRun(args)
+	case "daemon":
+		err = cmdDaemon(args)
 	case "status":
 		err = cmdStatus(args)
 	case "doctor":
@@ -92,7 +96,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|status|doctor|netcheck|bugreport|update|config|history|logs|plugin|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|status|doctor|netcheck|bugreport|update|config|history|logs|plugin|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -377,9 +381,29 @@ func cmdLogout(args []string) error {
 }
 
 func cmdRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	return runAgentLoop(args, false)
+}
+
+func cmdDaemon(args []string) error {
+	return runAgentLoop(args, true)
+}
+
+func runAgentLoop(args []string, enableDaemonAPI bool) error {
+	name := "run"
+	if enableDaemonAPI {
+		name = "daemon"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
 	logLevel := fs.String("log-level", "", "Override log level (debug|info|warn|error)")
+	var (
+		sockPath string
+		listen   string
+	)
+	if enableDaemonAPI {
+		fs.StringVar(&sockPath, "socket", "", "Override local IPC Unix socket or Windows named pipe path")
+		fs.StringVar(&listen, "listen", "127.0.0.1:0", "Optional loopback-only HTTP LocalAPI listen address")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -536,6 +560,90 @@ func cmdRun(args []string) error {
 	runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
 		logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
 	})
+
+	if enableDaemonAPI {
+		dc := agent.NewDaemonController(*cfgPath, cfg, runner, logger)
+		adapter.ApprovalHandler = dc.RequestApproval
+		dc.SetReloadHandler(func(next agent.Config) {
+			adapter.SetPermissions(next.Permissions)
+			logger.Info("hot-reloaded safe config fields", "permissions", len(next.Permissions), "max_mode", next.MaxMode)
+		})
+		runner.SetOnStateChange(func() {
+			dc.Publish("status", dc.Snapshot())
+		})
+		runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
+			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
+			dc.Publish("policy_updated", doc)
+		})
+
+		gitStore, gErr := agent.NewGitHostStore(stateDir)
+		if gErr != nil {
+			return gErr
+		}
+		var tokBuf [24]byte
+		if _, rErr := rand.Read(tokBuf[:]); rErr != nil {
+			return rErr
+		}
+		apiToken := hex.EncodeToString(tokBuf[:])
+		localAPI, aErr := agent.NewLocalAPIServer(*cfgPath, apiToken, version, hasBwrap, gitStore)
+		if aErr != nil {
+			return aErr
+		}
+		localAPI.SetActivityStore(act)
+		localAPI.SetDaemonController(dc)
+		localAPI.SetShutdownHandler(stop)
+
+		if strings.TrimSpace(sockPath) == "" {
+			sockPath = agent.DefaultLocalSocketPath(cfg)
+		}
+		ipcInfo := agent.DaemonRuntimeInfo{PID: os.Getpid(), Token: apiToken}
+		var closers []func()
+		defer func() {
+			for i := len(closers) - 1; i >= 0; i-- {
+				closers[i]()
+			}
+			agent.RemoveDaemonRuntimeInfo(stateDir)
+		}()
+
+		if ipcLn, lErr := agent.ListenLocalSocket(sockPath); lErr == nil {
+			ipcInfo.Socket = sockPath
+			ipcSrv := &http.Server{Handler: localAPI.TrustedSocketHandler(), ReadHeaderTimeout: 0, WriteTimeout: 0}
+			go func() { _ = ipcSrv.Serve(ipcLn) }()
+			closers = append(closers, func() {
+				shutCtx, c := context.WithTimeout(context.Background(), 3*time.Second)
+				defer c()
+				_ = ipcSrv.Shutdown(shutCtx)
+				_ = ipcLn.Close()
+				if runtime.GOOS != "windows" {
+					_ = os.Remove(sockPath)
+				}
+			})
+		} else {
+			logger.Warn("failed to bind local IPC socket; falling back to loopback HTTP", "socket", sockPath, "error", lErr)
+		}
+
+		if strings.TrimSpace(listen) != "" {
+			if !agent.IsLoopbackBind(listen) {
+				return fmt.Errorf("refusing non-loopback bind %q for daemon LocalAPI", listen)
+			}
+			httpLn, hErr := net.Listen("tcp", listen)
+			if hErr != nil {
+				return hErr
+			}
+			ipcInfo.Addr = httpLn.Addr().String()
+			httpSrv := &http.Server{Handler: localAPI.Handler(), ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 0, IdleTimeout: 60 * time.Second}
+			go func() { _ = httpSrv.Serve(httpLn) }()
+			closers = append(closers, func() {
+				shutCtx, c := context.WithTimeout(context.Background(), 3*time.Second)
+				defer c()
+				_ = httpSrv.Shutdown(shutCtx)
+			})
+		}
+		if wErr := agent.WriteDaemonRuntimeInfo(stateDir, ipcInfo); wErr != nil {
+			return wErr
+		}
+		logger.Info("daemon LocalAPI ready", "socket", ipcInfo.Socket, "addr", ipcInfo.Addr)
+	}
 	_ = act.RecordOperation(agent.OperationRecord{
 		Event:       "agent_start",
 		AgentID:     cfg.AgentID,

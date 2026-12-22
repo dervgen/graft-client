@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/httpx"
 )
 
@@ -34,7 +35,22 @@ type LocalAPIServer struct {
 	cfgMu      sync.Mutex
 	actMu      sync.RWMutex
 	activity   *ActivityStore
+	daemon     *DaemonController
 	onShutdown func()
+}
+
+// SetDaemonController attaches a live DaemonController for runtime /status, /watch, /up, /down, /reload, and /approvals.
+func (s *LocalAPIServer) SetDaemonController(dc *DaemonController) {
+	s.actMu.Lock()
+	s.daemon = dc
+	s.actMu.Unlock()
+}
+
+func (s *LocalAPIServer) getDaemon() *DaemonController {
+	s.actMu.RLock()
+	dc := s.daemon
+	s.actMu.RUnlock()
+	return dc
 }
 
 // SetShutdownHandler registers an optional callback invoked asynchronously after
@@ -107,26 +123,51 @@ func IsLoopbackURL(rawURL string) bool {
 	return IsLoopbackBind(u.Hostname())
 }
 
-// Handler returns the authenticated HTTP router for /local/v1/*.
+// Handler returns the Bearer-authenticated HTTP router for loopback TCP /local/v1/*.
 func (s *LocalAPIServer) Handler() http.Handler {
+	return s.buildMux(true)
+}
+
+// TrustedSocketHandler returns the /local/v1/* router for OS-verified local IPC listeners
+// (0600 Unix domain socket with SO_PEERCRED UID check, or current-user-SID Windows named pipe).
+// Never mount TrustedSocketHandler on a TCP listener.
+func (s *LocalAPIServer) TrustedSocketHandler() http.Handler {
+	return s.buildMux(false)
+}
+
+func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
+	wrap := func(h http.HandlerFunc) http.HandlerFunc {
+		if requireAuth {
+			return s.withAuth(h)
+		}
+		return h
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /local/v1/status", s.withAuth(s.handleStatus))
-	mux.HandleFunc("GET /local/v1/config", s.withAuth(s.handleGetConfig))
-	mux.HandleFunc("PUT /local/v1/config", s.withAuth(s.handlePutConfig))
-	mux.HandleFunc("POST /local/v1/projects/check", s.withAuth(s.handleCheckProject))
-	mux.HandleFunc("GET /local/v1/git-accounts", s.withAuth(s.handleListGit))
-	mux.HandleFunc("POST /local/v1/git-accounts", s.withAuth(s.handleAddGit))
-	mux.HandleFunc("POST /local/v1/git-accounts/{id}/verify", s.withAuth(s.handleVerifyGit))
-	mux.HandleFunc("DELETE /local/v1/git-accounts/{id}", s.withAuth(s.handleDeleteGit))
-	mux.HandleFunc("GET /local/v1/operations", s.withAuth(s.handleListOperations))
-	mux.HandleFunc("DELETE /local/v1/operations", s.withAuth(s.handleClearOperations))
-	mux.HandleFunc("GET /local/v1/sessions", s.withAuth(s.handleListSessions))
-	mux.HandleFunc("GET /local/v1/commands", s.withAuth(s.handleListCommands))
-	mux.HandleFunc("GET /local/v1/files", s.withAuth(s.handleListFileAccesses))
-	mux.HandleFunc("GET /local/v1/prs", s.withAuth(s.handleListPullRequests))
-	mux.HandleFunc("GET /local/v1/logs", s.withAuth(s.handleListLogs))
-	mux.HandleFunc("DELETE /local/v1/logs", s.withAuth(s.handleClearLogs))
-	mux.HandleFunc("POST /local/v1/shutdown", s.withAuth(s.handleShutdown))
+	mux.HandleFunc("GET /local/v1/status", wrap(s.handleStatus))
+	mux.HandleFunc("GET /local/v1/watch", wrap(s.handleWatch))
+	mux.HandleFunc("POST /local/v1/up", wrap(s.handleUp))
+	mux.HandleFunc("POST /local/v1/down", wrap(s.handleDown))
+	mux.HandleFunc("POST /local/v1/reload", wrap(s.handleReload))
+	mux.HandleFunc("GET /local/v1/approvals", wrap(s.handleListApprovals))
+	mux.HandleFunc("POST /local/v1/approvals/{id}/decide", wrap(s.handleDecideApproval))
+	mux.HandleFunc("GET /local/v1/netcheck", wrap(s.handleNetcheck))
+	mux.HandleFunc("POST /local/v1/bugreport", wrap(s.handleBugreport))
+	mux.HandleFunc("GET /local/v1/config", wrap(s.handleGetConfig))
+	mux.HandleFunc("PUT /local/v1/config", wrap(s.handlePutConfig))
+	mux.HandleFunc("POST /local/v1/projects/check", wrap(s.handleCheckProject))
+	mux.HandleFunc("GET /local/v1/git-accounts", wrap(s.handleListGit))
+	mux.HandleFunc("POST /local/v1/git-accounts", wrap(s.handleAddGit))
+	mux.HandleFunc("POST /local/v1/git-accounts/{id}/verify", wrap(s.handleVerifyGit))
+	mux.HandleFunc("DELETE /local/v1/git-accounts/{id}", wrap(s.handleDeleteGit))
+	mux.HandleFunc("GET /local/v1/operations", wrap(s.handleListOperations))
+	mux.HandleFunc("DELETE /local/v1/operations", wrap(s.handleClearOperations))
+	mux.HandleFunc("GET /local/v1/sessions", wrap(s.handleListSessions))
+	mux.HandleFunc("GET /local/v1/commands", wrap(s.handleListCommands))
+	mux.HandleFunc("GET /local/v1/files", wrap(s.handleListFileAccesses))
+	mux.HandleFunc("GET /local/v1/prs", wrap(s.handleListPullRequests))
+	mux.HandleFunc("GET /local/v1/logs", wrap(s.handleListLogs))
+	mux.HandleFunc("DELETE /local/v1/logs", wrap(s.handleClearLogs))
+	mux.HandleFunc("POST /local/v1/shutdown", wrap(s.handleShutdown))
 	return mux
 }
 
@@ -174,7 +215,7 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		logsDir = act.Dir()
 		dbPath = act.DBPath()
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"version":               s.version,
 		"os":                    runtime.GOOS,
 		"arch":                  runtime.GOARCH,
@@ -194,6 +235,176 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			"cli":               true,
 			"electron_optional": true,
 		},
+	}
+	if dc := s.getDaemon(); dc != nil {
+		snap := dc.Snapshot()
+		resp["daemon"] = true
+		resp["state"] = snap.State
+		resp["paused"] = snap.Paused
+		resp["boot_epoch"] = snap.BootEpoch
+		resp["rtt_ms"] = snap.RTTMillis
+		resp["clock_skew_ms"] = snap.ClockSkewMS
+		resp["policy_revision"] = snap.PolicyRevision
+		resp["health_warnings"] = snap.HealthWarnings
+		resp["health_snapshot"] = snap.HealthSnapshot
+		resp["active_calls"] = snap.ActiveCalls
+		resp["pending_approvals"] = snap.PendingApprovals
+		if !snap.TokenExpiresAt.IsZero() {
+			resp["token_expires_at"] = snap.TokenExpiresAt
+		}
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *LocalAPIServer) handleWatch(w http.ResponseWriter, r *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "live /watch requires `graft-agent daemon`")
+		return
+	}
+	dc.HandleWatchSSE(w, r)
+}
+
+func (s *LocalAPIServer) handleUp(w http.ResponseWriter, _ *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "/up requires `graft-agent daemon`")
+		return
+	}
+	dc.Resume()
+	httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
+}
+
+func (s *LocalAPIServer) handleDown(w http.ResponseWriter, _ *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "/down requires `graft-agent daemon`")
+		return
+	}
+	dc.Pause()
+	httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
+}
+
+func (s *LocalAPIServer) handleReload(w http.ResponseWriter, _ *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "/reload requires `graft-agent daemon`")
+		return
+	}
+	next, err := dc.Reload()
+	if err != nil {
+		if errors.Is(err, errForbiddenConfigField) {
+			httpx.WriteErrorJSON(w, http.StatusForbidden, "forbidden_field", err.Error())
+			return
+		}
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "reload_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "config": next})
+}
+
+func (s *LocalAPIServer) handleListApprovals(w http.ResponseWriter, _ *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": []PendingLocalApproval{}})
+		return
+	}
+	list := dc.PendingApprovals()
+	if list == nil {
+		list = []PendingLocalApproval{}
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"approvals": list})
+}
+
+func (s *LocalAPIServer) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "approval handling requires `graft-agent daemon`")
+		return
+	}
+	var body struct {
+		Decision string `json:"decision"`
+	}
+	if !decodeLocalJSON(w, r, &body) {
+		return
+	}
+	if err := dc.DecideApproval(r.PathValue("id"), body.Decision); err != nil {
+		httpx.WriteErrorJSON(w, http.StatusNotFound, "approval_error", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *LocalAPIServer) handleNetcheck(w http.ResponseWriter, r *http.Request) {
+	cfg, err := LoadConfig(s.configPath)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		return
+	}
+	tok, _ := LoadToken(cfg.TokenFile)
+	if dc := s.getDaemon(); dc != nil && dc.runner != nil {
+		if live := dc.runner.getToken(); live != "" {
+			tok = live
+		}
+	}
+	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
+	rep := RunNetcheck(r.Context(), NetcheckOptions{
+		ConsoleURL:    cfg.ConsoleURL,
+		Token:         tok,
+		ClientVersion: s.version,
+		SandboxTier:   tier,
+	})
+	httpx.WriteJSON(w, http.StatusOK, rep)
+}
+
+func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request) {
+	cfg, err := LoadConfig(s.configPath)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		return
+	}
+	tok, _ := LoadToken(cfg.TokenFile)
+	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
+	var warnings []string
+	var nc *NetcheckReport
+	if dc := s.getDaemon(); dc != nil {
+		warnings = dc.Snapshot().HealthWarnings
+	}
+	if r.URL.Query().Get("netcheck") != "0" && strings.TrimSpace(cfg.ConsoleURL) != "" {
+		rep := RunNetcheck(r.Context(), NetcheckOptions{
+			ConsoleURL:    cfg.ConsoleURL,
+			Token:         tok,
+			ClientVersion: s.version,
+			SandboxTier:   tier,
+		})
+		nc = &rep
+		warnings = protocol.SanitizeHealthCodes(append(warnings, rep.Warnings...))
+	}
+	var recent []OperationRecord
+	logsDir := DefaultLogsDir(cfg)
+	if act := s.getActivity(); act != nil {
+		if recs, _, qErr := act.QueryOperations(OperationFilter{Limit: 20}); qErr == nil {
+			recent = recs
+		}
+		logsDir = act.Dir()
+	}
+	res, err := GenerateBugreport(BugreportInput{
+		Config:        cfg,
+		ClientVersion: s.version,
+		SandboxTier:   string(tier),
+		Netcheck:      nc,
+		Warnings:      warnings,
+		RecentCalls:   recent,
+		LogPath:       filepath.Join(logsDir, "agent.log"),
+		ExtraSecrets:  []string{tok},
+	})
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "bugreport_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{
+		"report_id": res.ReportID,
+		"content":   res.Content,
 	})
 }
 
