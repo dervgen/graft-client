@@ -19,12 +19,13 @@ import (
 	"sync"
 
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/httpx"
 )
 
 // LocalAPIServer serves the loopback-only authenticated HTTP API consumed by the
 // Electron desktop configuration UI (memory limits, directory access, GitHub/GitLab,
-// and local operation history / logs).
+// pairing/auth controls, and local operation history / logs).
 type LocalAPIServer struct {
 	configPath string
 	token      string
@@ -36,7 +37,30 @@ type LocalAPIServer struct {
 	actMu      sync.RWMutex
 	activity   *ActivityStore
 	daemon     *DaemonController
+	pairing    *PairingManager
+	tunnel     *TunnelManager
 	onShutdown func()
+}
+
+// SetTunnelManager attaches an in-process TunnelManager for standalone `ui-api` Connect/Disconnect.
+func (s *LocalAPIServer) SetTunnelManager(tm *TunnelManager) {
+	s.actMu.Lock()
+	s.tunnel = tm
+	s.actMu.Unlock()
+}
+
+func (s *LocalAPIServer) getTunnel() *TunnelManager {
+	s.actMu.RLock()
+	tm := s.tunnel
+	s.actMu.RUnlock()
+	return tm
+}
+
+func (s *LocalAPIServer) getPairing() *PairingManager {
+	s.actMu.RLock()
+	pm := s.pairing
+	s.actMu.RUnlock()
+	return pm
 }
 
 // SetDaemonController attaches a live DaemonController for runtime /status, /watch, /up, /down, /reload, and /approvals.
@@ -84,13 +108,15 @@ func NewLocalAPIServer(configPath, token, version string, hasBwrap bool, gitStor
 	if gitStore == nil {
 		return nil, errors.New("agent: GitHostStore is required")
 	}
-	return &LocalAPIServer{
+	srv := &LocalAPIServer{
 		configPath: configPath,
 		token:      tok,
 		version:    version,
 		hasBwrap:   hasBwrap,
 		gitStore:   gitStore,
-	}, nil
+	}
+	srv.pairing = NewPairingManager(configPath, version, hasBwrap, srv.getActivity)
+	return srv, nil
 }
 
 // IsLoopbackBind reports whether addr strictly targets localhost / loopback.
@@ -148,6 +174,14 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("POST /local/v1/up", wrap(s.handleUp))
 	mux.HandleFunc("POST /local/v1/down", wrap(s.handleDown))
 	mux.HandleFunc("POST /local/v1/reload", wrap(s.handleReload))
+	mux.HandleFunc("POST /local/v1/pair/start", wrap(s.handlePairStart))
+	mux.HandleFunc("POST /local/v1/pair/auth-key", wrap(s.handlePairAuthKey))
+	mux.HandleFunc("GET /local/v1/pair/status", wrap(s.handlePairStatus))
+	mux.HandleFunc("POST /local/v1/pair/cancel", wrap(s.handlePairCancel))
+	mux.HandleFunc("POST /local/v1/auth/rotate", wrap(s.handleAuthRotate))
+	mux.HandleFunc("POST /local/v1/logout", wrap(s.handleLogout))
+	mux.HandleFunc("POST /local/v1/tunnel/start", wrap(s.handleTunnelStart))
+	mux.HandleFunc("POST /local/v1/tunnel/stop", wrap(s.handleTunnelStop))
 	mux.HandleFunc("GET /local/v1/approvals", wrap(s.handleListApprovals))
 	mux.HandleFunc("POST /local/v1/approvals/{id}/decide", wrap(s.handleDecideApproval))
 	mux.HandleFunc("GET /local/v1/netcheck", wrap(s.handleNetcheck))
@@ -236,6 +270,9 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			"electron_optional": true,
 		},
 	}
+	if pm := s.getPairing(); pm != nil {
+		resp["pairing"] = pm.Status()
+	}
 	if dc := s.getDaemon(); dc != nil {
 		snap := dc.Snapshot()
 		resp["daemon"] = true
@@ -252,8 +289,186 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		if !snap.TokenExpiresAt.IsZero() {
 			resp["token_expires_at"] = snap.TokenExpiresAt
 		}
+	} else if tm := s.getTunnel(); tm != nil {
+		ts := tm.Status()
+		resp["tunnel_state"] = ts.State
+		resp["tunnel_running"] = ts.Running
+		if ts.Error != "" {
+			resp["tunnel_error"] = ts.Error
+		}
+		if !ts.ConnectedSince.IsZero() {
+			resp["connected_since"] = ts.ConnectedSince
+		}
+		if ts.ExternalActive {
+			resp["external_tunnel_active"] = true
+		}
+		if ts.ActiveCalls > 0 {
+			resp["active_calls"] = ts.ActiveCalls
+		}
+		if len(ts.HealthWarnings) > 0 {
+			resp["health_warnings"] = ts.HealthWarnings
+		}
+		if !ts.TokenExpiresAt.IsZero() {
+			resp["token_expires_at"] = ts.TokenExpiresAt
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *LocalAPIServer) handlePairStart(w http.ResponseWriter, r *http.Request) {
+	var in StartPairingInput
+	if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+		if !decodeLocalJSON(w, r, &in) {
+			return
+		}
+	}
+	snap, err := s.getPairing().Start(r.Context(), in)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "pair_start_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, snap)
+}
+
+func (s *LocalAPIServer) handlePairAuthKey(w http.ResponseWriter, r *http.Request) {
+	var in AuthKeyPairingInput
+	if !decodeLocalJSON(w, r, &in) {
+		return
+	}
+	snap, err := s.getPairing().PairWithAuthKey(r.Context(), in)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "pair_auth_key_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, snap)
+}
+
+func (s *LocalAPIServer) handlePairStatus(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, s.getPairing().Status())
+}
+
+func (s *LocalAPIServer) handlePairCancel(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, s.getPairing().Cancel())
+}
+
+func (s *LocalAPIServer) handleAuthRotate(w http.ResponseWriter, r *http.Request) {
+	cfg, err := LoadConfig(s.configPath)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		return
+	}
+	tok, err := LoadToken(cfg.TokenFile)
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "not_paired", err.Error())
+		return
+	}
+	rot, err := RotateTokenWithVerify(r.Context(), cfg.ConsoleURL, cfg.TokenFile, tok, nil)
+	if err != nil {
+		status := http.StatusBadGateway
+		if deviceauth.IsFatalAuthError(err) {
+			status = http.StatusUnauthorized
+		}
+		httpx.WriteErrorJSON(w, status, "rotate_failed", err.Error())
+		return
+	}
+	if dc := s.getDaemon(); dc != nil && dc.runner != nil {
+		dc.runner.setToken(rot.Token)
+		dc.runner.updateTokenExpiry(rot.ExpiresAt, false)
+	}
+	if tm := s.getTunnel(); tm != nil {
+		tm.mu.Lock()
+		tr := tm.runner
+		tm.mu.Unlock()
+		if tr != nil {
+			tr.setToken(rot.Token)
+			tr.updateTokenExpiry(rot.ExpiresAt, false)
+		}
+	}
+	if act := s.getActivity(); act != nil {
+		if act.redactor != nil {
+			act.redactor.RegisterSecret(rot.Token)
+		}
+		_ = act.RecordOperation(OperationRecord{
+			Event:   "token_rotate",
+			AgentID: cfg.AgentID,
+			Action:  cfg.ConsoleURL,
+			Status:  "ok",
+		})
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":                    true,
+		"device_id":             rot.DeviceID,
+		"expires_at":            rot.ExpiresAt,
+		"prev_token_expires_at": rot.PrevTokenExpiresAt,
+	})
+}
+
+func (s *LocalAPIServer) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if pm := s.getPairing(); pm != nil {
+		pm.Cancel()
+	}
+	if tm := s.getTunnel(); tm != nil {
+		tm.Stop()
+	}
+	if dc := s.getDaemon(); dc != nil && dc.runner != nil {
+		dc.Pause()
+		dc.runner.setToken("")
+		dc.runner.setStreamState("auth_required")
+		dc.runner.cancelAllInFlight()
+	}
+	res, err := LogoutAgent(r.Context(), s.configPath, s.getActivity())
+	if err != nil {
+		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logout_failed", err.Error())
+		return
+	}
+	resp := map[string]any{
+		"ok":         true,
+		"cleared_id": res.ClearedID,
+	}
+	if res.RevokeErr != nil {
+		resp["remote_revoke_warning"] = res.RevokeErr.Error()
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *LocalAPIServer) handleTunnelStart(w http.ResponseWriter, _ *http.Request) {
+	tm := s.getTunnel()
+	if tm == nil {
+		if dc := s.getDaemon(); dc != nil {
+			dc.Resume()
+			httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
+			return
+		}
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "tunnel_unavailable", "managed tunnel unavailable in this mode")
+		return
+	}
+	if err := tm.Start(); err != nil {
+		switch {
+		case errors.Is(err, ErrNotPaired):
+			httpx.WriteErrorJSON(w, http.StatusBadRequest, "not_paired", err.Error())
+		case errors.Is(err, ErrAlreadyRunning):
+			httpx.WriteErrorJSON(w, http.StatusConflict, "already_running", err.Error())
+		default:
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "tunnel_start_failed", err.Error())
+		}
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, tm.Status())
+}
+
+func (s *LocalAPIServer) handleTunnelStop(w http.ResponseWriter, _ *http.Request) {
+	tm := s.getTunnel()
+	if tm == nil {
+		if dc := s.getDaemon(); dc != nil {
+			dc.Pause()
+			httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
+			return
+		}
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "tunnel_unavailable", "managed tunnel unavailable in this mode")
+		return
+	}
+	tm.Stop()
+	httpx.WriteJSON(w, http.StatusOK, tm.Status())
 }
 
 func (s *LocalAPIServer) handleWatch(w http.ResponseWriter, r *http.Request) {

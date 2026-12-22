@@ -22,6 +22,14 @@ test("every IPC route in electron/main.ts matches a registered LocalAPIServer ro
   assert.ok(registered.has("GET /local/v1/commands"), "local_api.go must register GET /local/v1/commands");
   assert.ok(registered.has("GET /local/v1/files"), "local_api.go must register GET /local/v1/files");
   assert.ok(registered.has("GET /local/v1/prs"), "local_api.go must register GET /local/v1/prs");
+  assert.ok(registered.has("POST /local/v1/pair/start"), "local_api.go must register POST /local/v1/pair/start");
+  assert.ok(registered.has("POST /local/v1/pair/auth-key"), "local_api.go must register POST /local/v1/pair/auth-key");
+  assert.ok(registered.has("GET /local/v1/pair/status"), "local_api.go must register GET /local/v1/pair/status");
+  assert.ok(registered.has("POST /local/v1/pair/cancel"), "local_api.go must register POST /local/v1/pair/cancel");
+  assert.ok(registered.has("POST /local/v1/auth/rotate"), "local_api.go must register POST /local/v1/auth/rotate");
+  assert.ok(registered.has("POST /local/v1/logout"), "local_api.go must register POST /local/v1/logout");
+  assert.ok(registered.has("POST /local/v1/tunnel/start"), "local_api.go must register POST /local/v1/tunnel/start");
+  assert.ok(registered.has("POST /local/v1/tunnel/stop"), "local_api.go must register POST /local/v1/tunnel/stop");
 
   const calls = [...mainTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
   assert.ok(calls.length >= 15, `expected at least 15 local API calls in main.ts, found ${calls.length}`);

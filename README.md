@@ -211,10 +211,10 @@ cd ..
 
 | 命令 | 说明 |
 |---|---|
-| `login` / `pair` | 通过 Device Code（`XXXX-XXXX`）与 `graft-console` 配对 |
-| `logout` | 吊销远端令牌并删除本地 `agent.token` |
-| `run [--log-level <lvl>]` | 启动出站 SSE + POST 隧道，本地脱敏写入操作记录与日志 |
-| `status [--json]` | 查看配对状态、沙箱档位、本地操作记录/日志条数与路径 |
+| `login` / `pair [--open] [--token-stdin] [--auth-key-file <p>] [--ephemeral]` | 通过 Device Code（`XXXX-XXXX`，可选 `--open` 自动开浏览器）、预授权密钥或 stdin 令牌与 `graft-console` 配对 |
+| `logout` | 吊销远端令牌、删除本地 `agent.token` 并清空 `agent_id` |
+| `run [--log-level <lvl>]` | 启动出站 SSE + POST 隧道（遇到 `401`/`403 account_disabled`/`402 plan_limit_exceeded` 快速退出并提示重登） |
+| `status [--json] [--verify]` | 查看配对状态、沙箱档位、本地操作记录/日志条数与路径（`--verify` 可选校验远端令牌有效性） |
 | `doctor` | 检查 OS、`git`、`rg`、`bwrap`、沙箱档位、日志目录与可选 Electron 状态 |
 | `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
 | `history [--view ops\|sessions\|commands\|files\|prs] [--limit N] [--tool T] [--status S] [--session ID] [--workspace WS] [--repo R] [--path P] [--kind K] [--q Q] [--json] [--clear]` | 按视图查询、筛选或清空本地 SQLite 审计库（`agent.db`） |

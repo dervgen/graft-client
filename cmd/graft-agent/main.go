@@ -31,6 +31,7 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -156,6 +157,8 @@ func cmdLogin(args []string) error {
 	maxMode := fs.String("max-mode", "", "Local permission ceiling (read|write|exec)")
 	allowUnsandboxed := fs.Bool("allow-unsandboxed-exec", false, "Explicitly permit unsandboxed exec (escalates to Tier C approval)")
 	authKeyFile := fs.String("auth-key-file", "", "Path to file containing a gkey1_* pre-auth key for headless onboarding")
+	tokenStdin := fs.Bool("token-stdin", false, "Read an existing gagt1_* device token from stdin (non-interactive; avoids plaintext CLI flags)")
+	openBrowser := fs.Bool("open", false, "Open the pairing verification URL in the default browser")
 	ephemeral := fs.Bool("ephemeral", false, "Register as an ephemeral node auto-revoked after offline TTL")
 	offlineGCSecs := fs.Int64("offline-gc-seconds", 0, "Optional ephemeral offline GC TTL in seconds (300..86400)")
 	if err := fs.Parse(args); err != nil {
@@ -203,7 +206,21 @@ func cmdLogin(args []string) error {
 		approvalStatus string
 		isEphemeral    bool
 	)
-	if rawAuthKey != "" {
+	if *tokenStdin {
+		line, sErr := bufio.NewReader(os.Stdin).ReadString('\n')
+		if sErr != nil && strings.TrimSpace(line) == "" {
+			return fmt.Errorf("failed to read token from stdin: %w", sErr)
+		}
+		rawTok := strings.TrimSpace(line)
+		if !strings.HasPrefix(rawTok, protocol.AgentTokenPrefix) {
+			return errors.New("token from stdin must start with " + protocol.AgentTokenPrefix)
+		}
+		tok = protocol.DeviceTokenResponse{
+			Token:     rawTok,
+			TokenType: "Bearer",
+			DeviceID:  cfg.AgentID,
+		}
+	} else if rawAuthKey != "" {
 		reg, rErr := agent.RegisterWithAuthKey(ctx, cfg.ConsoleURL, rawAuthKey, protocol.AuthKeyRegisterRequest{
 			Name:             cfg.AgentName,
 			OS:               runtime.GOOS,
@@ -247,28 +264,25 @@ func cmdLogin(args []string) error {
 			return dErr
 		}
 		fmt.Printf("Pairing code: %s\nOpen in browser: %s\nWaiting for approval (expires in %ds)...\n", dc.UserCode, dc.VerificationURI, dc.ExpiresIn)
+		if *openBrowser {
+			if bErr := agent.OpenBrowser(dc.VerificationURI); bErr != nil {
+				fmt.Fprintf(os.Stderr, "warning: failed to open browser automatically: %v\n", bErr)
+			}
+		}
 
 		var pErr error
-		tok, pErr = agent.PollDevicePairing(ctx, cfg.ConsoleURL, dc.DeviceCode, time.Duration(dc.Interval)*time.Second)
+		tok, pErr = agent.PollDevicePairingWithOptions(ctx, cfg.ConsoleURL, dc.DeviceCode, deviceauth.PollOptions{
+			Interval:  time.Duration(dc.Interval) * time.Second,
+			ExpiresIn: time.Duration(dc.ExpiresIn) * time.Second,
+		})
 		if pErr != nil {
 			return pErr
 		}
 	}
-	cfg.AgentID = tok.DeviceID
-	prevCfgRaw, prevCfgErr := os.ReadFile(*cfgPath)
-	if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
-		return err
+	if tok.DeviceID != "" {
+		cfg.AgentID = tok.DeviceID
 	}
-	if err := agent.SaveToken(cfg.TokenFile, tok.Token); err != nil {
-		if prevCfgErr == nil {
-			if rbErr := os.WriteFile(*cfgPath, prevCfgRaw, 0o600); rbErr != nil {
-				fmt.Fprintf(os.Stderr, "warning: failed to restore previous config %s after token save error: %v\n", *cfgPath, rbErr)
-			}
-		} else if errors.Is(prevCfgErr, os.ErrNotExist) {
-			if rbErr := os.Remove(*cfgPath); rbErr != nil && !errors.Is(rbErr, os.ErrNotExist) {
-				fmt.Fprintf(os.Stderr, "warning: failed to remove partial config %s after token save error: %v\n", *cfgPath, rbErr)
-			}
-		}
+	if err := agent.SavePairedCredentials(*cfgPath, cfg, tok.Token); err != nil {
 		return err
 	}
 	if act, _, aErr := openActivity(cfg, tok.Token, rawAuthKey); aErr != nil {
@@ -344,40 +358,21 @@ func cmdLogout(args []string) error {
 	if err != nil {
 		return err
 	}
-	tok, tokErr := agent.LoadToken(cfg.TokenFile)
-	var revokeErr error
-	if tokErr == nil && cfg.ConsoleURL != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if revokeErr = agent.RevokeSelf(ctx, cfg.ConsoleURL, tok); revokeErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to revoke remote agent token: %v\n", revokeErr)
-		}
-	}
-	if err := agent.DeleteToken(cfg.TokenFile); err != nil {
-		return err
-	}
-	if act, _, aErr := openActivity(cfg, tok); aErr != nil {
+	tok, _ := agent.LoadToken(cfg.TokenFile)
+	act, _, aErr := openActivity(cfg, tok)
+	if aErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
 	} else {
 		defer func() { _ = act.Close() }()
-		status := "ok"
-		if revokeErr != nil {
-			status = "error"
-		}
-		if recErr := act.RecordOperation(agent.OperationRecord{
-			Event:   "logout",
-			AgentID: cfg.AgentID,
-			Action:  cfg.ConsoleURL,
-			Status:  status,
-			IsError: revokeErr != nil,
-		}); recErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to record logout audit event: %v\n", recErr)
-		}
-		logger := slog.New(act.NewLogHandler(nil))
-		if revokeErr != nil {
-			logger.Warn("failed to revoke remote agent token during logout", "agent_id", cfg.AgentID, "error", revokeErr)
-		}
-		logger.Info("logged out graft-agent", "agent_id", cfg.AgentID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := agent.LogoutAgent(ctx, *cfgPath, act)
+	if res.RevokeErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to revoke remote agent token: %v\n", res.RevokeErr)
+	}
+	if err != nil {
+		return err
 	}
 	fmt.Println("Logged out and removed local agent token.")
 	return nil
@@ -424,12 +419,10 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if err != nil {
 		return fmt.Errorf("agent not paired (run `graft-agent login --console <url>`): %w", err)
 	}
-	maxMode, err := workspace.ParseMode(cfg.MaxMode)
-	if err != nil {
+	if _, err := workspace.ParseMode(cfg.MaxMode); err != nil {
 		return err
 	}
 	hasBwrap := hasBinary("bwrap")
-	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBwrap)
 
 	stateDir := filepath.Join(cfg.DataDir, "state")
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
@@ -440,10 +433,6 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		return fmt.Errorf("another graft-agent instance holds %s: %w", stateDir, err)
 	}
 	defer func() { _ = stateLock.Close() }()
-	reg, err := workspace.NewPersistentRegistry(filepath.Join(stateDir, "workspaces.json"))
-	if err != nil {
-		return err
-	}
 	act, redactor, err := openActivity(cfg, tok)
 	if err != nil {
 		return err
@@ -451,14 +440,25 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	defer func() { _ = act.Close() }()
 	logger := slog.New(act.NewLogHandler(os.Stdout))
 
-	effectiveProfiles := cfg.CommandProfiles
-	if len(effectiveProfiles) == 0 {
-		effectiveProfiles = tools.DefaultEnabledProfileIDs()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	rt, err := agent.BuildRuntime(ctx, agent.RuntimeOptions{
+		Config:   cfg,
+		Token:    tok,
+		Version:  version,
+		HasBwrap: hasBwrap,
+		Activity: act,
+		Redactor: redactor,
+		Logger:   logger,
+	})
+	if err != nil {
+		return err
 	}
-	effectiveAllowed := cfg.AllowedCommands
-	if len(effectiveAllowed) == 0 {
-		effectiveAllowed = tools.ResolveProfileCommands(effectiveProfiles, cfg.CustomCommands)
-	}
+	defer rt.Close()
+	tier := rt.Tier
+	adapter := rt.Adapter
+	runner := rt.Runner
 	defer func() {
 		_ = act.RecordOperation(agent.OperationRecord{
 			Event:       "agent_stop",
@@ -467,108 +467,6 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 			Status:      "ok",
 		})
 	}()
-	bridges, err := agent.BuildRuntimeBridges(cfg, stateDir, reg, logger)
-	if err != nil {
-		return err
-	}
-	defer bridges.Close()
-	if len(bridges.UnwiredCaps) > 0 {
-		logger.Warn("some configured capabilities lack wired runtime bridges and will be reported disabled", "unwired", bridges.UnwiredCaps)
-	}
-	var ghRead, ghWrite *bool
-	if bridges.EffectiveCaps.AllowGitHub {
-		r, w := bridges.EffectiveCaps.AllowGitHubRead, bridges.EffectiveCaps.AllowGitHubWrite
-		ghRead, ghWrite = &r, &w
-	}
-
-	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
-		Registry:           reg,
-		Notes:              bridges.Notes,
-		Fleets:             bridges.Fleets,
-		Fleet:              bridges.Fleet,
-		Reviews:            bridges.Reviews,
-		Forker:             bridges.Forker,
-		MirrorLister:       bridges.MirrorLister,
-		GitHub:             bridges.GitHub,
-		InitEnv:            bridges.InitEnv,
-		RemoteRunner:       bridges.RemoteRunner,
-		MaxMode:            maxMode,
-		DataDir:            cfg.DataDir,
-		MaxExecConcurrency: cfg.MaxExecConcurrency,
-		SandboxTmpfsBytes:  int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
-		MaxMemoryBytes:     int64(cfg.Resources.MaxMemoryMB) * 1024 * 1024,
-		MaxWorkspaceBytes:  int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
-		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
-		IsLoopbackListen:   agent.IsLoopbackURL(cfg.ConsoleURL),
-		AllowedCommands:    effectiveAllowed,
-		CommandProfiles:    effectiveProfiles,
-		CustomCommands:     cfg.CustomCommands,
-		Capabilities: tools.CapabilityPolicy{
-			AllowMCPFork:        bridges.EffectiveCaps.AllowFork,
-			AllowMCPGitHub:      bridges.EffectiveCaps.AllowGitHub,
-			AllowMCPGitHubRead:  ghRead,
-			AllowMCPGitHubWrite: ghWrite,
-			AllowMCPInitEnv:     bridges.EffectiveCaps.AllowInitEnv,
-			AllowMCPSSH:         bridges.EffectiveCaps.AllowSSH,
-			AllowMCPColab:       bridges.EffectiveCaps.AllowColab,
-			AllowMCPFleet:       bridges.EffectiveCaps.AllowFleet,
-		},
-		Logger: logger,
-	})
-	if err != nil {
-		return err
-	}
-	defer execSvc.Close()
-
-	pluginHost := agent.NewPluginHost(redactor)
-	defer pluginHost.Close()
-	if gr, grErr := agent.LoadGlobalRulesSummary(cfg); grErr != nil {
-		logger.Warn("failed to load user global AGENTS.md", "error", grErr)
-	} else if gr != nil {
-		logger.Info("loaded user global AGENTS.md", "path", gr.Path, "bytes", gr.Bytes, "truncated", gr.Truncated)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	for id, pcfg := range cfg.Plugins {
-		if !pcfg.Enabled {
-			continue
-		}
-		descs, pErr := pluginHost.Start(ctx, id, pcfg)
-		if pErr != nil {
-			logger.Warn("failed to start optional plugin", "plugin", id, "error", pErr)
-			continue
-		}
-		logger.Info("started local MCP plugin", "plugin", id, "tools", len(descs))
-	}
-
-	adapter := &agent.ToolsExecutorAdapter{
-		Executor:    execSvc,
-		Registry:    reg,
-		Redactor:    redactor,
-		PluginHost:  pluginHost,
-		Permissions: cfg.Permissions,
-		ApprovalHandler: func(_ context.Context, req protocol.CallRequest, rule *agent.PermissionRule) bool {
-			action, resource := "", ""
-			if rule != nil {
-				action, resource = rule.Action, rule.Resource
-			}
-			logger.Warn("local permission rule requires approval; denying in non-interactive mode", "tool", req.Tool, "rule_action", action, "rule_resource", resource)
-			return false
-		},
-		SandboxKind: tier,
-	}
-	runnerCfg := cfg
-	runnerCfg.Capabilities = bridges.EffectiveCaps
-	runner, err := agent.NewRunner(runnerCfg, tok, version, adapter, logger)
-	if err != nil {
-		return err
-	}
-	runner.SetActivityStore(act)
-	runner.SetPluginHost(pluginHost)
-	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
-	runner.SetPolicySyncHandler(func(doc protocol.PolicyDocument) {
-		logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
-	})
 
 	if enableDaemonAPI {
 		dc := agent.NewDaemonController(*cfgPath, cfg, runner, logger)
@@ -673,6 +571,14 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}
+	if deviceauth.IsFatalAuthError(err) {
+		if enableDaemonAPI {
+			logger.Error("daemon tunnel stopped due to fatal auth/quota error; keeping LocalAPI open for re-pairing", "error", err)
+			<-ctx.Done()
+			return nil
+		}
+		return fmt.Errorf("%w (re-run `graft-agent login --console %s`)", err, cfg.ConsoleURL)
+	}
 	return err
 }
 
@@ -680,6 +586,7 @@ func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
 	asJSON := fs.Bool("json", false, "Emit JSON status")
+	verifyRemote := fs.Bool("verify", false, "Verify stored device token against graft-console")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -689,6 +596,13 @@ func cmdStatus(args []string) error {
 	}
 	_, tokErr := agent.LoadToken(cfg.TokenFile)
 	paired := tokErr == nil
+	var remoteCheck *agent.TokenVerifyResult
+	if *verifyRemote {
+		vCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		res := agent.VerifyAgentToken(vCtx, cfg)
+		cancel()
+		remoteCheck = &res
+	}
 	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBinary("bwrap"))
 	logsDir := agent.DefaultLogsDir(cfg)
 	auditDB := filepath.Join(logsDir, "agent.db")
@@ -717,7 +631,7 @@ func cmdStatus(args []string) error {
 		globalRulesPresent = true
 	}
 	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		payload := map[string]any{
 			"name":                 cfg.AgentName,
 			"agent_id":             cfg.AgentID,
 			"console_url":          cfg.ConsoleURL,
@@ -734,10 +648,21 @@ func cmdStatus(args []string) error {
 			"permissions_count":    len(cfg.Permissions),
 			"global_rules_present": globalRulesPresent,
 			"cli_only_ready":       true,
-		})
+		}
+		if remoteCheck != nil {
+			payload["remote_verify"] = remoteCheck
+		}
+		return json.NewEncoder(os.Stdout).Encode(payload)
 	}
-	fmt.Printf("name=%s agent_id=%s console=%s paired=%v max_mode=%s sandbox_tier=%s profiles=%d plugins=%d permissions=%d global_rules=%v operations=%d logs=%d logs_dir=%s\n",
-		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, cfg.MaxMode, tier, len(profiles), len(enabledPlugins), len(cfg.Permissions), globalRulesPresent, opsCount, logsCount, logsDir)
+	extra := ""
+	if remoteCheck != nil {
+		extra = fmt.Sprintf(" remote_valid=%v reachable=%v", remoteCheck.Valid, remoteCheck.Reachable)
+		if remoteCheck.ErrorCode != "" {
+			extra += " remote_error=" + remoteCheck.ErrorCode
+		}
+	}
+	fmt.Printf("name=%s agent_id=%s console=%s paired=%v%s max_mode=%s sandbox_tier=%s profiles=%d plugins=%d permissions=%d global_rules=%v operations=%d logs=%d logs_dir=%s\n",
+		cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, paired, extra, cfg.MaxMode, tier, len(profiles), len(enabledPlugins), len(cfg.Permissions), globalRulesPresent, opsCount, logsCount, logsDir)
 	return nil
 }
 
@@ -1447,6 +1372,9 @@ func cmdUIAPI(args []string) error {
 		return err
 	}
 	api.SetActivityStore(act)
+	tm := agent.NewTunnelManager(*cfgPath, version, hasBinary("bwrap"), func() *agent.ActivityStore { return act })
+	defer tm.Stop()
+	api.SetTunnelManager(tm)
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
