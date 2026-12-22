@@ -272,6 +272,15 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		ack.Error = fmt.Sprintf("stale config_sync revision %d <= applied revision %d", ev.Revision, appliedRev)
 		return current, ack
 	}
+	// Defense-in-depth lock: auto_update is strictly local-only (also TierImmutable in configspec).
+	for k := range ev.Patch {
+		if strings.EqualFold(strings.TrimSpace(k), "auto_update") {
+			ack.Status = "rejected"
+			ack.ErrorCode = string(toolspec.ErrCodeConfigImmutable)
+			ack.Error = "field \"auto_update\" is immutable over remote MCP: auto-update settings can only be modified locally"
+			return current, ack
+		}
+	}
 	baseMap := ConfigToRedactedMap(current)
 	plan := configspec.ClassifyConfigPatch(baseMap, ev.Patch)
 	if plan.SecretBlocked {
@@ -314,11 +323,12 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		ack.Error = err.Error()
 		return current, ack
 	}
-	// Preserve host-locked identity fields verbatim regardless of patch contents.
+	// Preserve host-locked identity and auto-update fields verbatim regardless of patch contents.
 	next.AgentID = current.AgentID
 	next.TokenFile = current.TokenFile
 	next.ConsoleURL = current.ConsoleURL
 	next.DataDir = current.DataDir
+	next.AutoUpdate = current.AutoUpdate
 	if next.AllowUnsandboxed && !current.AllowUnsandboxed {
 		ack.Status = "rejected"
 		ack.ErrorCode = string(toolspec.ErrCodeConfigImmutable)

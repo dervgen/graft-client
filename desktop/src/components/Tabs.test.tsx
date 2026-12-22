@@ -145,6 +145,33 @@ describe("Extracted settings tabs", () => {
     expect(onSave).toHaveBeenCalledWith(baseConfig, "Resource and logging settings saved locally.");
   });
 
+  it("renders auto-update controls and clears interval/window errors", () => {
+    const onClearError = vi.fn();
+    const onChangeCfg = vi.fn();
+    render(
+      <ResourcesTab
+        cfg={baseConfig}
+        logging={baseConfig.logging!}
+        cfgErrors={{ update_interval_hours: "Bad interval", maintenance_window: "Bad window" }}
+        isDirty={false}
+        saving={false}
+        onChangeCfg={onChangeCfg}
+        onClearError={onClearError}
+        onDiscard={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("Update Mode")).toHaveValue("apply");
+    expect(screen.getByText("Bad interval")).toBeInTheDocument();
+    expect(screen.getByText("Bad window")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Check Interval"), { target: { value: "12" } });
+    expect(onClearError).toHaveBeenCalledWith("update_interval_hours");
+    fireEvent.change(screen.getByLabelText("Maintenance Window (optional)"), { target: { value: "02:00-05:00" } });
+    expect(onClearError).toHaveBeenCalledWith("maintenance_window");
+    fireEvent.change(screen.getByLabelText("Update Mode"), { target: { value: "off" } });
+    expect(onChangeCfg).toHaveBeenCalled();
+  });
+
   it("renders DirectoriesTab mounts and removes allowed roots", () => {
     const onChangeCfg = vi.fn();
     render(

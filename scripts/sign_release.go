@@ -169,7 +169,13 @@ func cmdSign(args []string) error {
 	track := fs.String("track", "stable", "Release track (stable|canary)")
 	ver := fs.String("version", "", "Release version (e.g. 1.1.0)")
 	baseURL := fs.String("base-url", "", "HTTPS base URL where release binaries are hosted")
-	ttl := fs.Duration("ttl", 30*24*time.Hour, "Manifest validity duration")
+	ttl := fs.Duration("ttl", 14*24*time.Hour, "Manifest validity duration (max 720h for schema v2)")
+	schemaVer := fs.Int("schema-version", 2, "Manifest schema version (1 or 2)")
+	seq := fs.Uint64("seq", 0, "Strictly monotonic sequence number per track (required for schema v2)")
+	rolloutPct := fs.Int("rollout-percent", 100, "Staged rollout percentage (0..100)")
+	minFromVer := fs.String("min-from-version", "", "Optional minimum current version required to upgrade")
+	urgency := fs.String("urgency", "normal", "Release urgency (normal|security)")
+	notesURL := fs.String("notes-url", "", "Optional HTTPS release notes URL")
 	outPath := fs.String("out", "", "Output path for manifest.json (signature written to <out>.sig)")
 	allowLoopback := fs.Bool("allow-loopback-http", false, "Allow loopback http:// URLs for local tests")
 	var specs artifactList
@@ -208,6 +214,10 @@ func cmdSign(args []string) error {
 		if !ok || osName == "" || archName == "" {
 			return fmt.Errorf("invalid -artifact target %q (expected os/arch)", target)
 		}
+		info, stErr := os.Stat(filePath)
+		if stErr != nil {
+			return fmt.Errorf("stat %s: %w", filePath, stErr)
+		}
 		sum, err := hashFileSHA256(filePath)
 		if err != nil {
 			return fmt.Errorf("hash %s: %w", filePath, err)
@@ -217,15 +227,23 @@ func cmdSign(args []string) error {
 			Arch:   archName,
 			URL:    base + "/" + filepath.Base(filePath),
 			SHA256: sum,
+			Size:   info.Size(),
 		})
 	}
 	now := time.Now().UTC()
+	pct := *rolloutPct
 	manifest := agent.UpdateManifest{
-		Track:      *track,
-		Version:    *ver,
-		ReleasedAt: now,
-		ExpiresAt:  now.Add(*ttl),
-		Artifacts:  artifacts,
+		SchemaVersion:  *schemaVer,
+		Track:          *track,
+		Seq:            *seq,
+		Version:        *ver,
+		MinFromVersion: *minFromVer,
+		ReleasedAt:     now,
+		ExpiresAt:      now.Add(*ttl),
+		RolloutPercent: &pct,
+		Urgency:        *urgency,
+		NotesURL:       *notesURL,
+		Artifacts:      artifacts,
 	}
 	manifestRaw, sigHex, err := agent.BuildAndSignManifest(manifest, priv, now)
 	if err != nil {

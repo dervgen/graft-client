@@ -1,4 +1,4 @@
-import type { AgentConfig, LoggingConfig, PairingSnapshot } from "./env";
+import type { AgentConfig, AutoUpdateConfig, AutoUpdateStatus, LoggingConfig, PairingSnapshot } from "./env";
 
 export type Tab = "overview" | "proposals" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
@@ -52,6 +52,7 @@ export interface AgentStatus {
   tunnel_error?: string;
   connected_since?: string;
   external_tunnel_active?: boolean;
+  auto_update?: AutoUpdateStatus;
 }
 
 export const TAB_TITLES: Record<Tab, string> = {
@@ -61,6 +62,14 @@ export const TAB_TITLES: Record<Tab, string> = {
   resources: "Resources & Logging — graft-agent",
   directories: "Directory Access — graft-agent",
   git: "GitHub / GitLab — graft-agent",
+};
+
+export const DEFAULT_AUTO_UPDATE: Required<Pick<AutoUpdateConfig, "mode" | "track" | "check_interval_hours" | "maintenance_window" | "allow_prerelease">> = {
+  mode: "apply",
+  track: "stable",
+  check_interval_hours: 6,
+  maintenance_window: "",
+  allow_prerelease: false,
 };
 
 export const DEFAULT_LOGGING: Required<LoggingConfig> = {
@@ -224,6 +233,14 @@ export function validateConfigDraft(cfg: AgentConfig): Record<string, string> {
   const maxFile = cfg.logging?.max_file_mb ?? DEFAULT_LOGGING.max_file_mb;
   if (!Number.isFinite(maxFile) || maxFile < 1 || maxFile > 100) {
     errs.max_file_mb = "Must be between 1 and 100 MB.";
+  }
+  const updInterval = cfg.auto_update?.check_interval_hours ?? DEFAULT_AUTO_UPDATE.check_interval_hours;
+  if (!Number.isFinite(updInterval) || updInterval < 1 || updInterval > 168) {
+    errs.update_interval_hours = "Must be between 1 and 168 hours.";
+  }
+  const updWindow = (cfg.auto_update?.maintenance_window ?? "").trim();
+  if (updWindow && !/^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(updWindow)) {
+    errs.maintenance_window = "Use local HH:MM-HH:MM format (e.g. 02:00-05:00).";
   }
   return errs;
 }

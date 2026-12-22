@@ -107,11 +107,27 @@ func (h *HealthTracker) Snapshot() []HealthWarning {
 	return out
 }
 
-// CompareSemVer compares core major.minor.patch versions (ignoring leading "v" and "-prerelease").
+// IsDevVersion reports whether ver represents a local development or unversioned build.
+func IsDevVersion(ver string) bool {
+	s := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ver), "v")))
+	if s == "" || s == "dev" {
+		return true
+	}
+	if _, pre, ok := strings.Cut(s, "-"); ok {
+		pre = strings.SplitN(pre, "+", 2)[0]
+		if pre == "dev" || strings.HasPrefix(pre, "dev.") || strings.HasPrefix(pre, "dev-") {
+			return true
+		}
+	}
+	return false
+}
+
+// CompareSemVer compares SemVer 2.0.0 versions (ignoring leading "v" and "+build" metadata),
+// including prerelease precedence (e.g., 1.5.0-dev < 1.5.0-rc.1 < 1.5.0 < 1.5.1-canary.1 < 1.5.1-canary.2).
 // Returns -1 if a < b, 0 if equal/unparseable, +1 if a > b.
 func CompareSemVer(a, b string) int {
-	pa, okA := parseCoreSemVer(a)
-	pb, okB := parseCoreSemVer(b)
+	pa, preA, okA := parseSemVer(a)
+	pb, preB, okB := parseSemVer(b)
 	if !okA || !okB {
 		return 0
 	}
@@ -123,31 +139,88 @@ func CompareSemVer(a, b string) int {
 			return 1
 		}
 	}
-	return 0
+	return comparePrerelease(preA, preB)
 }
 
-func parseCoreSemVer(raw string) ([3]int, bool) {
-	var out [3]int
+// HasPrerelease reports whether raw is a valid SemVer string containing a prerelease identifier.
+func HasPrerelease(raw string) bool {
+	_, pre, ok := parseSemVer(raw)
+	return ok && pre != ""
+}
+
+func parseSemVer(raw string) (core [3]int, prerelease string, ok bool) {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "v"))
-	if s == "" || s == "dev" {
-		return out, false
+	if s == "" || strings.EqualFold(s, "dev") {
+		return core, "", false
 	}
-	if cut, _, ok := strings.Cut(s, "-"); ok {
+	if cut, _, hasBuild := strings.Cut(s, "+"); hasBuild {
 		s = cut
 	}
-	if cut, _, ok := strings.Cut(s, "+"); ok {
+	if cut, pre, hasPre := strings.Cut(s, "-"); hasPre {
 		s = cut
+		prerelease = strings.TrimSpace(pre)
+		if prerelease == "" {
+			return core, "", false
+		}
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 || len(parts) > 3 {
-		return out, false
+		return core, "", false
 	}
 	for i := range parts {
+		if parts[i] == "" {
+			return core, "", false
+		}
 		n, err := strconv.Atoi(parts[i])
 		if err != nil || n < 0 {
-			return out, false
+			return core, "", false
 		}
-		out[i] = n
+		core[i] = n
 	}
-	return out, true
+	return core, prerelease, true
+}
+
+func comparePrerelease(a, b string) int {
+	switch {
+	case a == "" && b == "":
+		return 0
+	case a == "":
+		return 1
+	case b == "":
+		return -1
+	}
+	ap := strings.Split(a, ".")
+	bp := strings.Split(b, ".")
+	for i := 0; i < len(ap) && i < len(bp); i++ {
+		ai, bi := ap[i], bp[i]
+		if ai == bi {
+			continue
+		}
+		an, aNum := strconv.Atoi(ai)
+		bn, bNum := strconv.Atoi(bi)
+		switch {
+		case aNum == nil && bNum == nil:
+			if an < bn {
+				return -1
+			}
+			return 1
+		case aNum == nil && bNum != nil:
+			return -1
+		case aNum != nil && bNum == nil:
+			return 1
+		default:
+			if ai < bi {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case len(ap) < len(bp):
+		return -1
+	case len(ap) > len(bp):
+		return 1
+	default:
+		return 0
+	}
 }

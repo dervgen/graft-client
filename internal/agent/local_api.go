@@ -82,6 +82,32 @@ func (s *LocalAPIServer) handleWorkerRestart(w http.ResponseWriter, _ *http.Requ
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "core"})
 }
 
+func (s *LocalAPIServer) handleUpdateCheck(w http.ResponseWriter, _ *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "update check requires `graft-agent daemon`")
+		return
+	}
+	if err := dc.RequestUpdateCheck(); err != nil {
+		httpx.WriteErrorJSON(w, http.StatusConflict, "update_unavailable", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requested": "check"})
+}
+
+func (s *LocalAPIServer) handleUpdateApply(w http.ResponseWriter, _ *http.Request) {
+	dc := s.getDaemon()
+	if dc == nil {
+		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "update apply requires `graft-agent daemon`")
+		return
+	}
+	if err := dc.RequestUpdateApply(); err != nil {
+		httpx.WriteErrorJSON(w, http.StatusConflict, "update_unavailable", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requested": "apply"})
+}
+
 // SetTunnelManager attaches an in-process TunnelManager for standalone `ui-api` Connect/Disconnect.
 func (s *LocalAPIServer) SetTunnelManager(tm *TunnelManager) {
 	s.actMu.Lock()
@@ -249,6 +275,8 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("GET /local/v1/netcheck", wrap(s.handleNetcheck))
 	mux.HandleFunc("GET /local/v1/incidents", wrap(s.handleIncidents))
 	mux.HandleFunc("POST /local/v1/worker/restart", wrap(s.handleWorkerRestart))
+	mux.HandleFunc("POST /local/v1/update/check", wrap(s.handleUpdateCheck))
+	mux.HandleFunc("POST /local/v1/update/apply", wrap(s.handleUpdateApply))
 	mux.HandleFunc("POST /local/v1/bugreport", wrap(s.handleBugreport))
 	mux.HandleFunc("GET /local/v1/config", wrap(s.handleGetConfig))
 	mux.HandleFunc("PUT /local/v1/config", wrap(s.handlePutConfig))
@@ -402,6 +430,14 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		resp["pending_approvals"] = snap.PendingApprovals
 		if !snap.TokenExpiresAt.IsZero() {
 			resp["token_expires_at"] = snap.TokenExpiresAt
+		}
+		if snap.AutoUpdate != nil {
+			resp["auto_update"] = snap.AutoUpdate
+		} else {
+			effAuto := cfg.EffectiveAutoUpdate()
+			effAuto.Mode = ResolveAutoUpdateMode(cfg, effAuto.Mode)
+			st, _ := LoadUpdateState(filepath.Join(cfg.DataDir, "state"))
+			resp["auto_update"] = st.Snapshot(effAuto, s.version)
 		}
 	} else if tm := s.getTunnel(); tm != nil {
 		ts := tm.Status()
@@ -818,6 +854,33 @@ func mergeConfigPatch(base Config, patch map[string]json.RawMessage) (Config, er
 		}
 	}
 
+	if raw, ok := patch["auto_update"]; ok {
+		if isJSONNull(raw) {
+			if base.AutoUpdate != nil && strings.TrimSpace(base.AutoUpdate.ManifestURL) != "" {
+				return Config{}, fmt.Errorf("%w: auto_update.manifest_url cannot be cleared via ui-api", errForbiddenConfigField)
+			}
+		} else {
+			var auPatch map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &auPatch); err != nil {
+				return Config{}, fmt.Errorf("auto_update must be an object: %w", err)
+			}
+			if mRaw, hasM := auPatch["manifest_url"]; hasM {
+				var nextURL string
+				if !isJSONNull(mRaw) {
+					if err := json.Unmarshal(mRaw, &nextURL); err != nil {
+						return Config{}, fmt.Errorf("auto_update.manifest_url must be a string: %w", err)
+					}
+				}
+				prevURL := ""
+				if base.AutoUpdate != nil {
+					prevURL = strings.TrimSpace(base.AutoUpdate.ManifestURL)
+				}
+				if strings.TrimSpace(nextURL) != prevURL {
+					return Config{}, fmt.Errorf("%w: auto_update.manifest_url cannot be modified via ui-api", errForbiddenConfigField)
+				}
+			}
+		}
+	}
 	baseBytes, err := json.Marshal(base)
 	if err != nil {
 		return Config{}, err
@@ -830,6 +893,7 @@ func mergeConfigPatch(base Config, patch map[string]json.RawMessage) (Config, er
 		"resources":    true,
 		"logging":      true,
 		"capabilities": true,
+		"auto_update":  true,
 	}
 	for k, v := range patch {
 		if nestedObjects[k] {

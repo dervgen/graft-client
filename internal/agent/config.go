@@ -41,6 +41,18 @@ type LoggingConfig struct {
 	Level         string `json:"level,omitempty"`          // "debug" | "info" (default) | "warn" | "error"
 }
 
+// AutoUpdateConfig controls background signed self-updates for graft-agent.
+// Auto-update is enabled by default ("apply") on daemon/service release builds and can be
+// opted out locally via "notify", "off", or the GRAFT_AUTO_UPDATE environment variable.
+type AutoUpdateConfig struct {
+	Mode               string `json:"mode,omitempty"`                 // "apply" (default) | "notify" | "off"
+	Track              string `json:"track,omitempty"`                // "stable" (default) | "canary"
+	ManifestURL        string `json:"manifest_url,omitempty"`         // optional HTTPS override
+	CheckIntervalHours int    `json:"check_interval_hours,omitempty"` // default 6 (1..168)
+	MaintenanceWindow  string `json:"maintenance_window,omitempty"`   // optional local "HH:MM-HH:MM"
+	AllowPrerelease    bool   `json:"allow_prerelease,omitempty"`     // stable defaults false; canary always allows
+}
+
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.
 type Config struct {
@@ -53,6 +65,7 @@ type Config struct {
 	AllowRemoteView         *bool                      `json:"allow_remote_view,omitempty"`
 	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
 	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`
+	AutoUpdate              *AutoUpdateConfig          `json:"auto_update,omitempty"`
 	Resources               ResourceConfig             `json:"resources"`
 	Logging                 LoggingConfig              `json:"logging"`
 	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`
@@ -162,6 +175,53 @@ func (c Config) RemoteViewEnabled() bool {
 	return c.AllowRemoteView == nil || *c.AllowRemoteView
 }
 
+// EffectiveAutoUpdate returns normalized auto-update settings with default-on values applied
+// (mode="apply", track="stable", check_interval_hours=6).
+func (c Config) EffectiveAutoUpdate() AutoUpdateConfig {
+	out := AutoUpdateConfig{
+		Mode:               "apply",
+		Track:              "stable",
+		CheckIntervalHours: 6,
+	}
+	if c.AutoUpdate != nil {
+		if m := strings.ToLower(strings.TrimSpace(c.AutoUpdate.Mode)); m != "" {
+			out.Mode = m
+		}
+		if t := strings.ToLower(strings.TrimSpace(c.AutoUpdate.Track)); t != "" {
+			out.Track = t
+		}
+		out.ManifestURL = strings.TrimSpace(c.AutoUpdate.ManifestURL)
+		if c.AutoUpdate.CheckIntervalHours > 0 {
+			out.CheckIntervalHours = c.AutoUpdate.CheckIntervalHours
+		}
+		out.MaintenanceWindow = strings.TrimSpace(c.AutoUpdate.MaintenanceWindow)
+		out.AllowPrerelease = c.AutoUpdate.AllowPrerelease
+	}
+	if out.Track == "canary" {
+		out.AllowPrerelease = true
+	}
+	return out
+}
+
+// ResolveAutoUpdateMode applies GRAFT_AUTO_UPDATE env override over config defaults.
+func ResolveAutoUpdateMode(cfg Config, fallback string) string {
+	if env := strings.ToLower(strings.TrimSpace(os.Getenv("GRAFT_AUTO_UPDATE"))); env != "" {
+		switch env {
+		case "apply", "notify", "off":
+			return env
+		}
+	}
+	if cfg.AutoUpdate != nil {
+		if m := strings.ToLower(strings.TrimSpace(cfg.AutoUpdate.Mode)); m != "" {
+			return m
+		}
+	}
+	if fb := strings.ToLower(strings.TrimSpace(fallback)); fb != "" {
+		return fb
+	}
+	return "apply"
+}
+
 // LoadConfig reads agent.json from path, returning DefaultConfig if absent.
 func LoadConfig(path string) (Config, error) {
 	if strings.TrimSpace(path) == "" {
@@ -231,6 +291,31 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.RemoteConfigMaxAutoTier != nil && (*cfg.RemoteConfigMaxAutoTier < 0 || *cfg.RemoteConfigMaxAutoTier > 1) {
 		return fmt.Errorf("agent: remote_config_max_auto_tier must be 0 or 1 (got %d)", *cfg.RemoteConfigMaxAutoTier)
+	}
+	if cfg.AutoUpdate != nil {
+		switch strings.ToLower(strings.TrimSpace(cfg.AutoUpdate.Mode)) {
+		case "", "apply", "notify", "off":
+		default:
+			return fmt.Errorf("agent: auto_update.mode must be apply, notify, or off (got %q)", cfg.AutoUpdate.Mode)
+		}
+		switch strings.ToLower(strings.TrimSpace(cfg.AutoUpdate.Track)) {
+		case "", "stable", "canary":
+		default:
+			return fmt.Errorf("agent: auto_update.track must be stable or canary (got %q)", cfg.AutoUpdate.Track)
+		}
+		if rawURL := strings.TrimSpace(cfg.AutoUpdate.ManifestURL); rawURL != "" {
+			if _, err := validateUpdateURL(rawURL, false); err != nil {
+				return fmt.Errorf("agent: auto_update.manifest_url invalid: %w", err)
+			}
+		}
+		if cfg.AutoUpdate.CheckIntervalHours != 0 && (cfg.AutoUpdate.CheckIntervalHours < 1 || cfg.AutoUpdate.CheckIntervalHours > 168) {
+			return fmt.Errorf("agent: auto_update.check_interval_hours must be between 1 and 168 (got %d)", cfg.AutoUpdate.CheckIntervalHours)
+		}
+		if w := strings.TrimSpace(cfg.AutoUpdate.MaintenanceWindow); w != "" {
+			if _, _, err := parseMaintenanceWindow(w); err != nil {
+				return fmt.Errorf("agent: auto_update.maintenance_window invalid: %w", err)
+			}
+		}
 	}
 	if cfg.Resources.MaxMemoryMB < 128 || cfg.Resources.MaxMemoryMB > 1048576 {
 		return fmt.Errorf("agent: resources.max_memory_mb must be between 128 and 1048576 (got %d)", cfg.Resources.MaxMemoryMB)

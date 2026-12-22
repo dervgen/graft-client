@@ -138,7 +138,7 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
   & (Join-Path $dst "graft-agent.exe") doctor
   ```
 
-> 也可以直接从公开的 [GitHub Releases `v1.5.0`](https://github.com/dervgen/graft-client/releases/tag/v1.5.0) 下载；更新检查示例：`graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.5.0/manifest.json --check`。问题反馈与交流请使用本仓库的 [Issues](https://github.com/dervgen/graft-client/issues) 与 [Discussions](https://github.com/dervgen/graft-client/discussions)。
+> 也可以直接从公开的 [GitHub Releases `v1.5.0`](https://github.com/dervgen/graft-client/releases/tag/v1.5.0) 下载；发行版 `daemon` / `service` 默认开启签名自动升级（默认每 6 小时检查 `https://graft.somlab.top/downloads/channels/stable/manifest.json`，空闲排空后切换并在崩溃时自动回滚；可通过 `graft-agent config set --auto-update notify|off` 或 `GRAFT_AUTO_UPDATE=off` 退出）。问题反馈与交流请使用本仓库的 [Issues](https://github.com/dervgen/graft-client/issues) 与 [Discussions](https://github.com/dervgen/graft-client/discussions)。
 
 ### 3.1 使用 Antigravity 直接完成安装（推荐）
 
@@ -264,9 +264,11 @@ graft-agent history --view commands --json
 graft-agent logs --lines 100 --level info
 graft-agent logs --follow
 
-# 轮换设备令牌（24h 双令牌宽限） / 检查签名更新 / 卸载
+# 轮换设备令牌（24h 双令牌宽限） / 检查或管理自动升级（默认开启） / 卸载
 graft-agent auth rotate
-graft-agent update --manifest-url https://graft.somlab.top/downloads/v1.5.0/manifest.json --check
+graft-agent update --status
+graft-agent update --check
+# 如需改为仅提醒或关闭：graft-agent config set --auto-update notify|off
 graft-agent service uninstall && graft-agent logout
 ```
 
@@ -288,7 +290,7 @@ graft-agent service uninstall && graft-agent logout
 | `doctor` | 检查 OS、`git`、`rg`、`bwrap`、沙箱档位、日志目录与可选 Electron 状态 |
 | `netcheck [--console <url>] [--json]` | 探测控制面可达性、协议版本与延迟 |
 | `bugreport [--out <path>] [--no-netcheck]` | 生成严格脱敏的诊断报告包（`0600`） |
-| `update --manifest-url <url> [--track stable\|canary] [--check] [--auto-update off\|notify\|apply] [--json]` | 校验证书化 Ed25519 签名清单与 SHA-256 并原子自更新（支持失败自动回滚） |
+| `update [--manifest-url <url>] [--track stable\|canary] [--check] [--status] [--now] [--rollback] [--auto-update apply\|notify\|off] [--json]` | 校验 Ed25519 签名清单与 SHA-256 并原子自更新（默认开启 `apply`，支持空闲排空、两阶段健康确认与自动回滚） |
 | `config <show\|set>` | 纯 CLI 查看/修改控制台 URL、内存/磁盘上限、`allowed_roots` 与日志策略 |
 | `history [--view ops\|sessions\|commands\|files\|prs] [--limit N] [--tool T] [--status S] [--session ID] [--workspace WS] [--repo R] [--path P] [--kind K] [--q Q] [--json] [--clear]` | 按视图查询、筛选或清空本地 SQLite 审计库（`agent.db`） |
 | `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |

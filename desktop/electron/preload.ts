@@ -21,6 +21,15 @@ export interface ProjectConfig {
   checkout_strategy?: "clone" | "direct";
 }
 
+export interface AutoUpdateConfig {
+  mode?: "apply" | "notify" | "off";
+  track?: "stable" | "canary";
+  manifest_url?: string;
+  check_interval_hours?: number;
+  maintenance_window?: string;
+  allow_prerelease?: boolean;
+}
+
 export interface AgentConfig {
   console_url: string;
   agent_id?: string;
@@ -29,6 +38,7 @@ export interface AgentConfig {
   max_mode: "read" | "write" | "exec";
   allow_unsandboxed_exec?: boolean;
   max_exec_concurrency: number;
+  auto_update?: AutoUpdateConfig;
   resources: ResourceConfig;
   logging?: LoggingConfig;
   allowed_roots?: string[];
@@ -233,6 +243,8 @@ const api = {
   daemonUp: () => ipcRenderer.invoke("graft:daemonUp"),
   daemonDown: () => ipcRenderer.invoke("graft:daemonDown"),
   daemonReload: (): Promise<{ ok: boolean; config: AgentConfig }> => ipcRenderer.invoke("graft:daemonReload"),
+  checkUpdate: (): Promise<{ ok: boolean; requested: string }> => ipcRenderer.invoke("graft:checkUpdate"),
+  applyUpdate: (): Promise<{ ok: boolean; requested: string }> => ipcRenderer.invoke("graft:applyUpdate"),
   listApprovals: (): Promise<{ approvals: PendingLocalApproval[] }> => ipcRenderer.invoke("graft:listApprovals"),
   decideApproval: (id: string, decision: "allow" | "deny"): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("graft:decideApproval", id, decision),

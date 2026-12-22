@@ -131,7 +131,7 @@ func TestSignedSelfUpdateVerifyApplyAndRollbackGuards(t *testing.T) {
 		AllowLoopbackHTTP: true,
 		TargetPath:        target,
 		AutoUpdateMode:    "apply",
-		SelfCheck:         func(context.Context, string) error { return nil },
+		SelfCheck:         func(context.Context, string, string) error { return nil },
 	}); err == nil {
 		t.Fatalf("expected sha256 mismatch rejected")
 	}
@@ -149,12 +149,12 @@ func TestSignedSelfUpdateVerifyApplyAndRollbackGuards(t *testing.T) {
 		AllowLoopbackHTTP: true,
 		TargetPath:        target,
 		AutoUpdateMode:    "apply",
-		SelfCheck:         func(context.Context, string) error { return errors.New("boom") },
+		SelfCheck:         func(context.Context, string, string) error { return errors.New("boom") },
 	}); err == nil {
 		t.Fatalf("expected self-check failure rejected")
 	}
 
-	// 7. Default notify mode reports update available without modifying target.
+	// 7. Explicit notify mode reports update available without modifying target.
 	notifyRes, err := RunSelfUpdate(context.Background(), UpdateOptions{
 		Track:             "stable",
 		CurrentVersion:    "1.1.0",
@@ -162,12 +162,13 @@ func TestSignedSelfUpdateVerifyApplyAndRollbackGuards(t *testing.T) {
 		TrustedPubKeys:    []ed25519.PublicKey{pub1},
 		AllowLoopbackHTTP: true,
 		TargetPath:        target,
+		AutoUpdateMode:    "notify",
 	})
 	if err != nil || !notifyRes.UpdateAvailable || notifyRes.Applied {
 		t.Fatalf("unexpected notify result: %+v err=%v", notifyRes, err)
 	}
 
-	// 8. Dual-key rotation: manifest signed by secondary key applies cleanly with .old backup swap.
+	// 8. Default mode (empty) is apply; dual-key rotation applies cleanly with .old backup swap.
 	makeManifest("canary", "1.3.0", wantSHA, time.Now().UTC().Add(time.Hour), priv2)
 	applyRes, err := RunSelfUpdate(context.Background(), UpdateOptions{
 		Track:             "canary",
@@ -176,12 +177,11 @@ func TestSignedSelfUpdateVerifyApplyAndRollbackGuards(t *testing.T) {
 		TrustedPubKeys:    []ed25519.PublicKey{pub1, pub2},
 		AllowLoopbackHTTP: true,
 		TargetPath:        target,
-		AutoUpdateMode:    "apply",
 		UseBackupSwap:     true,
-		SelfCheck:         func(context.Context, string) error { return nil },
+		SelfCheck:         func(context.Context, string, string) error { return nil },
 	})
-	if err != nil || !applyRes.Applied {
-		t.Fatalf("expected canary apply success: %+v err=%v", applyRes, err)
+	if err != nil || !applyRes.Applied || applyRes.Mode != "apply" {
+		t.Fatalf("expected canary default-on apply success: %+v err=%v", applyRes, err)
 	}
 	if raw, _ := os.ReadFile(target); string(raw) != string(payload) {
 		t.Fatalf("expected updated binary installed, got %q", string(raw))

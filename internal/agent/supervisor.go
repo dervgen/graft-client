@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -38,46 +40,71 @@ var supervisorBackoffSteps = []time.Duration{
 
 // SupervisorConfig configures the lightweight multi-process worker supervisor.
 type SupervisorConfig struct {
-	Executable       string
-	WorkerSubcommand []string
-	WorkerArgs       []string
-	ConfigPath       string
-	TokenFile        string
-	ConsoleURL       string
-	StateDir         string
-	Version          string
-	BinarySHA        string
-	MaxRestarts      int
-	RestartWindow    time.Duration
-	HangPingInterval time.Duration
-	HangTimeout      time.Duration
-	BeaconInterval   time.Duration
-	HTTPClient       *http.Client
-	Redactor         *telemetry.Redactor
-	Logger           *slog.Logger
-	Now              func() time.Time
+	Executable             string
+	WorkerSubcommand       []string
+	WorkerArgs             []string
+	ConfigPath             string
+	TokenFile              string
+	ConsoleURL             string
+	StateDir               string
+	Version                string
+	Commit                 string
+	AgentID                string
+	AutoUpdate             *AutoUpdateConfig
+	UpdatePubKeys          []ed25519.PublicKey
+	UpdateManifestURL      string
+	AllowUpdateLoopback    bool
+	DisableAutoUpdate      bool
+	ProcessArgs            []string
+	UpdateRestartFn        func(targetPath string, args []string) error
+	UpdateHTTPClient       *http.Client
+	UpdateSelfCheck        func(ctx context.Context, binaryPath, expectedVersion string) error
+	UpdateDiskFreeFn       func(path string) (uint64, error)
+	UpdateStartupJitterMin time.Duration
+	UpdateStartupJitterMax time.Duration
+	UpdateDrainTimeout     time.Duration
+	UpdateBusyRetryDelay   time.Duration
+	UpdateVerifyStability  time.Duration
+	UpdateVerifyWindow     time.Duration
+	BinarySHA              string
+	MaxRestarts            int
+	RestartWindow          time.Duration
+	HangPingInterval       time.Duration
+	HangTimeout            time.Duration
+	BeaconInterval         time.Duration
+	HTTPClient             *http.Client
+	Redactor               *telemetry.Redactor
+	Logger                 *slog.Logger
+	Now                    func() time.Time
 }
 
 // Supervisor owns agent.lock/token rotation/incidents.jsonl and supervises the `_worker core`
 // subprocess over Framed NDJSON stdin/stdout with crash-loop breaker and degraded beacon mode.
 type Supervisor struct {
-	cfg      SupervisorConfig
-	now      func() time.Time
-	httpCli  *http.Client
-	stderr   *RedactedStderrRing
-	restartC chan struct{}
-	beaconOn atomic.Bool
+	cfg         SupervisorConfig
+	now         func() time.Time
+	httpCli     *http.Client
+	stderr      *RedactedStderrRing
+	restartC    chan struct{}
+	beaconOn    atomic.Bool
+	restarting  atomic.Bool
+	updater     *UpdateScheduler
+	drainSeqGen atomic.Int64
 
-	mu           sync.Mutex
-	status       protocol.WorkerStatus
-	crashTimes   []time.Time
-	restartTimes []time.Time
-	beaconAcked  map[string]bool
-	versionSkew  bool
-	workerState  string
-	lastErr      string
-	activeCmd    *exec.Cmd
-	activeIPC    *IPCConn
+	mu             sync.Mutex
+	status         protocol.WorkerStatus
+	crashTimes     []time.Time
+	restartTimes   []time.Time
+	beaconAcked    map[string]bool
+	versionSkew    bool
+	workerState    string
+	lastErr        string
+	activeCmd      *exec.Cmd
+	activeIPC      *IPCConn
+	drainWaiters   map[int64]chan WorkerFrame
+	verifyCancel   func()
+	swapDoneCh     chan struct{}
+	updateHandedOf bool
 }
 
 // NewSupervisor creates a Supervisor initialized with safe RFC-0019 defaults.
@@ -106,19 +133,326 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 	if cfg.BinarySHA == "" && cfg.Executable != "" {
 		cfg.BinarySHA = BinarySHA256(cfg.Executable)
 	}
-	return &Supervisor{
-		cfg:         cfg,
-		now:         cfg.Now,
-		httpCli:     cfg.HTTPClient,
-		stderr:      NewRedactedStderrRing(WorkerStderrRingBytes, cfg.Redactor),
-		restartC:    make(chan struct{}, 1),
-		beaconAcked: make(map[string]bool),
+	if cfg.UpdateVerifyStability <= 0 {
+		cfg.UpdateVerifyStability = updateStabilityDuration
+	}
+	if cfg.UpdateVerifyWindow <= 0 {
+		cfg.UpdateVerifyWindow = updateVerifyWindow
+	}
+	s := &Supervisor{
+		cfg:          cfg,
+		now:          cfg.Now,
+		httpCli:      cfg.HTTPClient,
+		stderr:       NewRedactedStderrRing(WorkerStderrRingBytes, cfg.Redactor),
+		restartC:     make(chan struct{}, 1),
+		beaconAcked:  make(map[string]bool),
+		drainWaiters: make(map[int64]chan WorkerFrame),
 		status: protocol.WorkerStatus{
 			Role:              "core",
 			State:             "starting",
 			SupervisorVersion: cfg.Version,
 		},
 	}
+	if !cfg.DisableAutoUpdate && cfg.StateDir != "" {
+		effAuto := Config{AutoUpdate: cfg.AutoUpdate}.EffectiveAutoUpdate()
+		effAuto.Mode = ResolveAutoUpdateMode(Config{AutoUpdate: cfg.AutoUpdate}, effAuto.Mode)
+		pubKeys := cfg.UpdatePubKeys
+		if len(pubKeys) == 0 && DefaultUpdatePubKeys != "" {
+			if parsed, pErr := ParseEd25519PubKeys(DefaultUpdatePubKeys); pErr == nil {
+				pubKeys = parsed
+			}
+		}
+		manifestURL := effAuto.ManifestURL
+		if manifestURL == "" {
+			manifestURL = cfg.UpdateManifestURL
+		}
+		resolvedManifest := ResolveDefaultManifestURL(manifestURL, effAuto.Track)
+		if len(pubKeys) > 0 && resolvedManifest != "" {
+			s.updater = NewUpdateScheduler(UpdateSchedulerConfig{
+				StateDir:          cfg.StateDir,
+				ConfigPath:        cfg.ConfigPath,
+				Executable:        cfg.Executable,
+				ProcessArgs:       cfg.ProcessArgs,
+				Version:           cfg.Version,
+				Commit:            cfg.Commit,
+				AgentID:           cfg.AgentID,
+				AutoUpdate:        effAuto,
+				ManifestURL:       manifestURL,
+				PubKeys:           pubKeys,
+				AllowLoopbackHTTP: cfg.AllowUpdateLoopback,
+				StartupJitterMin:  cfg.UpdateStartupJitterMin,
+				StartupJitterMax:  cfg.UpdateStartupJitterMax,
+				DrainTimeout:      cfg.UpdateDrainTimeout,
+				BusyRetryDelay:    cfg.UpdateBusyRetryDelay,
+				HTTPClient:        cfg.UpdateHTTPClient,
+				SelfCheck:         cfg.UpdateSelfCheck,
+				DiskFreeFn:        cfg.UpdateDiskFreeFn,
+				DrainFn:           s.drainActiveWorker,
+				RestartFn: func(targetPath string, args []string) error {
+					s.mu.Lock()
+					s.updateHandedOf = true
+					s.mu.Unlock()
+					fn := cfg.UpdateRestartFn
+					if fn == nil {
+						fn = RestartSelf
+					}
+					err := fn(targetPath, args)
+					if err != nil {
+						s.mu.Lock()
+						s.updateHandedOf = false
+						s.mu.Unlock()
+					}
+					return err
+				},
+				OnStatus: func(snap UpdateStatusSnapshot) {
+					s.pushUpdateStatus(snap)
+				},
+				OnEvent: func(kind, summary string, detail map[string]any) {
+					s.recordIncident(kind, "warn", toolspec.ErrClassUnknown, summary, detail)
+				},
+				OnSwapDone: func() {
+					s.finishSwapWait()
+				},
+				Logger: cfg.Logger,
+				Now:    cfg.Now,
+			})
+		}
+	}
+	return s
+}
+
+// UpdateStatus returns the latest supervisor auto-update status snapshot (if enabled).
+func (s *Supervisor) UpdateStatus() *UpdateStatusSnapshot {
+	if s.updater == nil {
+		return nil
+	}
+	snap := s.updater.Status()
+	return &snap
+}
+
+func (s *Supervisor) pushUpdateStatus(snap UpdateStatusSnapshot) {
+	s.mu.Lock()
+	ipc := s.activeIPC
+	s.mu.Unlock()
+	if ipc != nil {
+		cp := snap
+		_ = ipc.Send(WorkerFrame{Type: "update_status", UpdateStatus: &cp})
+	}
+}
+
+func (s *Supervisor) finishSwapWait() {
+	s.restarting.Store(false)
+	s.mu.Lock()
+	ch := s.swapDoneCh
+	s.swapDoneCh = nil
+	s.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (s *Supervisor) beginSwapWait() {
+	s.mu.Lock()
+	if s.swapDoneCh == nil {
+		s.swapDoneCh = make(chan struct{})
+	}
+	s.mu.Unlock()
+	s.restarting.Store(true)
+}
+
+func (s *Supervisor) drainActiveWorker(ctx context.Context, toVersion string, timeout time.Duration) error {
+	s.mu.Lock()
+	ipc := s.activeIPC
+	if ipc == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	seq := s.drainSeqGen.Add(1)
+	ch := make(chan WorkerFrame, 1)
+	s.drainWaiters[seq] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.drainWaiters, seq)
+		s.mu.Unlock()
+	}()
+
+	deadline := s.now().Add(timeout)
+	if err := ipc.Send(WorkerFrame{
+		Type:       "drain_req",
+		Seq:        seq,
+		ToVersion:  toVersion,
+		DeadlineMS: deadline.UnixMilli(),
+	}); err != nil {
+		return err
+	}
+	s.beginSwapWait()
+	timer := time.NewTimer(timeout + 5*time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		s.finishSwapWait()
+		_ = ipc.Send(WorkerFrame{Type: "drain_abort", Seq: seq})
+		return ctx.Err()
+	case ack := <-ch:
+		if !ack.OK {
+			s.finishSwapWait()
+			return fmt.Errorf("%w: active_calls=%d running_tasks=%d", ErrUpdateBusy, ack.ActiveCalls, ack.RunningTasks)
+		}
+		// Worker confirmed idle and is exiting cleanly; wait for process exit before swap.
+		waitDeadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			s.mu.Lock()
+			stillRunning := s.activeCmd != nil
+			s.mu.Unlock()
+			if !stillRunning {
+				return nil
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		s.finishSwapWait()
+		return errors.New("supervisor: worker acknowledged drain but did not exit in time")
+	case <-timer.C:
+		s.finishSwapWait()
+		_ = ipc.Send(WorkerFrame{Type: "drain_abort", Seq: seq})
+		return fmt.Errorf("%w: drain timed out after %s", ErrUpdateBusy, timeout)
+	}
+}
+
+func (s *Supervisor) maybeConfirmPendingVerify(ctx context.Context, workerSHA string) {
+	if s.cfg.StateDir == "" {
+		return
+	}
+	st, err := LoadUpdateState(s.cfg.StateDir)
+	if err != nil || st.Phase != "pending_verify" {
+		return
+	}
+	if s.cfg.BinarySHA != "" && workerSHA != "" && s.cfg.BinarySHA != workerSHA {
+		return
+	}
+	s.mu.Lock()
+	if s.verifyCancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	vCtx, cancel := context.WithCancel(ctx)
+	s.verifyCancel = cancel
+	s.mu.Unlock()
+
+	safeGo("update_verify_stability", s.cfg.Logger, nil, func() {
+		defer func() {
+			s.mu.Lock()
+			s.verifyCancel = nil
+			s.mu.Unlock()
+		}()
+		timer := time.NewTimer(s.cfg.UpdateVerifyStability)
+		defer timer.Stop()
+		select {
+		case <-vCtx.Done():
+			return
+		case <-timer.C:
+		}
+		cur, lErr := LoadUpdateState(s.cfg.StateDir)
+		if lErr != nil || cur.Phase != "pending_verify" {
+			return
+		}
+		cur.Phase = "verified"
+		cur.LastGoodVersion = cur.ToVersion
+		cur.LastStatus = "verified"
+		cur.LastError = ""
+		cur.CrashCount = 0
+		backup := cur.BackupPath
+		cur.BackupPath = ""
+		if sErr := SaveUpdateState(s.cfg.StateDir, cur); sErr != nil {
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Warn("updater: failed to persist verified update state", "error", sErr)
+			}
+			return
+		}
+		if backup != "" {
+			_ = os.Remove(backup)
+		} else if s.cfg.Executable != "" {
+			CleanupOldBinary(s.cfg.Executable)
+		}
+		if s.cfg.Logger != nil {
+			s.cfg.Logger.Info("updater: verified updated binary after stability window", "version", cur.ToVersion)
+		}
+		if s.updater != nil {
+			s.updater.SyncFromState(cur)
+		}
+	})
+}
+
+func (s *Supervisor) cancelPendingVerifyTimer() {
+	s.mu.Lock()
+	fn := s.verifyCancel
+	s.verifyCancel = nil
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (s *Supervisor) handleVerifyCrashOrDeadline(exitCode int) (rolledBack bool, err error) {
+	if s.cfg.StateDir == "" {
+		return false, nil
+	}
+	st, lErr := LoadUpdateState(s.cfg.StateDir)
+	if lErr != nil || st.Phase != "pending_verify" {
+		return false, nil
+	}
+	s.cancelPendingVerifyTimer()
+	st.CrashCount++
+	deadlinePassed := !st.VerifyDeadline.IsZero() && !s.now().Before(st.VerifyDeadline)
+	shouldRollback := exitCode == ExitCodeConfigInvalid || st.CrashCount >= maxVerifyCrashCount || deadlinePassed
+	if !shouldRollback {
+		_ = SaveUpdateState(s.cfg.StateDir, st)
+		return false, nil
+	}
+	targetPath, rErr := ResolveUpdateTargetPath(s.cfg.Executable)
+	if rErr != nil {
+		return false, rErr
+	}
+	if rbErr := RollbackFromBackup(st.BackupPath, targetPath); rbErr != nil {
+		st.LastStatus = "error"
+		st.LastError = fmt.Sprintf("rollback failed after %d crashes: %v", st.CrashCount, rbErr)
+		_ = SaveUpdateState(s.cfg.StateDir, st)
+		s.recordIncident("self_update_rollback", "error", toolspec.ErrClassUnknown, "update_rollback_failed", map[string]any{
+			"from_version": st.FromVersion,
+			"to_version":   st.ToVersion,
+			"exit_code":    exitCode,
+			"error":        rbErr.Error(),
+		})
+		return false, rbErr
+	}
+	st.Phase = "rolled_back"
+	st.LastStatus = "rolled_back"
+	st.LastError = fmt.Sprintf("rolled back %s -> %s after crash_count=%d exit_code=%d", st.ToVersion, st.FromVersion, st.CrashCount, exitCode)
+	st.RecordFailedVersion(st.ToVersion)
+	st.BackupPath = ""
+	_ = SaveUpdateState(s.cfg.StateDir, st)
+	s.recordIncident("self_update_rollback", "warn", toolspec.ErrClassWorkerCrashLoop, "update_rolled_back", map[string]any{
+		"from_version": st.FromVersion,
+		"to_version":   st.ToVersion,
+		"crash_count":  st.CrashCount,
+		"exit_code":    exitCode,
+	})
+	if s.cfg.Logger != nil {
+		s.cfg.Logger.Error("updater: rolled back unhealthy release",
+			"from_version", st.FromVersion,
+			"to_version", st.ToVersion,
+			"crash_count", st.CrashCount,
+			"exit_code", exitCode,
+		)
+	}
+	restartFn := s.cfg.UpdateRestartFn
+	if restartFn == nil {
+		restartFn = RestartSelf
+	}
+	if err := restartFn(targetPath, s.cfg.ProcessArgs); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // WorkerStatus returns a thread-safe snapshot of current worker status.
@@ -187,6 +521,13 @@ func (s *Supervisor) recordIncident(kind, sev, errClass, summary string, detail 
 // exit code (78/79/80) halts automatic restarts (in which case degraded beacon mode keeps
 // diagnostic visibility alive until re-paired or stopped).
 func (s *Supervisor) Run(ctx context.Context) error {
+	if s.updater != nil {
+		updCtx, updCancel := context.WithCancel(ctx)
+		defer updCancel()
+		safeGo("supervisor_updater", s.cfg.Logger, nil, func() {
+			s.updater.Run(updCtx)
+		})
+	}
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -195,11 +536,44 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		s.mu.Lock()
+		handedOff := s.updateHandedOf
+		s.mu.Unlock()
+		if handedOff {
+			return nil
+		}
+		if s.restarting.Load() {
+			// Wait until the active binary swap finishes (exact signal, no blind timer race).
+			s.mu.Lock()
+			waitCh := s.swapDoneCh
+			s.mu.Unlock()
+			if waitCh != nil {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-waitCh:
+				}
+			}
+			s.mu.Lock()
+			handedOff = s.updateHandedOf
+			s.mu.Unlock()
+			if handedOff {
+				return nil
+			}
+			continue
+		}
 		now := s.now().UTC()
 		if exitCode == 0 && !hung {
+			s.cancelPendingVerifyTimer()
 			s.mu.Lock()
 			s.status.State = "stopped"
 			s.mu.Unlock()
+			return nil
+		}
+		if rb, rbErr := s.handleVerifyCrashOrDeadline(exitCode); rb {
+			if rbErr != nil {
+				return rbErr
+			}
 			return nil
 		}
 
@@ -389,6 +763,7 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 						"worker_version": f.WorkerVersion,
 					})
 				}
+				s.maybeConfirmPendingVerify(ctx, f.BinarySHA256)
 			case "pong":
 			case "status":
 				s.mu.Lock()
@@ -398,6 +773,34 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 				s.RestartWorker()
 			case "token_rotate_req":
 				s.handleDelegatedTokenRotate(ipc, f)
+			case "drain_ack":
+				s.mu.Lock()
+				w := s.drainWaiters[f.Seq]
+				s.mu.Unlock()
+				if w != nil {
+					select {
+					case w <- f:
+					default:
+					}
+				}
+			case "update_hint":
+				if s.updater != nil {
+					s.updater.NotifyHint(f.MinAgentVersion, f.RecommendedAgentVersion)
+				}
+			case "update_check_req":
+				if s.updater != nil {
+					s.updater.TriggerCheck(false)
+				}
+			case "update_apply_req":
+				if s.updater != nil {
+					s.updater.TriggerCheck(true)
+				}
+			case "update_config":
+				if s.updater != nil && f.UpdateConfig != nil {
+					eff := Config{AutoUpdate: f.UpdateConfig}.EffectiveAutoUpdate()
+					eff.Mode = ResolveAutoUpdateMode(Config{AutoUpdate: f.UpdateConfig}, eff.Mode)
+					s.updater.SetConfig(eff)
+				}
 			}
 		}
 	})
