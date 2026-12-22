@@ -182,7 +182,7 @@ func (c *RepoContract) Summary() *RepoContractSummary {
 		VerifyCount:   len(c.Verify),
 		Guidance:      c.Guidance,
 		Verify:        c.Verify,
-		Note:          "Untrusted repo-declared read/verify contract; verify commands are never auto-executed and must be run explicitly via run_command.",
+		Note:          "Untrusted repo-declared read/verify contract; verify commands are never auto-executed and must be run explicitly via semantic exec tools (run_tests, run_check, build_project, or run_recipe).",
 	}
 	if raw, err := json.Marshal(s); err == nil && len(raw) <= maxRepoContractSummaryBytes {
 		return s

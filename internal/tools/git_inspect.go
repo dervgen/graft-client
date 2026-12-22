@@ -203,7 +203,7 @@ func (e *Executor) execGitConflicts(ctx context.Context, ws workspace.Workspace,
 		"truncated":      truncated,
 	}
 	if len(conflicts) > 0 {
-		resp["hint"] = "Inspect conflicted line ranges via read_file, resolve with edit_file (removing all <<<<<<<, =======, and >>>>>>> markers), verify tests with run_command, then call github_rebase(action=\"continue\")."
+		resp["hint"] = "Inspect conflicted line ranges via read_file, resolve with edit_file (removing all <<<<<<<, =======, and >>>>>>> markers), verify tests with run_tests or run_check, then call github_rebase(action=\"continue\")."
 	}
 	return jsonResultWithTelemetry(resp, CallTelemetry{
 		Action:    "conflicts",
