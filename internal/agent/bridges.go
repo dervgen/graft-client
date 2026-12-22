@@ -17,6 +17,7 @@ import (
 type WiredBridges struct {
 	HasForker       bool
 	HasGitHub       bool
+	HasGitLab       bool
 	HasInitEnv      bool
 	HasRemoteRunner bool
 	HasFleetStore   bool
@@ -32,6 +33,7 @@ func DefaultWiredBridges() WiredBridges {
 	return WiredBridges{
 		HasForker:       true,
 		HasGitHub:       true,
+		HasGitLab:       true,
 		HasInitEnv:      true,
 		HasRemoteRunner: true,
 		HasFleetStore:   true,
@@ -51,6 +53,11 @@ func EffectiveCapabilities(requested protocol.AgentCapabilities, wired WiredBrid
 		eff.AllowGitHub = false
 		eff.AllowGitHubRead = false
 		eff.AllowGitHubWrite = false
+	}
+	if !wired.HasGitLab {
+		eff.AllowGitLab = false
+		eff.AllowGitLabRead = false
+		eff.AllowGitLabWrite = false
 	}
 	if !wired.HasInitEnv {
 		eff.AllowInitEnv = false
@@ -128,6 +135,7 @@ type RuntimeBridges struct {
 	Forker        tools.WorkspaceForker
 	MirrorLister  func(ctx context.Context) []string
 	GitHub        tools.GitHubBridge
+	GitLab        tools.GitHubBridge
 	GitHosts      *GitHostStore
 	InitEnv       tools.InitEnvBridge
 	RemoteRunner  tools.RemoteRunnerBridge
@@ -180,6 +188,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	var gitHosts *GitHostStore
 	var ghLocal *localGitHubBridge
 	var ghBridge tools.GitHubBridge
+	var glBridge tools.GitHubBridge
 	if stateDir != "" {
 		gitHosts, err = NewGitHostStore(stateDir)
 		if err != nil {
@@ -188,6 +197,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		if reg != nil && cfg.DataDir != "" {
 			ghLocal = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
 			ghBridge = ghLocal
+			glBridge = newLocalGitLabBridge(cfg.DataDir, reg, gitHosts)
 		}
 	}
 	var fleetBridge *localFleetSyncBridge
@@ -211,6 +221,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	wired := DefaultWiredBridges()
 	wired.HasForker = forker != nil
 	wired.HasGitHub = ghBridge != nil
+	wired.HasGitLab = glBridge != nil
 	wired.HasInitEnv = initEnv != nil
 	wired.HasRemoteRunner = rrStore != nil
 	wired.HasFleetStore = fleets != nil
@@ -243,6 +254,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		Forker:        forkerIface,
 		MirrorLister:  mirrorLister,
 		GitHub:        ghBridge,
+		GitLab:        glBridge,
 		GitHosts:      gitHosts,
 		InitEnv:       initEnv,
 		RemoteRunner:  rrStore,

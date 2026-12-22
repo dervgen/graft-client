@@ -11,7 +11,8 @@ const (
 	// HeaderCapVer negotiates fine-grained monotonic protocol capabilities (absent header = 1).
 	HeaderCapVer = "X-Graft-Cap-Ver"
 	// CapVerCurrent is the highest capability version implemented by this build.
-	CapVerCurrent = 3
+	// CapVer 4 is reserved for optional policy_sig_v1 (RFC-0016 §3); CapVer 5 adds remote config & E2E secret intake.
+	CapVerCurrent = 5
 
 	// AgentTokenPrefix prefixes per-agent device tokens issued by graft-console.
 	AgentTokenPrefix = "gagt1_"
@@ -147,31 +148,38 @@ const (
 
 // SSE event names emitted by graft-console to graft-agent and graft-web-plugin.
 const (
-	EventHello           = "hello"
-	EventPing            = "ping"
-	EventToolCall        = "tool_call"
-	EventCallCancel      = "call_cancel"
-	EventTaskKill        = "task_kill"
-	EventPolicySync      = "policy_sync"
-	EventAgentStatus     = "agent_status"
-	EventCallStarted     = "call_started"
-	EventCallChunk       = "call_chunk"
-	EventCallFinished    = "call_finished"
-	EventApprovalRequest = "approval_request"
-	EventApprovalDecided = "approval_decided"
-	EventPolicyUpdated   = "policy_updated"
+	EventHello            = "hello"
+	EventPing             = "ping"
+	EventToolCall         = "tool_call"
+	EventCallCancel       = "call_cancel"
+	EventTaskKill         = "task_kill"
+	EventPolicySync       = "policy_sync"
+	EventConfigSync       = "config_sync"
+	EventSecretSealedPush = "secret_sealed_push"
+	EventControlAction    = "control_action"
+	EventAgentStatus      = "agent_status"
+	EventCallStarted      = "call_started"
+	EventCallChunk        = "call_chunk"
+	EventCallFinished     = "call_finished"
+	EventApprovalRequest  = "approval_request"
+	EventApprovalDecided  = "approval_decided"
+	EventPolicyUpdated    = "policy_updated"
 )
 
 // AgentCapabilities mirrors the positive-polarity capability ceiling declared by an agent.
 type AgentCapabilities struct {
-	AllowFork        bool `json:"allow_fork"`
-	AllowGitHub      bool `json:"allow_github"`
-	AllowGitHubRead  bool `json:"allow_github_read"`
-	AllowGitHubWrite bool `json:"allow_github_write"`
-	AllowInitEnv     bool `json:"allow_initenv"`
-	AllowSSH         bool `json:"allow_ssh"`
-	AllowColab       bool `json:"allow_colab"`
-	AllowFleet       bool `json:"allow_fleet"`
+	AllowFork         bool `json:"allow_fork"`
+	AllowGitHub       bool `json:"allow_github"`
+	AllowGitHubRead   bool `json:"allow_github_read"`
+	AllowGitHubWrite  bool `json:"allow_github_write"`
+	AllowGitLab       bool `json:"allow_gitlab,omitempty"`
+	AllowGitLabRead   bool `json:"allow_gitlab_read,omitempty"`
+	AllowGitLabWrite  bool `json:"allow_gitlab_write,omitempty"`
+	AllowInitEnv      bool `json:"allow_initenv"`
+	AllowSSH          bool `json:"allow_ssh"`
+	AllowColab        bool `json:"allow_colab"`
+	AllowFleet        bool `json:"allow_fleet"`
+	AllowRemoteConfig bool `json:"allow_remote_config,omitempty"`
 }
 
 // ProjectSummary describes a registered local repository exposed by alias (never host path).
@@ -207,38 +215,41 @@ type HelloEvent struct {
 
 // AgentSummary is the public per-user summary of a connected or offline graft-agent.
 type AgentSummary struct {
-	ID              string              `json:"id"`
-	Name            string              `json:"name"`
-	UserID          string              `json:"user_id"`
-	OS              string              `json:"os"`
-	Arch            string              `json:"arch"`
-	Version         string              `json:"version"`
-	Status          AgentStatus         `json:"status"`
-	SandboxTier     SandboxTier         `json:"sandbox_tier"`
-	MaxMode         string              `json:"max_mode"`
-	Capabilities    AgentCapabilities   `json:"capabilities"`
-	AllowedCommands []string            `json:"allowed_commands,omitempty"`
-	CommandProfiles []string            `json:"command_profiles,omitempty"`
-	Plugins         []string            `json:"plugins,omitempty"`
-	PluginTools     []PluginToolSummary `json:"plugin_tools,omitempty"`
-	Projects        []ProjectSummary    `json:"projects,omitempty"`
-	Workspaces      []WorkspaceBrief    `json:"workspaces,omitempty"`
-	Labels          []string            `json:"labels,omitempty"`
-	ActiveCalls     int                 `json:"active_calls"`
-	RunningTasks    int                 `json:"running_tasks"`
-	FreeDiskBytes   uint64              `json:"free_disk_bytes,omitempty"`
-	RTTMillis       int64               `json:"rtt_ms,omitempty"`
-	ClockSkewMS     int64               `json:"clock_skew_ms,omitempty"`
-	CapVer          int                 `json:"cap_ver,omitempty"`
-	CapabilitiesExt []string            `json:"capabilities_ext,omitempty"`
-	HealthCodes     []string            `json:"health_codes,omitempty"`
-	ExpiresAt       time.Time           `json:"expires_at,omitzero"`
-	Ephemeral       bool                `json:"ephemeral,omitempty"`
-	Tags            []string            `json:"tags,omitempty"`
-	ApprovalStatus  string              `json:"approval_status,omitempty"`
-	LastHeartbeatAt time.Time           `json:"last_heartbeat_at,omitzero"`
-	ConnectedSince  time.Time           `json:"connected_since,omitzero"`
-	CreatedAt       time.Time           `json:"created_at,omitzero"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	UserID           string              `json:"user_id"`
+	OS               string              `json:"os"`
+	Arch             string              `json:"arch"`
+	Version          string              `json:"version"`
+	Status           AgentStatus         `json:"status"`
+	SandboxTier      SandboxTier         `json:"sandbox_tier"`
+	MaxMode          string              `json:"max_mode"`
+	Capabilities     AgentCapabilities   `json:"capabilities"`
+	AllowedCommands  []string            `json:"allowed_commands,omitempty"`
+	CommandProfiles  []string            `json:"command_profiles,omitempty"`
+	Plugins          []string            `json:"plugins,omitempty"`
+	PluginTools      []PluginToolSummary `json:"plugin_tools,omitempty"`
+	Projects         []ProjectSummary    `json:"projects,omitempty"`
+	Workspaces       []WorkspaceBrief    `json:"workspaces,omitempty"`
+	Labels           []string            `json:"labels,omitempty"`
+	ActiveCalls      int                 `json:"active_calls"`
+	RunningTasks     int                 `json:"running_tasks"`
+	FreeDiskBytes    uint64              `json:"free_disk_bytes,omitempty"`
+	RTTMillis        int64               `json:"rtt_ms,omitempty"`
+	ClockSkewMS      int64               `json:"clock_skew_ms,omitempty"`
+	CapVer           int                 `json:"cap_ver,omitempty"`
+	CapabilitiesExt  []string            `json:"capabilities_ext,omitempty"`
+	HealthCodes      []string            `json:"health_codes,omitempty"`
+	SealingPubkey    string              `json:"sealing_pubkey,omitempty"`
+	DesiredConfigRev int64               `json:"desired_config_rev,omitempty"`
+	AppliedConfigRev int64               `json:"applied_config_rev,omitempty"`
+	ExpiresAt        time.Time           `json:"expires_at,omitzero"`
+	Ephemeral        bool                `json:"ephemeral,omitempty"`
+	Tags             []string            `json:"tags,omitempty"`
+	ApprovalStatus   string              `json:"approval_status,omitempty"`
+	LastHeartbeatAt  time.Time           `json:"last_heartbeat_at,omitzero"`
+	ConnectedSince   time.Time           `json:"connected_since,omitzero"`
+	CreatedAt        time.Time           `json:"created_at,omitzero"`
 }
 
 // DeviceCodeRequest initiates pairing for either graft-agent or graft-web-plugin.
@@ -302,6 +313,9 @@ type AgentHeartbeatRequest struct {
 	CapabilitiesExt     []string            `json:"capabilities_ext,omitempty"`
 	HealthCodes         []string            `json:"health_codes,omitempty"`
 	LocalPolicyRevision int64               `json:"local_policy_revision,omitempty"`
+	SealingPubkey       string              `json:"sealing_pubkey,omitempty"`
+	AppliedConfigRev    int64               `json:"applied_config_rev,omitempty"`
+	ConfigSnapshotJSON  string              `json:"config_snapshot_json,omitempty"`
 }
 
 // AgentHeartbeatResponse acknowledges a heartbeat and advertises current policy revision.
@@ -309,6 +323,7 @@ type AgentHeartbeatResponse struct {
 	OK                     bool           `json:"ok"`
 	ServerTime             time.Time      `json:"server_time"`
 	PolicyRevision         int64          `json:"policy_revision,omitempty"`
+	DesiredConfigRev       int64          `json:"desired_config_rev,omitempty"`
 	RotateTokenRecommended bool           `json:"rotate_token_recommended,omitempty"`
 	TokenExpiresAt         time.Time      `json:"token_expires_at,omitzero"`
 	ApprovalStatus         string         `json:"approval_status,omitempty"`

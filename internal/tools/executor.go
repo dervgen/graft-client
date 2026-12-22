@@ -142,6 +142,7 @@ type CallResult struct {
 
 // Executor runs the 29 graft tools (11 core, 8 GitHub, init_workspace_env, 2 SSH, 4 Colab, and 3 Fleet/Review) against isolated workspaces.
 type Executor struct {
+	cfgMu              sync.RWMutex
 	cfg                ExecutorConfig
 	catalog            []ToolSpec
 	execSem            chan struct{}
@@ -242,6 +243,35 @@ func (e *Executor) RunningTaskIDs() []string {
 	return e.tasks.RunningIDs()
 }
 
+// ApplyRuntimeLimits atomically updates mutable runtime limits and command allowlists
+// during safe daemon hot-reload without restarting the process.
+// Changes to MaxExecConcurrency or SandboxTmpfsBytes still require a daemon restart.
+func (e *Executor) ApplyRuntimeLimits(maxMode workspace.PermissionMode, maxMemBytes, maxWSBytes int64, allowedCmds, profiles []string, customCmds []CustomCommandSpec) {
+	if e == nil {
+		return
+	}
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	if maxMode.Valid() {
+		e.cfg.MaxMode = maxMode
+	}
+	if maxMemBytes > 0 {
+		e.cfg.MaxMemoryBytes = maxMemBytes
+	}
+	if maxWSBytes > 0 {
+		e.cfg.MaxWorkspaceBytes = maxWSBytes
+	}
+	if len(allowedCmds) > 0 {
+		e.cfg.AllowedCommands = append([]string(nil), allowedCmds...)
+	}
+	if len(profiles) > 0 {
+		e.cfg.CommandProfiles = append([]string(nil), profiles...)
+	}
+	if customCmds != nil {
+		e.cfg.CustomCommands = append([]CustomCommandSpec(nil), customCmds...)
+	}
+}
+
 // KillTask sends cancellation to the background task identified by taskID if present.
 func (e *Executor) KillTask(taskID string) bool {
 	if e == nil || e.tasks == nil {
@@ -281,7 +311,10 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if !callerCeiling.Valid() {
 		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: invalid caller permission mode %q", callerCeiling), WorkspaceSnapshot{})
 	}
-	ceiling := workspace.CapMode(e.cfg.MaxMode, callerCeiling)
+	e.cfgMu.RLock()
+	maxMode := e.cfg.MaxMode
+	e.cfgMu.RUnlock()
+	ceiling := workspace.CapMode(maxMode, callerCeiling)
 	if !ceiling.Allows(spec.RequiredMode) {
 		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: tool %q requires %q mode (server/token ceiling is %q)", name, spec.RequiredMode, ceiling), WorkspaceSnapshot{})
 	}

@@ -332,6 +332,81 @@ func (s *GitHostStore) Add(in AddGitAccountInput) (GitAccountSummary, error) {
 	return rec.Summary, nil
 }
 
+// UpdateGitAccountInput mutates non-secret GitHub/GitLab account metadata.
+type UpdateGitAccountInput struct {
+	Label         *string  `json:"label,omitempty"`
+	RepoAllowlist []string `json:"repo_allowlist,omitempty"`
+	HasAllowlist  bool     `json:"has_allowlist,omitempty"`
+	IsDefault     *bool    `json:"is_default,omitempty"`
+}
+
+// Update modifies non-secret metadata for an existing GitHub/GitLab entry without exposing tokens.
+func (s *GitHostStore) Update(id string, in UpdateGitAccountInput) (GitAccountSummary, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.items[id]
+	if !ok {
+		return GitAccountSummary{}, ErrGitAccountNotFound
+	}
+	prev := cur
+	if in.Label != nil {
+		if lbl := strings.TrimSpace(*in.Label); lbl != "" {
+			cur.Summary.Label = lbl
+		}
+	}
+	if in.HasAllowlist {
+		cur.Summary.RepoAllowlist = slices.Clone(in.RepoAllowlist)
+	}
+	if in.IsDefault != nil {
+		cur.Summary.IsDefault = *in.IsDefault
+		if *in.IsDefault {
+			for k, existing := range s.items {
+				if k != id && existing.Summary.Provider == cur.Summary.Provider && existing.Summary.Host == cur.Summary.Host {
+					existing.Summary.IsDefault = false
+					s.items[k] = existing
+				}
+			}
+		}
+	}
+	cur.Summary.UpdatedAt = s.now()
+	s.items[id] = cur
+	if err := s.saveLocked(); err != nil {
+		s.items[id] = prev
+		return GitAccountSummary{}, err
+	}
+	res := cur.Summary
+	res.RepoAllowlist = slices.Clone(res.RepoAllowlist)
+	return res, nil
+}
+
+// RotateToken updates the encrypted token for an existing account ID in place.
+func (s *GitHostStore) RotateToken(id, newToken string) (GitAccountSummary, error) {
+	tok := strings.TrimSpace(newToken)
+	if len(tok) < 8 {
+		return GitAccountSummary{}, errors.New("agent: token must be at least 8 characters")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.items[id]
+	if !ok {
+		return GitAccountSummary{}, ErrGitAccountNotFound
+	}
+	prev := cur
+	cur.Token = tok
+	cur.Summary.MaskedHint = maskToken(tok)
+	cur.Summary.Status = "unverified"
+	cur.Summary.LastError = ""
+	cur.Summary.UpdatedAt = s.now()
+	s.items[id] = cur
+	if err := s.saveLocked(); err != nil {
+		s.items[id] = prev
+		return GitAccountSummary{}, err
+	}
+	res := cur.Summary
+	res.RepoAllowlist = slices.Clone(res.RepoAllowlist)
+	return res, nil
+}
+
 // Delete removes a stored GitHub/GitLab account by ID.
 func (s *GitHostStore) Delete(id string) error {
 	s.mu.Lock()

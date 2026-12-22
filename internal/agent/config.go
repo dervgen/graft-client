@@ -44,26 +44,27 @@ type LoggingConfig struct {
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.
 type Config struct {
-	ConsoleURL         string                     `json:"console_url"`
-	AgentID            string                     `json:"agent_id,omitempty"`
-	AgentName          string                     `json:"agent_name"`
-	DataDir            string                     `json:"data_dir,omitempty"`
-	MaxMode            string                     `json:"max_mode"`
-	AllowUnsandboxed   bool                       `json:"allow_unsandboxed_exec,omitempty"`
-	MaxExecConcurrency int                        `json:"max_exec_concurrency,omitempty"`
-	Resources          ResourceConfig             `json:"resources"`
-	Logging            LoggingConfig              `json:"logging"`
-	AllowedRoots       []string                   `json:"allowed_roots,omitempty"`
-	Capabilities       protocol.AgentCapabilities `json:"capabilities"`
-	AllowedCommands    []string                   `json:"allowed_commands,omitempty"`
-	CommandProfiles    []string                   `json:"command_profiles,omitempty"`
-	CustomCommands     []tools.CustomCommandSpec  `json:"custom_commands,omitempty"`
-	Permissions        []PermissionRule           `json:"permissions,omitempty"`
-	Plugins            map[string]PluginConfig    `json:"plugins,omitempty"`
-	GlobalRulesPath    string                     `json:"global_rules_path,omitempty"`
-	Projects           []ProjectConfig            `json:"projects,omitempty"`
-	Labels             []string                   `json:"labels,omitempty"`
-	TokenFile          string                     `json:"token_file,omitempty"`
+	ConsoleURL              string                     `json:"console_url"`
+	AgentID                 string                     `json:"agent_id,omitempty"`
+	AgentName               string                     `json:"agent_name"`
+	DataDir                 string                     `json:"data_dir,omitempty"`
+	MaxMode                 string                     `json:"max_mode"`
+	AllowUnsandboxed        bool                       `json:"allow_unsandboxed_exec,omitempty"`
+	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
+	RemoteConfigMaxAutoTier int                        `json:"remote_config_max_auto_tier,omitempty"`
+	Resources               ResourceConfig             `json:"resources"`
+	Logging                 LoggingConfig              `json:"logging"`
+	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`
+	Capabilities            protocol.AgentCapabilities `json:"capabilities"`
+	AllowedCommands         []string                   `json:"allowed_commands,omitempty"`
+	CommandProfiles         []string                   `json:"command_profiles,omitempty"`
+	CustomCommands          []tools.CustomCommandSpec  `json:"custom_commands,omitempty"`
+	Permissions             []PermissionRule           `json:"permissions,omitempty"`
+	Plugins                 map[string]PluginConfig    `json:"plugins,omitempty"`
+	GlobalRulesPath         string                     `json:"global_rules_path,omitempty"`
+	Projects                []ProjectConfig            `json:"projects,omitempty"`
+	Labels                  []string                   `json:"labels,omitempty"`
+	TokenFile               string                     `json:"token_file,omitempty"`
 }
 
 // DefaultConfigDir returns the OS-appropriate config directory for graft-agent.
@@ -211,6 +212,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.MaxExecConcurrency < 1 || cfg.MaxExecConcurrency > 32 {
 		return fmt.Errorf("agent: max_exec_concurrency must be between 1 and 32 (got %d)", cfg.MaxExecConcurrency)
+	}
+	if cfg.RemoteConfigMaxAutoTier < 0 || cfg.RemoteConfigMaxAutoTier > 1 {
+		return fmt.Errorf("agent: remote_config_max_auto_tier must be 0 or 1 (got %d)", cfg.RemoteConfigMaxAutoTier)
 	}
 	if cfg.Resources.MaxMemoryMB < 128 || cfg.Resources.MaxMemoryMB > 1048576 {
 		return fmt.Errorf("agent: resources.max_memory_mb must be between 128 and 1048576 (got %d)", cfg.Resources.MaxMemoryMB)
