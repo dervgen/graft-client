@@ -8,9 +8,12 @@ import (
 
 // Named capability flags exchanged via DeviceCodeRequest/AgentHeartbeatRequest.
 const (
-	CapSSEHelloV1   = "sse_hello_v1"
-	CapPolicyPullV1 = "policy_pull_v1"
-	CapTaskKillV1   = "task_kill_v1"
+	CapSSEHelloV1     = "sse_hello_v1"
+	CapPolicyPullV1   = "policy_pull_v1"
+	CapTaskKillV1     = "task_kill_v1"
+	CapTokenRotateV1  = "token_rotate_v1"
+	CapHealthReportV1 = "health_report_v1"
+	CapAuthKeyV1      = "auth_key_v1"
 
 	// MaxExtCaps bounds named capability flags accepted per device.
 	MaxExtCaps = 64

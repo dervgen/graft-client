@@ -11,17 +11,32 @@ const (
 	// HeaderCapVer negotiates fine-grained monotonic protocol capabilities (absent header = 1).
 	HeaderCapVer = "X-Graft-Cap-Ver"
 	// CapVerCurrent is the highest capability version implemented by this build.
-	CapVerCurrent = 2
+	CapVerCurrent = 3
 
 	// AgentTokenPrefix prefixes per-agent device tokens issued by graft-console.
 	AgentTokenPrefix = "gagt1_"
 	// PluginTokenPrefix prefixes per-plugin device tokens issued by graft-console.
 	PluginTokenPrefix = "gplg1_"
+	// AuthKeyPrefix prefixes headless pre-auth registration keys issued by graft-console.
+	AuthKeyPrefix = "gkey1_"
 
 	// DeviceCodeExpiresInSeconds bounds pending RFC 8628-style pairing requests.
 	DeviceCodeExpiresInSeconds = 600
 	// DevicePollIntervalSeconds advises pairing clients how often to poll.
 	DevicePollIntervalSeconds = 5
+
+	// DefaultAgentTokenTTL is the default lifetime for newly issued device tokens (180d).
+	DefaultAgentTokenTTL = 180 * 24 * time.Hour
+	// DefaultPrevTokenGrace keeps the prior token valid briefly during rotation (24h).
+	DefaultPrevTokenGrace = 24 * time.Hour
+	// DefaultEphemeralOfflineGC is the default offline grace window before GC revokes ephemeral agents.
+	DefaultEphemeralOfflineGC = 30 * time.Minute
+	// MinEphemeralOfflineGC bounds the shortest allowed ephemeral offline GC interval.
+	MinEphemeralOfflineGC = 5 * time.Minute
+	// MaxEphemeralOfflineGC bounds the longest allowed ephemeral offline GC interval.
+	MaxEphemeralOfflineGC = 24 * time.Hour
+	// DefaultRotateBeforeWindow recommends rotation when remaining token lifetime falls below 14 days.
+	DefaultRotateBeforeWindow = 14 * 24 * time.Hour
 
 	// DefaultHeartbeatInterval is the expected cadence for agent heartbeats.
 	DefaultHeartbeatInterval = 20 * time.Second
@@ -216,6 +231,11 @@ type AgentSummary struct {
 	ClockSkewMS     int64               `json:"clock_skew_ms,omitempty"`
 	CapVer          int                 `json:"cap_ver,omitempty"`
 	CapabilitiesExt []string            `json:"capabilities_ext,omitempty"`
+	HealthCodes     []string            `json:"health_codes,omitempty"`
+	ExpiresAt       time.Time           `json:"expires_at,omitzero"`
+	Ephemeral       bool                `json:"ephemeral,omitempty"`
+	Tags            []string            `json:"tags,omitempty"`
+	ApprovalStatus  string              `json:"approval_status,omitempty"`
 	LastHeartbeatAt time.Time           `json:"last_heartbeat_at,omitzero"`
 	ConnectedSince  time.Time           `json:"connected_since,omitzero"`
 	CreatedAt       time.Time           `json:"created_at,omitzero"`
@@ -280,15 +300,83 @@ type AgentHeartbeatRequest struct {
 	ClockSkewMS         int64               `json:"clock_skew_ms,omitempty"`
 	CapVer              int                 `json:"cap_ver,omitempty"`
 	CapabilitiesExt     []string            `json:"capabilities_ext,omitempty"`
+	HealthCodes         []string            `json:"health_codes,omitempty"`
 	LocalPolicyRevision int64               `json:"local_policy_revision,omitempty"`
 }
 
 // AgentHeartbeatResponse acknowledges a heartbeat and advertises current policy revision.
 type AgentHeartbeatResponse struct {
-	OK             bool           `json:"ok"`
-	ServerTime     time.Time      `json:"server_time"`
-	PolicyRevision int64          `json:"policy_revision,omitempty"`
-	ServerCaps     map[string]any `json:"server_caps,omitempty"`
+	OK                     bool           `json:"ok"`
+	ServerTime             time.Time      `json:"server_time"`
+	PolicyRevision         int64          `json:"policy_revision,omitempty"`
+	RotateTokenRecommended bool           `json:"rotate_token_recommended,omitempty"`
+	TokenExpiresAt         time.Time      `json:"token_expires_at,omitzero"`
+	ApprovalStatus         string         `json:"approval_status,omitempty"`
+	ServerCaps             map[string]any `json:"server_caps,omitempty"`
+}
+
+// TokenRotateResponse returns the newly minted device token and dual-token grace expiry.
+type TokenRotateResponse struct {
+	Token              string    `json:"token"`
+	TokenType          string    `json:"token_type"`
+	DeviceID           string    `json:"device_id"`
+	ExpiresAt          time.Time `json:"expires_at,omitzero"`
+	PrevTokenExpiresAt time.Time `json:"prev_token_expires_at,omitzero"`
+}
+
+// AuthKeyRegisterRequest registers a headless graft-agent using a gkey1_* pre-auth key.
+type AuthKeyRegisterRequest struct {
+	AuthKey          string            `json:"auth_key,omitempty"`
+	Name             string            `json:"name"`
+	OS               string            `json:"os,omitempty"`
+	Arch             string            `json:"arch,omitempty"`
+	Version          string            `json:"version,omitempty"`
+	SandboxTier      SandboxTier       `json:"sandbox_tier,omitempty"`
+	MaxMode          string            `json:"max_mode,omitempty"`
+	Capabilities     AgentCapabilities `json:"capabilities,omitempty"`
+	Labels           []string          `json:"labels,omitempty"`
+	Ephemeral        bool              `json:"ephemeral,omitempty"`
+	OfflineGCSeconds int64             `json:"offline_gc_seconds,omitempty"`
+	CapVer           int               `json:"cap_ver,omitempty"`
+	CapabilitiesExt  []string          `json:"capabilities_ext,omitempty"`
+}
+
+// AuthKeySummary exposes non-sensitive metadata about a pre-auth registration key.
+type AuthKeySummary struct {
+	ID            string    `json:"id"`
+	UserID        string    `json:"user_id"`
+	KeyPrefix     string    `json:"key_prefix"`
+	Description   string    `json:"description,omitempty"`
+	Reusable      bool      `json:"reusable"`
+	Ephemeral     bool      `json:"ephemeral"`
+	PreAuthorized bool      `json:"pre_authorized"`
+	MaxMode       string    `json:"max_mode"`
+	Tags          []string  `json:"tags,omitempty"`
+	MaxUses       int       `json:"max_uses"`
+	UsedCount     int       `json:"used_count"`
+	Revoked       bool      `json:"revoked"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	CreatedAt     time.Time `json:"created_at"`
+	CreatedBy     string    `json:"created_by,omitempty"`
+	LastUsedAt    time.Time `json:"last_used_at,omitzero"`
+}
+
+// CreateAuthKeyRequest creates a new gkey1_* pre-auth key scoped to the caller.
+type CreateAuthKeyRequest struct {
+	Description      string   `json:"description,omitempty"`
+	Reusable         bool     `json:"reusable"`
+	Ephemeral        bool     `json:"ephemeral"`
+	PreAuthorized    *bool    `json:"pre_authorized,omitempty"`
+	MaxMode          string   `json:"max_mode,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	MaxUses          int      `json:"max_uses,omitempty"`
+	ExpiresInSeconds int64    `json:"expires_in_seconds,omitempty"`
+}
+
+// CreateAuthKeyResponse returns the raw key exactly once alongside its metadata summary.
+type CreateAuthKeyResponse struct {
+	Key     string         `json:"key"`
+	AuthKey AuthKeySummary `json:"auth_key"`
 }
 
 // CallRequest is dispatched from graft-console to graft-agent over SSE.

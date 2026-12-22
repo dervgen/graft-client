@@ -56,6 +56,10 @@ func main() {
 		err = cmdStatus(args)
 	case "doctor":
 		err = cmdDoctor(args)
+	case "netcheck":
+		err = cmdNetcheck(args)
+	case "bugreport":
+		err = cmdBugreport(args)
 	case "config":
 		err = cmdConfig(args)
 	case "history":
@@ -81,7 +85,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|config|history|logs|plugin|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|netcheck|bugreport|config|history|logs|plugin|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -599,6 +603,105 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("plugins_configured=%d\n", len(cfg.Plugins))
 	fmt.Printf("global_rules=%s (%s)\n", agent.DefaultGlobalRulesPath(cfg), globalRulesStatus)
 	fmt.Printf("electron_ui=%s\n", electronStatus)
+	return nil
+}
+
+func cmdNetcheck(args []string) error {
+	fs := flag.NewFlagSet("netcheck", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	consoleURL := fs.String("console", "", "Override console URL")
+	asJSON := fs.Bool("json", false, "Emit JSON report")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	target := cfg.ConsoleURL
+	if strings.TrimSpace(*consoleURL) != "" {
+		target = strings.TrimSpace(*consoleURL)
+	}
+	tok, _ := agent.LoadToken(cfg.TokenFile)
+	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBinary("bwrap"))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rep := agent.RunNetcheck(ctx, agent.NetcheckOptions{
+		ConsoleURL:    target,
+		Token:         tok,
+		ClientVersion: version,
+		SandboxTier:   tier,
+		Timeout:       10 * time.Second,
+	})
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	fmt.Print(agent.FormatNetcheck(rep))
+	return nil
+}
+
+func cmdBugreport(args []string) error {
+	fs := flag.NewFlagSet("bugreport", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	outPath := fs.String("out", "", "Write redacted diagnostic bundle to file (0600)")
+	noNetcheck := fs.Bool("no-netcheck", false, "Skip live network probe")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	tok, _ := agent.LoadToken(cfg.TokenFile)
+	tier := agent.DetectDefaultSandboxTier(cfg.AllowUnsandboxed, hasBinary("bwrap"))
+	var nc *agent.NetcheckReport
+	var warnings []string
+	if !*noNetcheck && strings.TrimSpace(cfg.ConsoleURL) != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		rep := agent.RunNetcheck(ctx, agent.NetcheckOptions{
+			ConsoleURL:    cfg.ConsoleURL,
+			Token:         tok,
+			ClientVersion: version,
+			SandboxTier:   tier,
+			Timeout:       8 * time.Second,
+		})
+		cancel()
+		nc = &rep
+		warnings = rep.Warnings
+	}
+	if tok == "" {
+		warnings = append(warnings, protocol.HealthNotPaired)
+	}
+	var recent []agent.OperationRecord
+	logsDir := agent.DefaultLogsDir(cfg)
+	if act, _, aErr := openActivity(cfg, tok); aErr == nil {
+		if recs, _, qErr := act.QueryOperations(agent.OperationFilter{Limit: 20}); qErr == nil {
+			recent = recs
+		}
+		logsDir = act.Dir()
+		_ = act.Close()
+	}
+	res, err := agent.GenerateBugreport(agent.BugreportInput{
+		Config:        cfg,
+		ClientVersion: version,
+		SandboxTier:   string(tier),
+		Netcheck:      nc,
+		Warnings:      protocol.SanitizeHealthCodes(warnings),
+		RecentCalls:   recent,
+		LogPath:       filepath.Join(logsDir, "agent.log"),
+		ExtraSecrets:  []string{tok},
+		OutPath:       *outPath,
+	})
+	if err != nil {
+		return err
+	}
+	if res.OutPath != "" {
+		fmt.Printf("report_id=%s written=%s\n", res.ReportID, res.OutPath)
+		return nil
+	}
+	fmt.Print(res.Content)
 	return nil
 }
 
