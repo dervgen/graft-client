@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -102,6 +103,9 @@ func verifySocketDir(dir string) error {
 // ListenLocalSocket creates a 0600 Unix domain socket inside a 0700 directory
 // owned by the current user and enforces LOCAL_PEERCRED UID equality.
 func ListenLocalSocket(sockPath string) (net.Listener, error) {
+	if strings.TrimSpace(sockPath) == "" {
+		return nil, errors.New("agent: empty local socket path")
+	}
 	dir := filepath.Dir(sockPath)
 	if err := verifySocketDir(dir); err != nil {
 		return nil, err

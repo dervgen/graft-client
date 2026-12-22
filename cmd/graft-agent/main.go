@@ -435,7 +435,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
-	stateLock, err := atomicfile.AcquireDirLock(stateDir)
+	stateLock, err := atomicfile.AcquireDirLock(filepath.Join(stateDir, "agent.lock"))
 	if err != nil {
 		return fmt.Errorf("another graft-agent instance holds %s: %w", stateDir, err)
 	}

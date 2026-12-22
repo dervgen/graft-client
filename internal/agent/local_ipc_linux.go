@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -53,6 +54,9 @@ func (l *peerCredListener) Accept() (net.Conn, error) {
 // ListenLocalSocket creates a 0600 Unix domain socket inside a 0700 directory
 // and enforces SO_PEERCRED UID equality with the current process.
 func ListenLocalSocket(sockPath string) (net.Listener, error) {
+	if strings.TrimSpace(sockPath) == "" {
+		return nil, errors.New("agent: empty local socket path")
+	}
 	dir := filepath.Dir(sockPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
