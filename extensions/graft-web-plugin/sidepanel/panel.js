@@ -198,18 +198,27 @@
     }
   }
 
+  function nextWatchedForMode(prevEntry, nextMode) {
+    if (nextMode === "turbo") return true;
+    if (prevEntry && prevEntry.mode === "turbo") return false;
+    return Boolean(prevEntry && prevEntry.watched);
+  }
+
   async function refreshActiveTabInfo() {
     const seq = ++refreshSeq;
+    const prevActive = state.activeTabInfo;
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
       const tab = tabs && tabs[0];
       if (seq !== refreshSeq) return;
       if (!tab || typeof tab.id !== "number") {
+        if (prevActive && prevActive.cid) setFeedback("");
         state.activeTabInfo = null;
         return;
       }
       const info = extractConversationInfo(tab.url || "");
       if (!info) {
+        if (prevActive && prevActive.cid) setFeedback("");
         state.activeTabInfo = null;
         return;
       }
@@ -220,11 +229,18 @@
         if (reply && reply.ok) {
           attached = true;
           if (reply.title) liveTitle = sanitizeConversationTitle(reply.title);
+          else if (reply.cid === info.cid) liveTitle = "";
         }
       } catch (_err) {
         attached = false;
       }
       if (seq !== refreshSeq) return;
+      if (prevActive && prevActive.cid && prevActive.cid !== info.cid) {
+        setFeedback("");
+        if (liveTitle && liveTitle === prevActive.title) {
+          liveTitle = "";
+        }
+      }
       state.activeTabInfo = {
         tabId: tab.id,
         cid: info.cid,
@@ -341,9 +357,45 @@
       meta.append(watchBadge);
     }
 
+    const modeRow = document.createElement("div");
+    modeRow.className = "conv-mode-row";
     const modeLabel = document.createElement("div");
     modeLabel.className = "muted";
     modeLabel.textContent = tr("convModeLabel");
+    const modeMeta = document.createElement("div");
+    modeMeta.className = "conv-mode-meta";
+    const scopeBadge = document.createElement("span");
+    scopeBadge.className = policy.isOverride ? "badge-override" : "badge-inherit";
+    scopeBadge.textContent = policy.isOverride ? tr("convScopeOverride") : tr("convScopeGlobal");
+    modeMeta.append(scopeBadge);
+    if (policy.isOverride) {
+      const resetGlobalBtn = document.createElement("button");
+      resetGlobalBtn.type = "button";
+      resetGlobalBtn.className = "link-btn";
+      resetGlobalBtn.textContent = tr("convResetGlobalBtn");
+      resetGlobalBtn.addEventListener("click", async () => {
+        const res = await sendRuntimeMessage({
+          type: "SET_CONVERSATION_MODE",
+          cid: active.cid,
+          url: active.url,
+          title: active.title || (stored && stored.title) || "",
+          mode: "inherit",
+          watched: nextWatchedForMode(stored, "inherit"),
+        });
+        if (res && res.ok) {
+          setFeedback(
+            tr("convModeResetGlobal", {
+              cid: active.cid.slice(0, 8),
+              mode: modeShortLabel(state.settings.defaultMode),
+            }),
+          );
+        } else {
+          setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
+        }
+      });
+      modeMeta.append(resetGlobalBtn);
+    }
+    modeRow.append(modeLabel, modeMeta);
 
     const seg = document.createElement("div");
     seg.className = "segmented";
@@ -361,7 +413,7 @@
           url: active.url,
           title: active.title || (stored && stored.title) || "",
           mode,
-          watched: mode === "turbo" ? true : stored ? stored.watched : false,
+          watched: nextWatchedForMode(stored, mode),
         });
         if (res && res.ok) {
           setFeedback(tr("convModeSaved", { cid: active.cid.slice(0, 8), mode: modeShortLabel(mode) }));
@@ -415,7 +467,7 @@
     });
 
     actions.append(watchLabel, groupBtn);
-    els.activeConvBody.append(titleEl, meta, modeLabel, seg, actions);
+    els.activeConvBody.append(titleEl, meta, modeRow, seg, actions);
   }
 
   function renderConversationsList() {
@@ -454,8 +506,12 @@
           ? "badge-turbo"
           : policy.mode === "review"
             ? "badge-review"
-            : "badge-mode";
-      badge.textContent = modeShortLabel(policy.mode);
+            : policy.isOverride
+              ? "badge-mode"
+              : "badge-inherit";
+      badge.textContent = policy.isOverride
+        ? modeShortLabel(policy.mode)
+        : `${modeShortLabel(policy.mode)} · ${tr("convScopeGlobal")}`;
       top.append(titleSpan, badge);
 
       const controls = document.createElement("div");
@@ -478,7 +534,7 @@
           url: entry.url,
           title: entry.title,
           mode: nextMode,
-          watched: nextMode === "turbo" ? true : entry.watched,
+          watched: nextWatchedForMode(entry, nextMode),
         });
         if (res && res.ok) {
           setFeedback(tr("convModeSaved", { cid: entry.cid.slice(0, 8), mode: modeShortLabel(nextMode) }));
@@ -1189,6 +1245,17 @@
           }
         }
       });
+      if (chrome.tabs.onRemoved) {
+        chrome.tabs.onRemoved.addListener((tabId) => {
+          if (state.activeTabInfo && state.activeTabInfo.tabId === tabId) {
+            void (async () => {
+              await refreshActiveTabInfo();
+              renderActiveConversation();
+              renderHistory();
+            })();
+          }
+        });
+      }
     }
 
     bindEvents();

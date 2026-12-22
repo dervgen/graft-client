@@ -12,6 +12,7 @@ const {
 } = self.WebAntigravityModes;
 
 const KEEPALIVE_ALARM = "web-antigravity-keepalive";
+const AUTO_GROUPED_SESSION_KEY = "autoGroupedTabs";
 const VALID_STAT_FIELDS = new Set(["approved", "skipped", "dryRunHits"]);
 const VALID_LOG_ACTIONS = new Set(["approve", "skip", "dry_run"]);
 const VALID_DIAG_ACTIONS = new Set(["approve", "skip", "dry_run", "ignore"]);
@@ -21,6 +22,49 @@ const CONTENT_SCRIPT_ALLOWED_TYPES = new Set(["RECORD_OUTCOME", "SYNC_TAB_META"]
 const GEMINI_URL_PATTERNS = ["https://gemini.google.com/*"];
 let storageQueue = Promise.resolve();
 let protectionQueue = Promise.resolve();
+let autoGroupedMemory = {};
+let autoGroupedLoaded = false;
+
+function hasSessionStorage() {
+  return Boolean(
+    chrome.storage &&
+      chrome.storage.session &&
+      typeof chrome.storage.session.get === "function" &&
+      typeof chrome.storage.session.set === "function",
+  );
+}
+
+async function loadAutoGroupedTabs() {
+  if (!autoGroupedLoaded && hasSessionStorage()) {
+    try {
+      const stored = await chrome.storage.session.get(AUTO_GROUPED_SESSION_KEY);
+      const raw = stored && stored[AUTO_GROUPED_SESSION_KEY];
+      if (raw && typeof raw === "object") {
+        const clean = {};
+        for (const [k, v] of Object.entries(raw)) {
+          if (/^\d+$/.test(k) && v === true) clean[k] = true;
+        }
+        autoGroupedMemory = clean;
+      }
+    } catch (_err) {
+      // Ignore session storage errors and fall back to in-memory tracking.
+    }
+    autoGroupedLoaded = true;
+  }
+  return autoGroupedMemory;
+}
+
+async function saveAutoGroupedTabs(nextMap) {
+  autoGroupedMemory = nextMap;
+  autoGroupedLoaded = true;
+  if (hasSessionStorage()) {
+    try {
+      await chrome.storage.session.set({ [AUTO_GROUPED_SESSION_KEY]: nextMap });
+    } catch (_err) {
+      // Keep in-memory copy if session storage write fails transiently.
+    }
+  }
+}
 
 function enqueueProtectionTask(fn) {
   const run = async (prev) => {
@@ -225,10 +269,15 @@ function syncProtectionAndAlarm() {
       const settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
       const conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
       const tabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
+      const autoGrouped = { ...(await loadAutoGroupedTabs()) };
+      let autoChanged = false;
+      const seenGeminiTabIds = new Set();
 
       let anyNeedsKeepalive = false;
       for (const tab of tabs) {
         if (typeof tab.id !== "number") continue;
+        seenGeminiTabIds.add(tab.id);
+        const tabKey = String(tab.id);
         const info = extractConversationInfo(tab.url || "");
         const policy = resolveEffectivePolicy(settings, info ? info.cid : "", conversations);
         if (policy.shouldKeepalive) {
@@ -245,8 +294,55 @@ function syncProtectionAndAlarm() {
           }
         }
         if (policy.shouldGroup && info) {
-          await groupTab(tab, settings.tabGroupTitle);
+          const prevGroupId = tab.groupId;
+          const res = await groupTab(tab, settings.tabGroupTitle);
+          if (res.ok && prevGroupId !== res.groupId && !autoGrouped[tabKey]) {
+            autoGrouped[tabKey] = true;
+            autoChanged = true;
+          }
+        } else if (autoGrouped[tabKey]) {
+          // Only auto-ungroup tabs previously grouped by this extension and still inside our managed group.
+          try {
+            if (typeof tab.groupId === "number" && tab.groupId >= 0) {
+              const managedGroupId = await findOrCreateGroup(tab.windowId, settings.tabGroupTitle);
+              if (managedGroupId !== null && tab.groupId === managedGroupId) {
+                await chrome.tabs.ungroup(tab.id);
+              }
+            }
+          } catch (_err) {
+            // Ignore tab race errors.
+          }
+          delete autoGrouped[tabKey];
+          autoChanged = true;
         }
+      }
+
+      // Release auto-grouped tabs that closed or navigated away from Gemini.
+      for (const tabKey of Object.keys(autoGrouped)) {
+        const tabId = Number.parseInt(tabKey, 10);
+        if (seenGeminiTabIds.has(tabId)) continue;
+        try {
+          const tab = await chrome.tabs.get(tabId);
+          if (tab) {
+            if (typeof tab.groupId === "number" && tab.groupId >= 0) {
+              const managedGroupId = await findOrCreateGroup(tab.windowId, settings.tabGroupTitle);
+              if (managedGroupId !== null && tab.groupId === managedGroupId) {
+                await chrome.tabs.ungroup(tabId);
+              }
+            }
+            if (typeof tab.autoDiscardable === "boolean" && !tab.autoDiscardable) {
+              await chrome.tabs.update(tabId, { autoDiscardable: true });
+            }
+          }
+        } catch (_err) {
+          // Tab already closed.
+        }
+        delete autoGrouped[tabKey];
+        autoChanged = true;
+      }
+
+      if (autoChanged) {
+        await saveAutoGroupedTabs(autoGrouped);
       }
 
       if (chrome.alarms) {
@@ -425,25 +521,36 @@ async function removeConversation(message) {
   });
 
   if (message.ungroup) {
-    const storedSettings = await chrome.storage.local.get(STORAGE_KEYS.settings);
-    const settings = normalizeSettings(storedSettings[STORAGE_KEYS.settings]);
-    const tabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
-    for (const tab of tabs) {
-      if (typeof tab.id !== "number") continue;
-      const tabInfo = extractConversationInfo(tab.url || "");
-      if (!tabInfo || tabInfo.cid !== info.cid) continue;
-      try {
-        if (typeof tab.groupId === "number" && tab.groupId >= 0) {
-          const managedGroupId = await findOrCreateGroup(tab.windowId, settings.tabGroupTitle);
-          if (managedGroupId !== null && tab.groupId === managedGroupId) {
-            await chrome.tabs.ungroup(tab.id);
+    await enqueueProtectionTask(async () => {
+      const storedSettings = await chrome.storage.local.get(STORAGE_KEYS.settings);
+      const settings = normalizeSettings(storedSettings[STORAGE_KEYS.settings]);
+      const tabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
+      const autoGrouped = { ...(await loadAutoGroupedTabs()) };
+      let autoChanged = false;
+      for (const tab of tabs) {
+        if (typeof tab.id !== "number") continue;
+        const tabInfo = extractConversationInfo(tab.url || "");
+        if (!tabInfo || tabInfo.cid !== info.cid) continue;
+        try {
+          if (typeof tab.groupId === "number" && tab.groupId >= 0) {
+            const managedGroupId = await findOrCreateGroup(tab.windowId, settings.tabGroupTitle);
+            if (managedGroupId !== null && tab.groupId === managedGroupId) {
+              await chrome.tabs.ungroup(tab.id);
+            }
           }
+          if (autoGrouped[String(tab.id)]) {
+            delete autoGrouped[String(tab.id)];
+            autoChanged = true;
+          }
+          await chrome.tabs.update(tab.id, { autoDiscardable: true });
+        } catch (_err) {
+          // Ignore tab races.
         }
-        await chrome.tabs.update(tab.id, { autoDiscardable: true });
-      } catch (_err) {
-        // Ignore tab races.
       }
-    }
+      if (autoChanged) {
+        await saveAutoGroupedTabs(autoGrouped);
+      }
+    });
   }
   await syncProtectionAndAlarm();
   return { ok: true };
@@ -483,6 +590,14 @@ async function groupTabNow(message) {
       return { ok: false, error: "unsupported_tab_origin" };
     }
     const res = await groupTab(tab, settings.tabGroupTitle);
+    if (res.ok) {
+      // Explicit manual grouping opts this tab out of automatic ungrouping.
+      const autoGrouped = { ...(await loadAutoGroupedTabs()) };
+      if (autoGrouped[String(tabId)]) {
+        delete autoGrouped[String(tabId)];
+        await saveAutoGroupedTabs(autoGrouped);
+      }
+    }
     return { ...res, title: settings.tabGroupTitle };
   });
 }
@@ -529,11 +644,19 @@ if (chrome.alarms) {
 }
 
 if (chrome.tabs) {
-  chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-    if (!tab || !tab.url || !tab.url.startsWith("https://gemini.google.com/")) return;
-    if (changeInfo.url || changeInfo.status === "complete") {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!changeInfo.url && changeInfo.status !== "complete") return;
+    const isGemini = Boolean(tab && typeof tab.url === "string" && tab.url.startsWith("https://gemini.google.com/"));
+    if (isGemini) {
       void syncProtectionAndAlarm();
+      return;
     }
+    void (async () => {
+      const autoGrouped = await loadAutoGroupedTabs();
+      if (autoGrouped[String(tabId)]) {
+        await syncProtectionAndAlarm();
+      }
+    })();
   });
   chrome.tabs.onRemoved.addListener(() => {
     void syncProtectionAndAlarm();

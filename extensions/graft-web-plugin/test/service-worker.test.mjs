@@ -97,7 +97,12 @@ function createSWHarness(initial = {}) {
       update: async (windowId, props) => updatedWindows.push({ windowId, props }),
     },
     tabs: {
-      query: async () => tabs.map((t) => ({ ...t })),
+      query: async (q) => {
+        if (q && Array.isArray(q.url) && q.url.includes("https://gemini.google.com/*")) {
+          return tabs.filter((t) => typeof t.url === "string" && t.url.startsWith("https://gemini.google.com/")).map((t) => ({ ...t }));
+        }
+        return tabs.map((t) => ({ ...t }));
+      },
       get: async (id) => tabs.find((t) => t.id === id),
       create: async (opts) => {
         const created = { id: 900 + createdTabs.length, windowId: 10, groupId: -1, autoDiscardable: true, ...opts };
@@ -406,4 +411,46 @@ test("service-worker truncates oversized legacy logs on install and self-clears 
   sw.tabs.length = 0;
   await sw.fireAlarm("web-antigravity-keepalive");
   assert.equal(sw.alarms.has("web-antigravity-keepalive"), false);
+});
+
+test("service-worker auto-ungroups extension-grouped tabs on SPA switch or leaving Gemini while preserving manual groups", async () => {
+  const sw = createSWHarness({
+    settings: { enabled: true, autoTabGroup: true, tabGroupTitle: "Web Antigravity", preventTabDiscard: true },
+    conversations: {
+      conv_turbo_a: { cid: "conv_turbo_a", mode: "turbo", watched: true, url: "https://gemini.google.com/app/conv_turbo_a" },
+    },
+    tabs: [
+      { id: 21, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/conv_turbo_a" },
+      { id: 22, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app/conv_manual" },
+    ],
+  });
+
+  // 1. Auto-group turbo tab 21.
+  await sw.invoke({ type: "SYNC_PROTECTION_NOW" });
+  const managedGroupId = sw.tabs[0].groupId;
+  assert.notEqual(managedGroupId, -1);
+  assert.equal(sw.tabs[0].autoDiscardable, false);
+
+  // 2. Manually group non-turbo tab 22; subsequent sync must NOT yank tab 22 out.
+  await sw.invoke({ type: "GROUP_TAB_NOW", tabId: 22 });
+  assert.equal(sw.tabs[1].groupId, managedGroupId);
+  await sw.invoke({ type: "SYNC_PROTECTION_NOW" });
+  assert.equal(sw.tabs[1].groupId, managedGroupId, "manually grouped tab must stay grouped");
+
+  // 3. SPA-switch tab 21 from turbo to an unwatched conversation -> ungroups tab 21 and restores autoDiscardable.
+  sw.tabs[0].url = "https://gemini.google.com/app/conv_plain_b";
+  await sw.fireTabUpdated(21, { url: sw.tabs[0].url }, sw.tabs[0]);
+  assert.equal(sw.tabs[0].groupId, -1, "auto-grouped tab must ungroup when switched to unwatched chat");
+  assert.equal(sw.tabs[0].autoDiscardable, true);
+  assert.equal(sw.tabs[1].groupId, managedGroupId);
+
+  // 4. Switch tab 21 back to turbo (re-auto-grouped), then simulate navigating away from Gemini.
+  sw.tabs[0].url = "https://gemini.google.com/app/conv_turbo_a";
+  await sw.fireTabUpdated(21, { url: sw.tabs[0].url }, sw.tabs[0]);
+  assert.equal(sw.tabs[0].groupId, managedGroupId);
+  sw.tabs[0].url = "https://example.com/";
+  await sw.fireTabUpdated(21, { status: "complete" }, { id: 21, windowId: 1 });
+  assert.equal(sw.tabs[0].groupId, -1, "auto-grouped tab must ungroup after navigating away from Gemini");
+  assert.equal(sw.tabs[0].autoDiscardable, true, "autoDiscardable must restore after navigating away from Gemini");
+  assert.equal(sw.tabs[1].groupId, managedGroupId);
 });

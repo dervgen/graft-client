@@ -504,3 +504,48 @@ test("sidepanel serializes overlapping settings writes, rolls back failed watchC
   assert.match(textOf(p.byId.get("active-conv-body")), /fresh_tab/);
   assert.doesNotMatch(textOf(p.byId.get("active-conv-body")), /stale_tab/);
 });
+
+test("sidepanel shows global/override scope, resets to global, clears stale feedback on cid switch, and clears turbo auto-watch", async () => {
+  const p = await createPanelHarness({
+    settings: { enabled: true, defaultMode: "auto", language: "en" },
+    conversations: {
+      conv_turbo: { cid: "conv_turbo", mode: "turbo", watched: true, url: "https://gemini.google.com/app/conv_turbo", title: "Turbo Chat" },
+      conv_watched_auto: { cid: "conv_watched_auto", mode: "auto", watched: true, url: "https://gemini.google.com/app/conv_watched_auto", title: "Manual Watch" },
+    },
+    tabsQueryHandler: async () => [{ id: 1, url: "https://gemini.google.com/app/conv_turbo", title: "Turbo Chat" }],
+  });
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ");
+
+  // Override conversation displays Override badge and Use global reset button.
+  assert.match(textOf(p.byId.get("active-conv-body")), /Override/);
+  const segBtns = findByClass(p.byId.get("active-conv-body"), "seg-btn");
+  const autoBtn = segBtns.find((b) => b.textContent === "Auto");
+  assert.ok(autoBtn);
+  await autoBtn.dispatch("click");
+  const leaveTurboMsg = p.sentMessages.at(-1);
+  assert.equal(leaveTurboMsg.type, "SET_CONVERSATION_MODE");
+  assert.equal(leaveTurboMsg.mode, "auto");
+  assert.equal(leaveTurboMsg.watched, false, "leaving turbo must clear turbo-implied watched flag");
+  assert.match(p.byId.get("feedback").textContent, /conv_tur/);
+
+  // Switching to an unconfigured chat clears stale feedback, shows Global default, and suppresses stale previous title.
+  p.setTabsQueryHandler(async () => [{ id: 1, url: "https://gemini.google.com/app/conv_fresh", title: "Turbo Chat" }]);
+  await p.emitTabActivated();
+  assert.equal(p.byId.get("feedback").textContent, "", "feedback from previous chat must clear on cid switch");
+  assert.match(textOf(p.byId.get("active-conv-body")), /Global default/);
+  assert.doesNotMatch(textOf(p.byId.get("active-conv-body")), /Turbo Chat/, "stale title from previous cid must not carry over");
+
+  // Switching away from a non-turbo manually watched conversation preserves watched: true.
+  p.setTabsQueryHandler(async () => [{ id: 2, url: "https://gemini.google.com/app/conv_watched_auto", title: "Manual Watch" }]);
+  await p.emitTabActivated();
+  const askBtn = findByClass(p.byId.get("active-conv-body"), "seg-btn").find((b) => b.textContent === "Ask");
+  await askBtn.dispatch("click");
+  assert.equal(p.sentMessages.at(-1).watched, true, "manual watched flag on non-turbo chat must stay true");
+
+  // Clicking "Use global" resets an overridden conversation back to inherit.
+  const resetGlobalBtn = findByClass(p.byId.get("active-conv-body"), "link-btn")[0];
+  assert.ok(resetGlobalBtn);
+  await resetGlobalBtn.dispatch("click");
+  assert.equal(p.sentMessages.at(-1).mode, "inherit");
+  assert.equal(p.sentMessages.at(-1).watched, true);
+});
