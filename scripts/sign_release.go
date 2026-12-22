@@ -252,14 +252,50 @@ func cmdSign(args []string) error {
 	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(*outPath, manifestRaw, 0o644); err != nil {
+	// Publish signature atomically before manifest so polling clients never see a new manifest
+	// paired with a stale or half-written .sig file.
+	sigPath := *outPath + ".sig"
+	if err := writeFileAtomic(sigPath, sigHex, 0o644); err != nil {
 		return err
 	}
-	sigPath := *outPath + ".sig"
-	if err := os.WriteFile(sigPath, sigHex, 0o644); err != nil {
+	if err := writeFileAtomic(*outPath, manifestRaw, 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("signed manifest=%s sig=%s version=%s track=%s artifacts=%d\n", *outPath, sigPath, manifest.Version, manifest.Track, len(artifacts))
+	return nil
+}
+
+func writeFileAtomic(dst string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".sign-release-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 

@@ -105,6 +105,7 @@ type Runner struct {
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	onUpdateHint         func(minVer, recVer string)
 	draining             atomic.Bool
+	drainGen             atomic.Uint64
 	tokenExpiresAt       time.Time
 	healthTracker        *HealthTracker
 	deps                 *DependencyTracker
@@ -627,10 +628,25 @@ func (r *Runner) SetUpdateHintHandler(fn func(minVer, recVer string)) {
 }
 
 // WaitIdleAndDrain rejects new incoming tool calls and waits until active calls and running tasks
-// reach zero (or ctx/deadline expires). On timeout, draining is cleared so the worker resumes normally.
+// reach zero (or ctx/deadline expires, or AbortDrain cancels the drain). On timeout/cancel,
+// draining is cleared only if no newer drain generation started.
 func (r *Runner) WaitIdleAndDrain(ctx context.Context, deadline time.Time) (activeCalls, runningTasks int, ok bool) {
+	gen := r.drainGen.Add(1)
 	r.draining.Store(true)
+	clearIfCurrent := func() {
+		if r.drainGen.Load() == gen {
+			r.draining.Store(false)
+		}
+	}
 	for {
+		if !r.draining.Load() || r.drainGen.Load() != gen {
+			active := r.ActiveCalls()
+			var tasks int
+			if r.exec != nil {
+				tasks = len(r.exec.RunningTaskIDs())
+			}
+			return active, tasks, false
+		}
 		active := r.ActiveCalls()
 		var tasks int
 		if r.exec != nil {
@@ -640,14 +656,14 @@ func (r *Runner) WaitIdleAndDrain(ctx context.Context, deadline time.Time) (acti
 			return 0, 0, true
 		}
 		if (!deadline.IsZero() && !time.Now().Before(deadline)) || ctx.Err() != nil {
-			r.draining.Store(false)
+			clearIfCurrent()
 			return active, tasks, false
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			r.draining.Store(false)
+			clearIfCurrent()
 			return active, tasks, false
 		case <-timer.C:
 		}
@@ -656,6 +672,7 @@ func (r *Runner) WaitIdleAndDrain(ctx context.Context, deadline time.Time) (acti
 
 // AbortDrain resumes accepting incoming tool calls after a canceled or deferred update drain.
 func (r *Runner) AbortDrain() {
+	r.drainGen.Add(1)
 	r.draining.Store(false)
 }
 

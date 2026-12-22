@@ -124,13 +124,15 @@ func EnsureInstallID(st *UpdateState, agentID string) (string, bool) {
 }
 
 // ShouldPreserveOldBinary reports whether "<exePath>.old" must be retained for pending verification rollback.
+// Fails safe (returns true) when update_state.json exists but cannot be read or parsed so a corrupt/locked
+// state file never causes deletion of the only rollback backup.
 func ShouldPreserveOldBinary(stateDir string) bool {
 	if strings.TrimSpace(stateDir) == "" {
 		return false
 	}
 	st, err := LoadUpdateState(stateDir)
 	if err != nil {
-		return false
+		return true
 	}
 	return st.Phase == "pending_verify"
 }
@@ -227,7 +229,7 @@ func InMaintenanceWindow(window string, now time.Time) bool {
 // Snapshot converts UpdateState and normalized config into a redacted UpdateStatusSnapshot.
 func (st UpdateState) Snapshot(cfg AutoUpdateConfig, currentVersion string) UpdateStatusSnapshot {
 	state := st.LastStatus
-	if st.Phase == "pending_verify" {
+	if st.Phase == "pending_verify" && state != "error" {
 		state = "pending_verify"
 	} else if state == "" {
 		state = "idle"

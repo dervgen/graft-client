@@ -91,20 +91,22 @@ type Supervisor struct {
 	updater     *UpdateScheduler
 	drainSeqGen atomic.Int64
 
-	mu             sync.Mutex
-	status         protocol.WorkerStatus
-	crashTimes     []time.Time
-	restartTimes   []time.Time
-	beaconAcked    map[string]bool
-	versionSkew    bool
-	workerState    string
-	lastErr        string
-	activeCmd      *exec.Cmd
-	activeIPC      *IPCConn
-	drainWaiters   map[int64]chan WorkerFrame
-	verifyCancel   func()
-	swapDoneCh     chan struct{}
-	updateHandedOf bool
+	mu                sync.Mutex
+	status            protocol.WorkerStatus
+	crashTimes        []time.Time
+	restartTimes      []time.Time
+	beaconAcked       map[string]bool
+	versionSkew       bool
+	workerState       string
+	lastErr           string
+	activeCmd         *exec.Cmd
+	activeIPC         *IPCConn
+	workerExitCh      chan struct{}
+	drainWaiters      map[int64]chan WorkerFrame
+	verifyCancel      func()
+	swapDoneCh        chan struct{}
+	updateHandedOf    bool
+	pinnedManifestURL string
 }
 
 // NewSupervisor creates a Supervisor initialized with safe RFC-0019 defaults.
@@ -168,6 +170,7 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 		}
 		resolvedManifest := ResolveDefaultManifestURL(manifestURL, effAuto.Track)
 		if len(pubKeys) > 0 && resolvedManifest != "" {
+			s.pinnedManifestURL = manifestURL
 			s.updater = NewUpdateScheduler(UpdateSchedulerConfig{
 				StateDir:          cfg.StateDir,
 				ConfigPath:        cfg.ConfigPath,
@@ -263,6 +266,7 @@ func (s *Supervisor) beginSwapWait() {
 func (s *Supervisor) drainActiveWorker(ctx context.Context, toVersion string, timeout time.Duration) error {
 	s.mu.Lock()
 	ipc := s.activeIPC
+	exitCh := s.workerExitCh
 	if ipc == nil {
 		s.mu.Unlock()
 		return nil
@@ -277,6 +281,9 @@ func (s *Supervisor) drainActiveWorker(ctx context.Context, toVersion string, ti
 		s.mu.Unlock()
 	}()
 
+	// Arm swap wait BEFORE sending drain_req so a fast worker exiting 0 immediately after
+	// receiving drain_req cannot race Supervisor.Run into shutting down the daemon.
+	s.beginSwapWait()
 	deadline := s.now().Add(timeout)
 	if err := ipc.Send(WorkerFrame{
 		Type:       "drain_req",
@@ -284,9 +291,23 @@ func (s *Supervisor) drainActiveWorker(ctx context.Context, toVersion string, ti
 		ToVersion:  toVersion,
 		DeadlineMS: deadline.UnixMilli(),
 	}); err != nil {
+		s.finishSwapWait()
 		return err
 	}
-	s.beginSwapWait()
+	waitExit := func() error {
+		waitDeadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			s.mu.Lock()
+			stillRunning := s.activeCmd != nil
+			s.mu.Unlock()
+			if !stillRunning {
+				return nil
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		s.finishSwapWait()
+		return errors.New("supervisor: worker acknowledged drain but did not exit in time")
+	}
 	timer := time.NewTimer(timeout + 5*time.Second)
 	defer timer.Stop()
 	select {
@@ -300,18 +321,20 @@ func (s *Supervisor) drainActiveWorker(ctx context.Context, toVersion string, ti
 			return fmt.Errorf("%w: active_calls=%d running_tasks=%d", ErrUpdateBusy, ack.ActiveCalls, ack.RunningTasks)
 		}
 		// Worker confirmed idle and is exiting cleanly; wait for process exit before swap.
-		waitDeadline := time.Now().Add(15 * time.Second)
-		for time.Now().Before(waitDeadline) {
-			s.mu.Lock()
-			stillRunning := s.activeCmd != nil
-			s.mu.Unlock()
-			if !stillRunning {
-				return nil
+		return waitExit()
+	case <-exitCh:
+		// Worker exited before wait completed: prefer buffered drain_ack if it already arrived.
+		select {
+		case ack := <-ch:
+			if ack.OK {
+				return waitExit()
 			}
-			time.Sleep(25 * time.Millisecond)
+			s.finishSwapWait()
+			return fmt.Errorf("%w: active_calls=%d running_tasks=%d", ErrUpdateBusy, ack.ActiveCalls, ack.RunningTasks)
+		default:
+			s.finishSwapWait()
+			return errors.New("supervisor: worker exited during update drain before acknowledging idle")
 		}
-		s.finishSwapWait()
-		return errors.New("supervisor: worker acknowledged drain but did not exit in time")
 	case <-timer.C:
 		s.finishSwapWait()
 		_ = ipc.Send(WorkerFrame{Type: "drain_abort", Seq: seq})
@@ -397,6 +420,10 @@ func (s *Supervisor) handleVerifyCrashOrDeadline(exitCode int) (rolledBack bool,
 	if s.cfg.StateDir == "" {
 		return false, nil
 	}
+	// External auth/quota failures are not binary regressions; never roll back or blacklist a release for them.
+	if exitCode == ExitCodeAuthFatal || exitCode == ExitCodeQuotaExceeded {
+		return false, nil
+	}
 	st, lErr := LoadUpdateState(s.cfg.StateDir)
 	if lErr != nil || st.Phase != "pending_verify" {
 		return false, nil
@@ -406,7 +433,9 @@ func (s *Supervisor) handleVerifyCrashOrDeadline(exitCode int) (rolledBack bool,
 	deadlinePassed := !st.VerifyDeadline.IsZero() && !s.now().Before(st.VerifyDeadline)
 	shouldRollback := exitCode == ExitCodeConfigInvalid || st.CrashCount >= maxVerifyCrashCount || deadlinePassed
 	if !shouldRollback {
-		_ = SaveUpdateState(s.cfg.StateDir, st)
+		if sErr := SaveUpdateState(s.cfg.StateDir, st); sErr != nil && s.cfg.Logger != nil {
+			s.cfg.Logger.Warn("updater: failed to persist pending_verify crash count", "error", sErr)
+		}
 		return false, nil
 	}
 	targetPath, rErr := ResolveUpdateTargetPath(s.cfg.Executable)
@@ -416,13 +445,18 @@ func (s *Supervisor) handleVerifyCrashOrDeadline(exitCode int) (rolledBack bool,
 	if rbErr := RollbackFromBackup(st.BackupPath, targetPath); rbErr != nil {
 		st.LastStatus = "error"
 		st.LastError = fmt.Sprintf("rollback failed after %d crashes: %v", st.CrashCount, rbErr)
-		_ = SaveUpdateState(s.cfg.StateDir, st)
+		if sErr := SaveUpdateState(s.cfg.StateDir, st); sErr != nil && s.cfg.Logger != nil {
+			s.cfg.Logger.Error("updater: failed to persist rollback error state", "error", sErr)
+		}
 		s.recordIncident("self_update_rollback", "error", toolspec.ErrClassUnknown, "update_rollback_failed", map[string]any{
 			"from_version": st.FromVersion,
 			"to_version":   st.ToVersion,
 			"exit_code":    exitCode,
 			"error":        rbErr.Error(),
 		})
+		if s.updater != nil {
+			s.updater.SyncFromState(st)
+		}
 		return false, rbErr
 	}
 	st.Phase = "rolled_back"
@@ -430,7 +464,18 @@ func (s *Supervisor) handleVerifyCrashOrDeadline(exitCode int) (rolledBack bool,
 	st.LastError = fmt.Sprintf("rolled back %s -> %s after crash_count=%d exit_code=%d", st.ToVersion, st.FromVersion, st.CrashCount, exitCode)
 	st.RecordFailedVersion(st.ToVersion)
 	st.BackupPath = ""
-	_ = SaveUpdateState(s.cfg.StateDir, st)
+	if sErr := SaveUpdateState(s.cfg.StateDir, st); sErr != nil {
+		s.recordIncident("self_update_rollback", "error", toolspec.ErrClassUnknown, "update_state_save_failed", map[string]any{
+			"to_version": st.ToVersion,
+			"error":      sErr.Error(),
+		})
+		if s.cfg.Logger != nil {
+			s.cfg.Logger.Error("updater: failed to persist rolled_back state; release blacklist may be lost", "error", sErr)
+		}
+	}
+	if s.updater != nil {
+		s.updater.SyncFromState(st)
+	}
 	s.recordIncident("self_update_rollback", "warn", toolspec.ErrClassWorkerCrashLoop, "update_rolled_back", map[string]any{
 		"from_version": st.FromVersion,
 		"to_version":   st.ToVersion,
@@ -716,9 +761,11 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 	defer releaseJob()
 
 	ipc := NewIPCConn(stdout, stdin)
+	exitCh := make(chan struct{})
 	s.mu.Lock()
 	s.activeCmd = cmd
 	s.activeIPC = ipc
+	s.workerExitCh = exitCh
 	s.status.State = "running"
 	s.mu.Unlock()
 	defer func() {
@@ -726,8 +773,10 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 		if s.activeCmd == cmd {
 			s.activeCmd = nil
 			s.activeIPC = nil
+			s.workerExitCh = nil
 		}
 		s.mu.Unlock()
+		close(exitCh)
 		_ = stdin.Close()
 		_ = stdout.Close()
 	}()
@@ -799,6 +848,8 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 				if s.updater != nil && f.UpdateConfig != nil {
 					eff := Config{AutoUpdate: f.UpdateConfig}.EffectiveAutoUpdate()
 					eff.Mode = ResolveAutoUpdateMode(Config{AutoUpdate: f.UpdateConfig}, eff.Mode)
+					// Defense-in-depth: never let a worker IPC frame override the supervisor's pinned manifest URL.
+					eff.ManifestURL = s.pinnedManifestURL
 					s.updater.SetConfig(eff)
 				}
 			}

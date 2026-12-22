@@ -854,30 +854,36 @@ func mergeConfigPatch(base Config, patch map[string]json.RawMessage) (Config, er
 		}
 	}
 
-	if raw, ok := patch["auto_update"]; ok {
+	for k, raw := range patch {
+		if !strings.EqualFold(k, "auto_update") {
+			continue
+		}
 		if isJSONNull(raw) {
 			if base.AutoUpdate != nil && strings.TrimSpace(base.AutoUpdate.ManifestURL) != "" {
 				return Config{}, fmt.Errorf("%w: auto_update.manifest_url cannot be cleared via ui-api", errForbiddenConfigField)
 			}
-		} else {
-			var auPatch map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &auPatch); err != nil {
-				return Config{}, fmt.Errorf("auto_update must be an object: %w", err)
+			continue
+		}
+		var auPatch map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &auPatch); err != nil {
+			return Config{}, fmt.Errorf("auto_update must be an object: %w", err)
+		}
+		for ak, mRaw := range auPatch {
+			if !strings.EqualFold(ak, "manifest_url") {
+				continue
 			}
-			if mRaw, hasM := auPatch["manifest_url"]; hasM {
-				var nextURL string
-				if !isJSONNull(mRaw) {
-					if err := json.Unmarshal(mRaw, &nextURL); err != nil {
-						return Config{}, fmt.Errorf("auto_update.manifest_url must be a string: %w", err)
-					}
+			var nextURL string
+			if !isJSONNull(mRaw) {
+				if err := json.Unmarshal(mRaw, &nextURL); err != nil {
+					return Config{}, fmt.Errorf("auto_update.manifest_url must be a string: %w", err)
 				}
-				prevURL := ""
-				if base.AutoUpdate != nil {
-					prevURL = strings.TrimSpace(base.AutoUpdate.ManifestURL)
-				}
-				if strings.TrimSpace(nextURL) != prevURL {
-					return Config{}, fmt.Errorf("%w: auto_update.manifest_url cannot be modified via ui-api", errForbiddenConfigField)
-				}
+			}
+			prevURL := ""
+			if base.AutoUpdate != nil {
+				prevURL = strings.TrimSpace(base.AutoUpdate.ManifestURL)
+			}
+			if strings.TrimSpace(nextURL) != prevURL {
+				return Config{}, fmt.Errorf("%w: auto_update.manifest_url cannot be modified via ui-api", errForbiddenConfigField)
 			}
 		}
 	}

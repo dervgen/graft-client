@@ -76,6 +76,7 @@ type UpdateScheduler struct {
 	triggerC chan updateTrigger
 
 	mu               sync.Mutex
+	stateMu          sync.Mutex
 	autoCfg          AutoUpdateConfig
 	status           UpdateStatusSnapshot
 	consecutiveFails int
@@ -163,18 +164,27 @@ func (u *UpdateScheduler) SetConfig(autoCfg AutoUpdateConfig) {
 	u.status.CheckIntervalHours = autoCfg.CheckIntervalHours
 	if autoCfg.Mode == "off" {
 		u.status.State = "disabled"
+	} else if u.status.State == "disabled" {
+		if u.status.PendingVersion != "" {
+			u.status.State = "pending_verify"
+		} else {
+			u.status.State = "idle"
+		}
 	}
 	snap := u.status
 	u.mu.Unlock()
 	if changedModeOrTrack && u.cfg.StateDir != "" {
+		u.stateMu.Lock()
 		if st, err := LoadUpdateState(u.cfg.StateDir); err == nil && len(st.ETagByTrack) > 0 {
 			delete(st.ETagByTrack, autoCfg.Track)
 			_ = SaveUpdateState(u.cfg.StateDir, st)
 		}
+		u.stateMu.Unlock()
 	}
 	u.emitStatus(snap)
 	if changedModeOrTrack && autoCfg.Mode == "apply" {
-		u.TriggerCheck(true)
+		// Respect maintenance_window on hot-reload; only explicit manual requests bypass it.
+		u.trigger(true, false)
 	}
 }
 
@@ -198,15 +208,20 @@ func (u *UpdateScheduler) currentAutoCfg() AutoUpdateConfig {
 	return u.autoCfg
 }
 
-// TriggerCheck requests a non-blocking update check (and optional apply).
+// TriggerCheck requests a non-blocking update check (and optional immediate apply ignoring maintenance window).
 func (u *UpdateScheduler) TriggerCheck(apply bool) {
+	u.trigger(apply, apply)
+}
+
+func (u *UpdateScheduler) trigger(apply, ignoreWindow bool) {
 	select {
-	case u.triggerC <- updateTrigger{apply: apply, ignoreWindow: apply}:
+	case u.triggerC <- updateTrigger{apply: apply, ignoreWindow: ignoreWindow}:
 	default:
 	}
 }
 
 // NotifyHint requests an accelerated check when graft-console advertises a newer version.
+// Respects the configured maintenance_window for non-security updates.
 func (u *UpdateScheduler) NotifyHint(minVer, recVer string) {
 	newer := (minVer != "" && CompareSemVer(minVer, u.cfg.Version) > 0) ||
 		(recVer != "" && CompareSemVer(recVer, u.cfg.Version) > 0)
@@ -220,7 +235,7 @@ func (u *UpdateScheduler) NotifyHint(minVer, recVer string) {
 	}
 	u.lastHintAt = u.now()
 	u.mu.Unlock()
-	u.TriggerCheck(u.currentAutoCfg().Mode == "apply")
+	u.trigger(u.currentAutoCfg().Mode == "apply", false)
 }
 
 // CheckAndApplyNow executes one immediate check/apply cycle synchronously (used by LocalAPI and tests).
@@ -371,22 +386,16 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		return UpdateResult{Track: autoCfg.Track, CurrentVersion: u.cfg.Version, Mode: mode, Status: "skipped_dev_build", Message: "no manifest URL configured"}, nil
 	}
 
+	u.stateMu.Lock()
 	st, _ := LoadUpdateState(u.cfg.StateDir)
 	if st.Phase == "pending_verify" {
+		u.stateMu.Unlock()
 		return UpdateResult{Track: autoCfg.Track, CurrentVersion: u.cfg.Version, Mode: mode, Status: "pending_verify", LatestVersion: st.ToVersion}, nil
 	}
 	installID, genID := EnsureInstallID(&st, u.cfg.AgentID)
 	if genID {
 		_ = SaveUpdateState(u.cfg.StateDir, st)
 	}
-
-	u.updateStatus(func(s *UpdateStatusSnapshot) {
-		s.State = "checking"
-		s.LastError = ""
-		s.ManagedExternally = env.ManagedExternally
-		s.ReadOnlyBinary = env.ReadOnlyDir
-	})
-
 	minSeq := uint64(0)
 	if st.LastSeqByTrack != nil {
 		minSeq = st.LastSeqByTrack[autoCfg.Track]
@@ -399,6 +408,15 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	if st.ETagByTrack != nil && (st.LastStatus == "up_to_date" || st.LastStatus == "skipped_failed_version") {
 		etag = st.ETagByTrack[autoCfg.Track]
 	}
+	failedSnapshot := append([]string(nil), st.FailedVersions...)
+	u.stateMu.Unlock()
+
+	u.updateStatus(func(s *UpdateStatusSnapshot) {
+		s.State = "checking"
+		s.LastError = ""
+		s.ManagedExternally = env.ManagedExternally
+		s.ReadOnlyBinary = env.ReadOnlyDir
+	})
 
 	res, err := RunSelfUpdate(ctx, UpdateOptions{
 		Track:             autoCfg.Track,
@@ -418,7 +436,7 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		AllowLoopbackHTTP: u.cfg.AllowLoopbackHTTP,
 		IfNoneMatch:       etag,
 		MinSeq:            minSeq,
-		FailedVersions:    st.FailedVersions,
+		FailedVersions:    failedSnapshot,
 		MaintenanceWindow: autoCfg.MaintenanceWindow,
 		IgnoreWindow:      ignoreWindow,
 		Now:               u.now,
@@ -427,11 +445,18 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		DiskFreeFn:        u.cfg.DiskFreeFn,
 	})
 	now := u.now().UTC()
-	st.LastCheckAt = now
+	// Reload latest state from disk before applying updates so concurrent SetConfig ETag clears
+	// or FailedVersions additions made during the HTTP download are never clobbered.
 	if err != nil {
+		u.stateMu.Lock()
+		if latest, lErr := LoadUpdateState(u.cfg.StateDir); lErr == nil {
+			st = latest
+		}
+		st.LastCheckAt = now
 		st.LastStatus = "error"
 		st.LastError = err.Error()
 		_ = SaveUpdateState(u.cfg.StateDir, st)
+		u.stateMu.Unlock()
 		u.updateStatus(func(s *UpdateStatusSnapshot) {
 			s.State = "error"
 			s.LastCheckAt = now
@@ -443,6 +468,11 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		return res, err
 	}
 
+	u.stateMu.Lock()
+	if latest, lErr := LoadUpdateState(u.cfg.StateDir); lErr == nil {
+		st = latest
+	}
+	st.LastCheckAt = now
 	if res.Status == "up_to_date" || res.Status == "skipped_failed_version" {
 		if res.ManifestETag != "" {
 			if st.ETagByTrack == nil {
@@ -466,9 +496,9 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	}
 	st.LastStatus = res.Status
 	st.LastError = ""
-
 	if !res.Staged {
 		_ = SaveUpdateState(u.cfg.StateDir, st)
+		u.stateMu.Unlock()
 		u.updateStatus(func(s *UpdateStatusSnapshot) {
 			s.State = res.Status
 			s.LastCheckAt = now
@@ -480,6 +510,7 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 		})
 		return res, nil
 	}
+	u.stateMu.Unlock()
 
 	// Stage 2: Drain active worker calls gracefully before touching the live binary.
 	defer func() {
@@ -498,9 +529,14 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	})
 	if u.cfg.DrainFn != nil {
 		if dErr := u.cfg.DrainFn(ctx, res.LatestVersion, u.cfg.DrainTimeout); dErr != nil {
+			u.stateMu.Lock()
+			if latest, lErr := LoadUpdateState(u.cfg.StateDir); lErr == nil {
+				st = latest
+			}
 			if errors.Is(dErr, ErrUpdateBusy) {
 				st.LastStatus = "deferred_busy"
 				_ = SaveUpdateState(u.cfg.StateDir, st)
+				u.stateMu.Unlock()
 				u.updateStatus(func(s *UpdateStatusSnapshot) {
 					s.State = "deferred_busy"
 					s.PendingVersion = ""
@@ -510,6 +546,7 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 			st.LastStatus = "error"
 			st.LastError = dErr.Error()
 			_ = SaveUpdateState(u.cfg.StateDir, st)
+			u.stateMu.Unlock()
 			u.updateStatus(func(s *UpdateStatusSnapshot) {
 				s.State = "error"
 				s.PendingVersion = ""
@@ -532,6 +569,10 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	}
 
 	backupCandidate := targetPath + ".old"
+	u.stateMu.Lock()
+	if latest, lErr := LoadUpdateState(u.cfg.StateDir); lErr == nil {
+		st = latest
+	}
 	st.Phase = "pending_verify"
 	st.FromVersion = u.cfg.Version
 	st.ToVersion = res.LatestVersion
@@ -544,27 +585,42 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	st.LastStatus = "pending_verify"
 	st.LastError = ""
 	if err := SaveUpdateState(u.cfg.StateDir, st); err != nil {
+		u.stateMu.Unlock()
 		return res, err
 	}
+	u.stateMu.Unlock()
 
 	backupPath, err := InstallStagedBinary(res.StagedPath, targetPath, false, true)
 	if err != nil {
-		st.Phase = "idle"
-		st.BackupPath = ""
-		st.LastStatus = "error"
+		// If backupPath is empty, targetPath was NOT replaced; clear pending_verify safely.
+		// Otherwise os.Rename succeeded and only SyncDir failed: preserve pending_verify rollback metadata.
+		u.stateMu.Lock()
+		if backupPath == "" {
+			st.Phase = "idle"
+			st.BackupPath = ""
+			st.LastStatus = "error"
+		} else {
+			res.StagedPath = "" // consumed by rename
+			st.BackupPath = backupPath
+		}
 		st.LastError = err.Error()
 		_ = SaveUpdateState(u.cfg.StateDir, st)
+		u.stateMu.Unlock()
 		u.updateStatus(func(s *UpdateStatusSnapshot) {
 			s.State = "error"
-			s.PendingVersion = ""
+			if backupPath == "" {
+				s.PendingVersion = ""
+			}
 			s.LastError = err.Error()
 		})
 		return res, err
 	}
 	res.StagedPath = "" // consumed by rename
 	if backupPath != "" {
+		u.stateMu.Lock()
 		st.BackupPath = backupPath
 		_ = SaveUpdateState(u.cfg.StateDir, st)
+		u.stateMu.Unlock()
 	}
 	res.BackupPath = backupPath
 
@@ -578,15 +634,20 @@ func (u *UpdateScheduler) runOnce(ctx context.Context, applyRequested, ignoreWin
 	if u.cfg.RestartFn != nil {
 		if rErr := u.cfg.RestartFn(targetPath, u.cfg.ProcessArgs); rErr != nil {
 			// Restart failed immediately: restore previous binary and blacklist this version.
+			u.stateMu.Lock()
 			if rbErr := RollbackFromBackup(backupPath, targetPath); rbErr != nil {
 				st.LastError = fmt.Sprintf("restart failed (%v) and rollback failed (%v)", rErr, rbErr)
 			} else {
 				st.LastError = fmt.Sprintf("restart failed (%v); rolled back to %s", rErr, u.cfg.Version)
+				st.BackupPath = ""
 			}
 			st.Phase = "rolled_back"
 			st.LastStatus = "rolled_back"
 			st.RecordFailedVersion(res.LatestVersion)
-			_ = SaveUpdateState(u.cfg.StateDir, st)
+			if sErr := SaveUpdateState(u.cfg.StateDir, st); sErr != nil && u.cfg.Logger != nil {
+				u.cfg.Logger.Error("updater: failed to persist rollback state after restart error", "error", sErr)
+			}
+			u.stateMu.Unlock()
 			if u.cfg.OnEvent != nil {
 				u.cfg.OnEvent("self_update_rollback", "update_restart_failed", map[string]any{
 					"from_version": u.cfg.Version,
