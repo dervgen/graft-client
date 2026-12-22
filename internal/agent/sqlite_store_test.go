@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/dervgen/graft-common/telemetry"
@@ -239,5 +241,125 @@ func TestActivitySQLiteBackfillLegacyJSONL(t *testing.T) {
 	files, fTotal, err := st.QueryFileAccesses(FileAccessFilter{Path: "go.mod"})
 	if err != nil || fTotal != 1 || files[0].AccessKind != "read" {
 		t.Fatalf("expected backfilled file access, total=%d files=%+v err=%v", fTotal, files, err)
+	}
+}
+
+func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	for _, idx := range []string{
+		"idx_command_runs_operation_id",
+		"idx_file_accesses_operation_id",
+		"idx_pull_requests_operation_id",
+	} {
+		var name string
+		if err := st.db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", idx).Scan(&name); err != nil {
+			t.Fatalf("expected index %s to exist: %v", idx, err)
+		}
+	}
+
+	var migCount, withChecksum int
+	if err := st.db.QueryRow("SELECT COUNT(*), COUNT(NULLIF(checksum, '')) FROM schema_migrations").Scan(&migCount, &withChecksum); err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	if migCount < 4 || migCount != withChecksum {
+		t.Fatalf("expected all %d migrations to carry checksums, got withChecksum=%d", migCount, withChecksum)
+	}
+
+	// Simulate legacy schema_migrations row without checksum -> backfilled on re-migrate.
+	if _, err := st.db.Exec("UPDATE schema_migrations SET checksum = '' WHERE version = 1"); err != nil {
+		t.Fatalf("clear checksum: %v", err)
+	}
+	if err := migrateAuditSQLite(t.Context(), st.db); err != nil {
+		t.Fatalf("re-migrate backfill checksum: %v", err)
+	}
+	var cs string
+	if err := st.db.QueryRow("SELECT checksum FROM schema_migrations WHERE version = 1").Scan(&cs); err != nil || cs == "" {
+		t.Fatalf("expected checksum backfill for v1, got %q err=%v", cs, err)
+	}
+
+	// Tampered checksum must fail closed.
+	if _, err := st.db.Exec("UPDATE schema_migrations SET checksum = 'deadbeef' WHERE version = 1"); err != nil {
+		t.Fatalf("tamper checksum: %v", err)
+	}
+	if err := migrateAuditSQLite(t.Context(), st.db); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error, got %v", err)
+	}
+
+	// Duplicate migration versions must be rejected.
+	dupFS := fstest.MapFS{
+		"migrations/0001_a.sql": {Data: []byte("SELECT 1;")},
+		"migrations/0001_b.sql": {Data: []byte("SELECT 2;")},
+	}
+	if _, err := parseAuditMigrationsFS(dupFS); err == nil || !strings.Contains(err.Error(), "duplicate sqlite migration version") {
+		t.Fatalf("expected duplicate version error, got %v", err)
+	}
+
+	// Verify FK lookups on child tables use the new operation_id indexes (not full table scans).
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"EXPLAIN QUERY PLAN DELETE FROM command_runs WHERE operation_id = 'op_x'", "idx_command_runs_operation_id"},
+		{"EXPLAIN QUERY PLAN DELETE FROM file_accesses WHERE operation_id = 'op_x'", "idx_file_accesses_operation_id"},
+		{"EXPLAIN QUERY PLAN SELECT id FROM pull_requests WHERE operation_id = 'op_x'", "idx_pull_requests_operation_id"},
+	} {
+		rows, err := st.db.Query(tc.query)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.query, err)
+		}
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, notUsed int
+			var detail string
+			if sErr := rows.Scan(&id, &parent, &notUsed, &detail); sErr != nil {
+				_ = rows.Close()
+				t.Fatalf("scan plan: %v", sErr)
+			}
+			plan.WriteString(detail)
+			plan.WriteByte('\n')
+		}
+		_ = rows.Close()
+		if !strings.Contains(plan.String(), tc.want) {
+			t.Fatalf("expected query plan for %q to use %s, got:\n%s", tc.query, tc.want, plan.String())
+		}
+	}
+
+	// Simulate upgrading a legacy schema_migrations table that lacks the checksum column.
+	legacyPath := filepath.Join(t.TempDir(), "legacy.db")
+	legacyDB, err := sql.Open("sqlite", buildSQLiteDSN(legacyPath))
+	if err != nil {
+		t.Fatalf("open legacy sqlite: %v", err)
+	}
+	defer func() { _ = legacyDB.Close() }()
+	if _, err := legacyDB.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create legacy schema_migrations: %v", err)
+	}
+	migs, err := loadAuditMigrations()
+	if err != nil {
+		t.Fatalf("loadAuditMigrations: %v", err)
+	}
+	for _, m := range migs[:3] {
+		if _, err := legacyDB.Exec(m.sql); err != nil {
+			t.Fatalf("apply legacy migration %s: %v", m.name, err)
+		}
+		if _, err := legacyDB.Exec("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, '2026-12-20T00:00:00Z')", m.version, m.name); err != nil {
+			t.Fatalf("record legacy migration %s: %v", m.name, err)
+		}
+	}
+	if err := migrateAuditSQLite(t.Context(), legacyDB); err != nil {
+		t.Fatalf("upgrade legacy sqlite: %v", err)
+	}
+	var upTotal, upWithCS int
+	if err := legacyDB.QueryRow("SELECT COUNT(*), COUNT(NULLIF(checksum, '')) FROM schema_migrations").Scan(&upTotal, &upWithCS); err != nil {
+		t.Fatalf("query upgraded schema_migrations: %v", err)
+	}
+	if upTotal != len(migs) || upWithCS != len(migs) {
+		t.Fatalf("expected %d upgraded migrations with checksums, got total=%d withCS=%d", len(migs), upTotal, upWithCS)
 	}
 }
