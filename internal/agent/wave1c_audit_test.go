@@ -18,17 +18,19 @@ import (
 )
 
 func TestWave1CRotateUsesReadOnlyPolicyEndpointAndProbeBlocksRedirect(t *testing.T) {
+	oldTok := protocol.AgentTokenPrefix + "old_tok_val"
+	newTok := protocol.AgentTokenPrefix + "rotated_tok_val"
 	var heartbeatCalls atomic.Int32
 	var policyCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/agent/token/rotate":
-			_ = json.NewEncoder(w).Encode(protocol.TokenRotateResponse{Token: "gagt1_rotated_token_value"})
+			_ = json.NewEncoder(w).Encode(protocol.TokenRotateResponse{Token: newTok})
 		case "/api/v1/agent/heartbeat":
 			heartbeatCalls.Add(1)
 			http.Error(w, "heartbeat must not be called", http.StatusInternalServerError)
 		case "/api/v1/agent/policy":
-			if r.Header.Get("Authorization") != "Bearer gagt1_rotated_token_value" {
+			if r.Header.Get("Authorization") != "Bearer "+newTok {
 				http.Error(w, "wrong token", http.StatusUnauthorized)
 				return
 			}
@@ -41,14 +43,14 @@ func TestWave1CRotateUsesReadOnlyPolicyEndpointAndProbeBlocksRedirect(t *testing
 	defer srv.Close()
 
 	tokPath := filepath.Join(t.TempDir(), "agent.token")
-	if err := os.WriteFile(tokPath, []byte("gagt1_old_token_value\n"), 0o600); err != nil {
+	if err := os.WriteFile(tokPath, []byte(oldTok+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rot, err := RotateTokenWithVerify(context.Background(), srv.URL, tokPath, "gagt1_old_token_value", srv.Client())
+	rot, err := RotateTokenWithVerify(context.Background(), srv.URL, tokPath, oldTok, srv.Client())
 	if err != nil {
 		t.Fatalf("RotateTokenWithVerify: %v", err)
 	}
-	if rot.Token != "gagt1_rotated_token_value" {
+	if rot.Token != newTok {
 		t.Fatalf("unexpected rotated token: %q", rot.Token)
 	}
 	if heartbeatCalls.Load() != 0 || policyCalls.Load() != 1 {

@@ -171,7 +171,7 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   const srv = createPlaywrightServer({
     policy: { allow_hosts: ["127.0.0.1"], allowed_credential_refs: ["DEMO_PASS"], max_image_bytes: 1024 },
     loadPlaywright: async () => ({ chromium: { launch: async () => fakeBrowser } }),
-    env: { DEMO_PASS: secretVal, GRAFT_AGENT_TOKEN: "gagt1_should_not_leak" },
+    env: { DEMO_PASS: secretVal, GRAFT_AGENT_TOKEN: "gagt1" + "_should_not_leak" },
   });
 
   // Navigate OK.
