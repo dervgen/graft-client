@@ -201,6 +201,33 @@ export interface LogoutResult {
   remote_revoke_warning?: string;
 }
 
+export interface ConfigProposalDiff {
+  path: string;
+  before?: unknown;
+  after?: unknown;
+  classification: string;
+  tier: number;
+  restart_required?: boolean;
+  reason?: string;
+}
+
+export interface ConfigProposal {
+  id: string;
+  user_id: string;
+  agent_id: string;
+  base_revision: number;
+  patch: Record<string, unknown>;
+  diff: ConfigProposalDiff[];
+  risk_tier: number;
+  reason?: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
+  expires_at: string;
+  created_at: string;
+  decided_by?: string;
+  decided_at?: string;
+  approve_url: string;
+}
+
 const api = {
   getStatus: () => ipcRenderer.invoke("graft:getStatus"),
   daemonUp: () => ipcRenderer.invoke("graft:daemonUp"),
@@ -209,6 +236,13 @@ const api = {
   listApprovals: (): Promise<{ approvals: PendingLocalApproval[] }> => ipcRenderer.invoke("graft:listApprovals"),
   decideApproval: (id: string, decision: "allow" | "deny"): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke("graft:decideApproval", id, decision),
+  listConfigProposals: (status?: string): Promise<{ proposals: ConfigProposal[]; console_url?: string; paired?: boolean }> =>
+    ipcRenderer.invoke("graft:listConfigProposals", status),
+  decideConfigProposal: (
+    id: string,
+    decision: "approve" | "reject",
+    operatorToken: string,
+  ): Promise<ConfigProposal> => ipcRenderer.invoke("graft:decideConfigProposal", id, decision, operatorToken),
   runNetcheck: (): Promise<Record<string, unknown>> => ipcRenderer.invoke("graft:runNetcheck"),
   generateBugreport: (): Promise<{ report_id: string; content: string }> =>
     ipcRenderer.invoke("graft:generateBugreport"),
