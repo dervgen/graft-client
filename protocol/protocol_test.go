@@ -161,7 +161,7 @@ func TestStripANSIAndIdempotency(t *testing.T) {
 	if got != want {
 		t.Fatalf("StripANSI() = %q, want %q", got, want)
 	}
-	if !IsIdempotentTool("list_agents") || !IsIdempotentTool("read_file") {
+	if !IsIdempotentTool("list_agents") || !IsIdempotentTool("read_file") || !IsIdempotentTool("inspect_file") {
 		t.Fatal("expected read-only tools to be idempotent")
 	}
 	if IsIdempotentTool("edit_file") || IsIdempotentTool("run_command") || IsIdempotentTool("github_merge_pr") {
