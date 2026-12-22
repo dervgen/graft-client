@@ -156,7 +156,7 @@ func ResolveDefaultManifestURL(override, track string) string {
 		return ""
 	}
 	if strings.Contains(raw, "%s") {
-		return fmt.Sprintf(raw, t)
+		return strings.Replace(raw, "%s", t, 1)
 	}
 	if strings.Contains(raw, "{track}") {
 		return strings.ReplaceAll(raw, "{track}", t)
@@ -476,16 +476,25 @@ func VerifyManifestWithPolicy(manifestRaw, sigRaw []byte, trusted []ed25519.Publ
 	if policy.Unattended && m.ExpiresAt.IsZero() {
 		return UpdateManifest{}, errors.New("agent: unattended auto-update requires manifest expires_at")
 	}
+	if policy.Unattended && m.SchemaVersion >= 2 && m.ReleasedAt.IsZero() {
+		return UpdateManifest{}, errors.New("agent: unattended schema_version=2 manifest requires released_at")
+	}
 	if !m.ExpiresAt.IsZero() {
 		if !now.Before(m.ExpiresAt) {
 			return UpdateManifest{}, errors.New("agent: update manifest has expired")
 		}
-		if policy.Unattended && !m.ReleasedAt.IsZero() {
-			if !m.ExpiresAt.After(m.ReleasedAt) {
-				return UpdateManifest{}, errors.New("agent: update manifest expires_at must be after released_at")
+		if policy.Unattended {
+			if !m.ReleasedAt.IsZero() {
+				if !m.ExpiresAt.After(m.ReleasedAt) {
+					return UpdateManifest{}, errors.New("agent: update manifest expires_at must be after released_at")
+				}
+				if m.ExpiresAt.Sub(m.ReleasedAt) > maxManifestTTL {
+					return UpdateManifest{}, fmt.Errorf("agent: update manifest TTL exceeds %s", maxManifestTTL)
+				}
 			}
-			if m.ExpiresAt.Sub(m.ReleasedAt) > maxManifestTTL {
-				return UpdateManifest{}, fmt.Errorf("agent: update manifest TTL exceeds %s", maxManifestTTL)
+			// Bound TTL relative to local clock even when released_at is omitted or skewed into the future.
+			if m.ExpiresAt.Sub(now) > maxManifestTTL {
+				return UpdateManifest{}, fmt.Errorf("agent: update manifest expiry exceeds maximum TTL (%s)", maxManifestTTL)
 			}
 		}
 	}
@@ -577,8 +586,18 @@ func defaultSelfCheck(ctx context.Context, binaryPath, expectedVersion string) e
 	if trimmed == "" {
 		return errors.New("staged binary self-check returned empty output")
 	}
-	if want := strings.TrimPrefix(strings.TrimSpace(expectedVersion), "v"); want != "" && !strings.Contains(trimmed, want) {
-		return fmt.Errorf("staged binary version mismatch: got %q, want %q", trimmed, want)
+	if want := strings.TrimPrefix(strings.TrimSpace(expectedVersion), "v"); want != "" {
+		matched := false
+		for _, tok := range strings.Fields(trimmed) {
+			norm := strings.TrimPrefix(strings.Trim(tok, "(),;"), "v")
+			if norm == want {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("staged binary version mismatch: got %q, want %q", trimmed, want)
+		}
 	}
 	return nil
 }
@@ -657,6 +676,30 @@ func renameWithRetry(src, dst string) error {
 	return lastErr
 }
 
+func cleanupStaleUpdateTempFiles(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-time.Hour)
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasPrefix(name, ".graft-agent-update-") &&
+			!strings.HasPrefix(name, ".graft-agent-bak-") &&
+			!strings.HasPrefix(name, ".graft-agent-writecheck-") {
+			continue
+		}
+		info, iErr := ent.Info()
+		if iErr != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
 // InstallStagedBinary atomically swaps stagedPath onto targetPath, optionally retaining "<targetPath>.old".
 func InstallStagedBinary(stagedPath, targetPath string, useBackupSwap, keepBackup bool) (backupPath string, err error) {
 	dir := filepath.Dir(targetPath)
@@ -677,19 +720,26 @@ func InstallStagedBinary(stagedPath, targetPath string, useBackupSwap, keepBacku
 		}
 		return "", nil
 	}
+	var createdBackup string
 	if keepBackup {
-		if bErr := copyFileAtomicMode(targetPath, oldPath, 0o755); bErr != nil {
+		mode := os.FileMode(0o755)
+		if srcInfo, sErr := os.Stat(targetPath); sErr == nil && srcInfo.Mode().Perm() != 0 {
+			mode = srcInfo.Mode().Perm()
+		}
+		if bErr := copyFileAtomicMode(targetPath, oldPath, mode); bErr != nil {
 			return "", fmt.Errorf("agent: create rollback backup %q: %w", oldPath, bErr)
 		}
-		backupPath = oldPath
+		createdBackup = oldPath
 	}
 	if err := os.Rename(stagedPath, targetPath); err != nil {
+		// Return empty backupPath because targetPath was NOT replaced.
 		return "", fmt.Errorf("agent: atomic replace binary: %w", err)
 	}
 	if err := atomicfile.SyncDir(dir); err != nil {
-		return backupPath, fmt.Errorf("agent: sync target dir after update: %w", err)
+		// Rename already succeeded; return createdBackup so caller keeps pending_verify rollback metadata.
+		return createdBackup, fmt.Errorf("agent: sync target dir after update: %w", err)
 	}
-	return backupPath, nil
+	return createdBackup, nil
 }
 
 // RollbackFromBackup restores backupPath over targetPath atomically.
@@ -955,7 +1005,7 @@ func RunSelfUpdate(ctx context.Context, opts UpdateOptions) (UpdateResult, error
 	if art.Size > 0 && uint64(art.Size)*3 > minFree {
 		minFree = uint64(art.Size) * 3
 	}
-	if avail, dErr := diskFreeFn(targetDir); dErr == nil && avail > 0 && avail < minFree {
+	if avail, dErr := diskFreeFn(targetDir); dErr == nil && avail < minFree {
 		res.Status = "deferred_disk_low"
 		res.Message = fmt.Sprintf("insufficient disk space in %s (available=%d, required=%d)", targetDir, avail, minFree)
 		return res, nil
@@ -970,6 +1020,7 @@ func RunSelfUpdate(ctx context.Context, opts UpdateOptions) (UpdateResult, error
 			return res, fmt.Errorf("agent: another update is already in progress: %w", lErr)
 		}
 		defer func() { _ = lock.Close() }()
+		cleanupStaleUpdateTempFiles(targetDir, now)
 	}
 
 	tmpFile, err := os.CreateTemp(targetDir, ".graft-agent-update-*")

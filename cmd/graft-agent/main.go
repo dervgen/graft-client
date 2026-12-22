@@ -101,11 +101,11 @@ func main() {
 	args := argsAll[1:]
 	if sub != "version" && sub != "--version" && sub != "_worker" && sub != "update" {
 		if exe, eErr := os.Executable(); eErr == nil {
-			stateDir := ""
-			if cfg, lErr := agent.LoadConfig(extractConfigFlag(args)); lErr == nil && cfg.DataDir != "" {
-				stateDir = filepath.Join(cfg.DataDir, "state")
+			// Only remove "<exe>.old" after loading config successfully so a broken config
+			// after an upgrade never destroys the rollback backup before manual `--rollback`.
+			if cfg, lErr := agent.LoadConfig(extractConfigFlag(args)); lErr == nil && strings.TrimSpace(cfg.DataDir) != "" {
+				agent.CleanupOldBinaryIfSafe(exe, filepath.Join(cfg.DataDir, "state"))
 			}
-			agent.CleanupOldBinaryIfSafe(exe, stateDir)
 		}
 	}
 	var err error
@@ -1680,16 +1680,27 @@ func cmdUpdate(args []string) error {
 		if eErr != nil {
 			return eErr
 		}
-		st, _ := agent.LoadUpdateState(stateDir)
+		st, loadErr := agent.LoadUpdateState(stateDir)
+		if loadErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not read update_state.json (%v); attempting rollback from %s.old\n", loadErr, exe)
+		}
 		if rbErr := agent.RollbackFromBackup(st.BackupPath, exe); rbErr != nil {
 			return rbErr
 		}
-		st.Phase = "rolled_back"
-		st.LastStatus = "rolled_back"
-		st.RecordFailedVersion(version)
-		st.BackupPath = ""
-		st.LastError = "manual rollback via CLI"
-		_ = agent.SaveUpdateState(stateDir, st)
+		if loadErr == nil {
+			st.Phase = "rolled_back"
+			st.LastStatus = "rolled_back"
+			st.RecordFailedVersion(version)
+			st.BackupPath = ""
+			st.LastError = "manual rollback via CLI"
+			if sErr := agent.SaveUpdateState(stateDir, st); sErr != nil {
+				return fmt.Errorf("binary restored, but failed to persist rollback state: %w", sErr)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "warning: update_state.json was unreadable so version %s was not recorded in failed_versions\n", version)
+			fmt.Printf("Rolled back %s from backup. Restart the daemon to run the restored binary.\n", exe)
+			return nil
+		}
 		fmt.Printf("Rolled back %s from backup and blacklisted %s. Restart the daemon to run the restored binary.\n", exe, version)
 		return nil
 	}
