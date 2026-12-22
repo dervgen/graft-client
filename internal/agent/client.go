@@ -784,25 +784,31 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	clk := r.getClock()
 	connectedAt := clk.Now()
 	r.lastFrameAt.Store(connectedAt.UnixNano())
-	wdResetCh := make(chan time.Duration, 1)
+	wdResetCh := make(chan struct{}, 1)
 	wdDone := make(chan struct{})
 	var wdTimeout atomic.Int64
 	wdTimeout.Store(int64(r.getWatchdogTimeout()))
 	go func() {
 		defer close(wdDone)
-		curWD := time.Duration(wdTimeout.Load())
-		timer := clk.NewTimer(curWD)
+		timer := clk.NewTimer(time.Duration(wdTimeout.Load()))
 		defer timer.Stop()
 		for {
 			select {
 			case <-streamCtx.Done():
 				return
-			case nextWD := <-wdResetCh:
-				if nextWD > 0 {
-					curWD = nextWD
-					wdTimeout.Store(int64(nextWD))
+			case <-wdResetCh:
+				curWD := time.Duration(wdTimeout.Load())
+				last := time.Unix(0, r.lastFrameAt.Load())
+				elapsed := clk.Since(last)
+				if elapsed >= curWD {
+					r.setHealthWarning("sse-read-timeout")
+					if r.logger != nil {
+						r.logger.WarnContext(ctx, "SSE read watchdog expired; reconnecting", "timeout", curWD.String())
+					}
+					streamCancel()
+					return
 				}
-				timer.Reset(curWD)
+				timer.Reset(curWD - elapsed)
 			case <-r.reconnectKick:
 				last := time.Unix(0, r.lastFrameAt.Load())
 				if clk.Since(last) >= 5*time.Second {
@@ -813,6 +819,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 					return
 				}
 			case <-timer.C():
+				curWD := time.Duration(wdTimeout.Load())
 				last := time.Unix(0, r.lastFrameAt.Load())
 				elapsed := clk.Since(last)
 				if elapsed >= curWD {
@@ -844,7 +851,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 		r.lastFrameAt.Store(clk.Now().UnixNano())
 		r.clearHealthWarning("sse-read-timeout")
 		select {
-		case wdResetCh <- 0:
+		case wdResetCh <- struct{}{}:
 		default:
 		}
 		if ev.ID != "" {
@@ -874,8 +881,9 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				if nextWD > 5*time.Minute {
 					nextWD = 5 * time.Minute
 				}
+				wdTimeout.Store(int64(nextWD))
 				select {
-				case wdResetCh <- nextWD:
+				case wdResetCh <- struct{}{}:
 				default:
 				}
 			}
