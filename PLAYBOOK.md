@@ -43,7 +43,7 @@ flowchart LR
   CLI -- "读写 + 脱敏" --> Files
   UIAPI -- "读写 + 脱敏" --> Files
   Electron -- "Electron IPC\n回环 Bearer" --> UIAPI
-  Plugin -. "Device Code 配对\n只读/审批流" .-> Console
+  Plugin -. "纯本地 Side Panel\n零 RPC / 不直连 Console" .-> Electron
 ```
 
 ---

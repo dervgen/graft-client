@@ -45,6 +45,28 @@ func TestCatalogMatchesProtocolToolsSSOT(t *testing.T) {
 		if spec.RequiredMode != workspace.PermissionMode(entry.RequiredMode) {
 			t.Errorf("invalid mode for %q: %q", entry.Name, entry.RequiredMode)
 		}
+		for _, chk := range []struct {
+			field string
+			ptr   *bool
+			want  bool
+		}{
+			{"read_only", spec.Annotations.ReadOnlyHint, entry.ReadOnly},
+			{"destructive", spec.Annotations.DestructiveHint, entry.Destructive},
+			{"idempotent", spec.Annotations.IdempotentHint, entry.Idempotent},
+			{"open_world", spec.Annotations.OpenWorldHint, entry.OpenWorld},
+		} {
+			if chk.ptr == nil || *chk.ptr != chk.want {
+				got := "<nil>"
+				if chk.ptr != nil {
+					if *chk.ptr {
+						got = "true"
+					} else {
+						got = "false"
+					}
+				}
+				t.Errorf("annotation %s mismatch for %q: catalog=%s ssot=%v", chk.field, entry.Name, got, chk.want)
+			}
+		}
 	}
 	if agentSpecs != len(full) {
 		t.Errorf("agent tool count mismatch: ssot=%d catalog=%d", agentSpecs, len(full))

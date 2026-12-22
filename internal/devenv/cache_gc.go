@@ -191,6 +191,8 @@ func (m *Manager) ComputeCacheStatus() CacheStatusReport {
 	if m == nil {
 		return CacheStatusReport{}
 	}
+	m.gcMu.RLock()
+	defer m.gcMu.RUnlock()
 	byCat := make(map[string]*CacheCategoryStatus, len(ValidCacheCategories))
 	for _, cat := range ValidCacheCategories {
 		byCat[cat] = &CacheCategoryStatus{Category: cat}
