@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -16,25 +18,26 @@ import (
 )
 
 const (
-	pipeAccessDuplex    = 0x00000003
-	fileFlagOverlapped  = 0x40000000
-	pipeTypeByte        = 0x00000000
-	pipeReadModeByte    = 0x00000000
-	pipeWait            = 0x00000000
-	pipeRejectRemote    = 0x00000008
-	pipeUnlimitedInst   = 255
-	sddlRevision1       = 1
-	errorPipeConnected  = 535
-	errorIOPending      = 997
-	errorBrokenPipe     = 109
-	errorNoData         = 232
-	errorOperationAbort = 995
-	waitTimeout         = 258
-	waitObject0         = 0
-	waitInfinite        = 0xFFFFFFFF
-	fileAttributeNormal = 0x80
-	genericReadWrite    = syscall.GENERIC_READ | syscall.GENERIC_WRITE
-	openExisting        = syscall.OPEN_EXISTING
+	pipeAccessDuplex          = 0x00000003
+	fileFlagOverlapped        = 0x40000000
+	fileFlagFirstPipeInstance = 0x00080000
+	pipeTypeByte              = 0x00000000
+	pipeReadModeByte          = 0x00000000
+	pipeWait                  = 0x00000000
+	pipeRejectRemote          = 0x00000008
+	pipeUnlimitedInst         = 255
+	sddlRevision1             = 1
+	errorPipeConnected        = 535
+	errorIOPending            = 997
+	errorBrokenPipe           = 109
+	errorNoData               = 232
+	errorOperationAbort       = 995
+	waitTimeout               = 258
+	waitObject0               = 0
+	waitInfinite              = 0xFFFFFFFF
+	fileAttributeNormal       = 0x80
+	genericReadWrite          = syscall.GENERIC_READ | syscall.GENERIC_WRITE
+	openExisting              = syscall.OPEN_EXISTING
 )
 
 var (
@@ -86,6 +89,9 @@ func waitOverlapped(h syscall.Handle, ol *syscall.Overlapped, deadline time.Time
 		return 0, os.ErrDeadlineExceeded
 	}
 	if ev != waitObject0 {
+		_, _, _ = procCancelIoEx.Call(uintptr(h), uintptr(unsafe.Pointer(ol)))
+		var n uint32
+		_, _, _ = procGetOverlappedResult.Call(uintptr(h), uintptr(unsafe.Pointer(ol)), uintptr(unsafe.Pointer(&n)), 1)
 		return 0, waitErr
 	}
 	var transferred uint32
@@ -144,13 +150,16 @@ type pipeOverlappedConn struct {
 	addr   pipeAddr
 	closed atomic.Bool
 
-	readMu    sync.Mutex
-	readEv    syscall.Handle
-	readDL    atomic.Int64 // UnixNano; 0 means none
-	writeMu   sync.Mutex
-	writeEv   syscall.Handle
-	writeDL   atomic.Int64 // UnixNano; 0 means none
-	closeOnce sync.Once
+	readMu        sync.Mutex
+	readEv        syscall.Handle
+	readDL        atomic.Int64 // UnixNano; 0 means none
+	writeMu       sync.Mutex
+	writeEv       syscall.Handle
+	writeDL       atomic.Int64 // UnixNano; 0 means none
+	olMu          sync.Mutex
+	activeReadOL  *syscall.Overlapped
+	activeWriteOL *syscall.Overlapped
+	closeOnce     sync.Once
 }
 
 func newPipeOverlappedConn(h syscall.Handle, addr pipeAddr) (*pipeOverlappedConn, error) {
@@ -180,6 +189,12 @@ func (c *pipeOverlappedConn) SetReadDeadline(t time.Time) error {
 	} else {
 		c.readDL.Store(t.UnixNano())
 	}
+	c.olMu.Lock()
+	ol := c.activeReadOL
+	c.olMu.Unlock()
+	if ol != nil && !t.IsZero() && time.Until(t) <= 0 {
+		_, _, _ = procCancelIoEx.Call(uintptr(c.h), uintptr(unsafe.Pointer(ol)))
+	}
 	return nil
 }
 
@@ -188,6 +203,12 @@ func (c *pipeOverlappedConn) SetWriteDeadline(t time.Time) error {
 		c.writeDL.Store(0)
 	} else {
 		c.writeDL.Store(t.UnixNano())
+	}
+	c.olMu.Lock()
+	ol := c.activeWriteOL
+	c.olMu.Unlock()
+	if ol != nil && !t.IsZero() && time.Until(t) <= 0 {
+		_, _, _ = procCancelIoEx.Call(uintptr(c.h), uintptr(unsafe.Pointer(ol)))
 	}
 	return nil
 }
@@ -214,6 +235,14 @@ func (c *pipeOverlappedConn) Read(p []byte) (int, error) {
 	}
 	_, _, _ = procResetEvent.Call(uintptr(c.readEv))
 	ol := syscall.Overlapped{HEvent: c.readEv}
+	c.olMu.Lock()
+	c.activeReadOL = &ol
+	c.olMu.Unlock()
+	defer func() {
+		c.olMu.Lock()
+		c.activeReadOL = nil
+		c.olMu.Unlock()
+	}()
 	var done uint32
 	err := syscall.ReadFile(c.h, p, &done, &ol)
 	if err == nil {
@@ -248,14 +277,24 @@ func (c *pipeOverlappedConn) Write(p []byte) (int, error) {
 		}
 		_, _, _ = procResetEvent.Call(uintptr(c.writeEv))
 		ol := syscall.Overlapped{HEvent: c.writeEv}
+		c.olMu.Lock()
+		c.activeWriteOL = &ol
+		c.olMu.Unlock()
 		var done uint32
 		err := syscall.WriteFile(c.h, p[total:], &done, &ol)
+		clearOL := func() {
+			c.olMu.Lock()
+			c.activeWriteOL = nil
+			c.olMu.Unlock()
+		}
 		if err == nil {
+			clearOL()
 			total += int(done)
 			continue
 		}
 		if errors.Is(err, syscall.Errno(errorIOPending)) {
 			n, wErr := waitOverlapped(c.h, &ol, loadDeadline(&c.writeDL))
+			clearOL()
 			total += int(n)
 			if wErr != nil {
 				if errors.Is(wErr, syscall.Errno(errorBrokenPipe)) || errors.Is(wErr, syscall.Errno(errorNoData)) || errors.Is(wErr, syscall.Errno(errorOperationAbort)) {
@@ -265,6 +304,7 @@ func (c *pipeOverlappedConn) Write(p []byte) (int, error) {
 			}
 			continue
 		}
+		clearOL()
 		if errors.Is(err, syscall.Errno(errorBrokenPipe)) || errors.Is(err, syscall.Errno(errorNoData)) || errors.Is(err, syscall.Errno(errorOperationAbort)) {
 			return total, io.ErrClosedPipe
 		}
@@ -277,10 +317,22 @@ func (c *pipeOverlappedConn) Close() error {
 	var retErr error
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		_, _, _ = procCancelIoEx.Call(uintptr(c.h), 0)
-		// Wait for in-flight Read/Write to release events before closing handles.
-		c.readMu.Lock()
-		c.writeMu.Lock()
+		// Retry CancelIoEx + TryLock until both Read/Write finish so Close cannot deadlock
+		// with a goroutine that checked closed==false just before issuing ReadFile/WriteFile.
+		gotR, gotW := false, false
+		for !gotR || !gotW {
+			_, _, _ = procCancelIoEx.Call(uintptr(c.h), 0)
+			if !gotR {
+				gotR = c.readMu.TryLock()
+			}
+			if !gotW {
+				gotW = c.writeMu.TryLock()
+			}
+			if !gotR || !gotW {
+				runtime.Gosched()
+				time.Sleep(time.Millisecond)
+			}
+		}
 		_, _, _ = procDisconnectNamedPipe.Call(uintptr(c.h))
 		retErr = syscall.CloseHandle(c.h)
 		_ = syscall.CloseHandle(c.readEv)
@@ -296,6 +348,7 @@ type winPipeListener struct {
 	closed   atomic.Bool
 	activeMu sync.Mutex
 	activeH  syscall.Handle
+	firstH   syscall.Handle
 }
 
 func (l *winPipeListener) Addr() net.Addr { return pipeAddr(l.path) }
@@ -306,7 +359,12 @@ func (l *winPipeListener) Close() error {
 	}
 	l.activeMu.Lock()
 	h := l.activeH
+	fh := l.firstH
+	l.firstH = 0
 	l.activeMu.Unlock()
+	if fh != 0 && fh != syscall.InvalidHandle {
+		_ = syscall.CloseHandle(fh)
+	}
 	if h != 0 && h != syscall.InvalidHandle {
 		_, _, _ = procCancelIoEx.Call(uintptr(h), 0)
 	}
@@ -319,39 +377,57 @@ func (l *winPipeListener) Close() error {
 	return nil
 }
 
+func createSecuredPipeInstance(pipePath string, firstInstance bool) (syscall.Handle, error) {
+	sd, err := currentUserPipeSecurityDescriptor()
+	if err != nil {
+		return syscall.InvalidHandle, err
+	}
+	defer func() { _, _, _ = procLocalFree.Call(sd) }()
+	sa := syscall.SecurityAttributes{
+		Length:             uint32(unsafe.Sizeof(syscall.SecurityAttributes{})),
+		SecurityDescriptor: sd,
+		InheritHandle:      0,
+	}
+	p, err := syscall.UTF16PtrFromString(pipePath)
+	if err != nil {
+		return syscall.InvalidHandle, err
+	}
+	openMode := uint32(pipeAccessDuplex | fileFlagOverlapped)
+	if firstInstance {
+		openMode |= fileFlagFirstPipeInstance
+	}
+	h, _, callErr := procCreateNamedPipeW.Call(
+		uintptr(unsafe.Pointer(p)),
+		uintptr(openMode),
+		pipeTypeByte|pipeReadModeByte|pipeWait|pipeRejectRemote,
+		pipeUnlimitedInst,
+		64*1024,
+		64*1024,
+		0,
+		uintptr(unsafe.Pointer(&sa)),
+	)
+	handle := syscall.Handle(h)
+	if handle == syscall.InvalidHandle {
+		return syscall.InvalidHandle, callErr
+	}
+	return handle, nil
+}
+
 func (l *winPipeListener) Accept() (net.Conn, error) {
 	for {
 		if l.closed.Load() {
 			return nil, net.ErrClosed
 		}
-		sd, err := currentUserPipeSecurityDescriptor()
-		if err != nil {
-			return nil, err
-		}
-		sa := syscall.SecurityAttributes{
-			Length:             uint32(unsafe.Sizeof(syscall.SecurityAttributes{})),
-			SecurityDescriptor: sd,
-			InheritHandle:      0,
-		}
-		p, err := syscall.UTF16PtrFromString(l.path)
-		if err != nil {
-			_, _, _ = procLocalFree.Call(sd)
-			return nil, err
-		}
-		h, _, callErr := procCreateNamedPipeW.Call(
-			uintptr(unsafe.Pointer(p)),
-			pipeAccessDuplex|fileFlagOverlapped,
-			pipeTypeByte|pipeReadModeByte|pipeWait|pipeRejectRemote,
-			pipeUnlimitedInst,
-			64*1024,
-			64*1024,
-			0,
-			uintptr(unsafe.Pointer(&sa)),
-		)
-		_, _, _ = procLocalFree.Call(sd)
-		handle := syscall.Handle(h)
-		if handle == syscall.InvalidHandle {
-			return nil, callErr
+		l.activeMu.Lock()
+		handle := l.firstH
+		l.firstH = 0
+		l.activeMu.Unlock()
+		if handle == 0 || handle == syscall.InvalidHandle {
+			var err error
+			handle, err = createSecuredPipeInstance(l.path, false)
+			if err != nil {
+				return nil, err
+			}
 		}
 		ev, evErr := createManualResetEvent()
 		if evErr != nil {
@@ -408,5 +484,12 @@ func ListenLocalSocket(pipePath string) (net.Listener, error) {
 	if pipePath == "" {
 		return nil, errors.New("agent: empty Windows named pipe path")
 	}
-	return &winPipeListener{path: pipePath}, nil
+	if !strings.HasPrefix(strings.ToLower(pipePath), `\\.\pipe\`) {
+		return nil, fmt.Errorf("agent: Windows named pipe path %q must start with \\\\.\\pipe\\", pipePath)
+	}
+	firstH, err := createSecuredPipeInstance(pipePath, true)
+	if err != nil {
+		return nil, fmt.Errorf("agent: create first named pipe instance %q: %w", pipePath, err)
+	}
+	return &winPipeListener{path: pipePath, firstH: firstH}, nil
 }

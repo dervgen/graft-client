@@ -314,19 +314,76 @@ export function checkImageBudget(byteLength, configuredMax = DEFAULT_MAX_IMAGE_B
 }
 
 const VALID_CREDENTIAL_REF_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
-const BLOCKED_CREDENTIAL_ENV_VARS = new Set([
-  "PATH", "PATHEXT", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
-  "SYSTEMROOT", "WINDIR", "COMSPEC", "LOCALAPPDATA", "APPDATA",
-  "GRAFT_PLUGIN_CONFIG", "GRAFT_PLUGIN_ID",
-]);
+const CREDENTIAL_REF_AUTO_PREFIX = "GRAFT_PLAYWRIGHT_CRED_";
 
-export function validateCredentialRef(name) {
+export function validateCredentialRef(name, policy = {}) {
   const ref = String(name || "").trim();
   if (!VALID_CREDENTIAL_REF_RE.test(ref)) {
     return { ok: false, reason: "credential_ref must match ^[A-Z][A-Z0-9_]{1,63}$" };
   }
-  if (BLOCKED_CREDENTIAL_ENV_VARS.has(ref)) {
-    return { ok: false, reason: `credential_ref ${ref} is a reserved environment variable` };
+  const allowlist = Array.isArray(policy.allowed_credential_refs)
+    ? new Set(policy.allowed_credential_refs.map((s) => String(s || "").trim()))
+    : new Set();
+  if (!ref.startsWith(CREDENTIAL_REF_AUTO_PREFIX) && !allowlist.has(ref)) {
+    return { ok: false, reason: `credential_ref ${ref} is not allowlisted (use ${CREDENTIAL_REF_AUTO_PREFIX}* or configure allowed_credential_refs)` };
   }
   return { ok: true, ref };
+}
+
+function isPrivateOrLoopbackIPv4Int(n) {
+  const u = n >>> 0;
+  const a = (u >>> 24) & 0xff;
+  const b = (u >>> 16) & 0xff;
+  if (isForbiddenIPv4Int(u)) return true;
+  if (a === 127) return true; // loopback DNS rebinding
+  if (a === 10) return true; // RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+  if (a === 192 && b === 168) return true; // RFC1918
+  return false;
+}
+
+function isForbiddenResolvedIP(ip) {
+  const v4 = parseIPv4Int(ip);
+  if (v4 !== null) return isPrivateOrLoopbackIPv4Int(v4);
+  const v6 = parseIPv6(ip);
+  if (v6 !== null) {
+    if (isLoopbackIPv6(v6)) return true;
+    if (
+      v6[0] === 0 && v6[1] === 0 && v6[2] === 0 &&
+      v6[3] === 0 && v6[4] === 0 && v6[5] === 0xffff
+    ) {
+      return isPrivateOrLoopbackIPv4Int(((v6[6] << 16) | v6[7]) >>> 0);
+    }
+    return isForbiddenIPv6(v6);
+  }
+  return true;
+}
+
+export async function resolveAndValidateTargetURL(rawUrl, policy = {}, lookupAll = null) {
+  const base = validateTargetURL(rawUrl, policy);
+  if (!base.ok) return base;
+  const parsed = new URL(base.url);
+  const host = normalizeHost(parsed.hostname);
+  if (parseIPv4Int(host) !== null || parseIPv6(host) !== null || host === "localhost") {
+    return base;
+  }
+  if (typeof lookupAll !== "function") {
+    return base;
+  }
+  let addrs;
+  try {
+    addrs = await lookupAll(host);
+  } catch {
+    return { ok: false, reason: `failed to resolve host ${host}` };
+  }
+  if (!Array.isArray(addrs) || addrs.length === 0) {
+    return { ok: false, reason: `host ${host} resolved to no IP addresses` };
+  }
+  for (const entry of addrs) {
+    const ip = typeof entry === "string" ? entry : entry?.address;
+    if (!ip || isForbiddenResolvedIP(ip)) {
+      return { ok: false, reason: `host ${host} resolved to forbidden IP ${ip || "unknown"}` };
+    }
+  }
+  return { ...base, resolvedIPs: addrs.map((e) => (typeof e === "string" ? e : e.address)) };
 }

@@ -204,7 +204,11 @@ test("enforces screenshot image size budget under 2 MiB wire limit", () => {
 
 test("rejects embedded URL credentials and unsafe credential_ref names", () => {
   assert.equal(validateTargetURL("http://user:pass@127.0.0.1:3000/").ok, false);
-  assert.equal(validateCredentialRef("GRAFT_TEST_DEMO_PASS").ok, true);
+  assert.equal(validateCredentialRef("GRAFT_PLAYWRIGHT_CRED_DEMO_PASS").ok, true);
+  assert.equal(validateCredentialRef("APP_LOGIN_PASS", { allowed_credential_refs: ["APP_LOGIN_PASS"] }).ok, true);
+  assert.equal(validateCredentialRef("GRAFT_TEST_DEMO_PASS").ok, false);
+  assert.equal(validateCredentialRef("GRAFT_AGENT_TOKEN").ok, false);
+  assert.equal(validateCredentialRef("GITHUB_TOKEN").ok, false);
   assert.equal(validateCredentialRef("PATH").ok, false);
   assert.equal(validateCredentialRef("GRAFT_PLUGIN_CONFIG").ok, false);
   assert.equal(validateCredentialRef("lowercase_var").ok, false);

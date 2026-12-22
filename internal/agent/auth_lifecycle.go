@@ -91,16 +91,12 @@ func RotateTokenWithVerify(ctx context.Context, consoleURL, tokenFile, curToken 
 	if err := atomicfile.WriteFile0600(nextPath, []byte(rot.Token+"\n")); err != nil {
 		return protocol.TokenRotateResponse{}, fmt.Errorf("agent: write staged token %q: %w", nextPath, err)
 	}
-	var hbResp protocol.AgentHeartbeatResponse
-	if err := doJSON(ctx, cli, http.MethodPost, base+"/api/v1/agent/heartbeat", rot.Token, protocol.AgentHeartbeatRequest{
-		CapVer: protocol.CapVerCurrent,
-	}, &hbResp); err != nil {
+	// Verify the rotated token against a read-only authenticated endpoint so we never
+	// overwrite live server capabilities, workspaces, or plugin tools with an empty heartbeat.
+	var policyCheck map[string]any
+	if err := doJSON(ctx, cli, http.MethodGet, base+"/api/v1/agent/policy", rot.Token, nil, &policyCheck); err != nil {
 		_ = os.Remove(nextPath)
 		return protocol.TokenRotateResponse{}, fmt.Errorf("agent: rotated token verification failed (kept existing token): %w", err)
-	}
-	if !hbResp.OK {
-		_ = os.Remove(nextPath)
-		return protocol.TokenRotateResponse{}, errors.New("agent: rotated token heartbeat returned ok=false (kept existing token)")
 	}
 	if err := os.Rename(nextPath, tokFile); err != nil {
 		_ = os.Remove(nextPath)

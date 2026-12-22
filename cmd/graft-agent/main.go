@@ -30,6 +30,7 @@ import (
 	"github.com/dervgen/graft-client/internal/agent"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -434,6 +435,11 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
+	stateLock, err := atomicfile.AcquireDirLock(filepath.Join(stateDir, "agent.lock"))
+	if err != nil {
+		return fmt.Errorf("another graft-agent instance holds %s: %w", stateDir, err)
+	}
+	defer func() { _ = stateLock.Close() }()
 	reg, err := workspace.NewPersistentRegistry(filepath.Join(stateDir, "workspaces.json"))
 	if err != nil {
 		return err
@@ -490,6 +496,7 @@ func runAgentLoop(args []string, enableDaemonAPI bool) error {
 		DataDir:            cfg.DataDir,
 		MaxExecConcurrency: cfg.MaxExecConcurrency,
 		SandboxTmpfsBytes:  int64(cfg.Resources.TmpfsMB) * 1024 * 1024,
+		MaxMemoryBytes:     int64(cfg.Resources.MaxMemoryMB) * 1024 * 1024,
 		MaxWorkspaceBytes:  int64(cfg.Resources.MaxDiskGB) * 1024 * 1024 * 1024,
 		UnsafeNoSandbox:    cfg.AllowUnsandboxed,
 		IsLoopbackListen:   agent.IsLoopbackURL(cfg.ConsoleURL),
@@ -1505,7 +1512,7 @@ func cmdService(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	mgr := &agent.ServiceManager{}
+	mgr := &agent.ServiceManager{UID: os.Getuid()}
 	switch action {
 	case "install":
 		st, err := mgr.Install(ctx, svcCfg, !*noStart)

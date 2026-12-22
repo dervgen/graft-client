@@ -124,7 +124,7 @@ export function ResourcesTab({
               {cfgErrors.max_memory_mb ? (
                 <p id="err-mem" className="field-error">{cfgErrors.max_memory_mb}</p>
               ) : (
-                <p id="hint-mem" className="field-hint">Range: 128–1,048,576 MB (default 2,048).</p>
+                <p id="hint-mem" className="field-hint">Range: 128–1,048,576 MB (default 2,048). Enforced on Linux via systemd-run cgroup when available; advisory on macOS/Windows.</p>
               )}
             </div>
 

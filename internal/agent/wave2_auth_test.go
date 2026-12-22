@@ -87,7 +87,7 @@ func TestRotateTokenWithVerifySuccessAndFailureRollback(t *testing.T) {
 				ExpiresAt:          time.Now().UTC().Add(180 * 24 * time.Hour),
 				PrevTokenExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 			})
-		case "/api/v1/agent/heartbeat":
+		case "/api/v1/agent/policy":
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		}
 	}))
@@ -118,12 +118,12 @@ func TestRotateTokenWithVerifySuccessAndFailureRollback(t *testing.T) {
 				ExpiresAt:          time.Now().UTC().Add(180 * 24 * time.Hour),
 				PrevTokenExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 			})
-		case "/api/v1/agent/heartbeat":
+		case "/api/v1/agent/policy":
 			if r.Header.Get("Authorization") != "Bearer "+newTok {
 				http.Error(w, "expected new token", http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(protocol.AgentHeartbeatResponse{OK: true})
+			_ = json.NewEncoder(w).Encode(map[string]any{"revision": 1})
 		}
 	}))
 	defer okSrv.Close()

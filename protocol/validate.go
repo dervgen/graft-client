@@ -179,16 +179,24 @@ func ValidatePolicyDocument(p PolicyDocument) error {
 	return nil
 }
 
+func normalizeRuleProgram(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.LastIndexAny(s, `/\`); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return strings.TrimSuffix(strings.ToLower(s), ".exe")
+}
+
 // EvaluateCommandRules evaluates argv against rules with deny-wins precedence.
 // Returns "deny", "allow", or "" (no rule matched).
 func EvaluateCommandRules(argv []string, rules []CommandRule) string {
 	if len(argv) == 0 {
 		return ""
 	}
-	prog := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(argv[0]), ".exe"))
+	prog := normalizeRuleProgram(argv[0])
 	matchedAllow := false
 	for _, rule := range rules {
-		ruleProg := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rule.Program), ".exe"))
+		ruleProg := normalizeRuleProgram(rule.Program)
 		if prog != ruleProg {
 			continue
 		}

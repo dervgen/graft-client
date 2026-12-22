@@ -1043,7 +1043,7 @@ func (m *JobManager) executeGPUJob(ctx context.Context, j *managedJob, plan prep
 	j.logOut.Flush()
 	rc := extractExitCode(runErr)
 	runID := ExtractColabRunIDFromCmd(cmd)
-	if runErr != nil && rc == -1 {
+	if runErr != nil {
 		j.mu.Lock()
 		keepActive := req.KeepLease && ctx.Err() == nil && !j.releasedByUser
 		j.mu.Unlock()
