@@ -23,7 +23,7 @@
 | `desktop/` | Optional hardened Electron + React 19 local GUI (IPC -> loopback `graft-agent ui-api` with stdin Bearer token; strict CSP `connect-src 'none'`) |
 | `extensions/graft-web-plugin/` | Optional zero-build Chrome MV3 Side Panel (`Review`/`Ask`/`Auto`/`Turbo`, 29-tool A/B/C mapping, bilingual `zh-CN`/`en`) |
 | `plugins/` | `catalog.json` (11 open-source MCP presets, default disabled) + bundled optional `plugins/playwright/` stdio plugin |
-| `scripts/` | `demo_mock_console.go` (loopback-only zero-server E2E demo) and `check-oss-hygiene.sh` |
+| `scripts/` | `demo_mock_console.go` (loopback-only zero-server E2E demo), `sign_release.go` (offline Ed25519 keygen/sign/verify for `UpdateManifest`), and `check-oss-hygiene.sh` |
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
 ### Shared Dependency
@@ -42,7 +42,7 @@
 4. **Plugin Least-Privilege & SSRF Guardrails**: All presets default to `enabled: false`; `tool_tier_overrides` may only tighten risk tiers; `env` forbids overriding system/loader/`GRAFT_*`/cloud/Git keys; `secret_env` / `secret_header_env` reference host env var names only and auto-redact values `>= 8` bytes; `streamable_http` enforces HTTPS for non-loopback, same-origin redirects (`<= 3`), and permanent blocklisting of metadata IPs, `gemini.google.com`, `bard.google.com`, and `oauth-redirect*.googleusercontent.com`; Windows rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` shims.
 5. **Protocol & Catalog Parity**: Keep `internal/agent/plugin_catalog.json` byte-identical with `plugins/catalog.json`; keep `protocol/{caps.go,contract.json,contract_test.go,health.go,health_test.go,types.go,plugin_tools.go,tools.json}` synced byte-for-byte with `graft-server/internal/protocol/`; keep `desktop/src/components/DaemonControls.tsx` health warning codes synced with `protocol/health.go`; keep `extensions/graft-web-plugin/shared/tools.js` passing `validate.mjs`.
 6. **Daemon IPC & OS Service Safety**: Unix sockets enforce `0600` (with `SO_PEERCRED` peer UID equality on Linux); Windows Named Pipes enforce current-user SID DACL, `PIPE_REJECT_REMOTE_CLIENTS`, and `FILE_FLAG_OVERLAPPED` full-duplex I/O; Linux `systemd --user` units intentionally omit `NoNewPrivileges=true` and `PrivateTmp=true` to stay compatible with setuid `bwrap` and `/tmp` workspaces.
-7. **Self-Updater Fail-Closed**: `DefaultUpdatePubKeys` in `internal/agent/updater.go` stays empty until release Ed25519 keys are injected via `-ldflags` or `GRAFT_UPDATE_PUBKEYS`.
+7. **Self-Updater Fail-Closed**: `DefaultUpdatePubKeys` in `internal/agent/updater.go` stays empty in source; release builds inject real Ed25519 public keys via `just release` (`GRAFT_UPDATE_PUBKEYS` -> `-ldflags`) and sign manifests offline via `scripts/sign_release.go`. Never commit private keys.
 
 ## 4. Verification Gates
 

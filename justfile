@@ -2,6 +2,10 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 export GOTOOLCHAIN := "local"
 
+version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.1.0"`)
+git_commit := `c=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown"); if [ "$c" != "unknown" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then echo "${c}-dirty"; else echo "$c"; fi`
+update_pubkeys := env_var_or_default("GRAFT_UPDATE_PUBKEYS", "")
+
 default:
     @just --list
 
@@ -44,5 +48,33 @@ playwright-test:
 
 hygiene:
     bash scripts/check-oss-hygiene.sh
+
+# Build signed-update-ready cross-platform release binaries into dist/.
+# Requires GRAFT_UPDATE_PUBKEYS (comma-separated 64-hex Ed25519 public keys).
+release:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pubkeys='{{update_pubkeys}}'
+    if [[ -z "${pubkeys// }" ]]; then
+      echo "error: GRAFT_UPDATE_PUBKEYS is required for release builds (fail-closed)." >&2
+      echo "Generate an offline keypair with: go run ./scripts/sign_release.go keygen -priv-out <offline-path> -pub-out <pub-path>" >&2
+      exit 1
+    fi
+    go run ./scripts/sign_release.go validate-pubkeys -pubkey-hex "${pubkeys}"
+    rm -rf dist
+    mkdir -p dist
+    ldflags="-s -w -X 'main.version={{version}}' -X 'main.commit={{git_commit}}' -X 'github.com/dervgen/graft-client/internal/agent.DefaultUpdatePubKeys=${pubkeys}'"
+    targets=("linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64" "windows/amd64" "windows/arm64")
+    for t in "${targets[@]}"; do
+      os="${t%/*}"
+      arch="${t#*/}"
+      ext=""
+      if [[ "${os}" == "windows" ]]; then ext=".exe"; fi
+      out="dist/graft-agent-${os}-${arch}${ext}"
+      echo "building ${out}"
+      CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="${ldflags}" -o "${out}" ./cmd/graft-agent
+    done
+    (cd dist && find . -type f ! -name 'SHA256SUMS' | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
+    echo "Release binaries ready in dist/ (sign manifest with: go run ./scripts/sign_release.go sign ...)"
 
 check: fmt-check vet lint test-race build-all hygiene
