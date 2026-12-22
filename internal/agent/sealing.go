@@ -46,9 +46,30 @@ func LoadOrCreateSealingKey(stateDir string) (priv *ecdh.PrivateKey, pubB64 stri
 	}
 	enc := []byte(envelope.EncodeSealingPrivateKey(priv) + "\n")
 	defer clear(enc)
-	if err := atomicfile.WriteFile0600(keyPath, enc); err != nil {
-		return nil, "", fmt.Errorf("agent: persist sealing key %q: %w", keyPath, err)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, "", fmt.Errorf("agent: mkdir state dir %q: %w", stateDir, err)
 	}
+	f, oErr := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if oErr != nil {
+		if errors.Is(oErr, os.ErrExist) {
+			return LoadOrCreateSealingKey(stateDir)
+		}
+		return nil, "", fmt.Errorf("agent: create sealing key %q: %w", keyPath, oErr)
+	}
+	if _, wErr := f.Write(enc); wErr != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, "", fmt.Errorf("agent: write sealing key %q: %w", keyPath, wErr)
+	}
+	if sErr := f.Sync(); sErr != nil {
+		_ = f.Close()
+		_ = os.Remove(keyPath)
+		return nil, "", fmt.Errorf("agent: sync sealing key %q: %w", keyPath, sErr)
+	}
+	if cErr := f.Close(); cErr != nil {
+		return nil, "", fmt.Errorf("agent: close sealing key %q: %w", keyPath, cErr)
+	}
+	_ = atomicfile.SyncDir(stateDir)
 	return priv, pubB64, nil
 }
 
