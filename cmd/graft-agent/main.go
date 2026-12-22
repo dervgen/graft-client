@@ -86,6 +86,10 @@ func main() {
 		err = cmdLogs(args)
 	case "incidents":
 		err = cmdIncidents(args)
+	case "worker":
+		err = cmdWorker(args)
+	case "_worker":
+		err = cmdInternalWorker(args)
 	case "plugin":
 		err = cmdPlugin(args)
 	case "ui":
@@ -395,7 +399,141 @@ func cmdRun(args []string) error {
 }
 
 func cmdDaemon(args []string) error {
-	return runAgentLoop(args, true)
+	processMode := "supervised"
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if v, ok := strings.CutPrefix(a, "--process-mode="); ok {
+			processMode = strings.ToLower(strings.TrimSpace(v))
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "-process-mode="); ok {
+			processMode = strings.ToLower(strings.TrimSpace(v))
+			continue
+		}
+		if (a == "--process-mode" || a == "-process-mode") && i+1 < len(args) {
+			processMode = strings.ToLower(strings.TrimSpace(args[i+1]))
+			i++
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	switch processMode {
+	case "single":
+		return runAgentLoop(filtered, true)
+	case "supervised":
+		return runDaemonSupervised(filtered)
+	default:
+		return fmt.Errorf("invalid --process-mode %q (expected supervised or single)", processMode)
+	}
+}
+
+func runDaemonSupervised(args []string) error {
+	cfgPath := agent.DefaultConfigPath()
+	for i := 0; i < len(args); i++ {
+		if v, ok := strings.CutPrefix(args[i], "--config="); ok {
+			cfgPath = v
+		} else if v, ok := strings.CutPrefix(args[i], "-config="); ok {
+			cfgPath = v
+		} else if (args[i] == "--config" || args[i] == "-config") && i+1 < len(args) {
+			cfgPath = args[i+1]
+			i++
+		}
+	}
+	cfg, err := agent.LoadConfig(cfgPath)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	sup := agent.NewSupervisor(agent.SupervisorConfig{
+		Executable: exe,
+		WorkerArgs: args,
+		ConfigPath: cfgPath,
+		TokenFile:  cfg.TokenFile,
+		ConsoleURL: cfg.ConsoleURL,
+		StateDir:   filepath.Join(cfg.DataDir, "state"),
+		Version:    version,
+		Logger:     slog.Default(),
+	})
+	return sup.Run(ctx)
+}
+
+func cmdInternalWorker(args []string) error {
+	if len(args) == 0 || args[0] != "core" {
+		return errors.New("usage: graft-agent _worker core [daemon flags]")
+	}
+	// Capture raw stdout for Framed NDJSON IPC and redirect os.Stdout to os.Stderr before any init.
+	ipcOut := os.Stdout
+	os.Stdout = os.Stderr
+	ipc := agent.NewIPCConn(os.Stdin, ipcOut)
+	exe, _ := os.Executable()
+	_ = ipc.Send(agent.WorkerFrame{
+		Type:            "hello",
+		ProtocolVersion: agent.IPCProtocolVersion,
+		BinarySHA256:    agent.BinarySHA256(exe),
+		WorkerVersion:   version,
+		PID:             os.Getpid(),
+	})
+	go func() {
+		for {
+			f, err := ipc.Recv()
+			if err != nil {
+				// Parent supervisor closed stdin pipe (or crashed): shut down cleanly.
+				p, _ := os.FindProcess(os.Getpid())
+				if p != nil {
+					_ = p.Signal(os.Interrupt)
+				}
+				return
+			}
+			switch f.Type {
+			case "ping":
+				_ = ipc.Send(agent.WorkerFrame{Type: "pong", Seq: f.Seq})
+			case "shutdown":
+				p, _ := os.FindProcess(os.Getpid())
+				if p != nil {
+					_ = p.Signal(os.Interrupt)
+				}
+				return
+			}
+		}
+	}()
+	err := runAgentLoop(args[1:], true)
+	if err != nil {
+		switch {
+		case deviceauth.IsFatalAuthError(err):
+			os.Exit(agent.ExitCodeAuthFatal)
+		case errors.Is(err, agent.ErrNotPaired):
+			os.Exit(agent.ExitCodeConfigInvalid)
+		}
+		return err
+	}
+	return nil
+}
+
+func cmdWorker(args []string) error {
+	if len(args) < 2 || args[0] != "restart" || args[1] != "core" {
+		return errors.New("usage: graft-agent worker restart core")
+	}
+	fs := flag.NewFlagSet("worker restart core", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	if err := fs.Parse(args[2:]); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	info, err := agent.ReadDaemonRuntimeInfo(filepath.Join(cfg.DataDir, "state"))
+	if err != nil {
+		return fmt.Errorf("daemon not running (%w); start with `graft-agent daemon`", err)
+	}
+	fmt.Printf("daemon pid=%d active; restart via `graft-agent service restart` or sending SIGTERM to reload supervised core worker\n", info.PID)
+	return nil
 }
 
 func runAgentLoop(args []string, enableDaemonAPI bool) error {
