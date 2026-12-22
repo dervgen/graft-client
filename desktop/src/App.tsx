@@ -7,6 +7,7 @@ import type {
   GitAccountSummary,
   LogEntry,
   OperationRecord,
+  PendingLocalApproval,
   ProjectConfig,
   PullRequestRecord,
   SessionRecord,
@@ -41,6 +42,11 @@ import {
   PullRequestsPanel,
   SessionsPanel,
 } from "./components/AuditTables";
+import {
+  ApprovalPromptModal,
+  DaemonToolbarActions,
+  HealthWarningsBanner,
+} from "./components/DaemonControls";
 import { DirectoriesTab } from "./components/DirectoriesTab";
 import { GitTab } from "./components/GitTab";
 import { ResourcesTab } from "./components/ResourcesTab";
@@ -99,6 +105,9 @@ export function App(): React.JSX.Element {
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [daemonBusy, setDaemonBusy] = useState(false);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingLocalApproval[]>([]);
+  const [approvalBusy, setApprovalBusy] = useState(false);
 
   const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
@@ -309,6 +318,90 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     void loadAll(true);
   }, [loadAll]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.graftDesktop?.onDaemonEvent) return;
+    if (window.graftDesktop.listApprovals) {
+      void window.graftDesktop
+        .listApprovals()
+        .then((res) => setPendingApprovals(res.approvals ?? []))
+        .catch(() => undefined);
+    }
+    return window.graftDesktop.onDaemonEvent(({ event, data }) => {
+      if (event === "status" && data && typeof data === "object") {
+        const snap = data as Partial<AgentStatus> & { pending_approvals?: PendingLocalApproval[] };
+        setStatus((prev) => (prev ? { ...prev, ...snap, daemon: true } : prev));
+        if (Array.isArray(snap.pending_approvals)) {
+          setPendingApprovals(snap.pending_approvals);
+        }
+      } else if (event === "approval_request" && data && typeof data === "object") {
+        const req = data as PendingLocalApproval;
+        setPendingApprovals((prev) =>
+          prev.some((p) => p.approval_id === req.approval_id) ? prev : [...prev, req],
+        );
+      } else if (event === "approval_decided" && data && typeof data === "object") {
+        const dec = data as { approval_id?: string };
+        if (dec.approval_id) {
+          setPendingApprovals((prev) => prev.filter((p) => p.approval_id !== dec.approval_id));
+        }
+      } else if (event === "config_reloaded") {
+        showNotice({ tone: "info", text: "Daemon configuration reloaded." });
+        void loadAll(false);
+      }
+    });
+  }, [loadAll, showNotice]);
+
+  const handleToggleDaemonPause = async () => {
+    if (!status?.daemon) return;
+    const paused = Boolean(status.paused || status.state === "paused");
+    const fn = paused ? window.graftDesktop.daemonUp : window.graftDesktop.daemonDown;
+    if (!fn) return;
+    setDaemonBusy(true);
+    setError("");
+    try {
+      const snap = (await fn()) as Partial<AgentStatus>;
+      setStatus((prev) => (prev ? { ...prev, ...snap, daemon: true } : prev));
+      showNotice({ tone: "info", text: paused ? "Remote tool execution resumed." : "Remote tool execution paused." });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const handleReloadDaemon = async () => {
+    if (!window.graftDesktop.daemonReload) return;
+    setDaemonBusy(true);
+    setError("");
+    try {
+      const res = await window.graftDesktop.daemonReload();
+      setCfg(res.config);
+      setSavedCfgSnapshot(normalizeConfigSnapshot(res.config));
+      showNotice({ tone: "success", text: "Daemon configuration reloaded without restart." });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const handleDecideApproval = async (approvalId: string, decision: "allow" | "deny") => {
+    if (!window.graftDesktop.decideApproval) return;
+    setApprovalBusy(true);
+    setError("");
+    try {
+      await window.graftDesktop.decideApproval(approvalId, decision);
+      setPendingApprovals((prev) => prev.filter((p) => p.approval_id !== approvalId));
+      showNotice({
+        tone: decision === "allow" ? "success" : "info",
+        text: decision === "allow" ? "Approval granted once." : "Tool call denied.",
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (tab !== "activity") return;
@@ -618,14 +711,32 @@ export function App(): React.JSX.Element {
           <div className="sidebar-status">
             <span className="status-dot-label">
               <span
-                className={`status-dot ${status?.paired ? "status-dot--ok" : bridgeMissing ? "status-dot--warn" : "status-dot--warn"}`}
+                className={`status-dot ${
+                  status?.daemon
+                    ? status.paused || status.state === "paused" || status.state === "auth_required"
+                      ? "status-dot--warn"
+                      : status.state === "online"
+                        ? "status-dot--ok"
+                        : "status-dot--warn"
+                    : status?.paired
+                      ? "status-dot--ok"
+                      : "status-dot--warn"
+                }`}
                 aria-hidden="true"
               />
               <span>
                 {status
-                  ? status.paired
-                    ? "Paired"
-                    : "Unpaired"
+                  ? status.daemon
+                    ? status.paused || status.state === "paused"
+                      ? "Paused"
+                      : status.state === "auth_required"
+                        ? "Auth required"
+                        : status.state === "online"
+                          ? "Online"
+                          : status.state || "Connecting"
+                    : status.paired
+                      ? "Paired"
+                      : "Unpaired"
                   : bridgeMissing
                     ? "Unavailable"
                     : "Connecting"}
@@ -741,6 +852,8 @@ export function App(): React.JSX.Element {
             ) : null}
           </div>
 
+          <HealthWarningsBanner warnings={status?.health_warnings} />
+
           {dirtyTabs && cfg ? (
             <div className="banner banner--warn" role="status">
               <div className="banner-body">
@@ -802,6 +915,14 @@ export function App(): React.JSX.Element {
                   </p>
                 </div>
                 <div className="page-actions">
+                  {status ? (
+                    <DaemonToolbarActions
+                      status={status}
+                      busy={daemonBusy}
+                      onTogglePause={() => void handleToggleDaemonPause()}
+                      onReload={() => void handleReloadDaemon()}
+                    />
+                  ) : null}
                   <button
                     type="button"
                     className="btn"
@@ -1630,6 +1751,11 @@ export function App(): React.JSX.Element {
           ) : null}
         </div>
       </main>
+      <ApprovalPromptModal
+        approval={pendingApprovals[0] ?? null}
+        busy={approvalBusy}
+        onDecide={(id, dec) => void handleDecideApproval(id, dec)}
+      />
     </div>
   );
 }

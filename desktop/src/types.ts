@@ -35,6 +35,16 @@ export interface AgentStatus {
   operations_count?: number;
   logs_count?: number;
   git_accounts_count: number;
+  daemon?: boolean;
+  state?: string;
+  paused?: boolean;
+  boot_epoch?: string;
+  rtt_ms?: number;
+  clock_skew_ms?: number;
+  policy_revision?: number;
+  token_expires_at?: string;
+  health_warnings?: string[];
+  active_calls?: number;
 }
 
 export const TAB_TITLES: Record<Tab, string> = {

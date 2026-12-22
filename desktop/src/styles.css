@@ -2333,3 +2333,58 @@ input[aria-invalid="true"] {
     outline-offset: 2px;
   }
 }
+
+/* ── Wave 3C Daemon Controls, Health Warnings & Approval Modal ─────── */
+.daemon-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.daemon-warnings-body {
+  align-items: flex-start;
+}
+
+.daemon-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.daemon-warnings-list ul {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+
+.approval-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  background: rgb(0 0 0 / 0.45);
+}
+
+.approval-modal {
+  inline-size: min(32rem, 100%);
+}
+
+.approval-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.approval-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}

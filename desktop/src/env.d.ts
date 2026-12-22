@@ -141,8 +141,31 @@ export interface LogEntry {
   attrs?: Record<string, unknown>;
 }
 
+export interface PendingLocalApproval {
+  approval_id: string;
+  call_id: string;
+  tool: string;
+  rule_action?: string;
+  rule_target?: string;
+  summary: string;
+  expires_at: string;
+}
+
+export interface DaemonEventPayload {
+  event: string;
+  data: unknown;
+}
+
 export interface GraftDesktopAPI {
   getStatus: () => Promise<unknown>;
+  daemonUp?: () => Promise<unknown>;
+  daemonDown?: () => Promise<unknown>;
+  daemonReload?: () => Promise<{ ok: boolean; config: AgentConfig }>;
+  listApprovals?: () => Promise<{ approvals: PendingLocalApproval[] }>;
+  decideApproval?: (id: string, decision: "allow" | "deny") => Promise<{ ok: boolean }>;
+  runNetcheck?: () => Promise<Record<string, unknown>>;
+  generateBugreport?: () => Promise<{ report_id: string; content: string }>;
+  onDaemonEvent?: (cb: (payload: DaemonEventPayload) => void) => () => void;
   getConfig: () => Promise<AgentConfig>;
   saveConfig: (cfg: AgentConfig) => Promise<AgentConfig>;
   checkProject: (dirPath: string) => Promise<{ ok: boolean; path: string; is_git: boolean; alias: string }>;

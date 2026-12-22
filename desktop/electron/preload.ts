@@ -143,8 +143,39 @@ export interface GitAccountSummary {
   last_error?: string;
 }
 
+export interface PendingLocalApproval {
+  approval_id: string;
+  call_id: string;
+  tool: string;
+  rule_action?: string;
+  rule_target?: string;
+  summary: string;
+  expires_at: string;
+}
+
+export interface DaemonEventPayload {
+  event: string;
+  data: unknown;
+}
+
 const api = {
   getStatus: () => ipcRenderer.invoke("graft:getStatus"),
+  daemonUp: () => ipcRenderer.invoke("graft:daemonUp"),
+  daemonDown: () => ipcRenderer.invoke("graft:daemonDown"),
+  daemonReload: (): Promise<{ ok: boolean; config: AgentConfig }> => ipcRenderer.invoke("graft:daemonReload"),
+  listApprovals: (): Promise<{ approvals: PendingLocalApproval[] }> => ipcRenderer.invoke("graft:listApprovals"),
+  decideApproval: (id: string, decision: "allow" | "deny"): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke("graft:decideApproval", id, decision),
+  runNetcheck: (): Promise<Record<string, unknown>> => ipcRenderer.invoke("graft:runNetcheck"),
+  generateBugreport: (): Promise<{ report_id: string; content: string }> =>
+    ipcRenderer.invoke("graft:generateBugreport"),
+  onDaemonEvent: (cb: (payload: DaemonEventPayload) => void): (() => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, payload: DaemonEventPayload) => cb(payload);
+    ipcRenderer.on("graft:daemonEvent", listener);
+    return () => {
+      ipcRenderer.removeListener("graft:daemonEvent", listener);
+    };
+  },
   getConfig: (): Promise<AgentConfig> => ipcRenderer.invoke("graft:getConfig"),
   saveConfig: (cfg: AgentConfig): Promise<AgentConfig> => ipcRenderer.invoke("graft:saveConfig", cfg),
   checkProject: (dirPath: string): Promise<{ ok: boolean; path: string; is_git: boolean; alias: string }> =>
