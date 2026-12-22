@@ -50,7 +50,7 @@ func TestContractMatchesGoConstants(t *testing.T) {
 	}
 	wantCodes := []ErrorCode{
 		ErrCodeAgentOffline, ErrCodeAgentUnreachable, ErrCodeAgentAmbiguous,
-		ErrCodeAgentDisconnected, ErrCodeAgentDenied, ErrCodeApprovalDenied,
+		ErrCodeAgentDisconnected, ErrCodeAgentDenied, ErrCodeApprovalDenied, ErrCodeApprovalPending,
 		ErrCodeApprovalTimeout, ErrCodeSandboxTierBlocked, ErrCodeKilled,
 		ErrCodePlanQuotaExceeded,
 	}

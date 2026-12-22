@@ -158,6 +158,7 @@ const (
 	ErrCodeAgentDisconnected  ErrorCode = "E_AGENT_DISCONNECTED"
 	ErrCodeAgentDenied        ErrorCode = "E_AGENT_DENIED"
 	ErrCodeApprovalDenied     ErrorCode = "E_APPROVAL_DENIED"
+	ErrCodeApprovalPending    ErrorCode = "E_APPROVAL_PENDING"
 	ErrCodeApprovalTimeout    ErrorCode = "E_APPROVAL_TIMEOUT"
 	ErrCodeSandboxTierBlocked ErrorCode = "E_SANDBOX_TIER_BLOCKED"
 	ErrCodeKilled             ErrorCode = "E_KILLED"
