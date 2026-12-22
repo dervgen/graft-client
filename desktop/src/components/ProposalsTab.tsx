@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type React from "react";
 import type { ConfigProposal } from "../env";
-import { IconArrowRight, IconCheck, IconRefresh, IconShield, IconX } from "../icons";
+import { IconAlertCircle, IconArrowRight, IconCheck, IconRefresh, IconShield, IconX } from "../icons";
 import { formatJSONPreview, formatTS, statusTone } from "../types";
 
 export interface ProposalsTabProps {
@@ -59,7 +59,7 @@ export function ProposalsTab({
   }
 
   return (
-    <section className="stack" aria-label="Remote config proposals">
+    <section className="view-enter skeleton-stack" aria-label="Remote config proposals">
       <div className="card">
         <div className="card-header">
           <div className="card-header-copy">
@@ -70,8 +70,8 @@ export function ProposalsTab({
               (never saved to disk).
             </p>
           </div>
-          <div className="row-actions">
-            <label className="checkbox-row">
+          <div className="row">
+            <label className="check-control">
               <input
                 type="checkbox"
                 checked={showAll}
@@ -79,158 +79,164 @@ export function ProposalsTab({
               />
               <span>Show decided / expired</span>
             </label>
-            <button type="button" className="btn btn-sm" disabled={loading || !paired} onClick={onRefresh}>
+            <button type="button" className="btn" disabled={loading || !paired} onClick={onRefresh}>
               <IconRefresh className="icon-sm" />
               {loading ? "Refreshing..." : "Refresh"}
             </button>
           </div>
         </div>
 
-        {error ? (
-          <div className="banner banner--error" role="alert">
-            <span>{error}</span>
+        {!paired ? (
+          <div className="card-body">
+            <p className="muted">Pair this agent with graft-console first to inspect pending config proposals.</p>
+          </div>
+        ) : proposals.length === 0 ? (
+          <div className="card-body">
+            <p className="muted">
+              {showAll ? "No config proposals recorded for this agent." : "No pending config proposals."}
+            </p>
           </div>
         ) : null}
-
-        {!paired ? (
-          <p className="muted">Pair this agent with graft-console first to inspect pending config proposals.</p>
-        ) : proposals.length === 0 ? (
-          <p className="muted">
-            {showAll ? "No config proposals recorded for this agent." : "No pending config proposals."}
-          </p>
-        ) : (
-          <div className="stack">
-            {proposals.map((p) => {
-              const isPending = p.status === "pending";
-              const isBusy = busyId === p.id;
-              const inlineOpen = expandedInlineId === p.id;
-              return (
-                <article key={p.id} className="card" aria-label={`Proposal ${p.id}`}>
-                  <div className="card-header">
-                    <div className="card-header-copy">
-                      <h3>
-                        <IconShield className="icon-sm" />{" "}
-                        <code className="inline-code">{p.id}</code>{" "}
-                        <span className={`badge badge--${statusTone(p.status)}`}>{p.status}</span>{" "}
-                        <span className="badge badge--warn">Tier {p.risk_tier}</span>
-                      </h3>
-                      <p className="muted">
-                        Base rev <code className="inline-code">{p.base_revision}</code> · Expires{" "}
-                        {formatTS(p.expires_at)}
-                        {p.reason ? ` · ${p.reason}` : ""}
-                      </p>
-                    </div>
-                    <div className="row-actions">
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => onOpenBrowser(p.approve_url)}
-                      >
-                        Open Approval Page
-                        <IconArrowRight className="icon-sm" />
-                      </button>
-                      {isPending ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setExpandedInlineId(inlineOpen ? null : p.id);
-                            setOperatorToken("");
-                            setInlineError("");
-                          }}
-                        >
-                          {inlineOpen ? "Cancel Inline" : "Inline Token"}
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {p.diff && p.diff.length > 0 ? (
-                    <div className="table-wrap">
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th>Field</th>
-                            <th>Change</th>
-                            <th>Before</th>
-                            <th>After</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {p.diff.map((d) => (
-                            <tr key={`${p.id}-${d.path}`}>
-                              <td>
-                                <code className="inline-code">{d.path}</code>
-                                {d.restart_required ? (
-                                  <>
-                                    {" "}
-                                    <span className="badge badge--warn">restart</span>
-                                  </>
-                                ) : null}
-                              </td>
-                              <td>{d.classification}</td>
-                              <td>
-                                <code className="inline-code">{formatDiffValue(d.before)}</code>
-                              </td>
-                              <td>
-                                <code className="inline-code">{formatDiffValue(d.after)}</code>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : null}
-
-                  {isPending && inlineOpen ? (
-                    <div className="stack">
-                      <label className="field">
-                        <span>Transient Operator Bearer Token (never saved)</span>
-                        <input
-                          type="password"
-                          className="input"
-                          autoComplete="off"
-                          value={operatorToken}
-                          placeholder="Paste GRAFT_ADMIN_TOKEN or operator bearer token"
-                          onChange={(ev) => {
-                            setOperatorToken(ev.target.value);
-                            setInlineError("");
-                          }}
-                        />
-                      </label>
-                      {inlineError ? (
-                        <div className="field-error" role="alert">
-                          {inlineError}
-                        </div>
-                      ) : null}
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-primary btn-sm"
-                          disabled={isBusy}
-                          onClick={() => void submitDecision(p.id, "approve")}
-                        >
-                          <IconCheck className="icon-sm" />
-                          {isBusy ? "Submitting..." : "Approve"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-danger btn-sm"
-                          disabled={isBusy}
-                          onClick={() => void submitDecision(p.id, "reject")}
-                        >
-                          <IconX className="icon-sm" />
-                          Reject
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                </article>
-              );
-            })}
-          </div>
-        )}
       </div>
+
+      {error ? (
+        <div className="banner banner--error" role="alert">
+          <div className="banner-body">
+            <IconAlertCircle className="icon-sm" />
+            <span>{error}</span>
+          </div>
+        </div>
+      ) : null}
+
+      {paired && proposals.length > 0 ? (
+        proposals.map((p) => {
+          const isPending = p.status === "pending";
+          const isBusy = busyId === p.id;
+          const inlineOpen = expandedInlineId === p.id;
+          return (
+            <article key={p.id} className="card" aria-label={`Proposal ${p.id}`}>
+              <div className="card-header">
+                <div className="card-header-copy">
+                  <h3 className="row">
+                    <IconShield className="icon-sm" />
+                    <code className="inline-code">{p.id}</code>
+                    <span className={`badge badge--${statusTone(p.status)}`}>{p.status}</span>
+                    <span className="badge badge--warn">Tier {p.risk_tier}</span>
+                  </h3>
+                  <p className="muted">
+                    Base rev <code className="inline-code">{p.base_revision}</code> · Expires{" "}
+                    {formatTS(p.expires_at)}
+                    {p.reason ? ` · ${p.reason}` : ""}
+                  </p>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => onOpenBrowser(p.approve_url)}
+                  >
+                    Open Approval Page
+                    <IconArrowRight className="icon-sm" />
+                  </button>
+                  {isPending ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setExpandedInlineId(inlineOpen ? null : p.id);
+                        setOperatorToken("");
+                        setInlineError("");
+                      }}
+                    >
+                      {inlineOpen ? "Cancel Inline" : "Inline Token"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {p.diff && p.diff.length > 0 ? (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Field</th>
+                        <th>Change</th>
+                        <th>Before</th>
+                        <th>After</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {p.diff.map((d) => (
+                        <tr key={`${p.id}-${d.path}`}>
+                          <td>
+                            <code className="inline-code">{d.path}</code>
+                            {d.restart_required ? (
+                              <>
+                                {" "}
+                                <span className="badge badge--warn">restart</span>
+                              </>
+                            ) : null}
+                          </td>
+                          <td>{d.classification}</td>
+                          <td>
+                            <code className="inline-code">{formatDiffValue(d.before)}</code>
+                          </td>
+                          <td>
+                            <code className="inline-code">{formatDiffValue(d.after)}</code>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              {isPending && inlineOpen ? (
+                <div className="card-body proposal-inline-body">
+                  <label className="field">
+                    <span>Transient Operator Bearer Token (never saved)</span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={operatorToken}
+                      placeholder="Paste GRAFT_ADMIN_TOKEN or operator bearer token"
+                      onChange={(ev) => {
+                        setOperatorToken(ev.target.value);
+                        setInlineError("");
+                      }}
+                    />
+                  </label>
+                  {inlineError ? (
+                    <div className="field-error" role="alert">
+                      {inlineError}
+                    </div>
+                  ) : null}
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={isBusy}
+                      onClick={() => void submitDecision(p.id, "approve")}
+                    >
+                      <IconCheck className="icon-sm" />
+                      {isBusy ? "Submitting..." : "Approve"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-ghost btn-sm"
+                      disabled={isBusy}
+                      onClick={() => void submitDecision(p.id, "reject")}
+                    >
+                      <IconX className="icon-sm" />
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </article>
+          );
+        })
+      ) : null}
     </section>
   );
 }
