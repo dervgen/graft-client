@@ -188,6 +188,34 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 		t.Fatalf("flag-like recipe = %+v, want E_INVALID_PARAMS", flagRecipe)
 	}
 
+	// Semantic exec tools reject flag-like targets and positional cargo filter flags.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"run_tests", map[string]any{"workspace_id": "ws_dev", "runner": "go", "targets": []any{"-exec=/bin/sh"}}},
+		{"run_tests", map[string]any{"workspace_id": "ws_dev", "runner": "go", "targets": []any{"-toolexec=/bin/sh"}}},
+		{"run_tests", map[string]any{"workspace_id": "ws_dev", "runner": "cargo", "filter": "--ignored"}},
+		{"run_check", map[string]any{"workspace_id": "ws_dev", "tool": "go", "targets": []any{"-tags=evil"}}},
+		{"build_project", map[string]any{"workspace_id": "ws_dev", "tool": "go", "targets": []any{"-toolexec=/bin/sh"}}},
+		{"build_project", map[string]any{"workspace_id": "ws_dev", "tool": "cmake", "targets": []any{"--target"}}},
+		{"format_code", map[string]any{"workspace_id": "ws_dev", "tool": "gofmt", "paths": []any{"-w"}}},
+	} {
+		r := execSvc.Execute(context.Background(), tc.tool, tc.args, workspace.ModeExec)
+		if !r.IsError || r.Telemetry.ErrorCode != ErrCodeInvalidParams {
+			t.Fatalf("%s(%v) = %+v, want E_INVALID_PARAMS", tc.tool, tc.args, r)
+		}
+	}
+	if _, err := buildTestArgv("", "go", []string{"./internal/tools/..."}, "TestFoo", true, false, false); err != nil {
+		t.Fatalf("legitimate go test target rejected: %v", err)
+	}
+	if _, err := buildTestArgv("", "bazel", []string{"//tests:test_core"}, "", false, false, false); err != nil {
+		t.Fatalf("legitimate bazel test target rejected: %v", err)
+	}
+	if _, err := buildProjectArgv("", "cmake", []string{"build"}, "release"); err != nil {
+		t.Fatalf("legitimate cmake build dir rejected: %v", err)
+	}
+
 	// run_custom rejects unregistered command alias.
 	badCustom := execSvc.Execute(context.Background(), "run_custom", map[string]any{
 		"workspace_id": "ws_dev", "name": "bash",
