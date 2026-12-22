@@ -432,7 +432,14 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 
 	waitErr := cmd.Wait()
 	close(wdStop)
-	<-readDone
+	drainTimer := time.NewTimer(500 * time.Millisecond)
+	select {
+	case <-readDone:
+		drainTimer.Stop()
+	case <-drainTimer.C:
+		_ = stdout.Close()
+		<-readDone
+	}
 	if waitErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
