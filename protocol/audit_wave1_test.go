@@ -50,3 +50,22 @@ func TestProtocolWave1Fixes(t *testing.T) {
 		t.Fatal("expected NUL control char rejected")
 	}
 }
+
+func TestEvaluateCommandRulesStripsDirectoryPrefixes(t *testing.T) {
+	rules := []CommandRule{
+		{Program: "rm", Effect: "deny"},
+		{Program: "cmd", Effect: "deny"},
+	}
+	cases := [][]string{
+		{"/bin/rm", "-rf", "/"},
+		{"/usr/bin/rm", "file.txt"},
+		{`C:\Windows\System32\cmd.exe`, "/c", "whoami"},
+		{`C:/Windows/SysWOW64/CMD.EXE`, "/c", "dir"},
+	}
+	for _, argv := range cases {
+		act := EvaluateCommandRules(argv, rules)
+		if act != "deny" {
+			t.Fatalf("EvaluateCommandRules(%v) = %q, want deny", argv, act)
+		}
+	}
+}

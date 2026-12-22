@@ -47,7 +47,7 @@ export function ResourcesTab({
         <div className="page-header-copy">
           <h1>Resources &amp; Logging</h1>
           <p className="page-desc">
-            Hard limits enforced locally by graft-agent; graft-console can never escalate beyond these ceilings.
+            Local resource guardrails applied by graft-agent; Linux memory limits require systemd-run/user bus (advisory otherwise), and disk limits are checked post-command. graft-console cannot escalate beyond these ceilings.
           </p>
         </div>
         <div className="page-actions">
@@ -235,7 +235,7 @@ export function ResourcesTab({
         <div className="card-header">
           <div className="card-header-copy">
             <h2 id="res-log-heading">Local Logging &amp; Retention</h2>
-            <p className="muted">Controls rotation and redaction detail for operations.jsonl and agent.log.</p>
+            <p className="muted">Controls rotation and redaction detail for agent.db (SQLite audit store) and agent.log.</p>
           </div>
         </div>
         <div className="card-body">
