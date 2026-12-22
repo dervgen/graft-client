@@ -48,6 +48,8 @@ func main() {
 	switch sub {
 	case "login", "pair":
 		err = cmdLogin(args)
+	case "auth":
+		err = cmdAuth(args)
 	case "logout":
 		err = cmdLogout(args)
 	case "run":
@@ -85,7 +87,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|logout|run|status|doctor|netcheck|bugreport|config|history|logs|plugin|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|status|doctor|netcheck|bugreport|config|history|logs|plugin|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -141,6 +143,9 @@ func cmdLogin(args []string) error {
 	name := fs.String("name", "", "Display label for this machine")
 	maxMode := fs.String("max-mode", "", "Local permission ceiling (read|write|exec)")
 	allowUnsandboxed := fs.Bool("allow-unsandboxed-exec", false, "Explicitly permit unsandboxed exec (escalates to Tier C approval)")
+	authKeyFile := fs.String("auth-key-file", "", "Path to file containing a gkey1_* pre-auth key for headless onboarding")
+	ephemeral := fs.Bool("ephemeral", false, "Register as an ephemeral node auto-revoked after offline TTL")
+	offlineGCSecs := fs.Int64("offline-gc-seconds", 0, "Optional ephemeral offline GC TTL in seconds (300..86400)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -170,24 +175,72 @@ func cmdLogin(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dc, err := agent.StartDevicePairing(ctx, cfg.ConsoleURL, protocol.DeviceCodeRequest{
-		Name:         cfg.AgentName,
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Version:      version,
-		SandboxTier:  tier,
-		MaxMode:      cfg.MaxMode,
-		Capabilities: cfg.Capabilities,
-		Labels:       cfg.Labels,
-	})
-	if err != nil {
-		return err
+	rawAuthKey := ""
+	if strings.TrimSpace(*authKeyFile) != "" {
+		var kErr error
+		rawAuthKey, kErr = agent.ReadAuthKeyFile(*authKeyFile)
+		if kErr != nil {
+			return kErr
+		}
+	} else if envKey := strings.TrimSpace(os.Getenv("GRAFT_AUTH_KEY")); envKey != "" {
+		rawAuthKey = envKey
 	}
-	fmt.Printf("Pairing code: %s\nOpen in browser: %s\nWaiting for approval (expires in %ds)...\n", dc.UserCode, dc.VerificationURI, dc.ExpiresIn)
 
-	tok, err := agent.PollDevicePairing(ctx, cfg.ConsoleURL, dc.DeviceCode, time.Duration(dc.Interval)*time.Second)
-	if err != nil {
-		return err
+	var (
+		tok            protocol.DeviceTokenResponse
+		approvalStatus string
+		isEphemeral    bool
+	)
+	if rawAuthKey != "" {
+		reg, rErr := agent.RegisterWithAuthKey(ctx, cfg.ConsoleURL, rawAuthKey, protocol.AuthKeyRegisterRequest{
+			Name:             cfg.AgentName,
+			OS:               runtime.GOOS,
+			Arch:             runtime.GOARCH,
+			Version:          version,
+			SandboxTier:      tier,
+			MaxMode:          cfg.MaxMode,
+			Capabilities:     cfg.Capabilities,
+			Labels:           cfg.Labels,
+			Ephemeral:        *ephemeral,
+			OfflineGCSeconds: *offlineGCSecs,
+			CapVer:           protocol.CapVerCurrent,
+			CapabilitiesExt: []string{
+				protocol.CapSSEHelloV1,
+				protocol.CapPolicyPullV1,
+				protocol.CapTaskKillV1,
+				protocol.CapTokenRotateV1,
+				protocol.CapHealthReportV1,
+				protocol.CapAuthKeyV1,
+			},
+		})
+		if rErr != nil {
+			return rErr
+		}
+		tok = reg.DeviceTokenResponse
+		approvalStatus = reg.ApprovalStatus
+		isEphemeral = reg.Ephemeral
+	} else {
+		dc, dErr := agent.StartDevicePairing(ctx, cfg.ConsoleURL, protocol.DeviceCodeRequest{
+			Name:         cfg.AgentName,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			Version:      version,
+			SandboxTier:  tier,
+			MaxMode:      cfg.MaxMode,
+			Capabilities: cfg.Capabilities,
+			Labels:       cfg.Labels,
+			CapVer:       protocol.CapVerCurrent,
+		})
+		if dErr != nil {
+			return dErr
+		}
+		fmt.Printf("Pairing code: %s\nOpen in browser: %s\nWaiting for approval (expires in %ds)...\n", dc.UserCode, dc.VerificationURI, dc.ExpiresIn)
+
+		var pErr error
+		tok, pErr = agent.PollDevicePairing(ctx, cfg.ConsoleURL, dc.DeviceCode, time.Duration(dc.Interval)*time.Second)
+		if pErr != nil {
+			return pErr
+		}
 	}
 	cfg.AgentID = tok.DeviceID
 	prevCfgRaw, prevCfgErr := os.ReadFile(*cfgPath)
@@ -206,7 +259,7 @@ func cmdLogin(args []string) error {
 		}
 		return err
 	}
-	if act, _, aErr := openActivity(cfg, tok.Token); aErr != nil {
+	if act, _, aErr := openActivity(cfg, tok.Token, rawAuthKey); aErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
 	} else {
 		defer func() { _ = act.Close() }()
@@ -219,9 +272,53 @@ func cmdLogin(args []string) error {
 		}); recErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to record pair audit event: %v\n", recErr)
 		}
-		slog.New(act.NewLogHandler(nil)).Info("paired graft-agent", "agent_id", cfg.AgentID, "console_url", cfg.ConsoleURL, "sandbox_tier", string(tier))
+		slog.New(act.NewLogHandler(nil)).Info("paired graft-agent", "agent_id", cfg.AgentID, "console_url", cfg.ConsoleURL, "sandbox_tier", string(tier), "ephemeral", isEphemeral, "approval_status", approvalStatus)
 	}
-	fmt.Printf("Paired agent %s (%s) with %s\n", cfg.AgentName, cfg.AgentID, cfg.ConsoleURL)
+	extra := ""
+	if isEphemeral {
+		extra += " (ephemeral)"
+	}
+	if approvalStatus == "pending" {
+		extra += " [pending operator approval]"
+	}
+	fmt.Printf("Paired agent %s (%s) with %s%s\n", cfg.AgentName, cfg.AgentID, cfg.ConsoleURL, extra)
+	return nil
+}
+
+func cmdAuth(args []string) error {
+	if len(args) == 0 || args[0] != "rotate" {
+		return errors.New("usage: graft-agent auth rotate [--config <path>]")
+	}
+	fs := flag.NewFlagSet("auth rotate", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	tok, err := agent.LoadToken(cfg.TokenFile)
+	if err != nil {
+		return fmt.Errorf("agent not paired: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rot, err := agent.RotateTokenWithVerify(ctx, cfg.ConsoleURL, cfg.TokenFile, tok, nil)
+	if err != nil {
+		return err
+	}
+	if act, _, aErr := openActivity(cfg, tok, rot.Token); aErr == nil {
+		defer func() { _ = act.Close() }()
+		_ = act.RecordOperation(agent.OperationRecord{
+			Event:   "token_rotate",
+			AgentID: cfg.AgentID,
+			Action:  cfg.ConsoleURL,
+			Status:  "ok",
+		})
+	}
+	fmt.Printf("Rotated token for %s (expires_at=%s, prev_grace_until=%s)\n",
+		rot.DeviceID, rot.ExpiresAt.Format(time.RFC3339), rot.PrevTokenExpiresAt.Format(time.RFC3339))
 	return nil
 }
 

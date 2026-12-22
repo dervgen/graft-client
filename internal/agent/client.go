@@ -70,6 +70,8 @@ type Runner struct {
 	clockSkewMS        atomic.Int64
 	pullInFlight       atomic.Bool
 	rotateRecommended  atomic.Bool
+	rotateInFlight     atomic.Bool
+	lastRotateAttempt  atomic.Int64
 
 	mu             sync.Mutex
 	inFlight       map[string]context.CancelFunc
@@ -268,6 +270,54 @@ func (r *Runner) HealthSnapshot() []HealthWarning {
 		return nil
 	}
 	return ht.Snapshot()
+}
+
+func (r *Runner) getToken() string {
+	r.mu.Lock()
+	tok := r.token
+	r.mu.Unlock()
+	return tok
+}
+
+func (r *Runner) setToken(tok string) {
+	r.mu.Lock()
+	r.token = strings.TrimSpace(tok)
+	r.mu.Unlock()
+}
+
+func (r *Runner) maybeAutoRotateToken(ctx context.Context) {
+	tokFile := strings.TrimSpace(r.cfg.TokenFile)
+	if tokFile == "" {
+		return
+	}
+	nowUnix := time.Now().UnixNano()
+	last := r.lastRotateAttempt.Load()
+	if last > 0 && time.Duration(nowUnix-last) < autoRotateMinRetryInterval {
+		return
+	}
+	if !r.rotateInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	r.lastRotateAttempt.Store(nowUnix)
+	r.callWG.Add(1)
+	go func() {
+		defer r.callWG.Done()
+		defer r.rotateInFlight.Store(false)
+		rotCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		rot, err := RotateTokenWithVerify(rotCtx, r.cfg.ConsoleURL, tokFile, r.getToken(), r.httpCli)
+		if err != nil {
+			if r.logger != nil && ctx.Err() == nil {
+				r.logger.WarnContext(ctx, "automatic token rotation failed; keeping existing token", "error", err)
+			}
+			return
+		}
+		r.setToken(rot.Token)
+		r.updateTokenExpiry(rot.ExpiresAt, false)
+		if r.logger != nil {
+			r.logger.InfoContext(ctx, "rotated agent token seamlessly", "expires_at", rot.ExpiresAt)
+		}
+	}()
 }
 
 // TokenExpiresAt returns the latest token expiry announced by graft-console, if any.
@@ -695,7 +745,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	tSend := time.Now().UTC()
 	var resp protocol.AgentHeartbeatResponse
-	if err := doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/heartbeat", r.token, hb, &resp); err != nil {
+	if err := doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/heartbeat", r.getToken(), hb, &resp); err != nil {
 		if strings.Contains(err.Error(), "captive portal") {
 			r.setHealthWarning("captive-portal")
 		} else {
@@ -720,6 +770,9 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		r.updateClockSkew(resp.ServerTime.Sub(midpoint))
 	}
 	r.updateTokenExpiry(resp.TokenExpiresAt, resp.RotateTokenRecommended)
+	if resp.RotateTokenRecommended {
+		r.maybeAutoRotateToken(ctx)
+	}
 	if resp.PolicyRevision > 0 {
 		r.mu.Lock()
 		localRev = r.policyRevision
@@ -759,7 +812,7 @@ func (r *Runner) pullPolicy(ctx context.Context, sinceRev int64) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
+	req.Header.Set("Authorization", "Bearer "+r.getToken())
 	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
 	req.Header.Set(protocol.HeaderCapVer, strconv.Itoa(protocol.CapVerCurrent))
 	resp, err := r.httpCli.Do(req)
@@ -809,7 +862,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+r.token)
+	req.Header.Set("Authorization", "Bearer "+r.getToken())
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("X-Graft-Protocol", protocol.ProtocolVersion)
 	req.Header.Set(protocol.HeaderCapVer, strconv.Itoa(protocol.CapVerCurrent))
@@ -999,7 +1052,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 						defer r.callWG.Done()
 						defer func() { <-r.rejectSem }()
 						escaped := url.PathEscape(callID)
-						_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escaped+"/result", r.token, protocol.CallResult{
+						_ = doJSON(ctx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
 							Text:      "agent busy: maximum concurrent tool calls reached",
 							IsError:   true,
 							ErrorCode: protocol.ErrCodeAgentDenied,
@@ -1123,7 +1176,7 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 	escapedCallID := url.PathEscape(call.CallID)
 
 	// Fast ack before invoking tool logic.
-	_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.token, protocol.CallAckRequest{
+	_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.getToken(), protocol.CallAckRequest{
 		AcceptedAt: time.Now().UnixMilli(),
 	}, nil)
 
@@ -1138,7 +1191,7 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		s := seq
 		seq++
 		chunkMu.Unlock()
-		_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.token, protocol.CallChunkRequest{
+		_ = doJSON(callCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.getToken(), protocol.CallChunkRequest{
 			Seq:    s,
 			Stream: stream,
 			Data:   data,
@@ -1222,7 +1275,7 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			ErrorCode: protocol.ErrCodeAgentDenied,
 		}
 	}
-	if err := doJSON(parentCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/result", r.token, res, nil); err != nil && r.logger != nil {
+	if err := doJSON(parentCtx, r.httpCli, http.MethodPost, r.cfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/result", r.getToken(), res, nil); err != nil && r.logger != nil {
 		r.logger.WarnContext(parentCtx, "failed to submit call result", "call_id", call.CallID, "error", err)
 	}
 }
