@@ -61,6 +61,8 @@ func main() {
 		err = cmdRun(args)
 	case "daemon":
 		err = cmdDaemon(args)
+	case "service":
+		err = cmdService(args)
 	case "status":
 		err = cmdStatus(args)
 	case "doctor":
@@ -96,7 +98,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|status|doctor|netcheck|bugreport|update|config|history|logs|plugin|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|history|logs|plugin|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -1465,4 +1467,91 @@ func cmdUIAPI(args []string) error {
 		return err
 	}
 	return nil
+}
+
+func cmdService(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: graft-agent service <install|uninstall|status|start|stop> [flags]")
+	}
+	action := strings.ToLower(strings.TrimSpace(args[0]))
+	fs := flag.NewFlagSet("service "+action, flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	socketPath := fs.String("socket", "", "Optional Unix socket / Named Pipe path for daemon")
+	listen := fs.String("listen", "", "Optional loopback TCP listen address for daemon (e.g. 127.0.0.1:0)")
+	name := fs.String("name", "graft-agent", "OS user-service / task name")
+	noStart := fs.Bool("no-start", false, "Register service without starting it immediately")
+	printOnly := fs.Bool("print-only", false, "Print generated unit/plist/schtasks spec without modifying the OS")
+	asJSON := fs.Bool("json", false, "Output status as JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	absCfg, err := filepath.Abs(*cfgPath)
+	if err != nil {
+		return err
+	}
+	svcCfg := agent.ServiceConfig{
+		ServiceName: *name,
+		ConfigPath:  absCfg,
+		SocketPath:  *socketPath,
+		ListenAddr:  *listen,
+	}
+	if *printOnly {
+		spec, err := agent.RenderSpec(runtime.GOOS, svcCfg)
+		if err != nil {
+			return err
+		}
+		fmt.Print(spec)
+		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	mgr := &agent.ServiceManager{}
+	switch action {
+	case "install":
+		st, err := mgr.Install(ctx, svcCfg, !*noStart)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(os.Stdout).Encode(st)
+		}
+		fmt.Printf("Installed %s service %q (%s)\n", st.Platform, st.ServiceName, st.SpecPath)
+		return nil
+	case "uninstall":
+		if err := mgr.Uninstall(ctx, svcCfg); err != nil {
+			return err
+		}
+		fmt.Printf("Uninstalled service %q\n", *name)
+		return nil
+	case "start":
+		if err := mgr.Start(ctx, svcCfg); err != nil {
+			return err
+		}
+		fmt.Printf("Started service %q\n", *name)
+		return nil
+	case "stop":
+		if err := mgr.Stop(ctx, svcCfg); err != nil {
+			return err
+		}
+		fmt.Printf("Stopped service %q\n", *name)
+		return nil
+	case "status":
+		st, err := mgr.Status(ctx, svcCfg)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(os.Stdout).Encode(st)
+		}
+		fmt.Printf("service=%s platform=%s installed=%t running=%t\n", st.ServiceName, st.Platform, st.Installed, st.Running)
+		if st.SpecPath != "" {
+			fmt.Printf("spec=%s\n", st.SpecPath)
+		}
+		if st.Detail != "" {
+			fmt.Println(st.Detail)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown service action %q (expected install|uninstall|status|start|stop)", action)
+	}
 }
