@@ -47,14 +47,14 @@ If `Go` is missing or older than `1.27.4`, stop and report the exact missing pre
 
 > Full bilingual guide: `https://graft.somlab.top/install.html`.
 
-### Option A1: Prebuilt `v1.6.0` Binary (Recommended — Zero Go Needed)
+### Option A1: Prebuilt `v1.7.0` Binary (Recommended — Zero Go Needed)
 
 - **macOS (`bash`, auto-detects `arm64` / `amd64`)**:
   ```bash
   ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.6.0-darwin-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.6.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.6.0/SHA256SUMS"
+  PKG="graft-agent-1.7.0-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.7.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.7.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "${PKG}"
   xattr -d com.apple.quarantine ./graft-agent 2>/dev/null || true
@@ -64,9 +64,9 @@ If `Go` is missing or older than `1.27.4`, stop and report the exact missing pre
 - **Linux (`bash`, auto-detects `amd64` / `arm64`)**:
   ```bash
   ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.6.0-linux-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.6.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.6.0/SHA256SUMS"
+  PKG="graft-agent-1.7.0-linux-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.7.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.7.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | sha256sum -c -
   tar -xzf "${PKG}"
   sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
@@ -75,8 +75,8 @@ If `Go` is missing or older than `1.27.4`, stop and report the exact missing pre
 - **Windows (`pwsh`, auto-detects `amd64` / `ARM64`)**:
   ```powershell
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
-  $pkg  = "graft-agent-1.6.0-windows-$arch.zip"
-  $base = "https://graft.somlab.top/downloads/v1.6.0"
+  $pkg  = "graft-agent-1.7.0-windows-$arch.zip"
+  $base = "https://graft.somlab.top/downloads/v1.7.0"
   Invoke-WebRequest "$base/$pkg" -OutFile $pkg
   Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
   $expected = ((Select-String -Path SHA256SUMS -SimpleMatch "  $pkg").Line -split '\s+')[0]

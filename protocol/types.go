@@ -433,10 +433,10 @@ type CreateAuthKeyResponse struct {
 
 // CallRequest is dispatched from graft-console to graft-agent over SSE.
 type CallRequest struct {
-	CallID         string         `json:"call_id"`
-	IdempotencyKey string         `json:"idempotency_key,omitempty"`
-	TraceID        string         `json:"trace_id,omitempty"`
-	UserID         string         `json:"user_id"`
+	CallID            string         `json:"call_id"`
+	IdempotencyKey    string         `json:"idempotency_key,omitempty"`
+	TraceID           string         `json:"trace_id,omitempty"`
+	UserID            string         `json:"user_id"`
 	AgentID           string         `json:"agent_id"`
 	SessionID         string         `json:"session_id,omitempty"`
 	ClientSessionID   string         `json:"client_session_id,omitempty"`
@@ -445,12 +445,12 @@ type CallRequest struct {
 	SubAgentRole      string         `json:"sub_agent_role,omitempty"`
 	AttributionSource string         `json:"attribution_source,omitempty"`
 	Tool              string         `json:"tool"`
-	Arguments      map[string]any `json:"arguments,omitempty"`
-	CallerMaxMode  string         `json:"caller_max_mode"`
-	DeadlineUnixMS int64          `json:"deadline_ms,omitempty"`
-	RiskTier       string         `json:"risk_tier,omitempty"`
-	Idempotent     bool           `json:"idempotent"`
-	DispatchedAtMS int64          `json:"dispatched_at_ms"`
+	Arguments         map[string]any `json:"arguments,omitempty"`
+	CallerMaxMode     string         `json:"caller_max_mode"`
+	DeadlineUnixMS    int64          `json:"deadline_ms,omitempty"`
+	RiskTier          string         `json:"risk_tier,omitempty"`
+	Idempotent        bool           `json:"idempotent"`
+	DispatchedAtMS    int64          `json:"dispatched_at_ms"`
 }
 
 // CallAckRequest confirms that graft-agent accepted a dispatched CallRequest.
@@ -530,10 +530,10 @@ type TaskKillEvent struct {
 
 // ApprovalRequestEvent represents a server/agent-gated confirmation pushed to graft-web-plugin.
 type ApprovalRequestEvent struct {
-	ApprovalID  string      `json:"approval_id"`
-	CallID      string      `json:"call_id"`
-	UserID      string      `json:"user_id"`
-	AgentID     string      `json:"agent_id"`
+	ApprovalID        string      `json:"approval_id"`
+	CallID            string      `json:"call_id"`
+	UserID            string      `json:"user_id"`
+	AgentID           string      `json:"agent_id"`
 	AgentName         string      `json:"agent_name,omitempty"`
 	SessionID         string      `json:"session_id,omitempty"`
 	ClientSessionID   string      `json:"client_session_id,omitempty"`
@@ -542,13 +542,13 @@ type ApprovalRequestEvent struct {
 	SubAgentRole      string      `json:"sub_agent_role,omitempty"`
 	AttributionSource string      `json:"attribution_source,omitempty"`
 	WorkspaceID       string      `json:"workspace_id,omitempty"`
-	Tool        string      `json:"tool"`
-	RiskTier    string      `json:"risk_tier"`
-	SandboxTier SandboxTier `json:"sandbox_tier,omitempty"`
-	Reason      string      `json:"reason"`
-	Summary     string      `json:"summary"`
-	Argv        []string    `json:"argv,omitempty"`
-	ExpiresAtMS int64       `json:"expires_at_ms"`
+	Tool              string      `json:"tool"`
+	RiskTier          string      `json:"risk_tier"`
+	SandboxTier       SandboxTier `json:"sandbox_tier,omitempty"`
+	Reason            string      `json:"reason"`
+	Summary           string      `json:"summary"`
+	Argv              []string    `json:"argv,omitempty"`
+	ExpiresAtMS       int64       `json:"expires_at_ms"`
 }
 
 // ApprovalDecisionRequest records an explicit approve/deny decision from plugin or console UI.
@@ -580,8 +580,8 @@ type PolicyDocument struct {
 
 // PluginCallSummary is a lightweight redacted view of an active or recent call for monitoring.
 type PluginCallSummary struct {
-	CallID      string      `json:"call_id"`
-	AgentID     string      `json:"agent_id"`
+	CallID            string      `json:"call_id"`
+	AgentID           string      `json:"agent_id"`
 	AgentName         string      `json:"agent_name,omitempty"`
 	SessionID         string      `json:"session_id,omitempty"`
 	ClientSessionID   string      `json:"client_session_id,omitempty"`
@@ -590,19 +590,19 @@ type PluginCallSummary struct {
 	SubAgentRole      string      `json:"sub_agent_role,omitempty"`
 	AttributionSource string      `json:"attribution_source,omitempty"`
 	WorkspaceID       string      `json:"workspace_id,omitempty"`
-	Tool        string      `json:"tool"`
-	Action      string      `json:"action,omitempty"`
-	RiskTier    string      `json:"risk_tier,omitempty"`
-	SandboxTier SandboxTier `json:"sandbox_tier,omitempty"`
-	ArgvPreview string      `json:"argv_preview,omitempty"`
-	Status      string      `json:"status"` // "pending_approval" | "running" | "completed" | "error" | "killed"
-	TaskID      string      `json:"task_id,omitempty"`
-	ExitCode    int         `json:"exit_code,omitempty"`
-	ErrorCode   string      `json:"error_code,omitempty"`
-	StartedAtMS int64       `json:"started_at_ms"`
-	EndedAtMS   int64       `json:"ended_at_ms,omitempty"`
-	DurationMS  int64       `json:"duration_ms,omitempty"`
-	TailPreview string      `json:"tail_preview,omitempty"`
+	Tool              string      `json:"tool"`
+	Action            string      `json:"action,omitempty"`
+	RiskTier          string      `json:"risk_tier,omitempty"`
+	SandboxTier       SandboxTier `json:"sandbox_tier,omitempty"`
+	ArgvPreview       string      `json:"argv_preview,omitempty"`
+	Status            string      `json:"status"` // "pending_approval" | "running" | "completed" | "error" | "killed"
+	TaskID            string      `json:"task_id,omitempty"`
+	ExitCode          int         `json:"exit_code,omitempty"`
+	ErrorCode         string      `json:"error_code,omitempty"`
+	StartedAtMS       int64       `json:"started_at_ms"`
+	EndedAtMS         int64       `json:"ended_at_ms,omitempty"`
+	DurationMS        int64       `json:"duration_ms,omitempty"`
+	TailPreview       string      `json:"tail_preview,omitempty"`
 }
 
 // PluginSnapshot returns a compact point-in-time state for Side Panel startup and SW badge polling.

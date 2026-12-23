@@ -71,19 +71,19 @@ type SessionRecord struct {
 	SubAgentRole      string    `json:"sub_agent_role,omitempty"`
 	AttributionSource string    `json:"attribution_source,omitempty"`
 	AgentID           string    `json:"agent_id,omitempty"`
-	WorkspaceID  string    `json:"workspace_id,omitempty"`
-	Repo         string    `json:"repo,omitempty"`
-	Branch       string    `json:"branch,omitempty"`
-	Mode         string    `json:"mode,omitempty"`
-	Status       string    `json:"status"`
-	StartedAt    time.Time `json:"started_at"`
-	LastActiveAt time.Time `json:"last_active_at"`
-	EndedAt      time.Time `json:"ended_at,omitzero"`
-	OpCount      int       `json:"op_count"`
-	CmdCount     int       `json:"cmd_count"`
-	FileCount    int       `json:"file_count"`
-	PRCount      int       `json:"pr_count"`
-	LastError    string    `json:"last_error,omitempty"`
+	WorkspaceID       string    `json:"workspace_id,omitempty"`
+	Repo              string    `json:"repo,omitempty"`
+	Branch            string    `json:"branch,omitempty"`
+	Mode              string    `json:"mode,omitempty"`
+	Status            string    `json:"status"`
+	StartedAt         time.Time `json:"started_at"`
+	LastActiveAt      time.Time `json:"last_active_at"`
+	EndedAt           time.Time `json:"ended_at,omitzero"`
+	OpCount           int       `json:"op_count"`
+	CmdCount          int       `json:"cmd_count"`
+	FileCount         int       `json:"file_count"`
+	PRCount           int       `json:"pr_count"`
+	LastError         string    `json:"last_error,omitempty"`
 }
 
 // CommandRunRecord captures one executed command (local bwrap / SSH / Colab) indexed in SQLite.
