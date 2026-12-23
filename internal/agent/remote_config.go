@@ -272,12 +272,13 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		ack.Error = fmt.Sprintf("stale config_sync revision %d <= applied revision %d", ev.Revision, appliedRev)
 		return current, ack
 	}
-	// Defense-in-depth lock: auto_update is strictly local-only (also TierImmutable in configspec).
+	// Defense-in-depth lock: auto_update and auto_start are strictly local-only (also TierImmutable in configspec).
 	for k := range ev.Patch {
-		if strings.EqualFold(strings.TrimSpace(k), "auto_update") {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "auto_update" || lk == "auto_start" {
 			ack.Status = "rejected"
 			ack.ErrorCode = string(toolspec.ErrCodeConfigImmutable)
-			ack.Error = "field \"auto_update\" is immutable over remote MCP: auto-update settings can only be modified locally"
+			ack.Error = fmt.Sprintf("field %q is immutable over remote MCP: host-only lifecycle settings can only be modified locally", lk)
 			return current, ack
 		}
 	}
@@ -323,12 +324,13 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		ack.Error = err.Error()
 		return current, ack
 	}
-	// Preserve host-locked identity and auto-update fields verbatim regardless of patch contents.
+	// Preserve host-locked identity, auto-update, and auto-start fields verbatim regardless of patch contents.
 	next.AgentID = current.AgentID
 	next.TokenFile = current.TokenFile
 	next.ConsoleURL = current.ConsoleURL
 	next.DataDir = current.DataDir
 	next.AutoUpdate = current.AutoUpdate
+	next.AutoStart = current.AutoStart
 	if next.AllowUnsandboxed && !current.AllowUnsandboxed {
 		ack.Status = "rejected"
 		ack.ErrorCode = string(toolspec.ErrCodeConfigImmutable)
