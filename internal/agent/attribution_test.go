@@ -1,13 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -618,5 +621,83 @@ func TestRTCViewerAttributionFilters(t *testing.T) {
 	}
 	if opsData.Total != 1 || len(opsData.Operations) != 1 || opsData.Operations[0].ID != "op_rtc_2" {
 		t.Fatalf("unexpected RTC list_operations: %+v", opsData)
+	}
+}
+
+func TestActivityLogHandlerContextAttribution(t *testing.T) {
+	store, err := NewActivityStore(t.TempDir(), LoggingConfig{Level: "info", PayloadMode: "metadata"}, telemetry.NewRedactor())
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	var mirror bytes.Buffer
+	logger := slog.New(store.NewLogHandler(&mirror))
+
+	ctx := telemetry.ContextWithSession(context.Background(), "mcp_log_1")
+	ctx = telemetry.ContextWithAttribution(ctx, telemetry.Attribution{
+		ClientSessionID: "conv_log_1",
+		ParentSessionID: "conv_log_root",
+		SubAgentID:      "sa_log_1",
+		SubAgentRole:    "Reviewer",
+		Source:          telemetry.AttributionMeta,
+	})
+	logger.InfoContext(ctx, "tool call finished", "tool", "read_file", "sub_agent_role", "explicit_role")
+
+	// Token-like attribution and invalid source are dropped/coerced before logging.
+	badCtx := telemetry.ContextWithAttribution(context.Background(), telemetry.Attribution{
+		ClientSessionID: "ghp_should_not_log",
+		SubAgentID:      "sa_safe_log",
+		Source:          telemetry.AttributionSource("ghp_bad_src"),
+	})
+	logger.InfoContext(badCtx, "sanitized call")
+
+	logs, total, err := store.QueryLogs(LogFilter{Limit: 10})
+	if err != nil || total != 2 {
+		t.Fatalf("QueryLogs total=%d err=%v logs=%+v", total, err, logs)
+	}
+	var first, second *LogEntry
+	for i := range logs {
+		switch logs[i].Msg {
+		case "tool call finished":
+			first = &logs[i]
+		case "sanitized call":
+			second = &logs[i]
+		}
+	}
+	if first == nil || second == nil {
+		t.Fatalf("missing expected log entries: %+v", logs)
+	}
+	if first.Attrs["session_id"] != "mcp_log_1" ||
+		first.Attrs["client_session_id"] != "conv_log_1" ||
+		first.Attrs["parent_session_id"] != "conv_log_root" ||
+		first.Attrs["sub_agent_id"] != "sa_log_1" ||
+		first.Attrs["sub_agent_role"] != "explicit_role" ||
+		first.Attrs["attribution_source"] != "meta" {
+		t.Fatalf("unexpected persisted log attrs: %+v", first.Attrs)
+	}
+	if _, leaked := second.Attrs["client_session_id"]; leaked ||
+		second.Attrs["sub_agent_id"] != "sa_safe_log" ||
+		second.Attrs["attribution_source"] != "none" {
+		t.Fatalf("unexpected sanitized log attrs: %+v", second.Attrs)
+	}
+
+	mText := mirror.String()
+	for _, want := range []string{
+		"session_id=mcp_log_1",
+		"client_session_id=conv_log_1",
+		"parent_session_id=conv_log_root",
+		"sub_agent_id=sa_log_1",
+		"sub_agent_role=explicit_role",
+		"attribution_source=meta",
+		"sub_agent_id=sa_safe_log",
+		"attribution_source=none",
+	} {
+		if !strings.Contains(mText, want) {
+			t.Fatalf("expected %q in mirror output:\n%s", want, mText)
+		}
+	}
+	if strings.Contains(mText, "ghp_should_not_log") || strings.Contains(mText, "ghp_bad_src") {
+		t.Fatalf("secret leaked into mirror output:\n%s", mText)
 	}
 }
