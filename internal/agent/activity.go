@@ -1332,6 +1332,30 @@ func (h *activityLogHandler) sanitizeMirrorAttr(a slog.Attr) slog.Attr {
 
 func (h *activityLogHandler) Handle(ctx context.Context, rec slog.Record) error {
 	attrs := make(map[string]any)
+	ctxAttrs := make([]slog.Attr, 0, 6)
+	if sid := telemetry.SessionFromContext(ctx); sid != "" {
+		ctxAttrs = append(ctxAttrs, slog.String("session_id", sid))
+	}
+	if attr, ok := telemetry.AttributionFromContext(ctx); ok {
+		if attr.ClientSessionID != "" {
+			ctxAttrs = append(ctxAttrs, slog.String("client_session_id", attr.ClientSessionID))
+		}
+		if attr.ParentSessionID != "" {
+			ctxAttrs = append(ctxAttrs, slog.String("parent_session_id", attr.ParentSessionID))
+		}
+		if attr.SubAgentID != "" {
+			ctxAttrs = append(ctxAttrs, slog.String("sub_agent_id", attr.SubAgentID))
+		}
+		if attr.SubAgentRole != "" {
+			ctxAttrs = append(ctxAttrs, slog.String("sub_agent_role", attr.SubAgentRole))
+		}
+		if attr.Source != "" {
+			ctxAttrs = append(ctxAttrs, slog.String("attribution_source", string(attr.Source)))
+		}
+	}
+	for _, a := range ctxAttrs {
+		attrs[a.Key] = h.sanitizeValue(a.Key, a.Value)
+	}
 	apply := func(a slog.Attr) {
 		target := attrs
 		for _, g := range h.groups {
@@ -1363,6 +1387,16 @@ func (h *activityLogHandler) Handle(ctx context.Context, rec slog.Record) error 
 	if h.mirror != nil && h.mirror.Enabled(ctx, rec.Level) {
 		// Redact mirrored record text/attrs too so stdout never leaks registered secrets.
 		safe := slog.NewRecord(rec.Time, rec.Level, h.store.sanitizeString(rec.Message, maxFullPayloadBytes), rec.PC)
+		seen := make(map[string]struct{}, len(ctxAttrs))
+		rec.Attrs(func(a slog.Attr) bool {
+			seen[a.Key] = struct{}{}
+			return true
+		})
+		for _, a := range ctxAttrs {
+			if _, override := seen[a.Key]; !override {
+				safe.AddAttrs(h.sanitizeMirrorAttr(a))
+			}
+		}
 		rec.Attrs(func(a slog.Attr) bool {
 			safe.AddAttrs(h.sanitizeMirrorAttr(a))
 			return true
