@@ -318,6 +318,11 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("GET /local/v1/prs", wrap(s.handleListPullRequests))
 	mux.HandleFunc("GET /local/v1/logs", wrap(s.handleListLogs))
 	mux.HandleFunc("DELETE /local/v1/logs", wrap(s.handleClearLogs))
+	mux.HandleFunc("GET /local/v1/workdirs", wrap(s.handleListWorkdirs))
+	mux.HandleFunc("DELETE /local/v1/workdirs/{id}", wrap(s.handleDeleteWorkdir))
+	mux.HandleFunc("DELETE /local/v1/workdirs/{id}/worktrees/{alias}", wrap(s.handleDeleteWorktree))
+	mux.HandleFunc("POST /local/v1/workdirs/prune", wrap(s.handlePruneWorkdirs))
+	mux.HandleFunc("GET /local/v1/storage/capabilities", wrap(s.handleStorageCapabilities))
 	mux.HandleFunc("POST /local/v1/shutdown", wrap(s.handleShutdown))
 	return mux
 }
