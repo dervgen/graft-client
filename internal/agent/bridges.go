@@ -281,6 +281,11 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if forker != nil && ghLocal != nil {
 		forker.fetchFn = ghLocal.fetchBaseline
 	}
+	if workdirs != nil && ghLocal != nil {
+		ghLocal.onPRMerged = func(ctx context.Context, repo, branch string, prNumber int) {
+			_, _ = workdirs.CleanupMergedWorktree(ctx, repo, branch, prNumber, nil)
+		}
+	}
 	var rrStore *remoterun.Store
 	if cfg.DataDir != "" {
 		rrStore, err = remoterun.NewStore(remoterun.StoreConfig{
