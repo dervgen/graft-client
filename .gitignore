@@ -8,6 +8,7 @@
 coverage.txt
 
 # Electron desktop build & dependencies
+/.pnpm-store/
 /desktop/node_modules/
 /desktop/dist/
 /desktop/dist-electron/
