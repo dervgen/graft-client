@@ -251,6 +251,9 @@ graft-agent login --console https://graft.somlab.top --name my-laptop
 graft-agent run
 
 # 或注册为原生用户级后台服务（Linux systemd / macOS launchd / Windows 任务计划程序）
+# 默认不自动启动（auto_start=false）；如需登录自启：
+#   graft-agent config set --auto-start=true
+#   （或直接执行下方 service install，会同步将默认服务状态写入 agent.json）
 # Linux 无头服务器先执行：sudo loginctl enable-linger "$USER"
 graft-agent service install --print-only
 graft-agent service install

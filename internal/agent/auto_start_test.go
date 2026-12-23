@@ -360,4 +360,219 @@ func TestLocalAPIPutConfigAutoStart(t *testing.T) {
 			t.Fatalf("unexpected --now on disable via LocalAPI: %v", cmds)
 		}
 	}
+
+	// Re-enable through LocalAPI so the unit file exists on disk before null/rollback tests.
+	if rec := put(`{"auto_start":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("re-enable expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, body := range []string{`{"auto_start":null}`, `{"AUTO_START":null}`, `{"auto_start":"true"}`} {
+		if rec := put(body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s expected 400, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+		if got, _ := LoadConfig(cfgPath); !got.AutoStart {
+			t.Fatalf("%s must leave auto_start=true", body)
+		}
+	}
+
+	// SaveConfig failure after ReconcileAutoStart(false) must roll back OS auto-start to true.
+	cmds = nil
+	api.saveConfig = func(string, Config) error { return errors.New("disk full") }
+	if rec := put(`{"auto_start":false}`); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("save failure expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	api.saveConfig = nil
+	var sawDisable, sawRollbackEnable bool
+	for _, c := range cmds {
+		if strings.Contains(c, "disable graft-ui-test.service") {
+			sawDisable = true
+		}
+		if strings.Contains(c, "enable graft-ui-test.service") {
+			sawRollbackEnable = true
+		}
+	}
+	if !sawDisable || !sawRollbackEnable {
+		t.Fatalf("expected disable followed by rollback enable, got %v", cmds)
+	}
+}
+
+func TestReconcileAutoStartPreservesSocketAndListen(t *testing.T) {
+	ctx := context.Background()
+
+	// Linux systemd unit with custom --socket and --listen.
+	lTmp := t.TempDir()
+	lMgr := &ServiceManager{
+		GOOS: "linux",
+		UID:  1000,
+		Exec: func(_ context.Context, name string, args ...string) (string, error) {
+			if len(args) >= 2 && args[1] == "is-active" {
+				return "active", nil
+			}
+			return "ok", nil
+		},
+	}
+	customLinux := ServiceConfig{
+		ServiceName: "graft-custom",
+		BinaryPath:  "/usr/local/bin/graft-agent",
+		ConfigPath:  "/home/dev/.graft-agent/agent.json",
+		SocketPath:  "/run/user/1000/custom.sock",
+		ListenAddr:  "127.0.0.1:0",
+		ConfigHome:  lTmp,
+	}
+	if _, err := lMgr.Install(ctx, customLinux, false); err != nil {
+		t.Fatalf("linux Install: %v", err)
+	}
+	// Caller omits SocketPath and ListenAddr (like daemon startup / config set).
+	var cmds []string
+	lMgr.Exec = func(_ context.Context, name string, args ...string) (string, error) {
+		cmds = append(cmds, name+" "+strings.Join(args, " "))
+		if len(args) >= 2 && args[1] == "is-active" {
+			return "active", nil
+		}
+		return "ok", nil
+	}
+	minimalLinux := customLinux
+	minimalLinux.SocketPath = ""
+	minimalLinux.ListenAddr = ""
+	if _, err := ReconcileAutoStart(ctx, lMgr, minimalLinux, true); err != nil {
+		t.Fatalf("linux ReconcileAutoStart: %v", err)
+	}
+	if len(cmds) != 1 || !strings.Contains(cmds[0], "is-active") {
+		t.Fatalf("expected linux ReconcileAutoStart to preserve flags without rewriting, got %v", cmds)
+	}
+	specPath, _ := ServiceSpecPath("linux", customLinux)
+	unitRaw, _ := os.ReadFile(specPath)
+	if !strings.Contains(string(unitRaw), "/run/user/1000/custom.sock") || !strings.Contains(string(unitRaw), "127.0.0.1:0") {
+		t.Fatalf("linux unit lost custom flags:\n%s", unitRaw)
+	}
+
+	// macOS LaunchAgent plist with custom --socket and --listen.
+	dTmp := t.TempDir()
+	dMgr := &ServiceManager{
+		GOOS: "darwin",
+		UID:  501,
+		Exec: func(_ context.Context, _ string, _ ...string) (string, error) { return "", nil },
+	}
+	customMac := ServiceConfig{
+		ServiceName: "graft-mac-custom",
+		BinaryPath:  "/usr/local/bin/graft-agent",
+		ConfigPath:  "/Users/dev/.graft-agent/agent.json",
+		SocketPath:  "/Users/dev/.graft-agent/custom.sock",
+		ListenAddr:  "127.0.0.1:0",
+		HomeDir:     dTmp,
+		LogsDir:     filepath.Join(dTmp, "data", "logs"),
+	}
+	if _, err := dMgr.Install(ctx, customMac, false); err != nil {
+		t.Fatalf("darwin Install: %v", err)
+	}
+	minimalMac := customMac
+	minimalMac.SocketPath = ""
+	minimalMac.ListenAddr = ""
+	minimalMac.BinaryPath = "/opt/graft/graft-agent"
+	if _, err := ReconcileAutoStart(ctx, dMgr, minimalMac, true); err != nil {
+		t.Fatalf("darwin ReconcileAutoStart: %v", err)
+	}
+	dSpec, _ := ServiceSpecPath("darwin", customMac)
+	plistRaw, _ := os.ReadFile(dSpec)
+	if !strings.Contains(string(plistRaw), "/Users/dev/.graft-agent/custom.sock") || !strings.Contains(string(plistRaw), "127.0.0.1:0") || !strings.Contains(string(plistRaw), "/opt/graft/graft-agent") {
+		t.Fatalf("macOS plist lost custom flags or failed binary update:\n%s", plistRaw)
+	}
+}
+
+func TestDisableAutoStartLinuxCleansDanglingWantsSymlink(t *testing.T) {
+	tmp := t.TempDir()
+	mgr := &ServiceManager{
+		GOOS: "linux",
+		UID:  1000,
+		Exec: func(_ context.Context, _ string, args ...string) (string, error) {
+			if len(args) >= 2 && args[1] == "disable" {
+				return "Failed to connect to bus", errors.New("exit status 1")
+			}
+			return "", nil
+		},
+	}
+	cfg := ServiceConfig{
+		ServiceName: "graft-dangling",
+		BinaryPath:  "/usr/local/bin/graft-agent",
+		ConfigPath:  "/home/dev/.graft-agent/agent.json",
+		ConfigHome:  tmp,
+	}
+	specPath, err := ServiceSpecPath("linux", cfg)
+	if err != nil {
+		t.Fatalf("ServiceSpecPath: %v", err)
+	}
+	wantsDir := filepath.Join(filepath.Dir(specPath), "default.target.wants")
+	if err := os.MkdirAll(wantsDir, 0o700); err != nil {
+		t.Fatalf("mkdir wants: %v", err)
+	}
+	if err := os.WriteFile(specPath, []byte("[Unit]\n"), 0o600); err != nil {
+		t.Fatalf("write unit: %v", err)
+	}
+	wantsLink := filepath.Join(wantsDir, "graft-dangling.service")
+	if err := os.Symlink(specPath, wantsLink); err != nil {
+		t.Skipf("symlinks unavailable on this environment: %v", err)
+	}
+	if err := mgr.DisableAutoStart(context.Background(), cfg); err != nil {
+		t.Fatalf("DisableAutoStart: %v", err)
+	}
+	if _, err := os.Lstat(specPath); !os.IsNotExist(err) {
+		t.Fatalf("expected unit file removed, got %v", err)
+	}
+	if _, err := os.Lstat(wantsLink); !os.IsNotExist(err) {
+		t.Fatalf("expected dangling wants symlink removed, got %v", err)
+	}
+}
+
+func TestReconcileAutoStartWindowsXMLIdempotency(t *testing.T) {
+	ctx := context.Background()
+	var cmds []string
+	xmlMatch := `<?xml version="1.0" encoding="UTF-16"?>
+<Task><Actions><Exec>
+  <Command>C:\Program Files\Graft\graft-agent.exe</Command>
+  <Arguments>daemon --config C:\graft\agent.json</Arguments>
+</Exec></Actions></Task>`
+	mgr := &ServiceManager{
+		GOOS: "windows",
+		UID:  0,
+		Exec: func(_ context.Context, name string, args ...string) (string, error) {
+			cmds = append(cmds, name+" "+strings.Join(args, " "))
+			if len(args) >= 1 && args[0] == "/Query" {
+				for _, a := range args {
+					if a == "/XML" {
+						return xmlMatch, nil
+					}
+				}
+				return `"graft-agent","N/A","Ready"`, nil
+			}
+			return "SUCCESS", nil
+		},
+	}
+	cfg := ServiceConfig{
+		ServiceName: "graft-agent",
+		BinaryPath:  `C:\Program Files\Graft\graft-agent.exe`,
+		ConfigPath:  `C:\graft\agent.json`,
+	}
+	if _, err := ReconcileAutoStart(ctx, mgr, cfg, true); err != nil {
+		t.Fatalf("windows ReconcileAutoStart match: %v", err)
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "/Create") {
+			t.Fatalf("expected windows ReconcileAutoStart to skip /Create when XML matches, got %v", cmds)
+		}
+	}
+
+	// Mismatched binary path must recreate the task.
+	cmds = nil
+	cfg.BinaryPath = `D:\Graft\graft-agent.exe`
+	if _, err := ReconcileAutoStart(ctx, mgr, cfg, true); err != nil {
+		t.Fatalf("windows ReconcileAutoStart mismatch: %v", err)
+	}
+	var sawCreate bool
+	for _, c := range cmds {
+		if strings.Contains(c, "/Create") {
+			sawCreate = true
+		}
+	}
+	if !sawCreate {
+		t.Fatalf("expected /Create on mismatched Windows task XML, got %v", cmds)
+	}
 }

@@ -366,7 +366,7 @@ export function ResourcesTab({
             <span className="radio-card-copy">
               <span className="radio-card-title">Start graft-agent automatically on login</span>
               <span className="radio-card-desc">
-                Uses LaunchAgents on macOS, systemd --user on Linux (run loginctl enable-linger for headless servers), and Task Scheduler on Windows. Disabling removes auto-start without stopping the current session.
+                Uses LaunchAgents on macOS (takes effect on next login), systemd --user on Linux (run loginctl enable-linger for headless servers), and Task Scheduler on Windows. Disabling removes auto-start without stopping the current session.
               </span>
             </span>
           </label>

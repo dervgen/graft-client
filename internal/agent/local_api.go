@@ -36,6 +36,7 @@ type LocalAPIServer struct {
 	gitStore   *GitHostStore
 
 	cfgMu           sync.Mutex
+	autoStartMu     sync.Mutex // lock order: autoStartMu -> cfgMu (never hold cfgMu during OS subprocesses)
 	actMu           sync.RWMutex
 	activity        *ActivityStore
 	daemon          *DaemonController
@@ -45,6 +46,7 @@ type LocalAPIServer struct {
 	onWorkerRestart func() error
 	serviceMgr      *ServiceManager
 	serviceCfg      ServiceConfig
+	saveConfig      func(string, Config) error
 }
 
 // SetServiceControl attaches the OS ServiceManager used to reconcile local auto_start changes
@@ -868,6 +870,16 @@ func mergeConfigPatch(base Config, patch map[string]json.RawMessage) (Config, er
 	}
 
 	for k, raw := range patch {
+		if strings.EqualFold(k, "auto_start") {
+			if isJSONNull(raw) {
+				return Config{}, errors.New("auto_start must be a boolean (not null)")
+			}
+			var v bool
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return Config{}, fmt.Errorf("auto_start must be a boolean: %w", err)
+			}
+			continue
+		}
 		if !strings.EqualFold(k, "auto_update") {
 			continue
 		}
@@ -961,6 +973,10 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", "config payload must be a JSON object")
 		return
 	}
+	saveFn := s.saveConfig
+	if saveFn == nil {
+		saveFn = SaveConfig
+	}
 	s.cfgMu.Lock()
 	cur, err := LoadConfig(s.configPath)
 	if err != nil {
@@ -984,12 +1000,15 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if cfg.AutoStart != cur.AutoStart {
+		prevAutoStart := cur.AutoStart
+		wantAutoStart := cfg.AutoStart
 		s.actMu.RLock()
 		svcMgr := s.serviceMgr
 		svcCfg := s.serviceCfg
 		s.actMu.RUnlock()
+		s.cfgMu.Unlock()
+
 		if svcMgr == nil {
-			s.cfgMu.Unlock()
 			httpx.WriteErrorJSON(w, http.StatusNotImplemented, "auto_start_unavailable", "auto_start management requires `graft-agent daemon` or `graft-agent ui-api`")
 			return
 		}
@@ -1000,19 +1019,62 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 				svcCfg.ConfigPath = s.configPath
 			}
 		}
+
+		s.autoStartMu.Lock()
+		defer s.autoStartMu.Unlock()
+
 		svcCtx, svcCancel := context.WithTimeout(r.Context(), 15*time.Second)
-		_, svcErr := ReconcileAutoStart(svcCtx, svcMgr, svcCfg, cfg.AutoStart)
+		_, svcErr := ReconcileAutoStart(svcCtx, svcMgr, svcCfg, wantAutoStart)
 		svcCancel()
 		if svcErr != nil {
-			s.cfgMu.Unlock()
 			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "auto_start_failed", svcErr.Error())
 			return
 		}
-	}
-	if err := SaveConfig(s.configPath, cfg); err != nil {
-		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
-		return
+		rollbackAutoStart := func(target bool) {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer rbCancel()
+			if _, rbErr := ReconcileAutoStart(rbCtx, svcMgr, svcCfg, target); rbErr != nil {
+				slog.Warn("agent: failed to roll back auto_start after config save failure", "target", target, "error", rbErr)
+			}
+		}
+
+		s.cfgMu.Lock()
+		latest, lErr := LoadConfig(s.configPath)
+		if lErr != nil {
+			s.cfgMu.Unlock()
+			rollbackAutoStart(prevAutoStart)
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", lErr.Error())
+			return
+		}
+		cfg, err = mergeConfigPatch(latest, patch)
+		if err != nil {
+			s.cfgMu.Unlock()
+			rollbackAutoStart(latest.AutoStart)
+			if errors.Is(err, errForbiddenConfigField) {
+				httpx.WriteErrorJSON(w, http.StatusForbidden, "forbidden_field", err.Error())
+				return
+			}
+			httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+			return
+		}
+		if err := ValidateConfig(cfg); err != nil {
+			s.cfgMu.Unlock()
+			rollbackAutoStart(latest.AutoStart)
+			httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+			return
+		}
+		if err := saveFn(s.configPath, cfg); err != nil {
+			s.cfgMu.Unlock()
+			rollbackAutoStart(latest.AutoStart)
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+			return
+		}
+	} else {
+		if err := saveFn(s.configPath, cfg); err != nil {
+			s.cfgMu.Unlock()
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+			return
+		}
 	}
 	act := s.getActivity()
 	if act != nil {

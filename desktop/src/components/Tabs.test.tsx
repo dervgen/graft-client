@@ -15,6 +15,7 @@ import {
 } from "./DaemonControls";
 import { DirectoriesTab } from "./DirectoriesTab";
 import { GitTab } from "./GitTab";
+import { normalizeConfigSnapshot } from "../types";
 import { ResourcesTab } from "./ResourcesTab";
 
 const baseConfig: AgentConfig = {
@@ -370,6 +371,9 @@ describe("Wave 3C DaemonControls", () => {
   });
 
   it("renders Startup on Login unchecked by default and toggles auto_start", () => {
+    expect(normalizeConfigSnapshot(baseConfig)).toBe(
+      normalizeConfigSnapshot({ ...baseConfig, auto_start: false }),
+    );
     const onChangeCfg = vi.fn();
     render(
       <ResourcesTab

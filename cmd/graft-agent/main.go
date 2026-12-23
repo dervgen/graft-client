@@ -1834,15 +1834,19 @@ func cmdConfig(args []string) error {
 		autoUpdHours := fs.Int("update-interval-hours", 0, "Auto-update check interval in hours (1..168)")
 		autoUpdWindow := fs.String("update-window", "__unset__", "Optional local maintenance window HH:MM-HH:MM (empty string clears)")
 		var autoStartFlag optionalBoolFlag
-		fs.Var(&autoStartFlag, "auto-start", "Start graft-agent automatically on OS login (true|false, default false)")
+		fs.Var(&autoStartFlag, "auto-start", "Start graft-agent automatically on OS login (--auto-start=true|false, default false)")
 		addRoot := fs.String("add-allowed-root", "", "Append an absolute allowed root directory")
 		if err := fs.Parse(args); err != nil {
 			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected positional arguments: %v (hint: use --auto-start=true or --auto-start=false)", fs.Args())
 		}
 		cfg, err := agent.LoadConfig(*cfgPath)
 		if err != nil {
 			return err
 		}
+		prevAutoStart := cfg.AutoStart
 		if *consoleURL != "" {
 			cfg.ConsoleURL = *consoleURL
 		}
@@ -1919,23 +1923,38 @@ func cmdConfig(args []string) error {
 		if err := agent.ValidateConfig(cfg); err != nil {
 			return err
 		}
-		if autoStartFlag.set {
+		var (
+			reconciledAutoStart bool
+			svcMgrCLI           *agent.ServiceManager
+			svcCfgCLI           agent.ServiceConfig
+		)
+		if autoStartFlag.set && cfg.AutoStart != prevAutoStart {
 			absCfgPath, aErr := filepath.Abs(*cfgPath)
 			if aErr != nil {
 				return aErr
 			}
-			svcCtx, svcCancel := context.WithTimeout(context.Background(), 20*time.Second)
-			svcSt, svcErr := agent.ReconcileAutoStart(svcCtx, &agent.ServiceManager{UID: os.Getuid()}, agent.ServiceConfig{
+			svcMgrCLI = &agent.ServiceManager{UID: os.Getuid()}
+			svcCfgCLI = agent.ServiceConfig{
 				ConfigPath: absCfgPath,
 				LogsDir:    agent.DefaultLogsDir(cfg),
-			}, cfg.AutoStart)
+			}
+			svcCtx, svcCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			svcSt, svcErr := agent.ReconcileAutoStart(svcCtx, svcMgrCLI, svcCfgCLI, cfg.AutoStart)
 			svcCancel()
 			if svcErr != nil {
 				return fmt.Errorf("failed to update OS auto-start (config not saved): %w", svcErr)
 			}
+			reconciledAutoStart = true
 			fmt.Printf("auto_start=%t platform=%s installed=%t\n", cfg.AutoStart, svcSt.Platform, svcSt.Installed)
 		}
 		if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
+			if reconciledAutoStart {
+				rbCtx, rbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if _, rbErr := agent.ReconcileAutoStart(rbCtx, svcMgrCLI, svcCfgCLI, prevAutoStart); rbErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: failed to roll back auto_start=%t: %v\n", prevAutoStart, rbErr)
+				}
+				rbCancel()
+			}
 			return err
 		}
 		if act, _, aErr := openActivity(cfg); aErr != nil {
@@ -2382,6 +2401,9 @@ func cmdService(args []string) error {
 		SocketPath:  *socketPath,
 		ListenAddr:  *listen,
 	}
+	if loadedCfg, lErr := agent.LoadConfig(absCfg); lErr == nil {
+		svcCfg.LogsDir = agent.DefaultLogsDir(loadedCfg)
+	}
 	if *printOnly {
 		spec, err := agent.RenderSpec(runtime.GOOS, svcCfg)
 		if err != nil {
@@ -2399,7 +2421,7 @@ func cmdService(args []string) error {
 		if err != nil {
 			return err
 		}
-		syncAutoStartConfig(absCfg, true)
+		syncAutoStartConfig(absCfg, *name, true)
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(st)
 		}
@@ -2409,7 +2431,7 @@ func cmdService(args []string) error {
 		if err := mgr.Uninstall(ctx, svcCfg); err != nil {
 			return err
 		}
-		syncAutoStartConfig(absCfg, false)
+		syncAutoStartConfig(absCfg, *name, false)
 		fmt.Printf("Uninstalled service %q\n", *name)
 		return nil
 	case "start":
@@ -2469,12 +2491,22 @@ func (f *optionalBoolFlag) Set(s string) error {
 
 func (f *optionalBoolFlag) IsBoolFlag() bool { return true }
 
-func syncAutoStartConfig(cfgPath string, enabled bool) {
+func syncAutoStartConfig(cfgPath, serviceName string, enabled bool) {
+	if sn := strings.TrimSpace(serviceName); sn != "" && sn != "graft-agent" {
+		return
+	}
 	if _, err := os.Stat(cfgPath); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "warning: cannot stat %s to sync auto_start=%t: %v\n", cfgPath, enabled, err)
+		}
 		return
 	}
 	cfg, err := agent.LoadConfig(cfgPath)
-	if err != nil || cfg.AutoStart == enabled {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to load %s to sync auto_start=%t: %v\n", cfgPath, enabled, err)
+		return
+	}
+	if cfg.AutoStart == enabled {
 		return
 	}
 	cfg.AutoStart = enabled
