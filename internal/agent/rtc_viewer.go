@@ -755,10 +755,15 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]bool{"subscribed": false})
 	case "list_sessions":
 		var p struct {
-			Limit       int    `json:"limit"`
-			WorkspaceID string `json:"workspace_id"`
-			Repo        string `json:"repo"`
-			Status      string `json:"status"`
+			Limit             int    `json:"limit"`
+			WorkspaceID       string `json:"workspace_id"`
+			Repo              string `json:"repo"`
+			Status            string `json:"status"`
+			ClientSessionID   string `json:"client_session_id"`
+			ParentSessionID   string `json:"parent_session_id"`
+			SubAgentID        string `json:"sub_agent_id"`
+			SubAgentRole      string `json:"sub_agent_role"`
+			AttributionSource string `json:"attribution_source"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -766,7 +771,15 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QuerySessions(SessionFilter{
-			Limit: lim, WorkspaceID: p.WorkspaceID, Repo: p.Repo, Status: p.Status,
+			Limit:             lim,
+			WorkspaceID:       p.WorkspaceID,
+			Repo:              p.Repo,
+			Status:            p.Status,
+			ClientSessionID:   p.ClientSessionID,
+			ParentSessionID:   p.ParentSessionID,
+			SubAgentID:        p.SubAgentID,
+			SubAgentRole:      p.SubAgentRole,
+			AttributionSource: p.AttributionSource,
 		})
 		if err != nil {
 			s.sendError(req.ID, "query_failed", err.Error())
@@ -775,11 +788,16 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]any{"sessions": items, "total": total, "has_more": total > len(items)})
 	case "list_operations":
 		var p struct {
-			Limit     int    `json:"limit"`
-			Tool      string `json:"tool"`
-			Status    string `json:"status"`
-			SessionID string `json:"session_id"`
-			Query     string `json:"q"`
+			Limit             int    `json:"limit"`
+			Tool              string `json:"tool"`
+			Status            string `json:"status"`
+			SessionID         string `json:"session_id"`
+			ClientSessionID   string `json:"client_session_id"`
+			ParentSessionID   string `json:"parent_session_id"`
+			SubAgentID        string `json:"sub_agent_id"`
+			SubAgentRole      string `json:"sub_agent_role"`
+			AttributionSource string `json:"attribution_source"`
+			Query             string `json:"q"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -787,7 +805,16 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		}
 		lim := clampRTCLimit(p.Limit)
 		items, total, err := act.QueryOperations(OperationFilter{
-			Limit: lim, Tool: p.Tool, Status: p.Status, SessionID: p.SessionID, Query: p.Query,
+			Limit:             lim,
+			Tool:              p.Tool,
+			Status:            p.Status,
+			SessionID:         p.SessionID,
+			ClientSessionID:   p.ClientSessionID,
+			ParentSessionID:   p.ParentSessionID,
+			SubAgentID:        p.SubAgentID,
+			SubAgentRole:      p.SubAgentRole,
+			AttributionSource: p.AttributionSource,
+			Query:             p.Query,
 		})
 		if err != nil {
 			s.sendError(req.ID, "query_failed", err.Error())
