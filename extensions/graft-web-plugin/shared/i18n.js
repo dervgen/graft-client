@@ -32,8 +32,8 @@
       modeAutoLong: "自动 (Auto)",
       modeAutoDesc: "自动放行 A 档（优先「始终允许」），B/C 档保留人工确认。",
       modeTurbo: "全速",
-      modeTurboLong: "全速 (Turbo)",
-      modeTurboDesc: "自动放行 A + B 档并启用标签组与保活；C 档默认仍拦截。",
+      modeTurboLong: "全速 (Turbo：A + B + C)",
+      modeTurboDesc: "自动放行 A + B + C 档并启用标签组与保活；可通过档位/单工具覆写手动关闭。",
 
       // Tasks tab
       currentConvHeading: "当前活动对话",
@@ -84,7 +84,7 @@
       tierBLabel: "B 档：远端受控执行与外部协作",
       tierBDesc: "特性分支 PR、PR 评论、白名单 SSH / Colab 执行与释放租约。",
       tierCLabel: "C 档：不可逆合入与计费申请",
-      tierCDesc: "合并 PR 与申请计费 Colab VM（含高价 GPU），Turbo 下默认仍拦截。",
+      tierCDesc: "合并 PR 与申请计费 Colab VM（含高价 GPU），Turbo 下默认放行，其他模式默认拦截。",
       tierStatusAuto: "自动",
       tierStatusManual: "手动",
       tierOverrideTag: "覆写",
@@ -205,8 +205,8 @@
       modeAutoLong: "Auto (Default)",
       modeAutoDesc: "Auto-approve Tier A (prefer Always allow); keep B/C manual.",
       modeTurbo: "Turbo",
-      modeTurboLong: "Turbo (A + B)",
-      modeTurboDesc: "Auto-approve A + B with tab group & keepalive; Tier C stays blocked by default.",
+      modeTurboLong: "Turbo (A + B + C)",
+      modeTurboDesc: "Auto-approve A + B + C with tab group & keepalive; override per tier or tool if needed.",
 
       // Tasks tab
       currentConvHeading: "Active Conversation",
@@ -257,7 +257,7 @@
       tierBLabel: "Tier B: Controlled Remote & External",
       tierBDesc: "Feature-branch PRs, PR comments, allowlisted SSH / Colab exec & release.",
       tierCLabel: "Tier C: Irreversible Merge & Paid Compute",
-      tierCDesc: "Merge PR and allocate paid Colab VM (incl. GPUs); blocked by default even in Turbo.",
+      tierCDesc: "Merge PR and allocate paid Colab VM (incl. GPUs); auto-approved in Turbo, manual otherwise.",
       tierStatusAuto: "Auto",
       tierStatusManual: "Manual",
       tierOverrideTag: "Override",
