@@ -199,6 +199,50 @@ func TestLogRetentionDefaultClampAndPeriodicPrune(t *testing.T) {
 	if err != nil || total != 1 || ops[0].ID != "op_keep_2d" {
 		t.Fatalf("expected only op_keep_2d after 3-day prune, total=%d ops=%+v err=%v", total, ops, err)
 	}
+
+	// Shared protocol SSOT bounds match agent constants.
+	if protocol.MinLogRetentionDays != 1 || protocol.DefaultLogRetentionDays != 3 || protocol.MaxLogRetentionDays != 3 {
+		t.Fatalf("unexpected protocol retention constants: min=%d def=%d max=%d",
+			protocol.MinLogRetentionDays, protocol.DefaultLogRetentionDays, protocol.MaxLogRetentionDays)
+	}
+
+	// Active agent.log streams out expired JSONL lines while preserving fresh ones and removing when all expire.
+	oldLog, _ := json.Marshal(LogEntry{Time: baseNow.AddDate(0, 0, -5), Level: "INFO", Msg: "expired-line"})
+	freshLog, _ := json.Marshal(LogEntry{Time: baseNow.Add(-2 * time.Hour), Level: "INFO", Msg: "fresh-line"})
+	if err := os.WriteFile(st.LogPath(), append(append(oldLog, '\n'), append(freshLog, '\n')...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st.PruneExpired()
+	logsAfter, logTotal, err := st.QueryLogs(LogFilter{Limit: 10})
+	if err != nil || logTotal != 1 || logsAfter[0].Msg != "fresh-line" {
+		t.Fatalf("expected only fresh-line after active agent.log prune, total=%d logs=%+v err=%v", logTotal, logsAfter, err)
+	}
+	// Fast-path skip keeps fresh file intact.
+	st.PruneExpired()
+	if logsFast, fastTotal, err := st.QueryLogs(LogFilter{Limit: 10}); err != nil || fastTotal != 1 || logsFast[0].Msg != "fresh-line" {
+		t.Fatalf("expected fresh-line intact after fast-path prune, total=%d logs=%+v err=%v", fastTotal, logsFast, err)
+	}
+	// Advance clock past retention window so active agent.log is removed completely.
+	st.now = func() time.Time { return baseNow.AddDate(0, 0, 5) }
+	st.PruneExpired()
+	if _, err := os.Stat(st.LogPath()); !os.IsNotExist(err) {
+		t.Fatalf("expected fully expired agent.log to be removed, stat err=%v", err)
+	}
+
+	// Async prune triggered from RecordOperation drains cleanly in Close().
+	st.now = func() time.Time { return baseNow }
+	st.mu.Lock()
+	st.lastPrunedAt = time.Time{}
+	st.mu.Unlock()
+	if err := st.RecordOperation(OperationRecord{
+		ID:        "op_async_prune",
+		Timestamp: baseNow,
+		Event:     "tool_call",
+		SessionID: "sess_async",
+		Status:    "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLocalAPIOperationsLogsAndRunnerRecording(t *testing.T) {

@@ -703,14 +703,17 @@ func (s *ActivityStore) DBPath() string {
 	return s.dbPath
 }
 
-// Close closes the underlying SQLite audit database connection.
+// Close closes the underlying SQLite audit database connection after draining async pruning.
 func (s *ActivityStore) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.closed = true
+	s.mu.Unlock()
+	s.pruneWG.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.db == nil {
 		return nil
 	}

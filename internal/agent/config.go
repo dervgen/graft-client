@@ -35,8 +35,8 @@ type ResourceConfig struct {
 
 // Default and maximum local retention days for session/operation/log records.
 const (
-	DefaultLogRetentionDays = 3
-	MaxLogRetentionDays     = 3
+	DefaultLogRetentionDays = protocol.DefaultLogRetentionDays
+	MaxLogRetentionDays     = protocol.MaxLogRetentionDays
 )
 
 // LoggingConfig controls local-only operation history and structured log persistence.
@@ -339,8 +339,8 @@ func ValidateConfig(cfg Config) error {
 	if cfg.Resources.CommandTimeoutSeconds < 5 || cfg.Resources.CommandTimeoutSeconds > 3600 {
 		return fmt.Errorf("agent: resources.command_timeout_seconds must be between 5 and 3600 (got %d)", cfg.Resources.CommandTimeoutSeconds)
 	}
-	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < 1 || cfg.Logging.RetentionDays > MaxLogRetentionDays) {
-		return fmt.Errorf("agent: logging.retention_days must be between 1 and %d (got %d)", MaxLogRetentionDays, cfg.Logging.RetentionDays)
+	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < protocol.MinLogRetentionDays || cfg.Logging.RetentionDays > MaxLogRetentionDays) {
+		return fmt.Errorf("agent: logging.retention_days must be between %d and %d (got %d)", protocol.MinLogRetentionDays, MaxLogRetentionDays, cfg.Logging.RetentionDays)
 	}
 	if cfg.Logging.MaxFileMB != 0 && (cfg.Logging.MaxFileMB < 1 || cfg.Logging.MaxFileMB > 100) {
 		return fmt.Errorf("agent: logging.max_file_mb must be between 1 and 100 (got %d)", cfg.Logging.MaxFileMB)

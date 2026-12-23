@@ -1014,9 +1014,13 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 		return
 	}
-	s.cfgMu.Unlock()
-	if act := s.getActivity(); act != nil {
+	act := s.getActivity()
+	if act != nil {
+		// Apply logging config while cfgMu is held so concurrent PUTs cannot regress retention settings.
 		act.UpdateLoggingConfig(cfg.Logging)
+	}
+	s.cfgMu.Unlock()
+	if act != nil {
 		if err := act.RecordOperation(OperationRecord{
 			Event:   "config_update",
 			AgentID: cfg.AgentID,
