@@ -85,6 +85,7 @@ type Config struct {
 	GlobalRulesPath         string                     `json:"global_rules_path,omitempty"`
 	Projects                []ProjectConfig            `json:"projects,omitempty"`
 	Labels                  []string                   `json:"labels,omitempty"`
+	NodeLabels              map[string]string          `json:"node_labels,omitempty"`
 	TokenFile               string                     `json:"token_file,omitempty"`
 }
 
@@ -422,6 +423,9 @@ func ValidateConfig(cfg Config) error {
 		if err := ValidatePathWithinAllowedRoots(proj.Path, cfg.AllowedRoots); err != nil {
 			return fmt.Errorf("agent: project %q: %w", alias, err)
 		}
+	}
+	if _, err := SanitizeUserNodeLabels(cfg.NodeLabels); err != nil {
+		return fmt.Errorf("agent: %w", err)
 	}
 	return nil
 }

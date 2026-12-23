@@ -331,15 +331,17 @@ func (pm *PairingManager) Start(ctx context.Context, in StartPairingInput) (Pair
 		return PairingSnapshot{}, err
 	}
 	dc, err := StartDevicePairing(ctx, cfg.ConsoleURL, protocol.DeviceCodeRequest{
-		Name:         cfg.AgentName,
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		Version:      pm.version,
-		SandboxTier:  tier,
-		MaxMode:      cfg.MaxMode,
-		Capabilities: cfg.Capabilities,
-		Labels:       cfg.Labels,
-		CapVer:       protocol.CapVerCurrent,
+		Name:            cfg.AgentName,
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Version:         pm.version,
+		SandboxTier:     tier,
+		MaxMode:         cfg.MaxMode,
+		Capabilities:    cfg.Capabilities,
+		Labels:          cfg.Labels,
+		NodeLabels:      cloneStringMap(cfg.NodeLabels),
+		HardwareSummary: ProbeHardware(ctx),
+		CapVer:          protocol.CapVerCurrent,
 	})
 	if err != nil {
 		return PairingSnapshot{}, err
@@ -493,6 +495,8 @@ func (pm *PairingManager) PairWithAuthKey(ctx context.Context, in AuthKeyPairing
 		MaxMode:          cfg.MaxMode,
 		Capabilities:     cfg.Capabilities,
 		Labels:           cfg.Labels,
+		NodeLabels:       cloneStringMap(cfg.NodeLabels),
+		HardwareSummary:  ProbeHardware(pairCtx),
 		Ephemeral:        in.Ephemeral,
 		OfflineGCSeconds: in.OfflineGCSeconds,
 		CapVer:           protocol.CapVerCurrent,

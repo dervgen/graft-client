@@ -302,6 +302,8 @@ func cmdLogin(args []string) error {
 			MaxMode:          cfg.MaxMode,
 			Capabilities:     cfg.Capabilities,
 			Labels:           cfg.Labels,
+			NodeLabels:       cfg.NodeLabels,
+			HardwareSummary:  agent.ProbeHardware(ctx),
 			Ephemeral:        *ephemeral,
 			OfflineGCSeconds: *offlineGCSecs,
 			CapVer:           protocol.CapVerCurrent,
@@ -322,15 +324,17 @@ func cmdLogin(args []string) error {
 		isEphemeral = reg.Ephemeral
 	} else {
 		dc, dErr := agent.StartDevicePairing(ctx, cfg.ConsoleURL, protocol.DeviceCodeRequest{
-			Name:         cfg.AgentName,
-			OS:           runtime.GOOS,
-			Arch:         runtime.GOARCH,
-			Version:      version,
-			SandboxTier:  tier,
-			MaxMode:      cfg.MaxMode,
-			Capabilities: cfg.Capabilities,
-			Labels:       cfg.Labels,
-			CapVer:       protocol.CapVerCurrent,
+			Name:            cfg.AgentName,
+			OS:              runtime.GOOS,
+			Arch:            runtime.GOARCH,
+			Version:         version,
+			SandboxTier:     tier,
+			MaxMode:         cfg.MaxMode,
+			Capabilities:    cfg.Capabilities,
+			Labels:          cfg.Labels,
+			NodeLabels:      cfg.NodeLabels,
+			HardwareSummary: agent.ProbeHardware(ctx),
+			CapVer:          protocol.CapVerCurrent,
 		})
 		if dErr != nil {
 			return dErr
@@ -1450,6 +1454,34 @@ func cmdDoctor(args []string) error {
 	updState, _ := agent.LoadUpdateState(filepath.Join(cfg.DataDir, "state"))
 	updSnap := updState.Snapshot(effAuto, version)
 	fmt.Printf("auto_update=mode:%s track:%s state:%s interval:%dh\n", updSnap.Mode, updSnap.Track, updSnap.State, updSnap.CheckIntervalHours)
+	hwCtx, hwCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	hw := agent.ProbeHardware(hwCtx)
+	hwCancel()
+	if hw != nil {
+		gpuDesc := "none"
+		if hw.GPU {
+			gpuDesc = strings.TrimSpace(hw.GPUVendor + "/" + hw.GPUModel)
+			if hw.VRAMMB > 0 {
+				gpuDesc = fmt.Sprintf("%s (%dMiB)", gpuDesc, hw.VRAMMB)
+			}
+		}
+		fmt.Printf("hardware_summary=cpu:%d mem:%dGiB gpu:%s\n", hw.CPUCores, hw.MemoryGB, gpuDesc)
+	}
+	effLabels := agent.EffectiveNodeLabels(cfg, tier, hw)
+	if len(effLabels) > 0 {
+		lKeys := make([]string, 0, len(effLabels))
+		for k := range effLabels {
+			lKeys = append(lKeys, k)
+		}
+		slices.Sort(lKeys)
+		pairs := make([]string, 0, len(lKeys))
+		for _, k := range lKeys {
+			pairs = append(pairs, k+"="+effLabels[k])
+		}
+		fmt.Printf("effective_labels=%s\n", strings.Join(pairs, ","))
+	} else {
+		fmt.Println("effective_labels=none")
+	}
 	return nil
 }
 
@@ -1835,6 +1867,12 @@ func cmdConfig(args []string) error {
 		autoUpdWindow := fs.String("update-window", "__unset__", "Optional local maintenance window HH:MM-HH:MM (empty string clears)")
 		var autoStartFlag optionalBoolFlag
 		fs.Var(&autoStartFlag, "auto-start", "Start graft-agent automatically on OS login (--auto-start=true|false, default false)")
+		var roleFlags repeatableStringFlag
+		fs.Var(&roleFlags, "role", "Add standard node role label (repeatable: light-dev|dev|compute|gpu|build|review|pr)")
+		var labelFlags repeatableStringFlag
+		fs.Var(&labelFlags, "label", "Set K8s-style node label k=v (repeatable)")
+		var unsetLabelFlags repeatableStringFlag
+		fs.Var(&unsetLabelFlags, "unset-label", "Remove K8s-style node label key or standard role (repeatable)")
 		addRoot := fs.String("add-allowed-root", "", "Append an absolute allowed root directory")
 		if err := fs.Parse(args); err != nil {
 			return err
@@ -1918,6 +1956,46 @@ func cmdConfig(args []string) error {
 			}
 			if !found {
 				cfg.AllowedRoots = append(cfg.AllowedRoots, clean)
+			}
+		}
+		if len(roleFlags) > 0 || len(labelFlags) > 0 || len(unsetLabelFlags) > 0 {
+			if cfg.NodeLabels == nil {
+				cfg.NodeLabels = make(map[string]string)
+			}
+			for _, rawRole := range roleFlags {
+				role := strings.ToLower(strings.TrimSpace(rawRole))
+				if !agent.IsStandardNodeRole(role) {
+					return fmt.Errorf("agent: invalid --role %q (expected one of: %s)", rawRole, strings.Join(agent.StandardNodeRoles(), ", "))
+				}
+				cfg.NodeLabels[agent.NodeLabelRolePrefix+role] = "true"
+			}
+			for _, rawKV := range labelFlags {
+				k, v, ok := strings.Cut(rawKV, "=")
+				if !ok {
+					return fmt.Errorf("agent: --label %q must be in k=v format", rawKV)
+				}
+				k = strings.TrimSpace(k)
+				v = strings.TrimSpace(v)
+				if err := agent.ValidateNodeLabelKey(k); err != nil {
+					return fmt.Errorf("agent: --label %q: %w", rawKV, err)
+				}
+				if agent.IsSystemNodeLabelKey(k) {
+					return fmt.Errorf("agent: --label %q cannot override read-only system probe key", rawKV)
+				}
+				if err := agent.ValidateNodeLabelValue(v); err != nil {
+					return fmt.Errorf("agent: --label %q: %w", rawKV, err)
+				}
+				cfg.NodeLabels[k] = v
+			}
+			for _, rawUnset := range unsetLabelFlags {
+				k := strings.TrimSpace(rawUnset)
+				delete(cfg.NodeLabels, k)
+				if agent.IsStandardNodeRole(k) {
+					delete(cfg.NodeLabels, agent.NodeLabelRolePrefix+strings.ToLower(k))
+				}
+			}
+			if len(cfg.NodeLabels) == 0 {
+				cfg.NodeLabels = nil
 			}
 		}
 		if err := agent.ValidateConfig(cfg); err != nil {
@@ -2490,6 +2568,17 @@ func (f *optionalBoolFlag) Set(s string) error {
 }
 
 func (f *optionalBoolFlag) IsBoolFlag() bool { return true }
+
+type repeatableStringFlag []string
+
+func (f *repeatableStringFlag) String() string {
+	return strings.Join(*f, ",")
+}
+
+func (f *repeatableStringFlag) Set(s string) error {
+	*f = append(*f, s)
+	return nil
+}
 
 func syncAutoStartConfig(cfgPath, serviceName string, enabled bool) {
 	if sn := strings.TrimSpace(serviceName); sn != "" && sn != "graft-agent" {
