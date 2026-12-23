@@ -27,6 +27,7 @@ import (
 	"github.com/dervgen/graft-common/clock"
 	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/diskfree"
+	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
 )
 
@@ -1971,6 +1972,16 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 
 func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallRequest) {
 	started := time.Now()
+	if call.SessionID != "" {
+		parentCtx = telemetry.ContextWithSession(parentCtx, call.SessionID)
+	}
+	parentCtx = telemetry.ContextWithAttribution(parentCtx, telemetry.Attribution{
+		ClientSessionID: call.ClientSessionID,
+		ParentSessionID: call.ParentSessionID,
+		SubAgentID:      call.SubAgentID,
+		SubAgentRole:    call.SubAgentRole,
+		Source:          telemetry.AttributionSource(call.AttributionSource),
+	})
 	callCtx, cancel := context.WithCancel(parentCtx)
 	r.mu.Lock()
 	if _, exists := r.inFlight[call.CallID]; exists {
@@ -2056,23 +2067,23 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			SubAgentRole:      call.SubAgentRole,
 			AttributionSource: call.AttributionSource,
 			AgentID:           callCfg.AgentID,
-			WorkspaceID:   wsID,
-			Repo:          res.Telemetry.Repo,
-			Tool:          call.Tool,
-			Action:        res.Telemetry.Action,
-			RiskTier:      call.RiskTier,
-			SandboxTier:   string(r.exec.SandboxTier()),
-			Status:        status,
-			IsError:       res.IsError,
-			ErrorCode:     errCode,
-			ExitCode:      res.Telemetry.ExitCode,
-			DurationMS:    durationMS,
-			ArgvPreview:   ExtractArgvPreview(call.Arguments, act.redactor),
-			ArgsPreview:   FormatArgsPreview(call.Arguments, act.redactor, act.payloadLimit()),
-			ResultPreview: res.Text,
-			AccessedPaths: res.Telemetry.AccessedPaths,
-			RawArgsJSON:   rawArgsJSON,
-			RawResultJSON: res.Text,
+			WorkspaceID:       wsID,
+			Repo:              res.Telemetry.Repo,
+			Tool:              call.Tool,
+			Action:            res.Telemetry.Action,
+			RiskTier:          call.RiskTier,
+			SandboxTier:       string(r.exec.SandboxTier()),
+			Status:            status,
+			IsError:           res.IsError,
+			ErrorCode:         errCode,
+			ExitCode:          res.Telemetry.ExitCode,
+			DurationMS:        durationMS,
+			ArgvPreview:       ExtractArgvPreview(call.Arguments, act.redactor),
+			ArgsPreview:       FormatArgsPreview(call.Arguments, act.redactor, act.payloadLimit()),
+			ResultPreview:     res.Text,
+			AccessedPaths:     res.Telemetry.AccessedPaths,
+			RawArgsJSON:       rawArgsJSON,
+			RawResultJSON:     res.Text,
 		}); recErr != nil && r.logger != nil {
 			r.logger.WarnContext(parentCtx, "failed to record local audit operation", "call_id", call.CallID, "tool", call.Tool, "error", recErr)
 		}
