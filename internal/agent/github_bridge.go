@@ -55,6 +55,7 @@ type localGitHubBridge struct {
 	safeClient    *http.Client
 	loopClient    *http.Client
 	maxWorkspaces int
+	onPRMerged    func(ctx context.Context, repo, branch string, prNumber int)
 	cloneMu       sync.Mutex
 	now           func() time.Time
 }
@@ -1162,6 +1163,9 @@ func (b *localGitHubBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 			}
 		}
 		unlock()
+	}
+	if out.Merged && b.onPRMerged != nil {
+		b.onPRMerged(ctx, owner+"/"+repo, headBranch, prNum)
 	}
 	return tools.GitHubMergePRResult{
 		Merged:        out.Merged,

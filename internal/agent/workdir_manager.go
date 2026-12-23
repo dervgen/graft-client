@@ -195,12 +195,15 @@ type persistedWorkdirManagerState struct {
 // inside <DataDir>/sandbox/workdirs/ with pluggable storage backends and refcounted
 // immutable HEAD snapshots.
 type WorkdirManager struct {
-	layout    *SandboxLayout
-	snapshots *HeadSnapshotStore
-	caps      StorageCapabilities
-	statePath string
-	backends  map[StorageBackendKind]WorktreeBackend
-	now       func() time.Time
+	layout        *SandboxLayout
+	snapshots     *HeadSnapshotStore
+	caps          StorageCapabilities
+	statePath     string
+	backends      map[StorageBackendKind]WorktreeBackend
+	now           func() time.Time
+	diskFreeFn    func(string) (uint64, error)
+	softDiskBytes uint64
+	hardDiskBytes uint64
 
 	mu       sync.RWMutex
 	workdirs map[string]ManagedWorkdir
@@ -356,6 +359,9 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 	}
 	if !mode.Valid() {
 		return ManagedWorkdir{}, fmt.Errorf("%w: invalid mode %q", ErrWorkdirInvalid, mode)
+	}
+	if err := m.CheckDiskAndQuotaPreflight(ctx, nil); err != nil {
+		return ManagedWorkdir{}, err
 	}
 	ttl := req.TTL
 	if ttl <= 0 {
