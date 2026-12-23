@@ -144,7 +144,7 @@ $demoJson = @{
 } | ConvertTo-Json
 [System.IO.File]::WriteAllText($demoCfg, $demoJson, [System.Text.UTF8Encoding]::new($false))
 
-& $bin config set --config $demoCfg --max-memory-mb 2048 --log-level info --log-retention-days 14 --log-payload-mode preview
+& $bin config set --config $demoCfg --max-memory-mb 2048 --log-level info --log-retention-days 3 --log-payload-mode preview
 & $bin config show --config $demoCfg
 
 # 2. 编译并启动回环模拟 graft-console（直接执行二进制避免 go run 残留子进程）
@@ -215,7 +215,7 @@ cat > "${DEMO_CFG}" <<EOF
   "max_mode": "read"
 }
 EOF
-"${BIN}" config set --config "${DEMO_CFG}" --max-memory-mb 2048 --log-level info --log-retention-days 14 --log-payload-mode preview
+"${BIN}" config set --config "${DEMO_CFG}" --max-memory-mb 2048 --log-level info --log-retention-days 3 --log-payload-mode preview
 "${BIN}" config show --config "${DEMO_CFG}"
 
 # 2. 编译并启动回环模拟 graft-console
@@ -295,7 +295,7 @@ wait "${AGENT_PID}" 2>/dev/null || true
 |---|---|
 | `graft-agent ui` 提示 Electron 未安装 | 正常现象：CLI-only 可完全独立运行；如需 GUI，在 `desktop/` 执行 `pnpm install && pnpm run build` |
 | `graft-agent history` 为空 | 运行 `graft-agent doctor` 核对 `agent.db`（兼容旧 `operations.jsonl`）路径；确认 `run` 时使用相同的 `--config` |
-| 日志过多占用空间 | 通过 `graft-agent config set --log-retention-days 7 --log-max-file-mb 5 --log-payload-mode metadata` 调整策略，或执行 `graft-agent logs --clear` / `history --clear` |
+| 日志过多占用空间 | 通过 `graft-agent config set --log-retention-days 3 --log-max-file-mb 5 --log-payload-mode metadata` 调整策略（上限 3 天），或执行 `graft-agent logs --clear` / `history --clear` |
 | `ui-api` 返回 `refusing non-loopback bind` | 安全限制：`ui-api` 仅允许绑定 `127.0.0.1` 或 `localhost` |
 | `login` 报错 `non-loopback http://` | 远程控制台必须使用 `https://`；`http://` 仅放行回环演示地址 |
 | Windows 测试 `sandbox_profiles_test` | 确保运行最新代码（已统一使用 POSIX `path.Clean` 生成 macOS SBPL 路径） |

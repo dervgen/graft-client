@@ -772,6 +772,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 
 	ctx, stop := signal.NotifyContext(parentCtx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go act.RunPeriodicPrune(ctx, time.Hour)
 
 	rt, err := agent.BuildRuntime(ctx, agent.RuntimeOptions{
 		Config:   cfg,
@@ -892,6 +893,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				live.UpdateConfigSnapshot(runnerNext)
 				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
 			}
+			act.UpdateLoggingConfig(next.Logging)
 			if workerIPC != nil {
 				effAuto := next.EffectiveAutoUpdate()
 				effAuto.Mode = agent.ResolveAutoUpdateMode(next, effAuto.Mode)
@@ -1807,7 +1809,7 @@ func cmdConfig(args []string) error {
 		timeoutSec := fs.Int("timeout-seconds", 0, "Command timeout (seconds)")
 		maxConc := fs.Int("max-concurrency", 0, "Max concurrent commands (1..32)")
 		logLevel := fs.String("log-level", "", "Log level (debug|info|warn|error)")
-		logRetDays := fs.Int("log-retention-days", 0, "Log retention days (1..365)")
+		logRetDays := fs.Int("log-retention-days", 0, "Log retention days (1..3)")
 		logMaxMB := fs.Int("log-max-file-mb", 0, "Max single log file size (MB, 1..100)")
 		logPayload := fs.String("log-payload-mode", "", "Payload mode (metadata|preview|full)")
 		autoUpdMode := fs.String("auto-update", "", "Auto-update mode (apply|notify|off)")

@@ -977,6 +977,7 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 	}
 	s.cfgMu.Unlock()
 	if act := s.getActivity(); act != nil {
+		act.UpdateLoggingConfig(cfg.Logging)
 		if err := act.RecordOperation(OperationRecord{
 			Event:   "config_update",
 			AgentID: cfg.AgentID,

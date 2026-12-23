@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	red.RegisterSecret(fakeTok)
 
 	st, err := NewActivityStore(dir, LoggingConfig{
-		RetentionDays: 30,
+		RetentionDays: 3,
 		MaxFileMB:     1,
 		PayloadMode:   "preview",
 		Level:         "debug",
@@ -134,6 +135,69 @@ func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	opsCnt, logsCnt = st.Stats()
 	if opsCnt != 0 || logsCnt != 0 {
 		t.Fatalf("expected zero stats after clear, got ops=%d logs=%d", opsCnt, logsCnt)
+	}
+}
+
+func TestLogRetentionDefaultClampAndPeriodicPrune(t *testing.T) {
+	def := DefaultConfig()
+	if def.Logging.RetentionDays != DefaultLogRetentionDays || DefaultLogRetentionDays != 3 {
+		t.Fatalf("expected default retention 3, got %d", def.Logging.RetentionDays)
+	}
+	def.Logging.RetentionDays = 4
+	if err := ValidateConfig(def); err == nil {
+		t.Fatal("expected ValidateConfig to reject retention_days > 3")
+	}
+
+	// Legacy agent.json with retention_days=30 clamps cleanly to 3 on LoadConfig.
+	cfgPath := filepath.Join(t.TempDir(), "agent.json")
+	rawLegacy := `{"console_url":"https://graft.example.com","agent_name":"legacy","max_mode":"exec","max_exec_concurrency":2,"resources":{"max_memory_mb":2048,"tmpfs_mb":512,"max_disk_gb":20,"command_timeout_seconds":120},"logging":{"retention_days":30,"max_file_mb":10,"payload_mode":"preview","level":"info"}}`
+	if err := os.WriteFile(cfgPath, []byte(rawLegacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig legacy: %v", err)
+	}
+	if loaded.Logging.RetentionDays != 3 {
+		t.Fatalf("expected legacy retention_days=30 clamped to 3, got %d", loaded.Logging.RetentionDays)
+	}
+	if err := ValidateConfig(loaded); err != nil {
+		t.Fatalf("clamped legacy config should pass ValidateConfig: %v", err)
+	}
+
+	// ActivityStore clamps >3 to 3 and PruneExpired removes records older than 3 days.
+	st, err := NewActivityStore(filepath.Join(t.TempDir(), "logs"), LoggingConfig{RetentionDays: 30}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if got := st.LoggingConfig().RetentionDays; got != 3 {
+		t.Fatalf("expected ActivityStore retention_days clamped to 3, got %d", got)
+	}
+	baseNow := time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return baseNow }
+	if err := st.RecordOperation(OperationRecord{
+		ID:        "op_expired_4d",
+		Timestamp: baseNow.AddDate(0, 0, -4),
+		Event:     "tool_call",
+		SessionID: "sess_old_4d",
+		Status:    "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordOperation(OperationRecord{
+		ID:        "op_keep_2d",
+		Timestamp: baseNow.AddDate(0, 0, -2),
+		Event:     "tool_call",
+		SessionID: "sess_fresh_2d",
+		Status:    "ok",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.PruneExpired()
+	ops, total, err := st.QueryOperations(OperationFilter{Limit: 10})
+	if err != nil || total != 1 || ops[0].ID != "op_keep_2d" {
+		t.Fatalf("expected only op_keep_2d after 3-day prune, total=%d ops=%+v err=%v", total, ops, err)
 	}
 }
 

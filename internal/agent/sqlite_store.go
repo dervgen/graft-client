@@ -92,7 +92,7 @@ type CommandRunRecord struct {
 	ArgvJSON      string    `json:"argv_json,omitempty"`
 	ArgvPreview   string    `json:"argv_preview,omitempty"`
 	Cwd           string    `json:"cwd,omitempty"`
-	ExitCode      int       `json:"exit_code,omitempty"`
+	ExitCode      int       `json:"exit_code"`
 	DurationMS    int64     `json:"duration_ms,omitempty"`
 	StdoutPreview string    `json:"stdout_preview,omitempty"`
 	SandboxTier   string    `json:"sandbox_tier,omitempty"`

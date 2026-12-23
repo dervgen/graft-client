@@ -400,7 +400,7 @@ export function ResourcesTab({
                   id="log-cfg-retention"
                   type="number"
                   min={1}
-                  max={365}
+                  max={3}
                   value={logging.retention_days}
                   aria-invalid={cfgErrors.retention_days ? "true" : undefined}
                   aria-describedby={cfgErrors.retention_days ? "err-retention" : "hint-retention"}
@@ -414,7 +414,7 @@ export function ResourcesTab({
               {cfgErrors.retention_days ? (
                 <p id="err-retention" className="field-error">{cfgErrors.retention_days}</p>
               ) : (
-                <p id="hint-retention" className="field-hint">Range: 1–365 days.</p>
+                <p id="hint-retention" className="field-hint">Range: 1–3 days.</p>
               )}
             </div>
             <div className="field">

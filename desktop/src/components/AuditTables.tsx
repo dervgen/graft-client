@@ -5,14 +5,74 @@ import type {
   PullRequestRecord,
   SessionRecord,
 } from "../env";
+import { IconTrash } from "../icons";
 import { formatTS, statusTone } from "../types";
 
-export interface SessionsPanelProps {
+export interface AuditClearProps {
+  canClear?: boolean;
+  confirmClear?: boolean;
+  clearing?: boolean;
+  onRequestClear?: () => void;
+  onCancelClear?: () => void;
+  onConfirmClear?: () => void;
+}
+
+function AuditClearBar({
+  canClear = false,
+  confirmClear = false,
+  clearing = false,
+  onRequestClear,
+  onCancelClear,
+  onConfirmClear,
+}: AuditClearProps): React.JSX.Element | null {
+  if (!onRequestClear || !onCancelClear || !onConfirmClear) return null;
+  return (
+    <div className="filter-bar">
+      <span className="muted">
+        {confirmClear
+          ? "Permanently clears all local SQLite session, operation, command, file, and PR records."
+          : "Local SQLite audit history (max 3 days retention)."}
+      </span>
+      {confirmClear ? (
+        <div className="row">
+          <button
+            type="button"
+            className="btn btn-danger-solid"
+            disabled={clearing}
+            onClick={onConfirmClear}
+          >
+            {clearing ? "Clearing..." : "Confirm Clear"}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={clearing}
+            onClick={onCancelClear}
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="btn btn-danger-ghost"
+          disabled={!canClear}
+          onClick={onRequestClear}
+        >
+          <IconTrash className="icon-sm" />
+          Clear
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface SessionsPanelProps extends AuditClearProps {
   hidden: boolean;
   sessions: SessionRecord[];
 }
 
-export function SessionsPanel({ hidden, sessions }: SessionsPanelProps): React.JSX.Element {
+export function SessionsPanel({ hidden, sessions, ...clearProps }: SessionsPanelProps): React.JSX.Element {
   return (
     <div
       role="tabpanel"
@@ -20,6 +80,7 @@ export function SessionsPanel({ hidden, sessions }: SessionsPanelProps): React.J
       className="tab-panel"
       hidden={hidden}
     >
+      <AuditClearBar {...clearProps} />
       {sessions.length === 0 ? (
         <div className="empty-state">
           <p>No SQLite session records yet.</p>
@@ -56,12 +117,12 @@ export function SessionsPanel({ hidden, sessions }: SessionsPanelProps): React.J
   );
 }
 
-export interface CommandsPanelProps {
+export interface CommandsPanelProps extends AuditClearProps {
   hidden: boolean;
   commands: CommandRunRecord[];
 }
 
-export function CommandsPanel({ hidden, commands }: CommandsPanelProps): React.JSX.Element {
+export function CommandsPanel({ hidden, commands, ...clearProps }: CommandsPanelProps): React.JSX.Element {
   return (
     <div
       role="tabpanel"
@@ -69,6 +130,7 @@ export function CommandsPanel({ hidden, commands }: CommandsPanelProps): React.J
       className="tab-panel"
       hidden={hidden}
     >
+      <AuditClearBar {...clearProps} />
       {commands.length === 0 ? (
         <div className="empty-state">
           <p>No command runs recorded yet.</p>
@@ -87,16 +149,23 @@ export function CommandsPanel({ hidden, commands }: CommandsPanelProps): React.J
               </tr>
             </thead>
             <tbody>
-              {commands.map((c) => (
-                <tr key={c.id}>
-                  <td className="mono">{formatTS(c.finished_at)}</td>
-                  <td>{c.runner || "local"}</td>
-                  <td className="mono">{c.workspace_id || "—"}</td>
-                  <td className="mono">{c.argv_preview || "—"}</td>
-                  <td><span className={`badge badge--${statusTone(c.status)}`}>{c.status}</span></td>
-                  <td className="mono">{c.exit_code ?? 0}</td>
-                </tr>
-              ))}
+              {commands.map((c) => {
+                const exitCode = c.exit_code ?? 0;
+                return (
+                  <tr key={c.id}>
+                    <td className="mono">{formatTS(c.finished_at)}</td>
+                    <td>{c.runner || "local"}</td>
+                    <td className="mono">{c.workspace_id || "—"}</td>
+                    <td className="mono">{c.argv_preview || "—"}</td>
+                    <td><span className={`badge badge--${statusTone(c.status)}`}>{c.status}</span></td>
+                    <td>
+                      <span className={`badge ${exitCode === 0 ? "badge--ok" : "badge--danger"}`}>
+                        {exitCode}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -105,12 +174,12 @@ export function CommandsPanel({ hidden, commands }: CommandsPanelProps): React.J
   );
 }
 
-export interface FilesPanelProps {
+export interface FilesPanelProps extends AuditClearProps {
   hidden: boolean;
   files: FileAccessRecord[];
 }
 
-export function FilesPanel({ hidden, files }: FilesPanelProps): React.JSX.Element {
+export function FilesPanel({ hidden, files, ...clearProps }: FilesPanelProps): React.JSX.Element {
   return (
     <div
       role="tabpanel"
@@ -118,6 +187,7 @@ export function FilesPanel({ hidden, files }: FilesPanelProps): React.JSX.Elemen
       className="tab-panel"
       hidden={hidden}
     >
+      <AuditClearBar {...clearProps} />
       {files.length === 0 ? (
         <div className="empty-state">
           <p>No file access records yet.</p>
@@ -150,12 +220,12 @@ export function FilesPanel({ hidden, files }: FilesPanelProps): React.JSX.Elemen
   );
 }
 
-export interface PullRequestsPanelProps {
+export interface PullRequestsPanelProps extends AuditClearProps {
   hidden: boolean;
   pullRequests: PullRequestRecord[];
 }
 
-export function PullRequestsPanel({ hidden, pullRequests }: PullRequestsPanelProps): React.JSX.Element {
+export function PullRequestsPanel({ hidden, pullRequests, ...clearProps }: PullRequestsPanelProps): React.JSX.Element {
   return (
     <div
       role="tabpanel"
@@ -163,6 +233,7 @@ export function PullRequestsPanel({ hidden, pullRequests }: PullRequestsPanelPro
       className="tab-panel"
       hidden={hidden}
     >
+      <AuditClearBar {...clearProps} />
       {pullRequests.length === 0 ? (
         <div className="empty-state">
           <p>No pull request records yet.</p>

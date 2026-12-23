@@ -33,9 +33,15 @@ type ResourceConfig struct {
 	CommandTimeoutSeconds int `json:"command_timeout_seconds"`
 }
 
+// Default and maximum local retention days for session/operation/log records.
+const (
+	DefaultLogRetentionDays = 3
+	MaxLogRetentionDays     = 3
+)
+
 // LoggingConfig controls local-only operation history and structured log persistence.
 type LoggingConfig struct {
-	RetentionDays int    `json:"retention_days,omitempty"` // default 30 (1..365)
+	RetentionDays int    `json:"retention_days,omitempty"` // default 3 (1..3)
 	MaxFileMB     int    `json:"max_file_mb,omitempty"`    // default 10 (1..100)
 	PayloadMode   string `json:"payload_mode,omitempty"`   // "metadata" | "preview" (default) | "full"
 	Level         string `json:"level,omitempty"`          // "debug" | "info" (default) | "warn" | "error"
@@ -141,7 +147,7 @@ func DefaultConfig() Config {
 			CommandTimeoutSeconds: 120,
 		},
 		Logging: LoggingConfig{
-			RetentionDays: 30,
+			RetentionDays: DefaultLogRetentionDays,
 			MaxFileMB:     10,
 			PayloadMode:   "preview",
 			Level:         "info",
@@ -260,7 +266,10 @@ func LoadConfig(path string) (Config, error) {
 		cfg.Resources.MaxDiskGB = 20
 	}
 	if cfg.Logging.RetentionDays <= 0 {
-		cfg.Logging.RetentionDays = 30
+		cfg.Logging.RetentionDays = DefaultLogRetentionDays
+	} else if cfg.Logging.RetentionDays > MaxLogRetentionDays {
+		// Clamp legacy configs (>3d) on load so existing installations never fail startup.
+		cfg.Logging.RetentionDays = MaxLogRetentionDays
 	}
 	if cfg.Logging.MaxFileMB <= 0 {
 		cfg.Logging.MaxFileMB = 10
@@ -329,8 +338,8 @@ func ValidateConfig(cfg Config) error {
 	if cfg.Resources.CommandTimeoutSeconds < 5 || cfg.Resources.CommandTimeoutSeconds > 3600 {
 		return fmt.Errorf("agent: resources.command_timeout_seconds must be between 5 and 3600 (got %d)", cfg.Resources.CommandTimeoutSeconds)
 	}
-	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < 1 || cfg.Logging.RetentionDays > 365) {
-		return fmt.Errorf("agent: logging.retention_days must be between 1 and 365 (got %d)", cfg.Logging.RetentionDays)
+	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < 1 || cfg.Logging.RetentionDays > MaxLogRetentionDays) {
+		return fmt.Errorf("agent: logging.retention_days must be between 1 and %d (got %d)", MaxLogRetentionDays, cfg.Logging.RetentionDays)
 	}
 	if cfg.Logging.MaxFileMB != 0 && (cfg.Logging.MaxFileMB < 1 || cfg.Logging.MaxFileMB > 100) {
 		return fmt.Errorf("agent: logging.max_file_mb must be between 1 and 100 (got %d)", cfg.Logging.MaxFileMB)

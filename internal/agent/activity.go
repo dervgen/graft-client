@@ -24,16 +24,17 @@ import (
 )
 
 const (
-	operationsFileName   = "operations.jsonl"
-	agentLogFileName     = "agent.log"
-	maxRotatedBackups    = 4
-	maxScanLineBytes     = 4 << 20
-	maxPreviewBytes      = 2048
-	maxFullPayloadBytes  = 16 * 1024
-	defaultOpsQueryLimit = 50
-	defaultLogQueryLimit = 200
-	maxQueryLimit        = 1000
-	maxAccessedPaths     = 64
+	operationsFileName        = "operations.jsonl"
+	agentLogFileName          = "agent.log"
+	maxRotatedBackups         = 4
+	maxScanLineBytes          = 4 << 20
+	maxPreviewBytes           = 2048
+	maxFullPayloadBytes       = 16 * 1024
+	defaultOpsQueryLimit      = 50
+	defaultLogQueryLimit      = 200
+	maxQueryLimit             = 1000
+	maxAccessedPaths          = 64
+	defaultActivityPruneEvery = time.Hour
 )
 
 // OperationRecord captures one locally audited graft-agent action (tool execution,
@@ -114,18 +115,16 @@ type ActivityStore struct {
 	cfg           LoggingConfig
 	redactor      *telemetry.Redactor
 	now           func() time.Time
+	lastPrunedAt  time.Time
 	listenerSeq   int64
 	listeners     []activityListenerEntry
 }
 
-// NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
-func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redactor) (*ActivityStore, error) {
-	cleanDir := strings.TrimSpace(dir)
-	if cleanDir == "" {
-		return nil, errors.New("agent: logs directory is required")
-	}
+func normalizeLoggingConfig(cfg LoggingConfig) LoggingConfig {
 	if cfg.RetentionDays <= 0 {
-		cfg.RetentionDays = 30
+		cfg.RetentionDays = DefaultLogRetentionDays
+	} else if cfg.RetentionDays > MaxLogRetentionDays {
+		cfg.RetentionDays = MaxLogRetentionDays
 	}
 	if cfg.MaxFileMB <= 0 {
 		cfg.MaxFileMB = 10
@@ -140,6 +139,16 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redacto
 		lvl = "info"
 	}
 	cfg.Level = lvl
+	return cfg
+}
+
+// NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
+func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redactor) (*ActivityStore, error) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return nil, errors.New("agent: logs directory is required")
+	}
+	cfg = normalizeLoggingConfig(cfg)
 	if redactor == nil {
 		redactor = telemetry.NewRedactor()
 	}
@@ -173,9 +182,9 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redacto
 		now:           func() time.Time { return time.Now().UTC() },
 	}
 	st.backfillLegacyOperations()
-	st.pruneExpiredSQLite()
-	st.pruneExpiredLocked(st.opsPath)
-	st.pruneExpiredLocked(st.logPath)
+	st.mu.Lock()
+	st.pruneExpiredAllLocked()
+	st.mu.Unlock()
 	return st, nil
 }
 
@@ -203,7 +212,75 @@ func (s *ActivityStore) LoggingConfig() LoggingConfig {
 	if s == nil {
 		return LoggingConfig{}
 	}
-	return s.cfg
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	return cfg
+}
+
+// UpdateLoggingConfig updates active retention/payload settings (clamping retention_days to 1..3)
+// and immediately runs expiration pruning.
+func (s *ActivityStore) UpdateLoggingConfig(cfg LoggingConfig) {
+	if s == nil {
+		return
+	}
+	next := normalizeLoggingConfig(cfg)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.cfg = next
+	s.pruneExpiredAllLocked()
+	s.mu.Unlock()
+}
+
+// PruneExpired immediately removes expired SQLite audit records and rotated log backups.
+func (s *ActivityStore) PruneExpired() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.pruneExpiredAllLocked()
+	s.mu.Unlock()
+}
+
+// RunPeriodicPrune prunes expired records at interval until ctx is canceled.
+func (s *ActivityStore) RunPeriodicPrune(ctx context.Context, interval time.Duration) {
+	if s == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultActivityPruneEvery
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.PruneExpired()
+		}
+	}
+}
+
+func (s *ActivityStore) pruneExpiredAllLocked() {
+	s.pruneExpiredSQLite()
+	s.pruneExpiredLocked(s.opsPath)
+	s.pruneExpiredLocked(s.logPath)
+	s.lastPrunedAt = s.now()
+}
+
+func (s *ActivityStore) maybePruneLocked() {
+	if !s.lastPrunedAt.IsZero() && s.now().Sub(s.lastPrunedAt) < defaultActivityPruneEvery {
+		return
+	}
+	s.pruneExpiredAllLocked()
 }
 
 // AddEventListener subscribes to redacted operation, log, and records_cleared notifications.
@@ -401,6 +478,9 @@ func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
 	if s.hasSQLite {
 		s.mu.Lock()
 		err := s.recordOperationSQLite(rec, rawArgvJSON, rawCwd, prMeta)
+		if err == nil {
+			s.maybePruneLocked()
+		}
 		s.mu.Unlock()
 		if err == nil {
 			s.emitEvent("operation_recorded", rec)
