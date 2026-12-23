@@ -285,3 +285,50 @@ func TestCmdLoginTokenStdinConsoleSwitch(t *testing.T) {
 		t.Fatalf("unexpected console URL after switch: %q", switched.ConsoleURL)
 	}
 }
+
+func TestCmdConfigRejectsSpaceSeparatedAutoStart(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	cfg := agent.DefaultConfig()
+	cfg.ConsoleURL = "https://console.example.com"
+	cfg.DataDir = filepath.Join(tmp, "data")
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	err := cmdConfig([]string{"set", "--config", cfgPath, "--auto-start", "false"})
+	if err == nil || !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Fatalf("expected positional argument rejection for space-separated --auto-start false, got %v", err)
+	}
+	loaded, lErr := agent.LoadConfig(cfgPath)
+	if lErr != nil || loaded.AutoStart {
+		t.Fatalf("expected auto_start to remain false, got auto_start=%v err=%v", loaded.AutoStart, lErr)
+	}
+}
+
+func TestSyncAutoStartConfigScope(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	cfg := agent.DefaultConfig()
+	cfg.ConsoleURL = "https://console.example.com"
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.AutoStart = false
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-default service name must not modify primary agent.json.
+	syncAutoStartConfig(cfgPath, "graft-test-secondary", true)
+	if got, _ := agent.LoadConfig(cfgPath); got.AutoStart {
+		t.Fatal("non-default service name must not flip auto_start")
+	}
+
+	// Default service name updates agent.json.
+	syncAutoStartConfig(cfgPath, "graft-agent", true)
+	if got, _ := agent.LoadConfig(cfgPath); !got.AutoStart {
+		t.Fatal("expected default service name to set auto_start=true")
+	}
+	syncAutoStartConfig(cfgPath, "graft-agent", false)
+	if got, _ := agent.LoadConfig(cfgPath); got.AutoStart {
+		t.Fatal("expected default service name to set auto_start=false")
+	}
+}

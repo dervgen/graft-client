@@ -152,7 +152,7 @@ export function formatDuration(ms?: number): string | null {
 
 export function normalizeConfigSnapshot(cfg: AgentConfig | null): string {
   if (!cfg) return "";
-  return JSON.stringify(cfg);
+  return JSON.stringify({ ...cfg, auto_start: Boolean(cfg.auto_start) });
 }
 
 export function errorMessage(err: unknown): string {

@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -586,13 +588,24 @@ func (m *ServiceManager) DisableAutoStart(ctx context.Context, cfg ServiceConfig
 	}
 	switch goos {
 	case "linux":
-		_, _ = m.run(ctx, "systemctl", "--user", "disable", n.ServiceName+".service")
+		if _, dErr := m.run(ctx, "systemctl", "--user", "disable", n.ServiceName+".service"); dErr != nil {
+			slog.Warn("agent: systemctl --user disable failed; cleaning unit and wants symlink directly", "service", n.ServiceName, "error", dErr)
+		}
 		if err := os.Remove(specPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		wantsLink := filepath.Join(filepath.Dir(specPath), "default.target.wants", n.ServiceName+".service")
+		if fi, lErr := os.Lstat(wantsLink); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if rErr := os.Remove(wantsLink); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				return rErr
+			}
 		}
 		_, _ = m.run(ctx, "systemctl", "--user", "daemon-reload")
 		return nil
 	case "darwin":
+		// Intentionally omit `launchctl bootout` so disabling auto-start does not kill the active daemon.
+		// If this daemon was started by launchd with KeepAlive.SuccessfulExit=false, a non-zero exit
+		// before logout/reboot may still trigger respawn until the session ends.
 		if err := os.Remove(specPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -612,9 +625,174 @@ func (m *ServiceManager) DisableAutoStart(ctx context.Context, cfg ServiceConfig
 	}
 }
 
+func parseSystemdQuotedTokens(line string) []string {
+	var tokens []string
+	i := 0
+	for i < len(line) {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		var b strings.Builder
+		if line[i] == '"' {
+			i++
+			for i < len(line) && line[i] != '"' {
+				if line[i] == '\\' && i+1 < len(line) {
+					i++
+					b.WriteByte(line[i])
+					i++
+					continue
+				}
+				if line[i] == '%' && i+1 < len(line) && line[i+1] == '%' {
+					b.WriteByte('%')
+					i += 2
+					continue
+				}
+				if line[i] == '$' && i+1 < len(line) && line[i+1] == '$' {
+					b.WriteByte('$')
+					i += 2
+					continue
+				}
+				b.WriteByte(line[i])
+				i++
+			}
+			if i < len(line) && line[i] == '"' {
+				i++
+			}
+		} else {
+			for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+				b.WriteByte(line[i])
+				i++
+			}
+		}
+		tokens = append(tokens, b.String())
+	}
+	return tokens
+}
+
+func extractFlagPair(args []string) (socketPath, listenAddr string) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--socket" && i+1 < len(args):
+			socketPath = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--socket="):
+			socketPath = strings.TrimPrefix(args[i], "--socket=")
+		case args[i] == "--listen" && i+1 < len(args):
+			listenAddr = args[i+1]
+			i++
+		case strings.HasPrefix(args[i], "--listen="):
+			listenAddr = strings.TrimPrefix(args[i], "--listen=")
+		}
+	}
+	return socketPath, listenAddr
+}
+
+func extractServiceArgs(goos, specPath string) (socketPath, listenAddr string) {
+	raw, err := atomicfile.ReadFileNoFollow(specPath, 64*1024)
+	if err != nil {
+		return "", ""
+	}
+	switch goos {
+	case "linux":
+		for _, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if val, ok := strings.CutPrefix(trimmed, "ExecStart="); ok {
+				return extractFlagPair(parseSystemdQuotedTokens(val))
+			}
+		}
+	case "darwin":
+		dec := xml.NewDecoder(strings.NewReader(string(raw)))
+		var (
+			inKey    bool
+			lastKey  string
+			inProgAr bool
+			inStr    bool
+			curText  strings.Builder
+			args     []string
+		)
+		for {
+			tok, tErr := dec.Token()
+			if tErr != nil {
+				break
+			}
+			switch el := tok.(type) {
+			case xml.StartElement:
+				switch el.Name.Local {
+				case "key":
+					inKey = true
+					curText.Reset()
+				case "array":
+					if lastKey == "ProgramArguments" {
+						inProgAr = true
+					}
+				case "string":
+					if inProgAr {
+						inStr = true
+						curText.Reset()
+					}
+				}
+			case xml.CharData:
+				if inKey || inStr {
+					curText.Write(el)
+				}
+			case xml.EndElement:
+				switch el.Name.Local {
+				case "key":
+					if inKey {
+						lastKey = strings.TrimSpace(curText.String())
+						inKey = false
+					}
+				case "string":
+					if inStr {
+						args = append(args, curText.String())
+						inStr = false
+					}
+				case "array":
+					if inProgAr {
+						return extractFlagPair(args)
+					}
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+var (
+	winTaskCmdRe  = regexp.MustCompile(`(?is)<Command>(.*?)</Command>`)
+	winTaskArgsRe = regexp.MustCompile(`(?is)<Arguments>(.*?)</Arguments>`)
+)
+
+func windowsTaskMatches(xmlOut string, wantTR string) bool {
+	cmdMatch := winTaskCmdRe.FindStringSubmatch(xmlOut)
+	if len(cmdMatch) < 2 {
+		return false
+	}
+	cmd := strings.TrimSpace(html.UnescapeString(cmdMatch[1]))
+	if cmd == "" {
+		return false
+	}
+	args := ""
+	if argMatch := winTaskArgsRe.FindStringSubmatch(xmlOut); len(argMatch) >= 2 {
+		args = strings.TrimSpace(html.UnescapeString(argMatch[1]))
+	}
+	normCmd := cmd
+	if !strings.HasPrefix(normCmd, `"`) && strings.ContainsAny(normCmd, " \t") {
+		normCmd = `"` + normCmd + `"`
+	}
+	got := normCmd
+	if args != "" {
+		got += " " + args
+	}
+	return strings.EqualFold(strings.TrimSpace(got), strings.TrimSpace(wantTR))
+}
+
 // ReconcileAutoStart aligns OS login/boot registration with enabled without starting or stopping
-// the current daemon process. When enabled=true and the existing unit/plist already matches the
-// rendered spec, it returns the current status without rewriting or re-invoking OS tools.
+// the current daemon process. When enabled=true and an existing unit/plist/task already matches
+// (preserving any custom --socket/--listen flags omitted by the caller), it skips rewriting.
 func ReconcileAutoStart(ctx context.Context, mgr *ServiceManager, cfg ServiceConfig, enabled bool) (ServiceStatus, error) {
 	if mgr == nil {
 		mgr = &ServiceManager{UID: os.Getuid()}
@@ -630,8 +808,28 @@ func ReconcileAutoStart(ctx context.Context, mgr *ServiceManager, cfg ServiceCon
 	}
 	if enabled {
 		if st.Installed && st.SpecPath != "" {
+			if cfg.SocketPath == "" || cfg.ListenAddr == "" {
+				prevSock, prevListen := extractServiceArgs(goos, st.SpecPath)
+				cand := n
+				if cfg.SocketPath == "" && prevSock != "" {
+					cand.SocketPath = prevSock
+				}
+				if cfg.ListenAddr == "" && prevListen != "" {
+					cand.ListenAddr = prevListen
+				}
+				if validCand, cErr := normalizeServiceConfig(cand, goos); cErr == nil {
+					n = validCand
+				}
+			}
 			if want, rErr := RenderSpec(goos, n); rErr == nil {
-				if have, fErr := os.ReadFile(st.SpecPath); fErr == nil && string(have) == want {
+				if have, fErr := atomicfile.ReadFileNoFollow(st.SpecPath, 64*1024); fErr == nil && string(have) == want {
+					return st, nil
+				}
+			}
+		} else if goos == "windows" && st.Installed {
+			if installArgs, bErr := BuildSchtasksArgs("install", n); bErr == nil && len(installArgs) > 0 {
+				wantTR := installArgs[len(installArgs)-1]
+				if xmlOut, qErr := mgr.run(ctx, "schtasks", "/Query", "/TN", n.ServiceName, "/XML"); qErr == nil && windowsTaskMatches(xmlOut, wantTR) {
 					return st, nil
 				}
 			}
