@@ -4,7 +4,7 @@
 1. **CLI-only 独立安装与配置**（零 Node/Electron 依赖即可完整运行）
 2. **可选 Electron 桌面端构建与安全自检**（查看配置、加密凭证与本地操作记录/日志）
 3. **零外部服务器依赖的端到端本地演示**（使用内置 `scripts/demo_mock_console.go` 完成配对 → 出站隧道 → 下发工具调用 → 本地执行与脱敏 → 操作记录与日志落盘 → CLI & Electron 回读）
-4. **连接真实 `graft-server` 与 Session 套餐策略说明**（Free: 1 session / 7 天 / 不限量；Pro: 5 sessions；Ultra: 不限量）
+4. **连接真实 `graft-server` 与双维配额套餐说明**（Free: 1 agent / 1 MCP session / 7 天 / 不限量；Starter: 2 / 2；Pro: 5 / 5；Ultra: 不限量）
 
 ---
 
@@ -276,16 +276,16 @@ wait "${AGENT_PID}" 2>/dev/null || true
 3. 启动 `./bin/graft-agent run`（或 `graft-agent daemon`），并在需要时通过 `./bin/graft-agent status --verify`、`./bin/graft-agent history`、`./bin/graft-agent logs --follow` 或 `./bin/graft-agent logout` 管理连接与本地审计记录。
 4. （可选）在个人门户 **Task Records**（`/console/app?tab=tasks`）通过端到端加密 WebRTC DataChannel（`graft-tasks-v1`）直接查看本地 `agent.db`、`agent.log`、主机名与进程资源快照；服务端不保存任何任务副本，执行 `history --clear` 或 `logs --clear` 后记录即永久消失并实时清空已打开的查看页。如需禁止远程查看，可在 `agent.json` 中设置 `"allow_remote_view": false`（支持热重载）。
 
-### Session 套餐策略速查
+### Agent 与并发 MCP Session 套餐策略速查
 
-| 套餐 | 活跃 Session 上限 | 月费 | 有效期 | 调用量 |
-|---|---|---|---|---|
-| **Free** | **1 个 session** | $0 | **7 天**（自首次建号/启用起算） | **不限量** |
-| **Starter** | **2 个 session** | $4.9 | 按订阅周期 | **不限量** |
-| **Pro** | **5 个 session** | $9.9 | 按订阅周期 | **不限量** |
-| **Ultra**（隐藏） | **不限量** | 按内部方案 | 按订阅周期 | **不限量** |
+| 套餐 | 最大 Agent 数（已配对 / 在线） | 最大并发 MCP Session 数 | 月费 | 有效期 | 调用量 |
+|---|---|---|---|---|---|
+| **Free** | **1** / **1** | **1** | $0 | **7 天**（自首次建号/启用起算） | **不限量** |
+| **Starter** | **2** / **2** | **2** | $4.9 | 按订阅周期 | **不限量** |
+| **Pro** | **5** / **5** | **5** | $9.9 | 按订阅周期 | **不限量** |
+| **Ultra**（隐藏 / 未来不限） | **不限量** | **不限量** | 按内部方案 | 按订阅周期 | **不限量** |
 
-超过套餐 Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的 `graft-agent` 接入并返回升级提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。
+超过套餐 Agent 上限、并发 MCP Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的接入并返回升级/释放提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。MCP `list_sessions` / `close_session` 与控制台带外释放入口正按控制面 `PLAN-0026` 推进落地。
 
 ---
 
