@@ -133,6 +133,8 @@ func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.I
 type RuntimeBridges struct {
 	Sandbox       *SandboxLayout
 	HeadSnapshots *HeadSnapshotStore
+	StorageCaps   StorageCapabilities
+	Workdirs      *WorkdirManager
 	Notes         *workspace.NotesStore
 	Fleets        *workspace.FleetStore
 	Fleet         tools.FleetBridge
@@ -201,6 +203,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	}
 	var sandboxLayout *SandboxLayout
 	var headSnapshots *HeadSnapshotStore
+	var storageCaps StorageCapabilities
+	var workdirs *WorkdirManager
 	if cfg.DataDir != "" {
 		sandboxLayout, err = EnsureSandboxLayout(cfg.DataDir)
 		if err != nil {
@@ -209,6 +213,11 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		headSnapshots, err = NewHeadSnapshotStore(sandboxLayout)
 		if err != nil {
 			return RuntimeBridges{}, fmt.Errorf("agent: init head snapshot store: %w", err)
+		}
+		storageCaps = ProbeStorageCapabilities(sandboxLayout.Root)
+		workdirs, err = NewWorkdirManager(sandboxLayout, headSnapshots, storageCaps)
+		if err != nil {
+			return RuntimeBridges{}, fmt.Errorf("agent: init workdir manager: %w", err)
 		}
 	}
 	var forker *localWorkspaceForker
@@ -283,6 +292,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	return RuntimeBridges{
 		Sandbox:       sandboxLayout,
 		HeadSnapshots: headSnapshots,
+		StorageCaps:   storageCaps,
+		Workdirs:      workdirs,
 		Notes:         notes,
 		Fleets:        fleets,
 		Fleet:         fleetIface,
