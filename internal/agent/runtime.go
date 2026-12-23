@@ -117,6 +117,11 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		bridges.Close()
 		return nil, err
 	}
+	if pruned, pErr := leaseStore.PruneMissing(reg); pErr != nil {
+		logger.Warn("failed to prune stale workspace session leases on startup", "error", pErr)
+	} else if pruned > 0 {
+		logger.Info("pruned orphaned workspace session leases on startup", "count", pruned)
+	}
 
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
 		Registry:                  reg,

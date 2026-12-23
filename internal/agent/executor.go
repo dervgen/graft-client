@@ -135,7 +135,7 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		text = a.Redactor.RedactString(text)
 	}
 	if emitChunk != nil && text != "" {
-		emitChunk("stdout", truncateTailUTF8(text, 2048))
+		emitChunk("stdout", truncateTailUTF8(tools.MaskLeaseHandles(text), 2048))
 	}
 	images := make([]protocol.CallImage, 0, len(res.Images))
 	for _, img := range res.Images {

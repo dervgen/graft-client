@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +25,49 @@ const (
 	leaseSchemaVersion   = 1
 	maxOwnerSessionIDLen = 128
 	maxOwnerClientIDLen  = 64
+	maskedLeaseHandle    = "[MASKED_HANDLE]"
 )
+
+var reLeaseHandle = regexp.MustCompile(`\bwlh_[0-9a-fA-F]{16,}\b`)
+
+// MaskLeaseHandles scrubs opaque strict lease handles (wlh_*) from strings destined
+// for logs, chunk previews, or audit tables while leaving direct tool responses intact.
+func MaskLeaseHandles(s string) string {
+	if s == "" || !strings.Contains(s, "wlh_") {
+		return s
+	}
+	return reLeaseHandle.ReplaceAllString(s, maskedLeaseHandle)
+}
+
+// MaskLeaseHandleArgs returns a shallow copy of args with lease_handle masked when present.
+func MaskLeaseHandleArgs(args map[string]any) map[string]any {
+	if len(args) == 0 {
+		return args
+	}
+	if _, ok := args["lease_handle"]; !ok {
+		return args
+	}
+	out := make(map[string]any, len(args))
+	for k, v := range args {
+		if k == "lease_handle" {
+			out[k] = maskedLeaseHandle
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func normalizeOwnerToken(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if len(s) <= maxLen {
+		return s
+	}
+	// Hash over-long identifiers instead of truncating to prevent cross-session prefix collisions
+	// and avoid slicing multi-byte UTF-8 sequences mid-rune.
+	sum := sha256.Sum256([]byte(s))
+	return "h_" + hex.EncodeToString(sum[:16])
+}
 
 // ErrSessionMismatch indicates a session attempted to mutate, fork incompatibly,
 // or operate on a workspace/task owned by a different active session.
@@ -36,19 +80,11 @@ type SessionOwner struct {
 	ClientSessionID string `json:"client_session_id,omitempty"`
 }
 
-// Normalize trims whitespace and bounds identifier lengths.
+// Normalize trims whitespace and deterministically bounds over-long identifiers without prefix collisions.
 func (o SessionOwner) Normalize() SessionOwner {
-	sid := strings.TrimSpace(o.SessionID)
-	if len(sid) > maxOwnerSessionIDLen {
-		sid = sid[:maxOwnerSessionIDLen]
-	}
-	csid := strings.TrimSpace(o.ClientSessionID)
-	if len(csid) > maxOwnerClientIDLen {
-		csid = csid[:maxOwnerClientIDLen]
-	}
 	return SessionOwner{
-		SessionID:       sid,
-		ClientSessionID: csid,
+		SessionID:       normalizeOwnerToken(o.SessionID, maxOwnerSessionIDLen),
+		ClientSessionID: normalizeOwnerToken(o.ClientSessionID, maxOwnerClientIDLen),
 	}
 }
 
@@ -75,16 +111,21 @@ func (o SessionOwner) ConflictsWith(caller SessionOwner) bool {
 }
 
 // MatchesOwner reports whether lease owner matches caller cleanly for idempotent fork reuse.
+// It is symmetrical with ConflictsWith: if both sides carry ClientSessionID, compare ClientSessionID;
+// otherwise fall back to comparing SessionID when both sides carry it.
 func (o SessionOwner) MatchesOwner(caller SessionOwner) bool {
 	owner := o.Normalize()
 	c := caller.Normalize()
 	if owner.IsEmpty() || c.IsEmpty() {
 		return false
 	}
-	if c.ClientSessionID != "" {
-		return owner.ClientSessionID != "" && owner.ClientSessionID == c.ClientSessionID
+	if owner.ClientSessionID != "" && c.ClientSessionID != "" {
+		return owner.ClientSessionID == c.ClientSessionID
 	}
-	return owner.SessionID != "" && owner.SessionID == c.SessionID
+	if owner.SessionID != "" && c.SessionID != "" {
+		return owner.SessionID == c.SessionID
+	}
+	return false
 }
 
 // DisplayID returns a concise human-readable owner label for error messages.
@@ -232,7 +273,8 @@ func (s *LeaseStore) saveLocked() error {
 }
 
 // LockOwner serializes concurrent fork_workspace calls belonging to the same session owner
-// so millisecond-parallel retries cannot create duplicate orphan worktrees.
+// so millisecond-parallel retries (even mixing SessionID-only and ClientSessionID calls)
+// cannot create duplicate orphan worktrees.
 func (s *LeaseStore) LockOwner(caller SessionOwner) func() {
 	if s == nil {
 		return func() {}
@@ -241,29 +283,44 @@ func (s *LeaseStore) LockOwner(caller SessionOwner) func() {
 	if clean.IsEmpty() {
 		return func() {}
 	}
-	key := "mcp:" + clean.SessionID
+	keys := make([]string, 0, 2)
 	if clean.ClientSessionID != "" {
-		key = "client:" + clean.ClientSessionID
+		keys = append(keys, "client:"+clean.ClientSessionID)
 	}
+	if clean.SessionID != "" {
+		keys = append(keys, "mcp:"+clean.SessionID)
+	}
+	sort.Strings(keys)
+
 	s.ownerMu.Lock()
 	if s.ownerLocks == nil {
 		s.ownerLocks = make(map[string]*ownerLockEntry)
 	}
-	entry, ok := s.ownerLocks[key]
-	if !ok {
-		entry = &ownerLockEntry{}
-		s.ownerLocks[key] = entry
+	entries := make([]*ownerLockEntry, len(keys))
+	for i, key := range keys {
+		entry, ok := s.ownerLocks[key]
+		if !ok {
+			entry = &ownerLockEntry{}
+			s.ownerLocks[key] = entry
+		}
+		entry.refs++
+		entries[i] = entry
 	}
-	entry.refs++
 	s.ownerMu.Unlock()
 
-	entry.mu.Lock()
+	for _, entry := range entries {
+		entry.mu.Lock()
+	}
 	return func() {
-		entry.mu.Unlock()
+		for i := len(entries) - 1; i >= 0; i-- {
+			entries[i].mu.Unlock()
+		}
 		s.ownerMu.Lock()
-		entry.refs--
-		if entry.refs <= 0 {
-			delete(s.ownerLocks, key)
+		for i, key := range keys {
+			entries[i].refs--
+			if entries[i].refs <= 0 {
+				delete(s.ownerLocks, key)
+			}
 		}
 		s.ownerMu.Unlock()
 	}
@@ -330,6 +387,35 @@ func (s *LeaseStore) Delete(wsID string) error {
 		return err
 	}
 	return nil
+}
+
+// PruneMissing removes persisted lease records whose workspaces no longer exist in reg
+// (for example after expiration or manual deletion while graft-agent was offline).
+func (s *LeaseStore) PruneMissing(reg *workspace.Registry) (int, error) {
+	if s == nil || reg == nil {
+		return 0, nil
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := make(map[string]WorkspaceLease)
+	for id, lease := range s.leases {
+		ws, err := reg.Get(id)
+		if err != nil || ws.IsExpired(now) {
+			removed[id] = lease
+			delete(s.leases, id)
+		}
+	}
+	if len(removed) == 0 {
+		return 0, nil
+	}
+	if err := s.saveLocked(); err != nil {
+		for id, lease := range removed {
+			s.leases[id] = lease
+		}
+		return 0, err
+	}
+	return len(removed), nil
 }
 
 // CheckAccess verifies caller does not conflict with the recorded owner of wsID.

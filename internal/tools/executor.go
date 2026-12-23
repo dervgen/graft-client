@@ -697,6 +697,8 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 			if existingLease, hasLease := e.leases.Get(reusedWS.ID); hasLease && existingLease.LeaseHandleHash != "" {
 				respPayload["strict_lease"] = true
 				hint += " Strict lease is active: continue passing your original lease_handle on mutating, exec, and task_cancel calls."
+			} else if strictLease {
+				return errorResultWithCode(ErrCodeSessionMismatch, "%s: session is already bound to non-strict workspace %q; pass force_new=true with strict_lease=true to create a strict-leased fork", ErrSessionMismatch, reusedWS.ID)
 			}
 			respPayload["pinned_hint"] = hint
 			if u := e.WorkspaceConsoleURL(reusedWS.ID, "diff"); u != "" {
@@ -769,6 +771,8 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 			Mode:              string(ws.Mode),
 		}); bErr != nil {
 			if leaseHandleHash != "" {
+				// Fail closed: never leave an unprotected writable workspace registered if strict lease persistence fails.
+				_ = e.cfg.Registry.Delete(ws.ID)
 				return errorResultWithCode(ErrCodeInternal, "persist strict workspace lease failed: %v", bErr)
 			}
 			if e.cfg.Logger != nil {

@@ -482,3 +482,216 @@ func TestStrictLeaseHandleProtectsStatelessWorkspaces(t *testing.T) {
 		t.Fatalf("expected task_cancel with valid lease_handle to succeed, got %s", okKill.Text)
 	}
 }
+
+func TestSessionOwnerNormalizationNoPrefixCollisionAndUTF8Safe(t *testing.T) {
+	prefix := strings.Repeat("a", maxOwnerClientIDLen)
+	o1 := SessionOwner{ClientSessionID: prefix + "1"}
+	o2 := SessionOwner{ClientSessionID: prefix + "2"}
+	if !o1.ConflictsWith(o2) {
+		t.Fatalf("expected over-long client IDs differing after %d bytes to conflict, got o1=%+v o2=%+v", maxOwnerClientIDLen, o1.Normalize(), o2.Normalize())
+	}
+	if o1.MatchesOwner(o2) {
+		t.Fatal("expected over-long client IDs differing after maxLen not to match")
+	}
+	if !o1.MatchesOwner(o1) {
+		t.Fatal("expected identical over-long client IDs to match deterministically")
+	}
+
+	utf8ID := strings.Repeat("界", 30)
+	norm := SessionOwner{ClientSessionID: utf8ID}.Normalize()
+	if len(norm.ClientSessionID) > maxOwnerClientIDLen || !strings.HasPrefix(norm.ClientSessionID, "h_") {
+		t.Fatalf("expected hashed ASCII ID for over-long UTF-8 input, got %q", norm.ClientSessionID)
+	}
+}
+
+func TestLeaseMixedSessionAndClientIDLockAndReuse(t *testing.T) {
+	dir := t.TempDir()
+	reg := workspace.NewRegistry()
+	leaseStore, err := NewLeaseStore(filepath.Join(dir, "ws-leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forker := &stubLeaseForker{reg: reg, dir: dir, delay: 30 * time.Millisecond}
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry:   reg,
+		Forker:     forker,
+		LeaseStore: leaseStore,
+		MaxMode:    workspace.ModeExec,
+		Capabilities: CapabilityPolicy{
+			AllowMCPFork: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execSvc.Close()
+
+	// Concurrent calls from same transport session, one carrying ClientSessionID and one without.
+	ctxOnlySID := WithSessionOwner(context.Background(), SessionOwner{SessionID: "mcp_mix"})
+	ctxBoth := WithSessionOwner(context.Background(), SessionOwner{SessionID: "mcp_mix", ClientSessionID: "gem_mix"})
+	var r1, r2 CallResult
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r1 = execSvc.Execute(ctxOnlySID, "fork_workspace", map[string]any{"repo": "demo", "purpose": "mix 1"}, workspace.ModeExec)
+	}()
+	go func() {
+		defer wg.Done()
+		r2 = execSvc.Execute(ctxBoth, "fork_workspace", map[string]any{"repo": "demo", "purpose": "mix 2"}, workspace.ModeExec)
+	}()
+	wg.Wait()
+
+	if r1.IsError || r2.IsError {
+		t.Fatalf("expected both mixed calls to succeed, got r1=%+v r2=%+v", r1, r2)
+	}
+	if got := forker.count.Load(); got != 1 {
+		t.Fatalf("expected mixed SessionID/ClientSessionID concurrent forks to serialize to 1 fork, got %d", got)
+	}
+	if r1.Telemetry.Workspace.ID != r2.Telemetry.Workspace.ID {
+		t.Fatalf("expected identical workspace ID, got %q vs %q", r1.Telemetry.Workspace.ID, r2.Telemetry.Workspace.ID)
+	}
+	leaseStore.ownerMu.Lock()
+	leftover := len(leaseStore.ownerLocks)
+	leaseStore.ownerMu.Unlock()
+	if leftover != 0 {
+		t.Fatalf("expected 0 leaked ownerLocks, got %d", leftover)
+	}
+}
+
+func TestStrictLeaseRejectsSilentDowngradeAndCleansOrphanOnBindFailure(t *testing.T) {
+	dir := t.TempDir()
+	reg := workspace.NewRegistry()
+	leaseStore, err := NewLeaseStore(filepath.Join(dir, "ws-leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forker := &stubLeaseForker{reg: reg, dir: dir}
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry:   reg,
+		Forker:     forker,
+		LeaseStore: leaseStore,
+		MaxMode:    workspace.ModeExec,
+		Capabilities: CapabilityPolicy{
+			AllowMCPFork: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execSvc.Close()
+
+	ctx := WithSessionOwner(context.Background(), SessionOwner{SessionID: "mcp_upgrade"})
+	first := execSvc.Execute(ctx, "fork_workspace", map[string]any{"repo": "demo", "purpose": "non-strict"}, workspace.ModeExec)
+	if first.IsError {
+		t.Fatalf("first fork failed: %s", first.Text)
+	}
+	// Requesting strict_lease=true without force_new=true must NOT silently reuse a non-strict workspace.
+	upgrade := execSvc.Execute(ctx, "fork_workspace", map[string]any{"repo": "demo", "purpose": "upgrade", "strict_lease": true}, workspace.ModeExec)
+	if !upgrade.IsError || upgrade.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+		t.Fatalf("expected E_SESSION_MISMATCH rejecting silent strict_lease downgrade, got %+v", upgrade)
+	}
+
+	// Simulate lease persistence failure (point store path at an existing directory).
+	badPath := filepath.Join(dir, "bad-dir")
+	if err := os.MkdirAll(badPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failStore, err := NewLeaseStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failStore.path = badPath
+	execSvc.leases = failStore
+
+	res := execSvc.Execute(context.Background(), "fork_workspace", map[string]any{
+		"repo":         "demo",
+		"purpose":      "orphan-check",
+		"strict_lease": true,
+	}, workspace.ModeExec)
+	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeInternal {
+		t.Fatalf("expected E_INTERNAL when strict lease Bind fails, got %+v", res)
+	}
+	if _, err := reg.Get("ws_sess_2"); err == nil {
+		t.Fatal("expected orphaned workspace ws_sess_2 to be deleted when strict lease Bind fails")
+	}
+}
+
+func TestLeaseStoreCorruptFailsClosedAndPruneMissing(t *testing.T) {
+	dir := t.TempDir()
+	corruptPath := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corruptPath, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewLeaseStore(corruptPath); err == nil {
+		t.Fatal("expected NewLeaseStore to fail closed on corrupt JSON")
+	}
+
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	if err := reg.Register(workspace.Workspace{
+		ID:        "ws_live",
+		Repo:      "demo",
+		Branch:    "main",
+		Root:      dir,
+		Mode:      workspace.ModeExec,
+		Kind:      workspace.KindSession,
+		CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(workspace.Workspace{
+		ID:        "ws_expired",
+		Repo:      "demo",
+		Branch:    "main",
+		Root:      dir,
+		Mode:      workspace.ModeExec,
+		Kind:      workspace.KindSession,
+		CreatedAt: now.Add(-2 * time.Hour),
+		ExpiresAt: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	storePath := filepath.Join(dir, "leases.json")
+	store, err := NewLeaseStore(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Bind(WorkspaceLease{WorkspaceID: "ws_live", Owner: SessionOwner{SessionID: "s1"}})
+	_ = store.Bind(WorkspaceLease{WorkspaceID: "ws_expired", Owner: SessionOwner{SessionID: "s2"}})
+	_ = store.Bind(WorkspaceLease{WorkspaceID: "ws_missing", Owner: SessionOwner{SessionID: "s3"}})
+
+	pruned, err := store.PruneMissing(reg)
+	if err != nil || pruned != 2 {
+		t.Fatalf("expected 2 pruned leases, got pruned=%d err=%v", pruned, err)
+	}
+	if _, ok := store.Get("ws_live"); !ok {
+		t.Fatal("expected ws_live lease to remain")
+	}
+	reloaded, err := NewLeaseStore(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.Get("ws_missing"); ok {
+		t.Fatal("expected ws_missing to stay pruned after reload")
+	}
+}
+
+func TestMaskLeaseHandlesAndArgs(t *testing.T) {
+	const handle = "wlh_0123456789abcdef0123456789abcdef"
+	in := `{"workspace_id":"ws_1","lease_handle":"` + handle + `"}`
+	out := MaskLeaseHandles(in)
+	if strings.Contains(out, handle) || !strings.Contains(out, "[MASKED_HANDLE]") {
+		t.Fatalf("expected handle masked, got %s", out)
+	}
+	orig := map[string]any{"workspace_id": "ws_1", "lease_handle": handle}
+	masked := MaskLeaseHandleArgs(orig)
+	if masked["lease_handle"] != "[MASKED_HANDLE]" {
+		t.Fatalf("expected masked lease_handle arg, got %+v", masked)
+	}
+	if orig["lease_handle"] != handle {
+		t.Fatal("MaskLeaseHandleArgs must not mutate original map")
+	}
+}
