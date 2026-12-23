@@ -17,7 +17,7 @@
 - **零入站端口**：`graft-agent` 仅主动出站连接 `graft-console`（HTTPS `SSE + POST`），无需公网 IP、端口映射或内网穿透。
 - **核心安全数据 100% 本地化**：目录白名单、`allowed_roots`、资源上限、GitHub/GitLab PAT（AES-256-GCM 加密）、SSH 私钥、源码、**SQLite WAL 审计库 (`agent.db`)** 与 **运行日志 (`agent.log`)** 均只保存在本机，永不上传控制面。
 - **CLI 核心独立可用**：零 CGO、零 Node/Electron 运行时依赖的单二进制 `graft-agent`，开箱完成配对、隧道、配置、审计与日志查询；Electron 桌面端、Chrome 侧边栏与 MCP 插件全部**按需选装**。
-- **全工具与插件生态**：支持 **29 项核心开发工具**（含 `fork_workspace`、GitHub 8 工具、`init_workspace_env`、SSH/Colab 远端跑测、Repo Fleet 与跨仓审查账本），并通过 `plugins/catalog.json` 集成 **18 项开源 MCP 预设**（Notion、Linear、Jira/Confluence、Obsidian、Blender、Unity、Unreal、Godot、Houdini、ComfyUI、Figma、Meshy、Tripo、Playwright、Chrome DevTools、Context7、PostgreSQL、SQLite），全部默认关闭、风险档位只允许单调收紧。
+- **全工具与插件生态**：支持 **37 项核心开发工具**（含 `fork_workspace`、GitHub 8 工具、`init_workspace_env`、SSH/Colab 远端跑测、Repo Fleet 与跨仓审查账本），并通过 `plugins/catalog.json` 集成 **18 项开源 MCP 预设**（Notion、Linear、Jira/Confluence、Obsidian、Blender、Unity、Unreal、Godot、Houdini、ComfyUI、Figma、Meshy、Tripo、Playwright、Chrome DevTools、Context7、PostgreSQL、SQLite），全部默认关闭、风险档位只允许单调收紧。
 
 ### 架构总览
 

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Verifies high-signal SSOT counts, versions, and catalog parity in graft-client.
+root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${root_dir}"
+
+fail=0
+check_contains() {
+  local file="$1"
+  local pattern="$2"
+  local label="$3"
+  if ! grep -Fq -- "${pattern}" "${file}"; then
+    echo "SSOT mismatch in ${file} (${label}): expected to find '${pattern}'" >&2
+    fail=1
+  fi
+}
+
+graft_common_ver="$(awk '$1 == "github.com/dervgen/graft-common" {print $2; exit}' go.mod)"
+if [[ -z "${graft_common_ver}" ]]; then
+  echo "failed to extract github.com/dervgen/graft-common version from go.mod" >&2
+  exit 1
+fi
+
+tool_count="$(python3 - "protocol/tools.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+print(sum(1 for t in doc.get("active_tools", []) if t.get("scope") == "agent"))
+PY
+)"
+
+check_contains "AGENTS.md" "(\`${graft_common_ver}\`)" "AGENTS graft-common version"
+check_contains "AGENTS.md" "${tool_count}-tool local executor" "AGENTS tool count"
+check_contains "README.md" "${tool_count} 项核心开发工具" "README tool count"
+
+if ! cmp -s "plugins/catalog.json" "internal/agent/plugin_catalog.json"; then
+  echo "SSOT mismatch: internal/agent/plugin_catalog.json differs from plugins/catalog.json" >&2
+  fail=1
+fi
+
+if [[ "${fail}" -ne 0 ]]; then
+  exit 1
+fi
+echo "ssot-check OK: graft_common=${graft_common_ver} tools=${tool_count} plugin_catalog=identical"

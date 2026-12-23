@@ -23,15 +23,8 @@ check_absent() {
   fi
 }
 
-decode_b64() {
-  printf '%s' "$1" | base64 -d
-}
-
-# Legacy private module and internal infrastructure patterns are base64-encoded
-# to avoid keeping plaintext literals in the open-source repository.
-check_absent "$(decode_b64 'Z2l0aHViXC5jb20vc2F1dGlsbGUtc3Ryb2tlL2dyYWZ0')" "legacy private module import"
-check_absent "$(decode_b64 'MTAzXC4yMzZcLlswLTldK1wuWzAtOV0r')" "internal server IP"
-check_absent "$(decode_b64 'OFwuMTM4XC4xNjdcLjE2OA==')" "edge gateway IP"
+# Extra organization-specific deny patterns (e.g. private module paths or internal IPs)
+# are injected out-of-band via CI secrets in GRAFT_OSS_DENY_PATTERNS rather than stored in source.
 if [[ -n "${GRAFT_OSS_DENY_PATTERNS:-}" ]]; then
   while IFS= read -r extra_pattern; do
     [[ -z "${extra_pattern}" ]] && continue

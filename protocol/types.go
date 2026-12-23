@@ -415,6 +415,7 @@ type AuthKeySummary struct {
 
 // CreateAuthKeyRequest creates a new gkey1_* pre-auth key scoped to the caller.
 type CreateAuthKeyRequest struct {
+	OrgID            string   `json:"org_id,omitempty"`
 	Description      string   `json:"description,omitempty"`
 	Reusable         bool     `json:"reusable"`
 	Ephemeral        bool     `json:"ephemeral"`

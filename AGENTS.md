@@ -27,7 +27,7 @@
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
 ### Shared Dependency
-- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.6.3`): `atomicfile`, `backoff`, `clock`, `configspec`, `deviceauth`, `diskfree`, `envelope` (incl. X25519 `sealed.go`), `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
+- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.7.2`): `atomicfile`, `backoff`, `clock`, `configspec`, `deviceauth`, `diskfree`, `envelope` (incl. X25519 `sealed.go`), `gitx`, `httpx`, `telemetry`, `toolspec`, `workspace`. Do not copy those packages back into `internal/`.
 
 ### Current Runtime Truth (Verify Before Editing Docs)
 - **Host Bridges (`internal/agent/bridges.go` `DefaultWiredBridges`)**: All 7 runtime bridges (`HasForker`, `HasGitHub`, `HasInitEnv`, `HasRemoteRunner`, `HasFleetStore`, `HasFleetSync`, `HasReviews`) are wired. `graft-agent doctor` reports `wired_bridges=7/7` dynamically and degrades `HasForker`/`HasGitHub`/`HasFleetSync` when `git` is missing or `git-hosts.enc` fails to open. Never reintroduce fake stubs for unimplemented features.
@@ -48,7 +48,7 @@
 ## 4. Verification Gates
 
 ```bash
-just check            # fmt-check, vet, lint, test-race, build-all, hygiene
+just check            # ssot-check, fmt-check, vet, lint, test-race, build-all, hygiene
 just desktop-check    # desktop pnpm frozen install, lint, typecheck, check-no-tecton, css-classes, design-tokens, build, test
 just ext-check        # Chrome MV3 unit tests (incl. design-tokens) + validate.mjs drift check
 just playwright-test  # plugins/playwright policy & server tests
