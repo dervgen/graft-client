@@ -2052,8 +2052,10 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			}
 		}
 		var rawArgsJSON string
-		if len(call.Arguments) > 0 {
-			if b, mErr := json.Marshal(call.Arguments); mErr == nil {
+		safeArgs := tools.MaskLeaseHandleArgs(call.Arguments)
+		safeResult := tools.MaskLeaseHandles(res.Text)
+		if len(safeArgs) > 0 {
+			if b, mErr := json.Marshal(safeArgs); mErr == nil {
 				rawArgsJSON = string(b)
 			}
 		}
@@ -2078,12 +2080,12 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			ErrorCode:         errCode,
 			ExitCode:          res.Telemetry.ExitCode,
 			DurationMS:        durationMS,
-			ArgvPreview:       ExtractArgvPreview(call.Arguments, act.redactor),
-			ArgsPreview:       FormatArgsPreview(call.Arguments, act.redactor, act.payloadLimit()),
-			ResultPreview:     res.Text,
+			ArgvPreview:       ExtractArgvPreview(safeArgs, act.redactor),
+			ArgsPreview:       FormatArgsPreview(safeArgs, act.redactor, act.payloadLimit()),
+			ResultPreview:     safeResult,
 			AccessedPaths:     res.Telemetry.AccessedPaths,
 			RawArgsJSON:       rawArgsJSON,
-			RawResultJSON:     res.Text,
+			RawResultJSON:     safeResult,
 		}); recErr != nil && r.logger != nil {
 			r.logger.WarnContext(parentCtx, "failed to record local audit operation", "call_id", call.CallID, "tool", call.Tool, "error", recErr)
 		}
