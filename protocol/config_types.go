@@ -6,6 +6,13 @@ import (
 	"github.com/dervgen/graft-common/envelope"
 )
 
+// Shared local audit/log retention bounds enforced by both graft-client and graft-server.
+const (
+	MinLogRetentionDays     = 1
+	DefaultLogRetentionDays = 3
+	MaxLogRetentionDays     = 3
+)
+
 // GitAccountBrief carries non-secret GitHub/GitLab account metadata exposed via MCP/Console.
 type GitAccountBrief struct {
 	ID            string    `json:"id"`

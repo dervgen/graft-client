@@ -2342,6 +2342,7 @@ func cmdUIAPI(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go act.RunPeriodicPrune(ctx, time.Hour)
 	api.SetShutdownHandler(stop)
 	go func() {
 		<-ctx.Done()
