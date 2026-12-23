@@ -53,6 +53,7 @@ type StorageCapabilities struct {
 	ReflinkSupported      bool               `json:"reflink_supported"`
 	ReflinkError          string             `json:"reflink_error,omitempty"`
 	BwrapOverlaySupported bool               `json:"bwrap_overlay_supported"`
+	BwrapOverlayError     string             `json:"bwrap_overlay_error,omitempty"`
 	DefaultBackend        StorageBackendKind `json:"default_backend"`
 	ProbeDurationMS       int64              `json:"probe_duration_ms"`
 }
@@ -91,6 +92,7 @@ func ProbeStorageCapabilities(sandboxRoot string) StorageCapabilities {
 		caps.ReflinkSupported = true
 		caps.DefaultBackend = StorageBackendReflinkShared
 	}
+	caps.BwrapOverlaySupported, caps.BwrapOverlayError = probeBwrapOverlay(sandboxRoot)
 	caps.ProbeDurationMS = time.Since(start).Milliseconds()
 	return caps
 }
@@ -106,6 +108,7 @@ type WorktreeCreateSpec struct {
 	BaseSHA          string
 	Branch           string
 	DstRoot          string
+	OverlayBaseDir   string
 }
 
 // WorktreeMaterialized captures the filesystem locations produced by a WorktreeBackend.
@@ -342,4 +345,69 @@ func (sharedCloneBackend) Remove(_ context.Context, wt ManagedWorktree, _ bool) 
 
 func (sharedCloneBackend) Status(ctx context.Context, wt ManagedWorktree) (WorktreeGitStatus, error) {
 	return inspectGitWorktreeStatus(ctx, wt.Root)
+}
+
+// --- Backend 4: bwrap_overlay (Linux kernel >= 5.11 native unprivileged OverlayFS) ---
+
+type bwrapOverlayBackend struct{}
+
+func (bwrapOverlayBackend) Kind() StorageBackendKind { return StorageBackendBwrapOverlay }
+
+func (bwrapOverlayBackend) Create(_ context.Context, spec WorktreeCreateSpec) (WorktreeMaterialized, error) {
+	if strings.TrimSpace(spec.HeadSnapshotRoot) == "" {
+		return WorktreeMaterialized{}, fmt.Errorf("%w: bwrap_overlay requires an immutable head snapshot lowerdir", ErrStorageBackendUnavailable)
+	}
+	baseDir := strings.TrimSpace(spec.OverlayBaseDir)
+	if baseDir == "" {
+		baseDir = filepath.Join(filepath.Dir(spec.DstRoot), "overlay", spec.Alias)
+	}
+	upperDir := filepath.Join(baseDir, "upper")
+	workDir := filepath.Join(baseDir, "work")
+	for _, dir := range []string{upperDir, workDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			_ = os.RemoveAll(baseDir)
+			return WorktreeMaterialized{}, fmt.Errorf("sandbox: prepare bwrap_overlay dir %q: %w", dir, err)
+		}
+	}
+	return WorktreeMaterialized{
+		Backend:  StorageBackendBwrapOverlay,
+		Root:     spec.HeadSnapshotRoot,
+		UpperDir: upperDir,
+		WorkDir:  workDir,
+	}, nil
+}
+
+func (bwrapOverlayBackend) Remove(_ context.Context, wt ManagedWorktree, _ bool) error {
+	// Never touch wt.Root (shared immutable HEAD snapshot lowerdir); only remove upper/work dirs.
+	for _, dir := range []string{wt.UpperDir, wt.WorkDir} {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		_ = makeTreeWritable(dir)
+		if err := os.RemoveAll(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("sandbox: remove bwrap_overlay layer %q: %w", dir, err)
+		}
+	}
+	if strings.TrimSpace(wt.UpperDir) != "" {
+		parent := filepath.Dir(wt.UpperDir)
+		_ = os.Remove(parent)
+	}
+	return nil
+}
+
+func (bwrapOverlayBackend) Status(_ context.Context, wt ManagedWorktree) (WorktreeGitStatus, error) {
+	st := WorktreeGitStatus{}
+	if strings.TrimSpace(wt.UpperDir) == "" {
+		return st, nil
+	}
+	st.DiskBytes = measureDirBytes(wt.UpperDir)
+	_ = filepath.WalkDir(wt.UpperDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == wt.UpperDir || d.IsDir() {
+			return nil
+		}
+		st.DirtyFiles++
+		return nil
+	})
+	st.Dirty = st.DirtyFiles > 0
+	return st, nil
 }

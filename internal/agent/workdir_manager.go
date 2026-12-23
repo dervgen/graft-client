@@ -111,10 +111,12 @@ func cloneManagedWorkdir(wd ManagedWorkdir) ManagedWorkdir {
 
 // WorkdirMountEntry represents a single /workspace/<Alias> mount specification for bwrap.
 type WorkdirMountEntry struct {
-	Alias    string
-	HostRoot string
-	ReadOnly bool
-	Backend  StorageBackendKind
+	Alias           string
+	HostRoot        string
+	ReadOnly        bool
+	Backend         StorageBackendKind
+	OverlayUpperDir string
+	OverlayWorkDir  string
 }
 
 // RoMountInput requests a read-only sibling repository snapshot inside a Workdir.
@@ -221,6 +223,7 @@ func NewWorkdirManager(layout *SandboxLayout, snapshots *HeadSnapshotStore, caps
 		backends: map[StorageBackendKind]WorktreeBackend{
 			StorageBackendGitWorktree:   gitWorktreeBackend{},
 			StorageBackendReflinkShared: reflinkSharedBackend{},
+			StorageBackendBwrapOverlay:  bwrapOverlayBackend{},
 			StorageBackendSharedClone:   sharedCloneBackend{},
 		},
 		now:      func() time.Time { return time.Now().UTC() },
@@ -330,6 +333,9 @@ func (m *WorkdirManager) resolveBackend(requested StorageBackendKind) (WorktreeB
 	}
 	if kind == StorageBackendReflinkShared && !m.caps.ReflinkSupported {
 		return nil, fmt.Errorf("%w: reflink_shared unavailable (%s)", ErrStorageBackendUnavailable, m.caps.ReflinkError)
+	}
+	if kind == StorageBackendBwrapOverlay && !m.caps.BwrapOverlaySupported {
+		return nil, fmt.Errorf("%w: bwrap_overlay unavailable (%s)", ErrStorageBackendUnavailable, m.caps.BwrapOverlayError)
 	}
 	b, ok := m.backends[kind]
 	if !ok {
@@ -548,6 +554,7 @@ func (m *WorkdirManager) AddWorktree(ctx context.Context, workdirID string, in W
 		BaseSHA:          snap.SHA,
 		Branch:           branch,
 		DstRoot:          dstRoot,
+		OverlayBaseDir:   filepath.Join(wd.Root, "overlay", alias),
 	})
 	unlockRepo()
 	if matErr != nil {
@@ -927,10 +934,12 @@ func (m *WorkdirManager) ResolveWorkdirMounts(workdirID string) ([]WorkdirMountE
 	entries := make([]WorkdirMountEntry, 0, len(wd.Worktrees)+len(wd.RoMounts))
 	for _, wt := range wd.Worktrees {
 		entries = append(entries, WorkdirMountEntry{
-			Alias:    wt.Alias,
-			HostRoot: wt.Root,
-			ReadOnly: false,
-			Backend:  wt.Backend,
+			Alias:           wt.Alias,
+			HostRoot:        wt.Root,
+			ReadOnly:        false,
+			Backend:         wt.Backend,
+			OverlayUpperDir: wt.UpperDir,
+			OverlayWorkDir:  wt.WorkDir,
 		})
 	}
 	for _, rm := range wd.RoMounts {

@@ -132,6 +132,10 @@ type SandboxOptions struct {
 	DataDir              string
 	PrimaryMountName     string
 	ReadOnlyDeps         []ReadOnlyDepMount
+	WorkdirMounts        []WorkdirRepoMount
+	WorkdirTmpDir        string
+	PrimaryWorkdirAlias  string
+	GitProjection        GitProjectionMode
 	GomodCacheDir        string
 	Caches               []CacheMount
 	ManagedToolchainDirs []string
@@ -181,8 +185,13 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--new-session",
 		"--proc", "/proc",
 		"--dev", "/dev",
-		"--size", tmpfsSize,
-		"--tmpfs", "/tmp",
+	}
+	if len(opts.WorkdirMounts) > 0 && strings.TrimSpace(opts.WorkdirTmpDir) != "" {
+		args = append(args, "--bind", filepath.Clean(strings.TrimSpace(opts.WorkdirTmpDir)), "/tmp")
+	} else {
+		args = append(args, "--size", tmpfsSize, "--tmpfs", "/tmp")
+	}
+	args = append(args,
 		"--ro-bind", "/usr", "/usr",
 		"--ro-bind-try", "/bin", "/bin",
 		"--ro-bind-try", "/lib", "/lib",
@@ -190,7 +199,7 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
 		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs",
 		"--ro-bind-try", "/usr/local/go", "/usr/local/go",
-	}
+	)
 
 	for _, dir := range opts.ManagedToolchainDirs {
 		cleanDir := filepath.Clean(strings.TrimSpace(dir))
@@ -239,45 +248,97 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 
 	wsRoot := opts.WSRoot
 	primaryTarget := "/work"
-	if len(opts.ReadOnlyDeps) > 0 {
-		primaryName := workspace.PrimaryWorkspaceMountName(opts.PrimaryMountName)
-		if trimmed := strings.TrimSpace(opts.PrimaryMountName); trimmed != "" {
-			if err := workspace.ValidateRoDepMountName(trimmed); err != nil {
-				return nil, fmt.Errorf("invalid primary mount name %q for multi-repo sandbox: %w", opts.PrimaryMountName, err)
-			}
-			primaryName = trimmed
+	injectDisableBuildVCS := false
+	if len(opts.WorkdirMounts) > 0 {
+		gitProj := NormalizeGitProjectionMode(string(opts.GitProjection))
+		injectDisableBuildVCS = gitProj == GitProjectionOff
+		seenMounts := make(map[string]bool, len(opts.WorkdirMounts))
+		var firstWritableAlias string
+		var firstAlias string
+		matchedPrimary := ""
+		requestedPrimary := strings.TrimSpace(opts.PrimaryWorkdirAlias)
+		if requestedPrimary == "" {
+			requestedPrimary = strings.TrimSpace(opts.PrimaryMountName)
 		}
-		primaryTarget = "/workspace/" + primaryName
-	}
-
-	wsBindArgs, bindErr := buildSandboxWorkspaceBindArgs(wsRoot, primaryTarget, false)
-	if bindErr != nil {
-		return nil, bindErr
-	}
-	args = append(args, wsBindArgs...)
-
-	if len(opts.ReadOnlyDeps) > 0 {
-		seenMounts := map[string]bool{
-			strings.ToLower(strings.TrimPrefix(primaryTarget, "/workspace/")): true,
-		}
-		for _, dep := range opts.ReadOnlyDeps {
-			depName := strings.TrimSpace(dep.MountName)
-			if err := workspace.ValidateRoDepMountName(depName); err != nil {
-				return nil, fmt.Errorf("invalid ro_dep mount name %q: %w", dep.MountName, err)
+		for _, m := range opts.WorkdirMounts {
+			alias := strings.TrimSpace(m.Alias)
+			if err := workspace.ValidateRoDepMountName(alias); err != nil {
+				return nil, fmt.Errorf("invalid workdir mount alias %q: %w", m.Alias, err)
 			}
-			key := strings.ToLower(depName)
+			key := strings.ToLower(alias)
 			if seenMounts[key] {
-				return nil, fmt.Errorf("duplicate multi-repo sandbox mount name %q", depName)
+				return nil, fmt.Errorf("duplicate multi-repo workdir mount alias %q", alias)
 			}
 			seenMounts[key] = true
-			if strings.TrimSpace(dep.HostRoot) == "" {
-				return nil, fmt.Errorf("ro_dep %q host root directory is empty", dep.WorkspaceID)
+			if strings.TrimSpace(m.HostRoot) == "" {
+				return nil, fmt.Errorf("workdir mount %q host root directory is empty", alias)
 			}
-			depArgs, depErr := buildSandboxWorkspaceBindArgs(dep.HostRoot, "/workspace/"+depName, true)
-			if depErr != nil {
-				return nil, depErr
+			mountArgs, mErr := buildWorkdirRepoMountArgs(m, "/workspace/"+alias, gitProj)
+			if mErr != nil {
+				return nil, mErr
 			}
-			args = append(args, depArgs...)
+			args = append(args, mountArgs...)
+			if firstAlias == "" {
+				firstAlias = alias
+			}
+			if !m.ReadOnly && firstWritableAlias == "" {
+				firstWritableAlias = alias
+			}
+			if requestedPrimary != "" && strings.EqualFold(alias, requestedPrimary) {
+				matchedPrimary = alias
+			}
+		}
+		switch {
+		case matchedPrimary != "":
+			primaryTarget = "/workspace/" + matchedPrimary
+		case requestedPrimary != "":
+			return nil, fmt.Errorf("primary workdir alias %q not found in workdir mounts", requestedPrimary)
+		case firstWritableAlias != "":
+			primaryTarget = "/workspace/" + firstWritableAlias
+		default:
+			primaryTarget = "/workspace/" + firstAlias
+		}
+	} else {
+		if len(opts.ReadOnlyDeps) > 0 {
+			primaryName := workspace.PrimaryWorkspaceMountName(opts.PrimaryMountName)
+			if trimmed := strings.TrimSpace(opts.PrimaryMountName); trimmed != "" {
+				if err := workspace.ValidateRoDepMountName(trimmed); err != nil {
+					return nil, fmt.Errorf("invalid primary mount name %q for multi-repo sandbox: %w", opts.PrimaryMountName, err)
+				}
+				primaryName = trimmed
+			}
+			primaryTarget = "/workspace/" + primaryName
+		}
+
+		wsBindArgs, bindErr := buildSandboxWorkspaceBindArgs(wsRoot, primaryTarget, false)
+		if bindErr != nil {
+			return nil, bindErr
+		}
+		args = append(args, wsBindArgs...)
+
+		if len(opts.ReadOnlyDeps) > 0 {
+			seenMounts := map[string]bool{
+				strings.ToLower(strings.TrimPrefix(primaryTarget, "/workspace/")): true,
+			}
+			for _, dep := range opts.ReadOnlyDeps {
+				depName := strings.TrimSpace(dep.MountName)
+				if err := workspace.ValidateRoDepMountName(depName); err != nil {
+					return nil, fmt.Errorf("invalid ro_dep mount name %q: %w", dep.MountName, err)
+				}
+				key := strings.ToLower(depName)
+				if seenMounts[key] {
+					return nil, fmt.Errorf("duplicate multi-repo sandbox mount name %q", depName)
+				}
+				seenMounts[key] = true
+				if strings.TrimSpace(dep.HostRoot) == "" {
+					return nil, fmt.Errorf("ro_dep %q host root directory is empty", dep.WorkspaceID)
+				}
+				depArgs, depErr := buildSandboxWorkspaceBindArgs(dep.HostRoot, "/workspace/"+depName, true)
+				if depErr != nil {
+					return nil, depErr
+				}
+				args = append(args, depArgs...)
+			}
 		}
 	}
 
@@ -307,6 +368,9 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--setenv", "CARGO_HOME", "/tmp/cargo",
 		"--setenv", "CARGO_NET_OFFLINE", "true",
 	)
+	if injectDisableBuildVCS {
+		args = append(args, "--setenv", "GOFLAGS", "-buildvcs=false")
+	}
 	args = append(args, cacheEnvArgs...)
 	args = append(args, "--")
 	args = append(args, opts.Argv...)
@@ -706,4 +770,92 @@ func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) 
 // It fails closed on unreadable paths or when the mask cap is exceeded.
 func collectSensitiveSandboxMaskArgsAt(wsRoot, mountTarget string, readOnly bool) ([]string, error) {
 	return workspace.CollectSensitiveBwrapMaskArgs(wsRoot, mountTarget, readOnly)
+}
+
+// buildWorkdirRepoMountArgs builds bwrap mount arguments for a single repository inside an
+// RFC-0026 multi-repo Workdir (supporting standard bind, read-only bind, and Linux native
+// kernel OverlayFS via --overlay-src / --overlay), plus .git isolation and sensitive masks.
+func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj GitProjectionMode) ([]string, error) {
+	hostRoot := filepath.Clean(strings.TrimSpace(m.HostRoot))
+	upper := strings.TrimSpace(m.OverlayUpperDir)
+	work := strings.TrimSpace(m.OverlayWorkDir)
+
+	var args []string
+	if upper != "" || work != "" {
+		if m.ReadOnly {
+			return nil, fmt.Errorf("workdir mount %q cannot combine read-only mode with overlayfs layers", m.Alias)
+		}
+		if upper == "" || work == "" {
+			return nil, fmt.Errorf("workdir mount %q overlayfs requires both upper_dir and work_dir", m.Alias)
+		}
+		args = append(args, "--overlay-src", hostRoot, "--overlay", filepath.Clean(upper), filepath.Clean(work), mountTarget)
+	} else if m.ReadOnly {
+		args = append(args, "--ro-bind", hostRoot, mountTarget)
+	} else {
+		args = append(args, "--bind", hostRoot, mountTarget)
+	}
+
+	gitArgs, err := buildWorkdirGitIsolationArgs(hostRoot, mountTarget, m.ReadOnly, gitProj)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, gitArgs...)
+
+	if _, statErr := os.Stat(hostRoot); statErr == nil {
+		maskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(hostRoot, mountTarget, m.ReadOnly)
+		if maskErr != nil {
+			return nil, maskErr
+		}
+		args = append(args, maskArgs...)
+	}
+	return args, nil
+}
+
+// buildWorkdirGitIsolationArgs enforces RFC-0026 .git isolation inside a Workdir repo mount.
+// By default (GitProjectionOff), top-level .git is masked completely (/dev/null for files/symlinks,
+// empty 4 KiB tmpfs for dirs). When GitProjectionReadOnly is enabled on a regular .git directory,
+// only HEAD and objects/ are projected read-only (never config, hooks, or worktree pointer files).
+func buildWorkdirGitIsolationArgs(hostRoot, mountTarget string, readOnly bool, gitProj GitProjectionMode) ([]string, error) {
+	var args []string
+	if _, wsStatErr := os.Stat(hostRoot); wsStatErr != nil {
+		if !readOnly {
+			args = append(args, "--ro-bind", "/dev/null", mountTarget+"/.git")
+		}
+		return args, nil
+	}
+	entries, readErr := os.ReadDir(hostRoot)
+	if readErr != nil {
+		return nil, fmt.Errorf("read workdir repo root %q for .git isolation: %w", hostRoot, readErr)
+	}
+	foundTopGit := false
+	for _, entry := range entries {
+		if !strings.EqualFold(entry.Name(), ".git") {
+			continue
+		}
+		foundTopGit = true
+		entryHostPath := filepath.Join(hostRoot, entry.Name())
+		entryTarget := mountTarget + "/" + entry.Name()
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			// Worktree .git pointer files and symlinks must always be masked with /dev/null
+			// so host bare mirror paths are never leaked into the sandbox.
+			args = append(args, "--ro-bind", "/dev/null", entryTarget)
+			continue
+		}
+		// Directory .git: mount an empty tmpfs over it, then optionally project HEAD + objects RO.
+		args = append(args, "--size", "4096", "--tmpfs", entryTarget)
+		if gitProj == GitProjectionReadOnly {
+			for _, sub := range []string{"HEAD", "objects"} {
+				subHost := filepath.Join(entryHostPath, sub)
+				info, lErr := os.Lstat(subHost)
+				if lErr != nil || info.Mode()&os.ModeSymlink != 0 {
+					continue
+				}
+				args = append(args, "--ro-bind-try", subHost, entryTarget+"/"+sub)
+			}
+		}
+	}
+	if !foundTopGit && !readOnly {
+		args = append(args, "--size", "4096", "--tmpfs", mountTarget+"/.git")
+	}
+	return args, nil
 }

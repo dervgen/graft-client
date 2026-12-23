@@ -409,7 +409,7 @@ func (e *Executor) execCategorizedArgv(
 			res.taskCancel()
 			res.releaseSlot()
 		}()
-		cmdRes, runErr := runSandboxedCommand(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, argv, res.task.outBuf)
+		cmdRes, runErr := runSandboxedCommandWithWorkdir(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, res.workdirSpec, argv, res.task.outBuf)
 		if runErr == nil && cfgSnap.MaxWorkspaceBytes > 0 {
 			used, sizeErr := workspace.DirSizeBytesChecked(res.wsRoot)
 			if sizeErr != nil {
@@ -492,7 +492,7 @@ func (e *Executor) execCategorizedSequence(
 		firstNonZero := 0
 		for _, argv := range commands {
 			_, _ = fmt.Fprintf(res.task.outBuf, "\n==> %s\n", strings.Join(argv, " "))
-			stepRes, stepErr := runSandboxedCommand(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, argv, res.task.outBuf)
+			stepRes, stepErr := runSandboxedCommandWithWorkdir(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, res.workdirSpec, argv, res.task.outBuf)
 			if stepErr != nil {
 				finalErr = stepErr
 				break

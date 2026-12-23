@@ -10,12 +10,16 @@ import (
 	"strings"
 )
 
-func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, _ string, roDeps []ReadOnlyDepMount, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
+func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primaryMount string, roDeps []ReadOnlyDepMount, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
+	return runSandboxedCommandWithWorkdir(ctx, cfg, wsRoot, primaryMount, roDeps, nil, argv, outBuf)
+}
+
+func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsRoot, _ string, roDeps []ReadOnlyDepMount, workdirSpec *WorkdirSandboxSpec, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
 	if !cfg.UnsafeNoSandbox || !cfg.IsLoopbackListen {
 		return commandExecResult{}, fmt.Errorf("linux bwrap sandbox is required for run_command; local execution requires --unsafe-no-sandbox on a loopback listener")
 	}
-	if len(roDeps) > 0 {
-		return commandExecResult{}, fmt.Errorf("ro_deps multi-repo mounts require Linux bwrap sandbox")
+	if len(roDeps) > 0 || (workdirSpec != nil && len(workdirSpec.Mounts) > 0) {
+		return commandExecResult{}, fmt.Errorf("multi-repo mounts require Linux bwrap sandbox")
 	}
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
