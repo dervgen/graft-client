@@ -1,4 +1,4 @@
-import type { AgentConfig, AutoUpdateConfig, AutoUpdateStatus, LoggingConfig, PairingSnapshot } from "./env";
+import type { AgentConfig, AutoUpdateConfig, AutoUpdateStatus, HardwareSummary, LoggingConfig, PairingSnapshot } from "./env";
 
 export type Tab = "overview" | "proposals" | "plugins" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
@@ -54,6 +54,8 @@ export interface AgentStatus {
   connected_since?: string;
   external_tunnel_active?: boolean;
   auto_update?: AutoUpdateStatus;
+  hardware_summary?: HardwareSummary;
+  effective_labels?: Record<string, string>;
 }
 
 export const TAB_TITLES: Record<Tab, string> = {

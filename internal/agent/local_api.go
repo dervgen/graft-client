@@ -49,6 +49,8 @@ type LocalAPIServer struct {
 	serviceMgr      *ServiceManager
 	serviceCfg      ServiceConfig
 	saveConfig      func(string, Config) error
+	hwOnce          sync.Once
+	hwCache         *HardwareCache
 }
 
 // SetServiceControl attaches the OS ServiceManager used to reconcile local auto_start changes
@@ -395,7 +397,7 @@ func pairErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
-func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
@@ -403,6 +405,11 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	_, tokErr := LoadToken(cfg.TokenFile)
 	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
+	s.hwOnce.Do(func() {
+		s.hwCache = NewHardwareCache()
+	})
+	hw := s.hwCache.Get(r.Context())
+	effLabels := EffectiveNodeLabels(cfg, tier, hw)
 	opsCount, logsCount := 0, 0
 	logsDir := DefaultLogsDir(cfg)
 	dbPath := filepath.Join(logsDir, auditDBFileName)
@@ -427,6 +434,8 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"operations_count":      opsCount,
 		"logs_count":            logsCount,
 		"git_accounts_count":    len(s.gitStore.List()),
+		"hardware_summary":      hw,
+		"effective_labels":      effLabels,
 		"components": map[string]bool{
 			"cli":               true,
 			"electron_optional": true,

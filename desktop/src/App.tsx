@@ -47,6 +47,7 @@ import {
   SessionsPanel,
 } from "./components/AuditTables";
 import { ConnectionAuthCard } from "./components/ConnectionAuthCard";
+import { NodeLabelsEditor } from "./components/NodeLabelsEditor";
 import {
   ApprovalPromptModal,
   DaemonToolbarActions,
@@ -1429,7 +1430,10 @@ export function App(): React.JSX.Element {
                         aria-describedby="hint-agent-name"
                         onChange={(e) => setCfg({ ...cfg, agent_name: e.target.value })}
                       />
-                      <p id="hint-agent-name" className="field-hint">Display label shown in graft-console.</p>
+                      <p id="hint-agent-name" className="field-hint">
+                        Leave blank to default to machine hostname. Agent ID (
+                        <code className="inline-code">{status.agent_id || "assigned on pair"}</code>) is immutable.
+                      </p>
                     </div>
                     <div className="field">
                       <label htmlFor="cfg-console-url" className="field-label">Server URL (graft-console)</label>
@@ -1466,6 +1470,14 @@ export function App(): React.JSX.Element {
                   </button>
                 </div>
               </form>
+
+              <NodeLabelsEditor
+                nodeLabels={cfg.node_labels ?? {}}
+                status={status}
+                saving={saving}
+                onChange={(nextLabels) => setCfg({ ...cfg, node_labels: nextLabels })}
+                onSave={() => void saveConfig(cfg, "Node roles and labels saved locally.")}
+              />
 
               <section className="card" aria-labelledby="paths-heading">
                 <div className="card-header">
