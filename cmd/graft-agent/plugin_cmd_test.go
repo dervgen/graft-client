@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dervgen/graft-client/internal/agent"
 )
@@ -124,5 +127,90 @@ func TestPluginPresetsProductivityAndKnowledgeDoctor(t *testing.T) {
 	obsClosed := diagnosePlugin("obsidian", obsCfg)
 	if obsClosed.OK || !strings.Contains(strings.Join(obsClosed.Issues, "\n"), "unreachable") {
 		t.Fatalf("expected obsidian doctor to flag unreachable bridge after listener close, got %+v", obsClosed)
+	}
+}
+
+func TestPluginOAuthCLIStatusDoctorAndLogoutNoTokenLeak(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	dataDir := filepath.Join(tmp, "data")
+
+	// Seed config with custom DataDir and an oauth2 linear plugin.
+	cfg := agent.DefaultConfig()
+	cfg.DataDir = dataDir
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	if err := cmdPluginAdd([]string{
+		"linear",
+		"--config", cfgPath,
+		"--auth-mode", "oauth2",
+		"--oauth-scope", "read",
+	}); err != nil {
+		t.Fatalf("cmdPluginAdd oauth2: %v", err)
+	}
+
+	// Before login: doctor flags not logged in.
+	cfg, err := agent.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	docNotLogged := diagnosePluginWithDataDir("linear", cfg.Plugins["linear"], dataDir)
+	if docNotLogged.OK || !strings.Contains(strings.Join(docNotLogged.Issues, "\n"), "not logged in") {
+		t.Fatalf("expected doctor to flag oauth2 not logged in, got %+v", docNotLogged)
+	}
+
+	// Save encrypted token and verify doctor passes & status JSON never leaks plaintext token.
+	store, err := agent.NewPluginOAuthStore(dataDir, nil)
+	if err != nil {
+		t.Fatalf("NewPluginOAuthStore: %v", err)
+	}
+	secretTok := "secret_linear_oauth_token_never_print_999"
+	if err := store.Save("linear", agent.PluginOAuthRecord{
+		Issuer:       "https://mcp.linear.app",
+		AccessToken:  secretTok,
+		RefreshToken: "secret_linear_refresh_never_print_888",
+		Scopes:       []string{"read"},
+		ExpiresAt:    time.Now().UTC().Add(1 * time.Hour),
+	}); err != nil {
+		t.Fatalf("store.Save: %v", err)
+	}
+
+	docOK := diagnosePluginWithDataDir("linear", cfg.Plugins["linear"], dataDir)
+	if !docOK.OK || len(docOK.Issues) != 0 {
+		t.Fatalf("expected doctor OK after OAuth save, got %+v", docOK)
+	}
+
+	// Capture stdout from cmdPluginStatus --json and verify zero token leakage.
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	statusErr := cmdPluginStatus([]string{"linear", "--config", cfgPath, "--json"})
+	_ = w.Close()
+	os.Stdout = origStdout
+	if statusErr != nil {
+		t.Fatalf("cmdPluginStatus: %v", statusErr)
+	}
+	var out bytes.Buffer
+	_, _ = out.ReadFrom(r)
+	_ = r.Close()
+	gotOut := out.String()
+	if !strings.Contains(gotOut, `"status": "valid"`) {
+		t.Fatalf("expected valid status in JSON output, got %s", gotOut)
+	}
+	if strings.Contains(gotOut, secretTok) || strings.Contains(gotOut, "secret_linear_refresh") {
+		t.Fatalf("plaintext OAuth token leaked in plugin status output: %s", gotOut)
+	}
+
+	// Logout clears local credentials.
+	if err := cmdPluginLogout([]string{"linear", "--config", cfgPath}); err != nil {
+		t.Fatalf("cmdPluginLogout: %v", err)
+	}
+	docAfterLogout := diagnosePluginWithDataDir("linear", cfg.Plugins["linear"], dataDir)
+	if docAfterLogout.OK {
+		t.Fatalf("expected doctor to fail after logout, got %+v", docAfterLogout)
 	}
 }

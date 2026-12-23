@@ -154,6 +154,11 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 
 	pluginHost := NewPluginHost(redactor)
+	if oauthStore, oaErr := NewPluginOAuthStore(cfg.DataDir, redactor); oaErr != nil {
+		logger.Warn("failed to initialize plugin OAuth store", "error", oaErr)
+	} else {
+		pluginHost.SetOAuthStore(oauthStore)
+	}
 	if gr, grErr := LoadGlobalRulesSummary(cfg); grErr != nil {
 		logger.Warn("failed to load user global AGENTS.md", "error", grErr)
 	} else if gr != nil {

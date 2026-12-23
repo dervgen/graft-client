@@ -1,9 +1,13 @@
 package protocol
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -191,4 +195,23 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut]
+}
+
+// PluginToolsFingerprint computes a deterministic, order-independent SHA-256 hex digest
+// over sanitized plugin tool summaries for change detection (e.g. notifications/tools/list_changed).
+// Returns an empty string when no valid plugin tools remain after sanitization.
+func PluginToolsFingerprint(in []PluginToolSummary) string {
+	sanitized := SanitizePluginToolSummaries(in)
+	if len(sanitized) == 0 {
+		return ""
+	}
+	slices.SortFunc(sanitized, func(a, b PluginToolSummary) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	raw, err := json.Marshal(sanitized)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOnly bool) (net.Conn, error) {
@@ -202,13 +203,16 @@ func validateHeaderKV(name, val string) error {
 }
 
 type pluginHTTPClient struct {
-	id       string
-	endpoint *url.URL
-	origin   string
-	headers  http.Header
-	timeout  time.Duration
-	client   *http.Client
-	redactor *telemetry.Redactor
+	id         string
+	endpoint   *url.URL
+	origin     string
+	headers    http.Header
+	authMode   string
+	oauthStore *PluginOAuthStore
+	deps       *DependencyTracker
+	timeout    time.Duration
+	client     *http.Client
+	redactor   *telemetry.Redactor
 
 	sessMu    sync.RWMutex
 	sessionID string
@@ -216,10 +220,17 @@ type pluginHTTPClient struct {
 	nextID    atomic.Int64
 }
 
-func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, redactor *telemetry.Redactor) (*pluginHTTPClient, error) {
+func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, redactor *telemetry.Redactor, oauthStore *PluginOAuthStore, deps *DependencyTracker) (*pluginHTTPClient, error) {
 	u, err := ValidatePluginURL(cfg.URL, cfg.AllowedOrigins)
 	if err != nil {
 		return nil, err
+	}
+	authMode, err := NormalizePluginAuthMode(cfg.AuthMode)
+	if err != nil {
+		return nil, err
+	}
+	if authMode == PluginAuthOAuth2 && oauthStore == nil {
+		return nil, fmt.Errorf("plugin_http: oauth2 auth_mode configured for %q but oauth store is not initialized", id)
 	}
 	origin := normalizedOrigin(u)
 	hdrs := make(http.Header)
@@ -229,22 +240,24 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 		}
 		hdrs.Set(strings.TrimSpace(k), v)
 	}
-	for hdrName, envName := range cfg.SecretHeaderEnv {
-		envKey := strings.TrimSpace(envName)
-		if envKey == "" {
-			return nil, fmt.Errorf("plugin_http: secret_header_env[%q] host env var name is required", hdrName)
+	if authMode != PluginAuthOAuth2 {
+		for hdrName, envName := range cfg.SecretHeaderEnv {
+			envKey := strings.TrimSpace(envName)
+			if envKey == "" {
+				return nil, fmt.Errorf("plugin_http: secret_header_env[%q] host env var name is required", hdrName)
+			}
+			val, ok := os.LookupEnv(envKey)
+			if !ok || strings.TrimSpace(val) == "" {
+				return nil, fmt.Errorf("plugin_http: required host env var %q for header %q is not set", envKey, hdrName)
+			}
+			if err := validateHeaderKV(hdrName, val); err != nil {
+				return nil, err
+			}
+			if redactor != nil && len(val) >= 8 {
+				redactor.RegisterSecret(val)
+			}
+			hdrs.Set(strings.TrimSpace(hdrName), val)
 		}
-		val, ok := os.LookupEnv(envKey)
-		if !ok || strings.TrimSpace(val) == "" {
-			return nil, fmt.Errorf("plugin_http: required host env var %q for header %q is not set", envKey, hdrName)
-		}
-		if err := validateHeaderKV(hdrName, val); err != nil {
-			return nil, err
-		}
-		if redactor != nil && len(val) >= 8 {
-			redactor.RegisterSecret(val)
-		}
-		hdrs.Set(strings.TrimSpace(hdrName), val)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	loopbackOrigin := isLoopbackHost(u.Hostname())
@@ -273,13 +286,16 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 		},
 	}
 	return &pluginHTTPClient{
-		id:       id,
-		endpoint: u,
-		origin:   origin,
-		headers:  hdrs,
-		timeout:  timeout,
-		client:   cli,
-		redactor: redactor,
+		id:         id,
+		endpoint:   u,
+		origin:     origin,
+		headers:    hdrs,
+		authMode:   authMode,
+		oauthStore: oauthStore,
+		deps:       deps,
+		timeout:    timeout,
+		client:     cli,
+		redactor:   redactor,
 	}, nil
 }
 
@@ -302,16 +318,26 @@ func (c *pluginHTTPClient) getSessionID() string {
 	return sid
 }
 
-func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Response, error) {
-	if c.closed.Load() {
-		return nil, errors.New("plugin_http: plugin closed")
+func (c *pluginHTTPClient) recordAuthFailure(reason string) {
+	if c.deps == nil {
+		return
 	}
+	c.deps.RecordFailure("plugin:"+c.id, toolspec.FailureInfo{
+		ErrorClass: toolspec.ErrClassAuthInvalid,
+		Hint:       reason,
+	})
+}
+
+func (c *pluginHTTPClient) doPostOnce(ctx context.Context, payload []byte, bearerToken string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint.String(), bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	for k, vals := range c.headers {
 		req.Header[k] = append([]string(nil), vals...)
+	}
+	if bearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+bearerToken)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -328,6 +354,49 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 	}
 	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
 		c.setSessionID(sid)
+	}
+	return resp, nil
+}
+
+func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Response, error) {
+	if c.closed.Load() {
+		return nil, errors.New("plugin_http: plugin closed")
+	}
+	var bearer string
+	if c.authMode == PluginAuthOAuth2 {
+		tok, err := c.oauthStore.AccessToken(ctx, c.id, false)
+		if err != nil {
+			c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
+			return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", err, c.id)
+		}
+		bearer = tok
+	}
+	resp, err := c.doPostOnce(ctx, payload, bearer)
+	if err != nil {
+		return nil, err
+	}
+	if c.authMode == PluginAuthOAuth2 && resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		newTok, rErr := c.oauthStore.AccessToken(ctx, c.id, true)
+		if rErr != nil {
+			c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
+			return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", rErr, c.id)
+		}
+		resp, err = c.doPostOnce(ctx, payload, newTok)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			_ = c.oauthStore.MarkAuthExpired(c.id, "upstream returned HTTP 401 after refresh")
+			c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("plugin_http: %w (HTTP 401 after refresh). Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", ErrPluginOAuthExpired, c.id)
+		}
+	}
+	if c.authMode == PluginAuthOAuth2 && c.deps != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		c.deps.RecordSuccess("plugin:" + c.id)
 	}
 	return resp, nil
 }

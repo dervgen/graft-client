@@ -244,3 +244,53 @@ func TestWriteSSEJSONAndFlushAndValidatorsEdgeCases(t *testing.T) {
 	raw, _ := json.Marshal(badContract)
 	_ = json.Unmarshal(raw, &pretty)
 }
+
+func TestPluginToolsFingerprint(t *testing.T) {
+	if got := PluginToolsFingerprint(nil); got != "" {
+		t.Fatalf("expected empty fingerprint for nil input, got %q", got)
+	}
+	if got := PluginToolsFingerprint([]PluginToolSummary{{Name: "bad_name", Plugin: "notion"}}); got != "" {
+		t.Fatalf("expected empty fingerprint when all entries are sanitized out, got %q", got)
+	}
+
+	toolA := PluginToolSummary{
+		Name:         "ext_notion_search",
+		Plugin:       "notion",
+		Description:  "Search Notion pages",
+		RiskTier:     "A",
+		RequiredMode: "read",
+		ReadOnly:     true,
+		InputSchema:  map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}},
+	}
+	toolB := PluginToolSummary{
+		Name:         "ext_linear_create_issue",
+		Plugin:       "linear",
+		Description:  "Create a Linear issue",
+		RiskTier:     "B",
+		RequiredMode: "write",
+		InputSchema:  map[string]any{"type": "object", "properties": map[string]any{"title": map[string]any{"type": "string"}}},
+	}
+
+	fp1 := PluginToolsFingerprint([]PluginToolSummary{toolA, toolB})
+	fp2 := PluginToolsFingerprint([]PluginToolSummary{toolB, toolA})
+	if fp1 == "" || len(fp1) != 64 {
+		t.Fatalf("expected 64-char sha256 hex digest, got %q", fp1)
+	}
+	if fp1 != fp2 {
+		t.Fatalf("expected order-independent fingerprint, got %q vs %q", fp1, fp2)
+	}
+
+	toolBChanged := toolB
+	toolBChanged.Description = "Create a Linear issue (updated)"
+	fp3 := PluginToolsFingerprint([]PluginToolSummary{toolA, toolBChanged})
+	if fp3 == fp1 {
+		t.Fatal("expected description change to alter fingerprint")
+	}
+
+	toolBDestructive := toolB
+	toolBDestructive.Destructive = true
+	fp4 := PluginToolsFingerprint([]PluginToolSummary{toolA, toolBDestructive})
+	if fp4 == fp1 {
+		t.Fatal("expected destructive flag change to alter fingerprint")
+	}
+}

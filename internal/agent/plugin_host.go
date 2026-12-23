@@ -64,6 +64,8 @@ type PluginConfig struct {
 	Args              []string            `json:"args,omitempty"`
 	URL               string              `json:"url,omitempty"`
 	AllowedOrigins    []string            `json:"allowed_origins,omitempty"`
+	AuthMode          string              `json:"auth_mode,omitempty"` // ""|"none"|"secret_env"|"secret_header"|"oauth2"
+	OAuth             *PluginOAuthConfig  `json:"oauth,omitempty"`
 	Headers           map[string]string   `json:"headers,omitempty"`
 	SecretHeaderEnv   map[string]string   `json:"secret_header_env,omitempty"` // Header-Name -> Host env var name
 	Env               map[string]string   `json:"env,omitempty"`               // non-secret child env overrides
@@ -181,6 +183,29 @@ func ValidatePluginConfig(id string, cfg PluginConfig) error {
 				return fmt.Errorf("agent: plugins[%q]: %w", id, err)
 			}
 		}
+	}
+	authMode, err := NormalizePluginAuthMode(cfg.AuthMode)
+	if err != nil {
+		return fmt.Errorf("agent: plugins[%q]: %w", id, err)
+	}
+	if authMode == PluginAuthOAuth2 {
+		if transport != TransportStreamableHTTP {
+			return fmt.Errorf("agent: plugins[%q]: auth_mode=oauth2 requires transport=streamable_http", id)
+		}
+		if cfg.OAuth != nil {
+			if strings.TrimSpace(cfg.OAuth.AuthServer) != "" {
+				if _, err := ValidatePluginURL(cfg.OAuth.AuthServer, nil); err != nil {
+					return fmt.Errorf("agent: plugins[%q].oauth.auth_server: %w", id, err)
+				}
+			}
+			if strings.TrimSpace(cfg.OAuth.Resource) != "" {
+				if _, err := ValidatePluginURL(cfg.OAuth.Resource, nil); err != nil {
+					return fmt.Errorf("agent: plugins[%q].oauth.resource: %w", id, err)
+				}
+			}
+		}
+	}
+	if transport == TransportStreamableHTTP {
 		return nil
 	}
 	if cfg.Enabled && strings.TrimSpace(cfg.Command) == "" {
@@ -250,12 +275,14 @@ type pluginSession struct {
 // endpoints under strict naming, environment scrubbing, risk-tier ceilings, output redaction,
 // tool filtering, and image bounds.
 type PluginHost struct {
-	redactor *telemetry.Redactor
-	mu       sync.RWMutex
-	plugins  map[string]*pluginSession
-	byTool   map[string]*pluginSession
-	toolSpec map[string]PluginToolDescriptor
-	closeWG  sync.WaitGroup
+	redactor   *telemetry.Redactor
+	mu         sync.RWMutex
+	oauthStore *PluginOAuthStore
+	deps       *DependencyTracker
+	plugins    map[string]*pluginSession
+	byTool     map[string]*pluginSession
+	toolSpec   map[string]PluginToolDescriptor
+	closeWG    sync.WaitGroup
 }
 
 // NewPluginHost creates an empty PluginHost.
@@ -266,6 +293,26 @@ func NewPluginHost(redactor *telemetry.Redactor) *PluginHost {
 		byTool:   make(map[string]*pluginSession),
 		toolSpec: make(map[string]PluginToolDescriptor),
 	}
+}
+
+// SetOAuthStore attaches a client-local encrypted OAuth token store for oauth2 plugins.
+func (h *PluginHost) SetOAuthStore(store *PluginOAuthStore) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.oauthStore = store
+	h.mu.Unlock()
+}
+
+// SetDependencyTracker attaches a DependencyTracker to report plugin:<id> auth_failed / ok transitions.
+func (h *PluginHost) SetDependencyTracker(deps *DependencyTracker) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.deps = deps
+	h.mu.Unlock()
 }
 
 // ValidatePluginID validates safe plugin namespace identifiers.
@@ -540,7 +587,11 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 
 	var tr pluginRPCTransport
 	if transportKind == TransportStreamableHTTP {
-		hc, hErr := newPluginHTTPClient(id, cfg, timeout, h.redactor)
+		h.mu.RLock()
+		oauthStore := h.oauthStore
+		deps := h.deps
+		h.mu.RUnlock()
+		hc, hErr := newPluginHTTPClient(id, cfg, timeout, h.redactor, oauthStore, deps)
 		if hErr != nil {
 			return nil, hErr
 		}

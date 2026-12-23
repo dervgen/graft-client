@@ -167,7 +167,11 @@ func (r *Runner) SetActivityStore(store *ActivityStore) {
 func (r *Runner) SetPluginHost(host *PluginHost) {
 	r.mu.Lock()
 	r.plugins = host
+	deps := r.deps
 	r.mu.Unlock()
+	if host != nil && deps != nil {
+		host.SetDependencyTracker(deps)
+	}
 }
 
 // SetPolicySyncHandler registers a callback invoked whenever a newer policy_sync event arrives.
