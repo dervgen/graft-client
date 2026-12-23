@@ -53,10 +53,10 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 		return rec
 	}
 
-	// 1. Add notion preset with oauth2 auth_mode.
-	addRec := doReq(http.MethodPost, "/local/v1/plugins/notion/add", map[string]any{"auth_mode": "oauth2"})
+	// 1. Add linear preset (streamable_http) with oauth2 auth_mode.
+	addRec := doReq(http.MethodPost, "/local/v1/plugins/linear/add", map[string]any{"auth_mode": "oauth2"})
 	if addRec.Code != http.StatusOK {
-		t.Fatalf("add notion status=%d body=%s", addRec.Code, addRec.Body.String())
+		t.Fatalf("add linear status=%d body=%s", addRec.Code, addRec.Body.String())
 	}
 
 	// Seed an encrypted OAuth token and verify GET /local/v1/plugins never leaks plaintext tokens.
@@ -65,8 +65,8 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 		t.Fatalf("NewPluginOAuthStore: %v", err)
 	}
 	secretTok := "secret_desktop_oauth_token_never_leak_777"
-	if err := store.Save("notion", PluginOAuthRecord{
-		Issuer:       "https://mcp.notion.com",
+	if err := store.Save("linear", PluginOAuthRecord{
+		Issuer:       "https://mcp.linear.app",
 		AccessToken:  secretTok,
 		RefreshToken: "secret_desktop_refresh_never_leak_888",
 		Scopes:       []string{"read"},
@@ -92,7 +92,7 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 	if len(listResp.Catalog) < 18 {
 		t.Fatalf("expected >= 18 catalog presets, got %d", len(listResp.Catalog))
 	}
-	if len(listResp.Plugins) != 1 || listResp.Plugins[0].ID != "notion" || listResp.Plugins[0].Enabled {
+	if len(listResp.Plugins) != 1 || listResp.Plugins[0].ID != "linear" || listResp.Plugins[0].Enabled {
 		t.Fatalf("unexpected plugins list: %+v", listResp.Plugins)
 	}
 	if listResp.Plugins[0].OAuthStatus == nil || listResp.Plugins[0].OAuthStatus.Status != "valid" {
@@ -100,32 +100,32 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 	}
 
 	// 2. Toggle enabled -> true.
-	togRec := doReq(http.MethodPost, "/local/v1/plugins/notion/toggle", map[string]any{"enabled": true})
+	togRec := doReq(http.MethodPost, "/local/v1/plugins/linear/toggle", map[string]any{"enabled": true})
 	if togRec.Code != http.StatusOK || !strings.Contains(togRec.Body.String(), `"enabled":true`) {
-		t.Fatalf("toggle notion failed: status=%d body=%s", togRec.Code, togRec.Body.String())
+		t.Fatalf("toggle linear failed: status=%d body=%s", togRec.Code, togRec.Body.String())
 	}
 
 	// 3. Logout OAuth removes local encrypted record.
-	loRec := doReq(http.MethodPost, "/local/v1/plugins/notion/oauth/logout", nil)
+	loRec := doReq(http.MethodPost, "/local/v1/plugins/linear/oauth/logout", nil)
 	if loRec.Code != http.StatusOK {
-		t.Fatalf("logout notion failed: status=%d body=%s", loRec.Code, loRec.Body.String())
+		t.Fatalf("logout linear failed: status=%d body=%s", loRec.Code, loRec.Body.String())
 	}
-	st, err := store.Status("notion")
+	st, err := store.Status("linear")
 	if err != nil || st.Status != "not_logged_in" {
 		t.Fatalf("expected not_logged_in after logout, got %+v err=%v", st, err)
 	}
 
 	// 4. Delete removes plugin from config.
-	delRec := doReq(http.MethodDelete, "/local/v1/plugins/notion", nil)
+	delRec := doReq(http.MethodDelete, "/local/v1/plugins/linear", nil)
 	if delRec.Code != http.StatusOK {
-		t.Fatalf("delete notion failed: status=%d body=%s", delRec.Code, delRec.Body.String())
+		t.Fatalf("delete linear failed: status=%d body=%s", delRec.Code, delRec.Body.String())
 	}
 	afterCfg, err := LoadConfig(cfgPath)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if _, exists := afterCfg.Plugins["notion"]; exists {
-		t.Fatal("expected notion removed from agent.json")
+	if _, exists := afterCfg.Plugins["linear"]; exists {
+		t.Fatal("expected linear removed from agent.json")
 	}
 
 	// 5. Non-oauth2 plugin must reject OAuth login with 400, and busy login returns 409.
@@ -147,7 +147,7 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 	srv.endPluginOAuthLogin("linear")
 
 	// Verify audit operations were recorded.
-	ops, _, err := act.QueryOperations(OperationQuery{Limit: 20})
+	ops, _, err := act.QueryOperations(OperationFilter{Limit: 20})
 	if err != nil {
 		t.Fatalf("QueryOperations: %v", err)
 	}

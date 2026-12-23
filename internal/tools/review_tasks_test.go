@@ -129,6 +129,7 @@ func TestWorkspaceContextRulesSkillsAndToolchain(t *testing.T) {
 		Branch: "main",
 		Root:   wsDir,
 		Mode:   workspace.ModeExec,
+		Kind:   workspace.KindSession,
 		RoDeps: []workspace.RoDepSpec{{WorkspaceID: "ws_aether", MountName: "aether"}},
 	})
 	roCtxRes := execSvc.Execute(context.Background(), "workspace_context", map[string]any{
@@ -548,8 +549,8 @@ func TestAsyncSlow(t *testing.T) {
 	}
 
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_async", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
-	_ = reg.Register(workspace.Workspace{ID: "wt_other", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
+	_ = reg.Register(workspace.Workspace{ID: "wt_async", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
+	_ = reg.Register(workspace.Workspace{ID: "wt_other", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
@@ -752,9 +753,9 @@ func TestRunCommandSlotNotLeakedOnEarlyError(t *testing.T) {
 	initTestGitRepo(t, wsDir)
 
 	reg := workspace.NewRegistry()
-	ws := workspace.Workspace{ID: "wt_slot", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec}
+	ws := workspace.Workspace{ID: "wt_slot", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession}
 	_ = reg.Register(ws)
-	_ = reg.Register(workspace.Workspace{ID: "wt_slot_ok", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
+	_ = reg.Register(workspace.Workspace{ID: "wt_slot_ok", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:           reg,
@@ -855,6 +856,7 @@ func TestRunCommandQuotaExceededDoesNotLeakTaskOrDeadlockClose(t *testing.T) {
 		Branch: "main",
 		Root:   wsDir,
 		Mode:   workspace.ModeExec,
+		Kind:   workspace.KindSession,
 	})
 
 	execSvc, err := NewExecutor(ExecutorConfig{
@@ -1210,7 +1212,7 @@ func TestEditFileIncludeDiffFalseAcrossModes(t *testing.T) {
 	wsDir := t.TempDir()
 	initTestGitRepo(t, wsDir)
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_nodiff", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite})
+	_ = reg.Register(workspace.Workspace{ID: "wt_nodiff", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite, Kind: workspace.KindSession})
 	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeWrite})
 	if err != nil {
 		t.Fatal(err)
@@ -1278,7 +1280,7 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 	wsDir := t.TempDir()
 	initTestGitRepo(t, wsDir)
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_busywait", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
+	_ = reg.Register(workspace.Workspace{ID: "wt_busywait", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:           reg,
@@ -1379,7 +1381,7 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 	wsDir := t.TempDir()
 	initTestGitRepo(t, wsDir)
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_unified_wait", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
+	_ = reg.Register(workspace.Workspace{ID: "wt_unified_wait", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:           reg,

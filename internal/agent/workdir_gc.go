@@ -299,7 +299,7 @@ func (m *WorkdirManager) CleanupMergedWorktree(
 	m.mu.RUnlock()
 
 	for _, t := range targets {
-		updated, err := m.RemoveWorktree(ctx, t.workdirID, t.alias, false, true, hasRunningTasks)
+		_, updated, err := m.RemoveWorktree(ctx, t.workdirID, t.alias, false, true, hasRunningTasks)
 		if err != nil {
 			continue
 		}

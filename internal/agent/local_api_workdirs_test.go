@@ -36,7 +36,14 @@ func TestLocalAPI_WorkdirsAndStorageCapabilities(t *testing.T) {
 		t.Fatalf("CreateWorkdir: %v", err)
 	}
 
-	srv := NewLocalAPIServer(cfgPath, "test-token", "1.8.0", true)
+	gitStore, err := NewGitHostStore(filepath.Join(tmp, "state"))
+	if err != nil {
+		t.Fatalf("NewGitHostStore: %v", err)
+	}
+	srv, err := NewLocalAPIServer(cfgPath, "test-token-123456", "1.8.0", true, gitStore)
+	if err != nil {
+		t.Fatalf("NewLocalAPIServer: %v", err)
+	}
 	h := srv.Handler()
 
 	// 1. Unauthenticated request is rejected.
@@ -49,7 +56,7 @@ func TestLocalAPI_WorkdirsAndStorageCapabilities(t *testing.T) {
 
 	// 2. GET /local/v1/storage/capabilities returns probed capabilities.
 	capReq := httptest.NewRequest(http.MethodGet, "/local/v1/storage/capabilities", nil)
-	capReq.Header.Set("Authorization", "Bearer test-token")
+	capReq.Header.Set("Authorization", "Bearer test-token-123456")
 	capRec := httptest.NewRecorder()
 	h.ServeHTTP(capRec, capReq)
 	if capRec.Code != http.StatusOK {
@@ -58,7 +65,7 @@ func TestLocalAPI_WorkdirsAndStorageCapabilities(t *testing.T) {
 
 	// 3. GET /local/v1/workdirs lists our created workdir.
 	listReq := httptest.NewRequest(http.MethodGet, "/local/v1/workdirs", nil)
-	listReq.Header.Set("Authorization", "Bearer test-token")
+	listReq.Header.Set("Authorization", "Bearer test-token-123456")
 	listRec := httptest.NewRecorder()
 	h.ServeHTTP(listRec, listReq)
 	if listRec.Code != http.StatusOK {
@@ -76,7 +83,7 @@ func TestLocalAPI_WorkdirsAndStorageCapabilities(t *testing.T) {
 
 	// 4. POST /local/v1/workdirs/prune dry_run succeeds.
 	pruneReq := httptest.NewRequest(http.MethodPost, "/local/v1/workdirs/prune", bytes.NewBufferString(`{"scope":"all","dry_run":true}`))
-	pruneReq.Header.Set("Authorization", "Bearer test-token")
+	pruneReq.Header.Set("Authorization", "Bearer test-token-123456")
 	pruneRec := httptest.NewRecorder()
 	h.ServeHTTP(pruneRec, pruneReq)
 	if pruneRec.Code != http.StatusOK {
@@ -85,7 +92,7 @@ func TestLocalAPI_WorkdirsAndStorageCapabilities(t *testing.T) {
 
 	// 5. DELETE /local/v1/workdirs/{id} removes the workdir.
 	delReq := httptest.NewRequest(http.MethodDelete, "/local/v1/workdirs/"+wd.ID, nil)
-	delReq.Header.Set("Authorization", "Bearer test-token")
+	delReq.Header.Set("Authorization", "Bearer test-token-123456")
 	delRec := httptest.NewRecorder()
 	h.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
@@ -94,7 +101,7 @@ func TestLocalAPI_WorkdirsAndStorageCapabilities(t *testing.T) {
 
 	// 6. Second DELETE returns 404.
 	del2Req := httptest.NewRequest(http.MethodDelete, "/local/v1/workdirs/"+wd.ID, nil)
-	del2Req.Header.Set("Authorization", "Bearer test-token")
+	del2Req.Header.Set("Authorization", "Bearer test-token-123456")
 	del2Rec := httptest.NewRecorder()
 	h.ServeHTTP(del2Rec, del2Req)
 	if del2Rec.Code != http.StatusNotFound {

@@ -543,7 +543,7 @@ func TestEditFileBatchSymlinkAndDiffTruncatedHardening(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(wsDir, "keep.txt"), []byte("hello\n"), 0o644)
 
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_batch_sym", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite})
+	_ = reg.Register(workspace.Workspace{ID: "wt_batch_sym", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite, Kind: workspace.KindSession})
 	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeWrite})
 	if err != nil {
 		t.Fatal(err)
@@ -630,7 +630,7 @@ func TestNotesErrorClassificationAndNestedRuleRelativeGlob(t *testing.T) {
 	}
 
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_notes_err", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite})
+	_ = reg.Register(workspace.Workspace{ID: "wt_notes_err", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite, Kind: workspace.KindSession})
 	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeWrite})
 	if err != nil {
 		t.Fatal(err)

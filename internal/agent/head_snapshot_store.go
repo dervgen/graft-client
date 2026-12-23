@@ -238,13 +238,21 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 		return HeadSnapshotRecord{}, fmt.Errorf("%w: empty source git directory", ErrSandboxInvalid)
 	}
 
+	absSrc, err := filepath.Abs(srcDir)
+	if err != nil {
+		return HeadSnapshotRecord{}, fmt.Errorf("%w: resolve source git directory: %w", ErrSandboxInvalid, err)
+	}
+	if st, statErr := os.Stat(absSrc); statErr != nil || !st.IsDir() {
+		return HeadSnapshotRecord{}, fmt.Errorf("%w: source git directory not found: %q", ErrSandboxInvalid, srcDir)
+	}
+
 	unlock := s.LockRepo(cleanAlias)
 	defer unlock()
 
 	targetSHA := strings.ToLower(strings.TrimSpace(sha))
 	if targetSHA == "" {
 		res, err := gitx.Run(ctx, gitx.Options{
-			Dir:         srcDir,
+			Dir:         absSrc,
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
 		}, "rev-parse", "HEAD")
@@ -310,9 +318,10 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 		}()
 
 		if _, err := gitx.Run(ctx, gitx.Options{
+			ConfigArgs:  []string{"-c", "protocol.file.allow=always"},
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
-		}, "clone", "--shared", "--no-checkout", "--quiet", srcDir, tmpDir); err != nil {
+		}, "clone", "--shared", "--no-checkout", "--quiet", "--", absSrc, tmpDir); err != nil {
 			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: clone head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
 		}
 		if _, err := gitx.Run(ctx, gitx.Options{
