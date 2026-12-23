@@ -22,7 +22,7 @@
 | `protocol/` | Open wire-protocol spec (`contract.json`, `tools.json`, `X-Graft-Protocol: 2026-12-21`) and Go DTO/SSE/plugin-tool helpers (synced byte-for-byte with `graft-server/internal/protocol/`) |
 | `desktop/` | Optional hardened Electron + React 19 local GUI (IPC -> loopback `graft-agent ui-api` with stdin Bearer token; strict CSP `connect-src 'none'`) |
 | `extensions/graft-web-plugin/` | Optional zero-build Chrome MV3 Side Panel (`Review`/`Ask`/`Auto`/`Turbo`, 37-tool A/B/C mapping: A=28, B=7, C=2, bilingual `zh-CN`/`en`) |
-| `plugins/` | `catalog.json` (14 open-source MCP presets, default disabled) + bundled optional `plugins/playwright/` stdio plugin |
+| `plugins/` | `catalog.json` (18 open-source MCP presets, default disabled) + bundled optional `plugins/playwright/` stdio plugin |
 | `scripts/` | `demo_mock_console.go` (loopback-only zero-server E2E demo), `sign_release.go` (offline Ed25519 keygen/sign/verify for `UpdateManifest`), and `check-oss-hygiene.sh` |
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 

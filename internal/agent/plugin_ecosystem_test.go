@@ -34,6 +34,7 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 		"playwright", "chrome-devtools", "blender", "unity", "unreal",
 		"godot", "houdini", "comfyui", "context7", "postgres", "sqlite",
 		"figma", "meshy", "tripo",
+		"notion", "linear", "jira", "obsidian",
 	}
 	seen := make(map[string]PluginPreset, len(doc.Presets))
 	for _, p := range doc.Presets {
@@ -75,6 +76,23 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	}
 	if len(seen["houdini"].RecommendedInclude) == 0 {
 		t.Fatal("houdini preset should ship recommended_include to guard context budget")
+	}
+	if p := seen["notion"]; p.Category != "productivity" || p.Transport != TransportStdio || p.SecretEnv["NOTION_TOKEN"] != "NOTION_TOKEN" || p.ToolTierOverrides["*delete*"] != "C" || p.ToolTierOverrides["*archive*"] != "C" || len(p.RecommendedInclude) == 0 || p.MaxTools != 12 {
+		t.Fatalf("notion preset mismatch: %+v", p)
+	}
+	if p := seen["linear"]; p.Category != "productivity" || p.Transport != TransportStreamableHTTP || p.DefaultURL != "https://mcp.linear.app/mcp" || p.SecretHeaderEnv["Authorization"] != "LINEAR_AUTH_HEADER" || p.ToolTierOverrides["*delete*"] != "C" || len(p.AllowedOrigins) != 1 || p.AllowedOrigins[0] != "https://mcp.linear.app" {
+		t.Fatalf("linear preset mismatch: %+v", p)
+	} else {
+		lcfg := BuildPluginConfigFromPreset(p)
+		if lcfg.Command != "" || lcfg.URL != "https://mcp.linear.app/mcp" || lcfg.SecretHeaderEnv["Authorization"] != "LINEAR_AUTH_HEADER" || len(lcfg.AllowedOrigins) != 1 {
+			t.Fatalf("linear BuildPluginConfigFromPreset mismatch: %+v", lcfg)
+		}
+	}
+	if p := seen["jira"]; p.Category != "productivity" || p.Transport != TransportStdio || p.SecretEnv["JIRA_API_TOKEN"] != "JIRA_API_TOKEN" || p.ToolTierOverrides["*delete*"] != "C" || p.ToolTierOverrides["*admin*"] != "C" || len(p.RecommendedInclude) == 0 || p.MaxTools != 16 {
+		t.Fatalf("jira preset mismatch: %+v", p)
+	}
+	if p := seen["obsidian"]; p.Category != "knowledge" || p.Transport != TransportAppBridge || p.DefaultMaxTier != "A" || p.Bridge == nil || p.Bridge.Protocol != "tcp" || p.Bridge.Host != "127.0.0.1" || p.Bridge.Port != 27124 || p.SecretEnv["OBSIDIAN_API_KEY"] != "OBSIDIAN_API_KEY" || p.ToolTierOverrides["*delete*"] != "C" {
+		t.Fatalf("obsidian preset mismatch: %+v", p)
 	}
 }
 

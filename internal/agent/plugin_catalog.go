@@ -30,10 +30,12 @@ type PluginPreset struct {
 	CommandCandidates  []string            `json:"command_candidates,omitempty"`
 	ArgsTemplate       []string            `json:"args_template,omitempty"`
 	DefaultURL         string              `json:"default_url,omitempty"`
+	AllowedOrigins     []string            `json:"allowed_origins,omitempty"`
 	Bridge             *PluginBridgeConfig `json:"bridge,omitempty"`
 	AllowedEnvKeys     []string            `json:"allowed_env_keys,omitempty"`
 	DefaultEnv         map[string]string   `json:"default_env,omitempty"`
 	SecretEnv          map[string]string   `json:"secret_env,omitempty"`
+	SecretHeaderEnv    map[string]string   `json:"secret_header_env,omitempty"`
 	RecommendedInclude []string            `json:"recommended_include,omitempty"`
 	RecommendedExclude []string            `json:"recommended_exclude,omitempty"`
 	ToolTierOverrides  map[string]string   `json:"tool_tier_overrides,omitempty"`
@@ -103,6 +105,7 @@ func BuildPluginConfigFromPreset(p PluginPreset) PluginConfig {
 		Transport:         p.Transport,
 		Args:              slices.Clone(p.ArgsTemplate),
 		URL:               p.DefaultURL,
+		AllowedOrigins:    slices.Clone(p.AllowedOrigins),
 		MaxTier:           p.DefaultMaxTier,
 		TimeoutSeconds:    p.TimeoutSeconds,
 		MaxTools:          p.MaxTools,
@@ -111,6 +114,7 @@ func BuildPluginConfigFromPreset(p PluginPreset) PluginConfig {
 		ToolTierOverrides: maps.Clone(p.ToolTierOverrides),
 		Env:               maps.Clone(p.DefaultEnv),
 		SecretEnv:         maps.Clone(p.SecretEnv),
+		SecretHeaderEnv:   maps.Clone(p.SecretHeaderEnv),
 	}
 	if p.Bridge != nil {
 		b := *p.Bridge

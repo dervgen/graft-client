@@ -57,7 +57,7 @@ func printPluginUsage() {
 
 func cmdPluginCatalog(args []string) error {
 	fs := flag.NewFlagSet("plugin catalog", flag.ContinueOnError)
-	category := fs.String("category", "", "Filter by category (browser, design, dcc-3d, game-engine, aigc, docs, database)")
+	category := fs.String("category", "", "Filter by category (browser, design, dcc-3d, game-engine, aigc, docs, database, productivity, knowledge)")
 	asJSON := fs.Bool("json", false, "Emit JSON catalog")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -459,7 +459,13 @@ func diagnosePlugin(id string, pcfg agent.PluginConfig) pluginDoctorEntry {
 			entry.OK = false
 			entry.Issues = append(entry.Issues, err.Error())
 		}
-		for hdr, envKey := range pcfg.SecretHeaderEnv {
+		headerKeys := make([]string, 0, len(pcfg.SecretHeaderEnv))
+		for hdr := range pcfg.SecretHeaderEnv {
+			headerKeys = append(headerKeys, hdr)
+		}
+		slices.Sort(headerKeys)
+		for _, hdr := range headerKeys {
+			envKey := pcfg.SecretHeaderEnv[hdr]
 			if val, ok := os.LookupEnv(strings.TrimSpace(envKey)); !ok || strings.TrimSpace(val) == "" {
 				entry.OK = false
 				entry.Issues = append(entry.Issues, fmt.Sprintf("missing host env var %q for header %q", envKey, hdr))
@@ -480,7 +486,13 @@ func diagnosePlugin(id string, pcfg agent.PluginConfig) pluginDoctorEntry {
 			entry.OK = false
 			entry.Issues = append(entry.Issues, fmt.Sprintf("command %q resolved to unsafe Windows shim %q", cmdName, resolved))
 		}
-		for childKey, hostKey := range pcfg.SecretEnv {
+		secretKeys := make([]string, 0, len(pcfg.SecretEnv))
+		for childKey := range pcfg.SecretEnv {
+			secretKeys = append(secretKeys, childKey)
+		}
+		slices.Sort(secretKeys)
+		for _, childKey := range secretKeys {
+			hostKey := pcfg.SecretEnv[childKey]
 			if val, ok := os.LookupEnv(strings.TrimSpace(hostKey)); !ok || strings.TrimSpace(val) == "" {
 				entry.OK = false
 				entry.Issues = append(entry.Issues, fmt.Sprintf("missing host env var %q for secret_env[%q]", hostKey, childKey))
