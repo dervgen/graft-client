@@ -338,6 +338,13 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 			WorkerStatus:    &ws,
 			RecentIncidents: recent,
 		}
+		if s.cfg.ConfigPath != "" {
+			if cfg, err := LoadConfig(s.cfg.ConfigPath); err == nil {
+				hb.Name = cfg.AgentName
+				hb.Labels = cfg.Labels
+				hb.NodeLabels = cloneStringMap(cfg.NodeLabels)
+			}
+		}
 		bCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		var resp protocol.AgentHeartbeatResponse

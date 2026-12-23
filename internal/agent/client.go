@@ -115,6 +115,7 @@ type Runner struct {
 	incidentAckFn        func(ids []string)
 	incidentPendingFn    func() int
 	workerStatusFn       func() *protocol.WorkerStatus
+	hwCache              *HardwareCache
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -1243,7 +1244,14 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		capsExt = append(capsExt, protocol.CapSecretIntakeE2EV1)
 		advPub = sealingPub
 	}
+	r.mu.Lock()
+	if r.hwCache == nil {
+		r.hwCache = NewHardwareCache()
+	}
+	hwCache := r.hwCache
+	r.mu.Unlock()
 	hb := protocol.AgentHeartbeatRequest{
+		Name:                cfgSnap.AgentName,
 		Version:             r.version,
 		SandboxTier:         r.exec.SandboxTier(),
 		MaxMode:             cfgSnap.MaxMode,
@@ -1254,6 +1262,9 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		PluginTools:         pluginTools,
 		Projects:            projects,
 		Workspaces:          r.exec.Workspaces(),
+		Labels:              cfgSnap.Labels,
+		NodeLabels:          cloneStringMap(cfgSnap.NodeLabels),
+		HardwareSummary:     hwCache.Get(ctx),
 		InFlightCallIDs:     inFlight,
 		RunningTaskIDs:      r.exec.RunningTaskIDs(),
 		FreeDiskBytes:       freeDisk,
