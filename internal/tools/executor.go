@@ -453,10 +453,10 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		name == "run_custom" ||
 		(name == "run_command" && runCmdAction == "run") ||
 		(name == "workspace_notes" && (notesAction == "set" || notesAction == "clear"))
-	if ws.Immutable && immutableMutating {
+	if isReadOnlyBaseline(ws) && immutableMutating {
 		return finalize(errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
 	}
-	if !ws.Immutable && immutableMutating && e.leases != nil {
+	if !isReadOnlyBaseline(ws) && immutableMutating && e.leases != nil {
 		leaseHandle := optionalString(args, "lease_handle", "")
 		if _, leaseErr := e.leases.CheckAccessWithHandle(ws.ID, SessionOwnerFromContext(ctx), leaseHandle); leaseErr != nil {
 			return finalize(errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error()), snap)

@@ -115,7 +115,7 @@ func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.I
 	if err != nil {
 		return devenv.InitWorkspaceResult{}, err
 	}
-	if ws.Immutable {
+	if ws.Immutable || ws.Kind.Normalized() == workspace.KindBaseline {
 		return devenv.InitWorkspaceResult{}, tools.ErrInitEnvBaselineImmutable
 	}
 	return a.mgr.InitWorkspaceEnv(ctx, devenv.InitWorkspaceRequest{
@@ -131,6 +131,8 @@ func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.I
 
 // RuntimeBridges holds persistent local stores and adapters wired into tools.Executor.
 type RuntimeBridges struct {
+	Sandbox       *SandboxLayout
+	HeadSnapshots *HeadSnapshotStore
 	Notes         *workspace.NotesStore
 	Fleets        *workspace.FleetStore
 	Fleet         tools.FleetBridge
@@ -196,6 +198,18 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	var initEnv tools.InitEnvBridge
 	if reg != nil {
 		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
+	}
+	var sandboxLayout *SandboxLayout
+	var headSnapshots *HeadSnapshotStore
+	if cfg.DataDir != "" {
+		sandboxLayout, err = EnsureSandboxLayout(cfg.DataDir)
+		if err != nil {
+			return RuntimeBridges{}, fmt.Errorf("agent: init sandbox layout: %w", err)
+		}
+		headSnapshots, err = NewHeadSnapshotStore(sandboxLayout)
+		if err != nil {
+			return RuntimeBridges{}, fmt.Errorf("agent: init head snapshot store: %w", err)
+		}
 	}
 	var forker *localWorkspaceForker
 	var mirrorLister func(ctx context.Context) []string
@@ -267,6 +281,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		}
 	}
 	return RuntimeBridges{
+		Sandbox:       sandboxLayout,
+		HeadSnapshots: headSnapshots,
 		Notes:         notes,
 		Fleets:        fleets,
 		Fleet:         fleetIface,

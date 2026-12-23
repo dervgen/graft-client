@@ -42,7 +42,7 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 	if err != nil {
 		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
-	if freshWS.Immutable {
+	if isReadOnlyBaseline(freshWS) {
 		return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
 	}
 	if !workspace.CapMode(ceiling, freshWS.Mode).Allows(workspace.ModeWrite) {
@@ -377,7 +377,7 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 	if err != nil {
 		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
-	if freshWS.Immutable {
+	if isReadOnlyBaseline(freshWS) {
 		return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
 	}
 	if !workspace.CapMode(ceiling, freshWS.Mode).Allows(workspace.ModeWrite) {

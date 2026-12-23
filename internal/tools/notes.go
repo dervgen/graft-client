@@ -42,7 +42,7 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 	if err != nil {
 		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
-	if freshWS.Immutable {
+	if isReadOnlyBaseline(freshWS) {
 		return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
 	}
 	if !workspace.CapMode(ceiling, freshWS.Mode).Allows(workspace.ModeWrite) {
