@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/toolspec"
@@ -574,5 +576,24 @@ func TestReconcileAutoStartWindowsXMLIdempotency(t *testing.T) {
 	}
 	if !sawCreate {
 		t.Fatalf("expected /Create on mismatched Windows task XML, got %v", cmds)
+	}
+
+	// Raw UTF-16LE XML (with and without BOM) must also be parsed without unnecessary /Create.
+	encodeUTF16LE := func(s string, withBOM bool) string {
+		u := utf16.Encode([]rune(s))
+		var buf bytes.Buffer
+		if withBOM {
+			buf.Write([]byte{0xff, 0xfe})
+		}
+		for _, v := range u {
+			_ = binary.Write(&buf, binary.LittleEndian, v)
+		}
+		return buf.String()
+	}
+	wantTR := `"C:\Program Files\Graft\graft-agent.exe" daemon --config C:\graft\agent.json`
+	for _, bom := range []bool{true, false} {
+		if !windowsTaskMatches(encodeUTF16LE(xmlMatch, bom), wantTR) {
+			t.Fatalf("expected windowsTaskMatches=true for UTF-16LE XML (bom=%t)", bom)
+		}
 	}
 }
