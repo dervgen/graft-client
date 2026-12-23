@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/deviceauth"
@@ -41,6 +43,17 @@ type LocalAPIServer struct {
 	tunnel          *TunnelManager
 	onShutdown      func()
 	onWorkerRestart func() error
+	serviceMgr      *ServiceManager
+	serviceCfg      ServiceConfig
+}
+
+// SetServiceControl attaches the OS ServiceManager used to reconcile local auto_start changes
+// on PUT /local/v1/config without stopping the running daemon.
+func (s *LocalAPIServer) SetServiceControl(mgr *ServiceManager, cfg ServiceConfig) {
+	s.actMu.Lock()
+	s.serviceMgr = mgr
+	s.serviceCfg = cfg
+	s.actMu.Unlock()
 }
 
 // SetWorkerRestartHandler registers a hook triggered by POST /local/v1/worker/restart.
@@ -969,6 +982,32 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		s.cfgMu.Unlock()
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
+	}
+	if cfg.AutoStart != cur.AutoStart {
+		s.actMu.RLock()
+		svcMgr := s.serviceMgr
+		svcCfg := s.serviceCfg
+		s.actMu.RUnlock()
+		if svcMgr == nil {
+			s.cfgMu.Unlock()
+			httpx.WriteErrorJSON(w, http.StatusNotImplemented, "auto_start_unavailable", "auto_start management requires `graft-agent daemon` or `graft-agent ui-api`")
+			return
+		}
+		if strings.TrimSpace(svcCfg.ConfigPath) == "" {
+			if absCfg, aErr := filepath.Abs(s.configPath); aErr == nil {
+				svcCfg.ConfigPath = absCfg
+			} else {
+				svcCfg.ConfigPath = s.configPath
+			}
+		}
+		svcCtx, svcCancel := context.WithTimeout(r.Context(), 15*time.Second)
+		_, svcErr := ReconcileAutoStart(svcCtx, svcMgr, svcCfg, cfg.AutoStart)
+		svcCancel()
+		if svcErr != nil {
+			s.cfgMu.Unlock()
+			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "auto_start_failed", svcErr.Error())
+			return
+		}
 	}
 	if err := SaveConfig(s.configPath, cfg); err != nil {
 		s.cfgMu.Unlock()

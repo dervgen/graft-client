@@ -572,3 +572,78 @@ func (m *ServiceManager) Status(ctx context.Context, cfg ServiceConfig) (Service
 		return st, fmt.Errorf("agent: unsupported OS %q", goos)
 	}
 }
+
+// DisableAutoStart removes OS login/boot auto-start registration without stopping a running daemon.
+func (m *ServiceManager) DisableAutoStart(ctx context.Context, cfg ServiceConfig) error {
+	goos := m.goos()
+	n, err := normalizeServiceConfig(cfg, goos)
+	if err != nil {
+		return err
+	}
+	specPath, err := ServiceSpecPath(goos, n)
+	if err != nil {
+		return err
+	}
+	switch goos {
+	case "linux":
+		_, _ = m.run(ctx, "systemctl", "--user", "disable", n.ServiceName+".service")
+		if err := os.Remove(specPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		_, _ = m.run(ctx, "systemctl", "--user", "daemon-reload")
+		return nil
+	case "darwin":
+		if err := os.Remove(specPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	case "windows":
+		args, err := BuildSchtasksArgs("uninstall", n)
+		if err != nil {
+			return err
+		}
+		out, err := m.run(ctx, "schtasks", args...)
+		if err != nil {
+			return fmt.Errorf("schtasks /Delete: %w (%s)", err, out)
+		}
+		return nil
+	default:
+		return fmt.Errorf("agent: unsupported OS %q", goos)
+	}
+}
+
+// ReconcileAutoStart aligns OS login/boot registration with enabled without starting or stopping
+// the current daemon process. When enabled=true and the existing unit/plist already matches the
+// rendered spec, it returns the current status without rewriting or re-invoking OS tools.
+func ReconcileAutoStart(ctx context.Context, mgr *ServiceManager, cfg ServiceConfig, enabled bool) (ServiceStatus, error) {
+	if mgr == nil {
+		mgr = &ServiceManager{UID: os.Getuid()}
+	}
+	goos := mgr.goos()
+	n, err := normalizeServiceConfig(cfg, goos)
+	if err != nil {
+		return ServiceStatus{}, err
+	}
+	st, err := mgr.Status(ctx, n)
+	if err != nil {
+		return ServiceStatus{}, err
+	}
+	if enabled {
+		if st.Installed && st.SpecPath != "" {
+			if want, rErr := RenderSpec(goos, n); rErr == nil {
+				if have, fErr := os.ReadFile(st.SpecPath); fErr == nil && string(have) == want {
+					return st, nil
+				}
+			}
+		}
+		return mgr.Install(ctx, n, false)
+	}
+	if !st.Installed {
+		return st, nil
+	}
+	if err := mgr.DisableAutoStart(ctx, n); err != nil {
+		return ServiceStatus{}, err
+	}
+	st.Installed = false
+	return st, nil
+}

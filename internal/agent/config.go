@@ -66,6 +66,7 @@ type Config struct {
 	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
 	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`
 	AutoUpdate              *AutoUpdateConfig          `json:"auto_update,omitempty"`
+	AutoStart               bool                       `json:"auto_start,omitempty"`
 	Resources               ResourceConfig             `json:"resources"`
 	Logging                 LoggingConfig              `json:"logging"`
 	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`

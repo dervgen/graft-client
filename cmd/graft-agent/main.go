@@ -1149,6 +1149,23 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		localAPI.SetActivityStore(act)
 		localAPI.SetDaemonController(dc)
 		localAPI.SetShutdownHandler(stop)
+		absCfgPath, absErr := filepath.Abs(*cfgPath)
+		if absErr != nil {
+			absCfgPath = *cfgPath
+		}
+		svcMgr := &agent.ServiceManager{UID: os.Getuid()}
+		defaultSvcCfg := agent.ServiceConfig{
+			ConfigPath: absCfgPath,
+			LogsDir:    agent.DefaultLogsDir(cfg),
+		}
+		localAPI.SetServiceControl(svcMgr, defaultSvcCfg)
+		if cfg.AutoStart {
+			svcCtx, svcCancel := context.WithTimeout(ctx, 15*time.Second)
+			if _, svcErr := agent.ReconcileAutoStart(svcCtx, svcMgr, defaultSvcCfg, true); svcErr != nil {
+				logger.Warn("auto_start reconciliation failed", "error", svcErr)
+			}
+			svcCancel()
+		}
 		// Initialize persisted auto-update state immediately so /status and HealthAutoUpdateFailed
 		// reflect prior rollbacks/errors without waiting for a fresh supervisor IPC frame.
 		if updSt, uErr := agent.LoadUpdateState(stateDir); uErr == nil {
@@ -1814,6 +1831,8 @@ func cmdConfig(args []string) error {
 		autoUpdTrack := fs.String("update-track", "", "Auto-update track (stable|canary)")
 		autoUpdHours := fs.Int("update-interval-hours", 0, "Auto-update check interval in hours (1..168)")
 		autoUpdWindow := fs.String("update-window", "__unset__", "Optional local maintenance window HH:MM-HH:MM (empty string clears)")
+		var autoStartFlag optionalBoolFlag
+		fs.Var(&autoStartFlag, "auto-start", "Start graft-agent automatically on OS login (true|false, default false)")
 		addRoot := fs.String("add-allowed-root", "", "Append an absolute allowed root directory")
 		if err := fs.Parse(args); err != nil {
 			return err
@@ -1875,6 +1894,9 @@ func cmdConfig(args []string) error {
 				cfg.AutoUpdate.MaintenanceWindow = strings.TrimSpace(*autoUpdWindow)
 			}
 		}
+		if autoStartFlag.set {
+			cfg.AutoStart = autoStartFlag.val
+		}
 		if strings.TrimSpace(*addRoot) != "" {
 			rawRoot := strings.TrimSpace(*addRoot)
 			if strings.ContainsRune(rawRoot, '\x00') || !filepath.IsAbs(rawRoot) {
@@ -1894,6 +1916,22 @@ func cmdConfig(args []string) error {
 		}
 		if err := agent.ValidateConfig(cfg); err != nil {
 			return err
+		}
+		if autoStartFlag.set {
+			absCfgPath, aErr := filepath.Abs(*cfgPath)
+			if aErr != nil {
+				return aErr
+			}
+			svcCtx, svcCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			svcSt, svcErr := agent.ReconcileAutoStart(svcCtx, &agent.ServiceManager{UID: os.Getuid()}, agent.ServiceConfig{
+				ConfigPath: absCfgPath,
+				LogsDir:    agent.DefaultLogsDir(cfg),
+			}, cfg.AutoStart)
+			svcCancel()
+			if svcErr != nil {
+				return fmt.Errorf("failed to update OS auto-start (config not saved): %w", svcErr)
+			}
+			fmt.Printf("auto_start=%t platform=%s installed=%t\n", cfg.AutoStart, svcSt.Platform, svcSt.Installed)
 		}
 		if err := agent.SaveConfig(*cfgPath, cfg); err != nil {
 			return err
@@ -2275,6 +2313,14 @@ func cmdUIAPI(args []string) error {
 		return err
 	}
 	api.SetActivityStore(act)
+	absUICfg, absErr := filepath.Abs(*cfgPath)
+	if absErr != nil {
+		absUICfg = *cfgPath
+	}
+	api.SetServiceControl(&agent.ServiceManager{UID: os.Getuid()}, agent.ServiceConfig{
+		ConfigPath: absUICfg,
+		LogsDir:    agent.DefaultLogsDir(cfg),
+	})
 	tm := agent.NewTunnelManager(*cfgPath, version, hasBinary("bwrap"), func() *agent.ActivityStore { return act })
 	defer tm.Stop()
 	api.SetTunnelManager(tm)
@@ -2350,6 +2396,7 @@ func cmdService(args []string) error {
 		if err != nil {
 			return err
 		}
+		syncAutoStartConfig(absCfg, true)
 		if *asJSON {
 			return json.NewEncoder(os.Stdout).Encode(st)
 		}
@@ -2359,6 +2406,7 @@ func cmdService(args []string) error {
 		if err := mgr.Uninstall(ctx, svcCfg); err != nil {
 			return err
 		}
+		syncAutoStartConfig(absCfg, false)
 		fmt.Printf("Uninstalled service %q\n", *name)
 		return nil
 	case "start":
@@ -2391,5 +2439,43 @@ func cmdService(args []string) error {
 		return nil
 	default:
 		return fmt.Errorf("unknown service action %q (expected install|uninstall|status|start|stop)", action)
+	}
+}
+
+type optionalBoolFlag struct {
+	set bool
+	val bool
+}
+
+func (f *optionalBoolFlag) String() string {
+	if !f.set {
+		return ""
+	}
+	return strconv.FormatBool(f.val)
+}
+
+func (f *optionalBoolFlag) Set(s string) error {
+	b, err := strconv.ParseBool(strings.TrimSpace(s))
+	if err != nil {
+		return err
+	}
+	f.set = true
+	f.val = b
+	return nil
+}
+
+func (f *optionalBoolFlag) IsBoolFlag() bool { return true }
+
+func syncAutoStartConfig(cfgPath string, enabled bool) {
+	if _, err := os.Stat(cfgPath); err != nil {
+		return
+	}
+	cfg, err := agent.LoadConfig(cfgPath)
+	if err != nil || cfg.AutoStart == enabled {
+		return
+	}
+	cfg.AutoStart = enabled
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to update auto_start=%t in %s: %v\n", enabled, cfgPath, err)
 	}
 }

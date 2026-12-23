@@ -82,6 +82,7 @@ export interface AgentConfig {
   allow_unsandboxed_exec?: boolean;
   max_exec_concurrency: number;
   auto_update?: AutoUpdateConfig;
+  auto_start?: boolean;
   resources: ResourceConfig;
   logging?: LoggingConfig;
   allowed_roots?: string[];

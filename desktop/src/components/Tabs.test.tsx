@@ -334,4 +334,25 @@ describe("Wave 3C DaemonControls", () => {
     expect(onDecide).toHaveBeenCalledTimes(3);
     expect(onDecide).toHaveBeenLastCalledWith("lapr_123", "deny");
   });
+
+  it("renders Startup on Login unchecked by default and toggles auto_start", () => {
+    const onChangeCfg = vi.fn();
+    render(
+      <ResourcesTab
+        cfg={baseConfig}
+        logging={baseConfig.logging!}
+        cfgErrors={{}}
+        isDirty={false}
+        saving={false}
+        onChangeCfg={onChangeCfg}
+        onClearError={vi.fn()}
+        onDiscard={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    const checkbox = screen.getByLabelText(/Start graft-agent automatically on login/i);
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(onChangeCfg).toHaveBeenCalledWith(expect.objectContaining({ auto_start: true }));
+  });
 });

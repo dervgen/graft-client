@@ -346,6 +346,33 @@ export function ResourcesTab({
         </div>
       </section>
 
+      <section className="card" aria-labelledby="res-autostart-heading">
+        <div className="card-header">
+          <div className="card-header-copy">
+            <h2 id="res-autostart-heading">Startup on Login</h2>
+            <p className="muted">
+              Disabled by default. When enabled, graft-agent registers an OS user-level background service so it starts automatically on sign-in.
+            </p>
+          </div>
+        </div>
+        <div className="card-body">
+          <label className="radio-card" htmlFor="cfg-auto-start">
+            <input
+              id="cfg-auto-start"
+              type="checkbox"
+              checked={Boolean(cfg.auto_start)}
+              onChange={(e) => onChangeCfg({ ...cfg, auto_start: e.target.checked })}
+            />
+            <span className="radio-card-copy">
+              <span className="radio-card-title">Start graft-agent automatically on login</span>
+              <span className="radio-card-desc">
+                Uses LaunchAgents on macOS, systemd --user on Linux (run loginctl enable-linger for headless servers), and Task Scheduler on Windows. Disabling removes auto-start without stopping the current session.
+              </span>
+            </span>
+          </label>
+        </div>
+      </section>
+
       <section className="card" aria-labelledby="res-log-heading">
         <div className="card-header">
           <div className="card-header-copy">
