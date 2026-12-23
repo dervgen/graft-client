@@ -1928,7 +1928,7 @@ func cmdConfig(args []string) error {
 			svcMgrCLI           *agent.ServiceManager
 			svcCfgCLI           agent.ServiceConfig
 		)
-		if autoStartFlag.set && cfg.AutoStart != prevAutoStart {
+		if autoStartFlag.set {
 			absCfgPath, aErr := filepath.Abs(*cfgPath)
 			if aErr != nil {
 				return aErr
@@ -1944,7 +1944,7 @@ func cmdConfig(args []string) error {
 			if svcErr != nil {
 				return fmt.Errorf("failed to update OS auto-start (config not saved): %w", svcErr)
 			}
-			reconciledAutoStart = true
+			reconciledAutoStart = cfg.AutoStart != prevAutoStart
 			fmt.Printf("auto_start=%t platform=%s installed=%t\n", cfg.AutoStart, svcSt.Platform, svcSt.Installed)
 		}
 		if err := agent.SaveConfig(*cfgPath, cfg); err != nil {

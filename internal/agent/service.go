@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/dervgen/graft-common/atomicfile"
 )
@@ -766,7 +768,39 @@ var (
 	winTaskArgsRe = regexp.MustCompile(`(?is)<Arguments>(.*?)</Arguments>`)
 )
 
+func decodeWindowsXMLOutput(raw string) string {
+	b := []byte(raw)
+	if len(b) >= 2 && b[0] == 0xff && b[1] == 0xfe {
+		return decodeUTF16Bytes(b[2:], binary.LittleEndian)
+	}
+	if len(b) >= 2 && b[0] == 0xfe && b[1] == 0xff {
+		return decodeUTF16Bytes(b[2:], binary.BigEndian)
+	}
+	if strings.ContainsRune(raw, '\x00') && len(b)%2 == 0 {
+		// Heuristic for BOM-less UTF-16LE XML (e.g. "<\x00?\x00x\x00m\x00l\x00").
+		if len(b) >= 4 && b[1] == 0 && b[3] == 0 {
+			return decodeUTF16Bytes(b, binary.LittleEndian)
+		}
+		if len(b) >= 4 && b[0] == 0 && b[2] == 0 {
+			return decodeUTF16Bytes(b, binary.BigEndian)
+		}
+	}
+	return raw
+}
+
+func decodeUTF16Bytes(b []byte, bo binary.ByteOrder) string {
+	if len(b)%2 != 0 {
+		b = b[:len(b)-1]
+	}
+	u16 := make([]uint16, len(b)/2)
+	for i := range u16 {
+		u16[i] = bo.Uint16(b[i*2:])
+	}
+	return string(utf16.Decode(u16))
+}
+
 func windowsTaskMatches(xmlOut string, wantTR string) bool {
+	xmlOut = decodeWindowsXMLOutput(xmlOut)
 	cmdMatch := winTaskCmdRe.FindStringSubmatch(xmlOut)
 	if len(cmdMatch) < 2 {
 		return false
