@@ -73,6 +73,15 @@ export interface AutoUpdateStatus {
   check_interval_hours?: number;
 }
 
+export interface HardwareSummary {
+  cpu_cores?: number;
+  memory_gb?: number;
+  gpu?: boolean;
+  gpu_vendor?: string;
+  gpu_model?: string;
+  vram_mb?: number;
+}
+
 export interface AgentConfig {
   console_url: string;
   agent_id?: string;
@@ -87,6 +96,8 @@ export interface AgentConfig {
   logging?: LoggingConfig;
   allowed_roots?: string[];
   projects?: ProjectConfig[];
+  labels?: string[];
+  node_labels?: Record<string, string>;
 }
 
 export interface GitAccountSummary {
