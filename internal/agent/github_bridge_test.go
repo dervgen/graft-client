@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -427,4 +428,98 @@ func TestLocalGitHubBridgeAPIAllowlistAndGuards(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("rebase abort after identity error: %v", err)
 	}
+}
+
+func TestLocalGitHubBridgeRebaseContinueStagesResolvedConflicts(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		res, err := gitx.Run(context.Background(), gitx.Options{Dir: repoDir}, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v (stderr=%s)", args, err, res.Stderr)
+		}
+		return res.Stdout
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Graft Tester")
+	runGit("config", "user.email", "tester@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "conflict.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "conflict.txt")
+	runGit("commit", "-m", "init")
+
+	runGit("checkout", "-b", "feat/resolve")
+	if err := os.WriteFile(filepath.Join(repoDir, "conflict.txt"), []byte("feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "conflict.txt")
+	runGit("commit", "-m", "feat change")
+
+	runGit("checkout", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "conflict.txt"), []byte("main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "conflict.txt")
+	runGit("commit", "-m", "main change")
+
+	runGit("checkout", "feat/resolve")
+	// Unrelated untracked file must NOT be staged by rebase continue.
+	if err := os.WriteFile(filepath.Join(repoDir, "untracked.txt"), []byte("keep-untracked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{
+		ID:     "ws_rb",
+		Repo:   "owner/repo",
+		Branch: "feat/resolve",
+		Root:   repoDir,
+		Mode:   workspace.ModeExec,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	br := &localGitHubBridge{registry: reg}
+
+	// Start rebase -> conflict on conflict.txt.
+	startRes, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_rb",
+		Action:      "start",
+		Onto:        "main",
+	})
+	if !errors.Is(err, tools.ErrGitHubRebaseConflict) || startRes.Status != "conflict" {
+		t.Fatalf("expected conflict on start, got res=%+v err=%v", startRes, err)
+	}
+
+	// Continue before removing markers must still fail closed.
+	if _, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_rb",
+		Action:      "continue",
+	}); !errors.Is(err, tools.ErrGitHubConflictUnresolved) {
+		t.Fatalf("expected ErrGitHubConflictUnresolved before resolution, got %v", err)
+	}
+
+	// Resolve conflict.txt in-place (simulating sandboxed edit_file without git add).
+	if err := os.WriteFile(filepath.Join(repoDir, "conflict.txt"), []byte("resolved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	contRes, err := br.Rebase(context.Background(), tools.GitHubRebaseRequest{
+		WorkspaceID: "ws_rb",
+		Action:      "continue",
+	})
+	if err != nil || contRes.Status != "continued" {
+		t.Fatalf("expected rebase continue to auto-stage resolved conflict and succeed, got res=%+v err=%v", contRes, err)
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(repoDir, "conflict.txt"))
+	if err != nil || string(gotBytes) != "resolved\n" {
+		t.Fatalf("expected conflict.txt='resolved\\n', got %q err=%v", string(gotBytes), err)
+	}
+	stOut := strings.TrimSpace(runGit("status", "--porcelain"))
+	if stOut != "?? untracked.txt" {
+		t.Fatalf("expected only untracked.txt remaining in git status, got %q", stOut)
+	}
+	// Verify main is now an ancestor of HEAD.
+	runGit("merge-base", "--is-ancestor", "main", "HEAD")
 }
