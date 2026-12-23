@@ -2047,10 +2047,15 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 			}
 		}
 		if recErr := act.RecordOperation(OperationRecord{
-			Event:         "tool_call",
-			CallID:        call.CallID,
-			SessionID:     call.SessionID,
-			AgentID:       callCfg.AgentID,
+			Event:             "tool_call",
+			CallID:            call.CallID,
+			SessionID:         call.SessionID,
+			ClientSessionID:   call.ClientSessionID,
+			ParentSessionID:   call.ParentSessionID,
+			SubAgentID:        call.SubAgentID,
+			SubAgentRole:      call.SubAgentRole,
+			AttributionSource: call.AttributionSource,
+			AgentID:           callCfg.AgentID,
 			WorkspaceID:   wsID,
 			Repo:          res.Telemetry.Repo,
 			Tool:          call.Tool,

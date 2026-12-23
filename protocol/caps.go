@@ -25,6 +25,7 @@ const (
 	CapIncidentSyncV1      = "incident_sync_v1"
 	CapDiagProbeV1         = "diag_probe_v1"
 	CapSupervisedWorkerV1  = "supervised_worker_v1"
+	CapCallAttributionV1   = "call_attribution_v1"
 
 	// MaxExtCaps bounds named capability flags accepted per device.
 	MaxExtCaps = 64

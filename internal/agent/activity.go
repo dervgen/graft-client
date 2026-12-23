@@ -43,27 +43,32 @@ const (
 // cancellation, pairing, logout, config update, or local git credential mutation).
 // Records are redacted strictly on the user's machine before hitting disk.
 type OperationRecord struct {
-	ID            string    `json:"id"`
-	Timestamp     time.Time `json:"timestamp"`
-	Event         string    `json:"event"` // tool_call | call_cancel | agent_start | agent_stop | pair | logout | config_update | git_account_add | git_account_verify | git_account_delete
-	CallID        string    `json:"call_id,omitempty"`
-	SessionID     string    `json:"session_id,omitempty"`
-	AgentID       string    `json:"agent_id,omitempty"`
-	WorkspaceID   string    `json:"workspace_id,omitempty"`
-	Repo          string    `json:"repo,omitempty"`
-	Tool          string    `json:"tool,omitempty"`
-	Action        string    `json:"action,omitempty"`
-	RiskTier      string    `json:"risk_tier,omitempty"`
-	SandboxTier   string    `json:"sandbox_tier,omitempty"`
-	Status        string    `json:"status"` // ok | running | completed | error | killed
-	IsError       bool      `json:"is_error,omitempty"`
-	ErrorCode     string    `json:"error_code,omitempty"`
-	ExitCode      int       `json:"exit_code,omitempty"`
-	DurationMS    int64     `json:"duration_ms,omitempty"`
-	ArgvPreview   string    `json:"argv_preview,omitempty"`
-	ArgsPreview   string    `json:"args_preview,omitempty"`
-	ResultPreview string    `json:"result_preview,omitempty"`
-	AccessedPaths []string  `json:"accessed_paths,omitempty"`
+	ID                string    `json:"id"`
+	Timestamp         time.Time `json:"timestamp"`
+	Event             string    `json:"event"` // tool_call | call_cancel | agent_start | agent_stop | pair | logout | config_update | git_account_add | git_account_verify | git_account_delete
+	CallID            string    `json:"call_id,omitempty"`
+	SessionID         string    `json:"session_id,omitempty"`
+	ClientSessionID   string    `json:"client_session_id,omitempty"`
+	ParentSessionID   string    `json:"parent_session_id,omitempty"`
+	SubAgentID        string    `json:"sub_agent_id,omitempty"`
+	SubAgentRole      string    `json:"sub_agent_role,omitempty"`
+	AttributionSource string    `json:"attribution_source,omitempty"`
+	AgentID           string    `json:"agent_id,omitempty"`
+	WorkspaceID       string    `json:"workspace_id,omitempty"`
+	Repo              string    `json:"repo,omitempty"`
+	Tool              string    `json:"tool,omitempty"`
+	Action            string    `json:"action,omitempty"`
+	RiskTier          string    `json:"risk_tier,omitempty"`
+	SandboxTier       string    `json:"sandbox_tier,omitempty"`
+	Status            string    `json:"status"` // ok | running | completed | error | killed
+	IsError           bool      `json:"is_error,omitempty"`
+	ErrorCode         string    `json:"error_code,omitempty"`
+	ExitCode          int       `json:"exit_code,omitempty"`
+	DurationMS        int64     `json:"duration_ms,omitempty"`
+	ArgvPreview       string    `json:"argv_preview,omitempty"`
+	ArgsPreview       string    `json:"args_preview,omitempty"`
+	ResultPreview     string    `json:"result_preview,omitempty"`
+	AccessedPaths     []string  `json:"accessed_paths,omitempty"`
 	// In-memory untruncated payloads used solely to extract structured command/PR metadata before redaction/truncation.
 	RawArgsJSON   string `json:"-"`
 	RawResultJSON string `json:"-"`
@@ -79,11 +84,16 @@ type LogEntry struct {
 
 // OperationFilter filters persisted OperationRecord queries.
 type OperationFilter struct {
-	Limit     int
-	Tool      string
-	Status    string
-	SessionID string
-	Query     string
+	Limit             int
+	Tool              string
+	Status            string
+	SessionID         string
+	ClientSessionID   string
+	ParentSessionID   string
+	SubAgentID        string
+	SubAgentRole      string
+	AttributionSource string
+	Query             string
 }
 
 // LogFilter filters persisted LogEntry queries.
@@ -469,6 +479,18 @@ func (s *ActivityStore) sanitizeOperationRecord(rec OperationRecord) OperationRe
 		rec.AccessedPaths[i] = s.sanitizeString(rec.AccessedPaths[i], 512)
 	}
 	rec.SessionID = s.sanitizeString(rec.SessionID, 128)
+	cleanAttr, _ := telemetry.SanitizeAttribution(telemetry.Attribution{
+		ClientSessionID: rec.ClientSessionID,
+		ParentSessionID: rec.ParentSessionID,
+		SubAgentID:      rec.SubAgentID,
+		SubAgentRole:    rec.SubAgentRole,
+		Source:          telemetry.AttributionSource(rec.AttributionSource),
+	}, telemetry.AttributionSource(rec.AttributionSource))
+	rec.ClientSessionID = cleanAttr.ClientSessionID
+	rec.ParentSessionID = cleanAttr.ParentSessionID
+	rec.SubAgentID = cleanAttr.SubAgentID
+	rec.SubAgentRole = cleanAttr.SubAgentRole
+	rec.AttributionSource = string(cleanAttr.Source)
 	rec.CallID = s.sanitizeString(rec.CallID, 128)
 	rec.AgentID = s.sanitizeString(rec.AgentID, 128)
 	rec.WorkspaceID = s.sanitizeString(rec.WorkspaceID, 128)
@@ -835,6 +857,11 @@ func (s *ActivityStore) QueryOperations(f OperationFilter) ([]OperationRecord, i
 	toolFilter := strings.ToLower(strings.TrimSpace(f.Tool))
 	statusFilter := strings.ToLower(strings.TrimSpace(f.Status))
 	sessionFilter := strings.TrimSpace(f.SessionID)
+	clientSessionFilter := strings.TrimSpace(f.ClientSessionID)
+	parentSessionFilter := strings.TrimSpace(f.ParentSessionID)
+	subAgentIDFilter := strings.TrimSpace(f.SubAgentID)
+	subAgentRoleFilter := strings.ToLower(strings.TrimSpace(f.SubAgentRole))
+	attrSourceFilter := strings.ToLower(strings.TrimSpace(f.AttributionSource))
 	q := strings.ToLower(strings.TrimSpace(f.Query))
 
 	var matched []OperationRecord
@@ -858,10 +885,26 @@ func (s *ActivityStore) QueryOperations(f OperationFilter) ([]OperationRecord, i
 			if sessionFilter != "" && rec.SessionID != sessionFilter {
 				continue
 			}
+			if clientSessionFilter != "" && rec.ClientSessionID != clientSessionFilter {
+				continue
+			}
+			if parentSessionFilter != "" && rec.ParentSessionID != parentSessionFilter {
+				continue
+			}
+			if subAgentIDFilter != "" && rec.SubAgentID != subAgentIDFilter {
+				continue
+			}
+			if subAgentRoleFilter != "" && strings.ToLower(rec.SubAgentRole) != subAgentRoleFilter {
+				continue
+			}
+			if attrSourceFilter != "" && strings.ToLower(rec.AttributionSource) != attrSourceFilter {
+				continue
+			}
 			if q != "" {
 				haystack := strings.ToLower(strings.Join([]string{
-					rec.ID, rec.Event, rec.CallID, rec.SessionID, rec.WorkspaceID,
-					rec.Repo, rec.Tool, rec.Action, rec.ErrorCode, rec.ArgvPreview,
+					rec.ID, rec.Event, rec.CallID, rec.SessionID,
+					rec.ClientSessionID, rec.ParentSessionID, rec.SubAgentID, rec.SubAgentRole, rec.AttributionSource,
+					rec.WorkspaceID, rec.Repo, rec.Tool, rec.Action, rec.ErrorCode, rec.ArgvPreview,
 					rec.ArgsPreview, rec.ResultPreview,
 				}, " "))
 				if !strings.Contains(haystack, q) {

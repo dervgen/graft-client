@@ -64,8 +64,13 @@ func quarantineCorruptSQLite(dbPath string, now time.Time) (string, error) {
 
 // SessionRecord summarizes one local MCP/agent session tracked in SQLite.
 type SessionRecord struct {
-	SessionID    string    `json:"session_id"`
-	AgentID      string    `json:"agent_id,omitempty"`
+	SessionID         string    `json:"session_id"`
+	ClientSessionID   string    `json:"client_session_id,omitempty"`
+	ParentSessionID   string    `json:"parent_session_id,omitempty"`
+	SubAgentID        string    `json:"sub_agent_id,omitempty"`
+	SubAgentRole      string    `json:"sub_agent_role,omitempty"`
+	AttributionSource string    `json:"attribution_source,omitempty"`
+	AgentID           string    `json:"agent_id,omitempty"`
 	WorkspaceID  string    `json:"workspace_id,omitempty"`
 	Repo         string    `json:"repo,omitempty"`
 	Branch       string    `json:"branch,omitempty"`
@@ -134,10 +139,15 @@ type PullRequestRecord struct {
 
 // SessionFilter filters persisted SessionRecord queries.
 type SessionFilter struct {
-	Limit       int
-	WorkspaceID string
-	Repo        string
-	Status      string
+	Limit             int
+	WorkspaceID       string
+	Repo              string
+	Status            string
+	ClientSessionID   string
+	ParentSessionID   string
+	SubAgentID        string
+	SubAgentRole      string
+	AttributionSource string
 }
 
 // CommandFilter filters persisted CommandRunRecord queries.
@@ -759,11 +769,13 @@ func (s *ActivityStore) recordOperationTx(ctx context.Context, tx *sql.Tx, rec O
 
 	tag, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO operations (
-    id, session_id, call_id, agent_id, workspace_id, repo, event, tool, action,
+    id, session_id, client_session_id, parent_session_id, sub_agent_id, sub_agent_role, attribution_source,
+    call_id, agent_id, workspace_id, repo, event, tool, action,
     risk_tier, sandbox_tier, status, is_error, error_code, exit_code, duration_ms,
     argv_preview, args_preview, result_preview, accessed_paths_json, created_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		rec.ID, rec.SessionID, rec.CallID, rec.AgentID, rec.WorkspaceID, rec.Repo,
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		rec.ID, rec.SessionID, rec.ClientSessionID, rec.ParentSessionID, rec.SubAgentID, rec.SubAgentRole, rec.AttributionSource,
+		rec.CallID, rec.AgentID, rec.WorkspaceID, rec.Repo,
 		rec.Event, rec.Tool, rec.Action, rec.RiskTier, rec.SandboxTier, rec.Status,
 		isErrInt, rec.ErrorCode, rec.ExitCode, rec.DurationMS,
 		rec.ArgvPreview, rec.ArgsPreview, rec.ResultPreview, string(pathsJSONBytes), tsStr)
@@ -844,10 +856,16 @@ VALUES (?,?,?,?,?,?,?)`,
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO sessions (
-    session_id, agent_id, workspace_id, repo, branch, mode, status,
+    session_id, client_session_id, parent_session_id, sub_agent_id, sub_agent_role, attribution_source,
+    agent_id, workspace_id, repo, branch, mode, status,
     started_at, last_active_at, ended_at, op_count, cmd_count, file_count, pr_count, last_error
-) VALUES (?,?,?,?,?,?,'active',?,?,NULL,1,?,?,?,?)
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,'active',?,?,NULL,1,?,?,?,?)
 ON CONFLICT (session_id) DO UPDATE SET
+    client_session_id = CASE WHEN sessions.client_session_id = '' AND EXCLUDED.client_session_id != '' THEN EXCLUDED.client_session_id ELSE sessions.client_session_id END,
+    parent_session_id = CASE WHEN sessions.parent_session_id = '' AND EXCLUDED.parent_session_id != '' THEN EXCLUDED.parent_session_id ELSE sessions.parent_session_id END,
+    sub_agent_id = CASE WHEN sessions.sub_agent_id = '' AND EXCLUDED.sub_agent_id != '' THEN EXCLUDED.sub_agent_id ELSE sessions.sub_agent_id END,
+    sub_agent_role = CASE WHEN sessions.sub_agent_role = '' AND EXCLUDED.sub_agent_role != '' THEN EXCLUDED.sub_agent_role ELSE sessions.sub_agent_role END,
+    attribution_source = CASE WHEN sessions.attribution_source = '' AND EXCLUDED.attribution_source != '' THEN EXCLUDED.attribution_source ELSE sessions.attribution_source END,
     agent_id = CASE WHEN EXCLUDED.agent_id != '' THEN EXCLUDED.agent_id ELSE sessions.agent_id END,
     workspace_id = CASE WHEN EXCLUDED.workspace_id != '' THEN EXCLUDED.workspace_id ELSE sessions.workspace_id END,
     repo = CASE WHEN EXCLUDED.repo != '' THEN EXCLUDED.repo ELSE sessions.repo END,
@@ -859,7 +877,8 @@ ON CONFLICT (session_id) DO UPDATE SET
     file_count = sessions.file_count + EXCLUDED.file_count,
     pr_count = sessions.pr_count + EXCLUDED.pr_count,
     last_error = CASE WHEN EXCLUDED.last_error != '' THEN EXCLUDED.last_error ELSE sessions.last_error END`,
-			rec.SessionID, rec.AgentID, rec.WorkspaceID, rec.Repo, sanitizedBranch, "",
+			rec.SessionID, rec.ClientSessionID, rec.ParentSessionID, rec.SubAgentID, rec.SubAgentRole, rec.AttributionSource,
+			rec.AgentID, rec.WorkspaceID, rec.Repo, sanitizedBranch, "",
 			tsStr, tsStr, cmdInc, fileInc, prInc, lastErr); err != nil {
 			return err
 		}
@@ -1075,10 +1094,30 @@ func (s *ActivityStore) queryOperationsSQLite(f OperationFilter) ([]OperationRec
 		conds = append(conds, "session_id = ?")
 		args = append(args, sess)
 	}
+	if cs := strings.TrimSpace(f.ClientSessionID); cs != "" {
+		conds = append(conds, "client_session_id = ?")
+		args = append(args, cs)
+	}
+	if ps := strings.TrimSpace(f.ParentSessionID); ps != "" {
+		conds = append(conds, "parent_session_id = ?")
+		args = append(args, ps)
+	}
+	if sa := strings.TrimSpace(f.SubAgentID); sa != "" {
+		conds = append(conds, "sub_agent_id = ?")
+		args = append(args, sa)
+	}
+	if role := strings.ToLower(strings.TrimSpace(f.SubAgentRole)); role != "" {
+		conds = append(conds, "LOWER(sub_agent_role) = ?")
+		args = append(args, role)
+	}
+	if src := strings.ToLower(strings.TrimSpace(f.AttributionSource)); src != "" {
+		conds = append(conds, "LOWER(attribution_source) = ?")
+		args = append(args, src)
+	}
 	if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {
 		like := likePattern(q)
-		conds = append(conds, "(LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(event) LIKE ? ESCAPE '\\' OR LOWER(call_id) LIKE ? ESCAPE '\\' OR LOWER(session_id) LIKE ? ESCAPE '\\' OR LOWER(workspace_id) LIKE ? ESCAPE '\\' OR LOWER(repo) LIKE ? ESCAPE '\\' OR LOWER(tool) LIKE ? ESCAPE '\\' OR LOWER(action) LIKE ? ESCAPE '\\' OR LOWER(error_code) LIKE ? ESCAPE '\\' OR LOWER(argv_preview) LIKE ? ESCAPE '\\' OR LOWER(args_preview) LIKE ? ESCAPE '\\' OR LOWER(result_preview) LIKE ? ESCAPE '\\')")
-		for i := 0; i < 12; i++ {
+		conds = append(conds, "(LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(event) LIKE ? ESCAPE '\\' OR LOWER(call_id) LIKE ? ESCAPE '\\' OR LOWER(session_id) LIKE ? ESCAPE '\\' OR LOWER(client_session_id) LIKE ? ESCAPE '\\' OR LOWER(parent_session_id) LIKE ? ESCAPE '\\' OR LOWER(sub_agent_id) LIKE ? ESCAPE '\\' OR LOWER(sub_agent_role) LIKE ? ESCAPE '\\' OR LOWER(workspace_id) LIKE ? ESCAPE '\\' OR LOWER(repo) LIKE ? ESCAPE '\\' OR LOWER(tool) LIKE ? ESCAPE '\\' OR LOWER(action) LIKE ? ESCAPE '\\' OR LOWER(error_code) LIKE ? ESCAPE '\\' OR LOWER(argv_preview) LIKE ? ESCAPE '\\' OR LOWER(args_preview) LIKE ? ESCAPE '\\' OR LOWER(result_preview) LIKE ? ESCAPE '\\')")
+		for i := 0; i < 16; i++ {
 			args = append(args, like)
 		}
 	}
@@ -1100,7 +1139,8 @@ func (s *ActivityStore) queryOperationsSQLite(f OperationFilter) ([]OperationRec
 	}
 	qArgs := append(append([]any(nil), args...), limit)
 	rows, err := tx.QueryContext(ctx, `
-SELECT id, session_id, call_id, agent_id, workspace_id, repo, event, tool, action,
+SELECT id, session_id, client_session_id, parent_session_id, sub_agent_id, sub_agent_role, attribution_source,
+       call_id, agent_id, workspace_id, repo, event, tool, action,
        risk_tier, sandbox_tier, status, is_error, error_code, exit_code, duration_ms,
        argv_preview, args_preview, result_preview, accessed_paths_json, created_at
 FROM operations`+where+" ORDER BY created_at DESC, id DESC LIMIT ?", qArgs...)
@@ -1115,7 +1155,8 @@ FROM operations`+where+" ORDER BY created_at DESC, id DESC LIMIT ?", qArgs...)
 		var isErr int
 		var pathsJSON, createdStr string
 		if err := rows.Scan(
-			&rec.ID, &rec.SessionID, &rec.CallID, &rec.AgentID, &rec.WorkspaceID, &rec.Repo,
+			&rec.ID, &rec.SessionID, &rec.ClientSessionID, &rec.ParentSessionID, &rec.SubAgentID, &rec.SubAgentRole, &rec.AttributionSource,
+			&rec.CallID, &rec.AgentID, &rec.WorkspaceID, &rec.Repo,
 			&rec.Event, &rec.Tool, &rec.Action, &rec.RiskTier, &rec.SandboxTier, &rec.Status,
 			&isErr, &rec.ErrorCode, &rec.ExitCode, &rec.DurationMS,
 			&rec.ArgvPreview, &rec.ArgsPreview, &rec.ResultPreview, &pathsJSON, &createdStr,
@@ -1162,6 +1203,26 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 		conds = append(conds, "LOWER(status) = ?")
 		args = append(args, st)
 	}
+	if cs := strings.TrimSpace(f.ClientSessionID); cs != "" {
+		conds = append(conds, "client_session_id = ?")
+		args = append(args, cs)
+	}
+	if ps := strings.TrimSpace(f.ParentSessionID); ps != "" {
+		conds = append(conds, "parent_session_id = ?")
+		args = append(args, ps)
+	}
+	if sa := strings.TrimSpace(f.SubAgentID); sa != "" {
+		conds = append(conds, "sub_agent_id = ?")
+		args = append(args, sa)
+	}
+	if role := strings.ToLower(strings.TrimSpace(f.SubAgentRole)); role != "" {
+		conds = append(conds, "LOWER(sub_agent_role) = ?")
+		args = append(args, role)
+	}
+	if src := strings.ToLower(strings.TrimSpace(f.AttributionSource)); src != "" {
+		conds = append(conds, "LOWER(attribution_source) = ?")
+		args = append(args, src)
+	}
 	where := whereClause(conds)
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()
@@ -1175,7 +1236,8 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 		return nil, 0, err
 	}
 	rows, err := tx.QueryContext(ctx, `
-SELECT session_id, agent_id, workspace_id, repo, branch, mode, status,
+SELECT session_id, client_session_id, parent_session_id, sub_agent_id, sub_agent_role, attribution_source,
+       agent_id, workspace_id, repo, branch, mode, status,
        started_at, last_active_at, COALESCE(ended_at, ''), op_count, cmd_count, file_count, pr_count, last_error
 FROM sessions`+where+" ORDER BY last_active_at DESC, session_id DESC LIMIT ?", append(args, limit)...)
 	if err != nil {
@@ -1187,7 +1249,8 @@ FROM sessions`+where+" ORDER BY last_active_at DESC, session_id DESC LIMIT ?", a
 		var r SessionRecord
 		var startedStr, lastStr, endedStr string
 		if err := rows.Scan(
-			&r.SessionID, &r.AgentID, &r.WorkspaceID, &r.Repo, &r.Branch, &r.Mode, &r.Status,
+			&r.SessionID, &r.ClientSessionID, &r.ParentSessionID, &r.SubAgentID, &r.SubAgentRole, &r.AttributionSource,
+			&r.AgentID, &r.WorkspaceID, &r.Repo, &r.Branch, &r.Mode, &r.Status,
 			&startedStr, &lastStr, &endedStr, &r.OpCount, &r.CmdCount, &r.FileCount, &r.PRCount, &r.LastError,
 		); err != nil {
 			return nil, 0, err
