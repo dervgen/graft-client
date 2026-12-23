@@ -439,3 +439,120 @@ func TestPluginOAuthLoginDCRSingleflight401RefreshAndLogout(t *testing.T) {
 		t.Fatalf("expected not_logged_in after logout, got %+v err=%v", st, err)
 	}
 }
+
+func TestPluginOAuthHardeningSSRFMixUpTransientAndFailedTokenDedup(t *testing.T) {
+	// 1. Metadata-driven SSRF guard: non-loopback plugin must reject loopback OAuth endpoints.
+	if _, err := validatePluginOAuthEndpointURL("http://127.0.0.1:8080/oauth/token", false); err == nil {
+		t.Fatal("expected loopback OAuth endpoint rejected for non-loopback plugin")
+	}
+	if _, err := validatePluginOAuthEndpointURL("http://127.0.0.1:8080/oauth/token", true); err != nil {
+		t.Fatalf("expected loopback OAuth endpoint allowed for loopback test plugin: %v", err)
+	}
+
+	// 2. Transient 503 refresh error must NOT mark auth_expired; terminal invalid_grant MUST.
+	var refreshCalls atomic.Int32
+	var return503 atomic.Bool
+	return503.Store(true)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-authorization-server":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                           "http://" + r.Host,
+				"authorization_endpoint":           "http://" + r.Host + "/authorize",
+				"token_endpoint":                   "http://" + r.Host + "/token",
+				"code_challenge_methods_supported": []string{"S256"},
+				"authorization_response_iss_parameter_supported": true,
+			})
+		case "/token":
+			refreshCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if return503.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "temporarily_unavailable"})
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_grant"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	store, err := NewPluginOAuthStore(t.TempDir(), telemetry.NewRedactor())
+	if err != nil {
+		t.Fatalf("NewPluginOAuthStore: %v", err)
+	}
+	store.SetHTTPClient(ts.Client())
+
+	now := time.Now().UTC()
+	if err := store.Save("notion", PluginOAuthRecord{
+		Issuer:        ts.URL,
+		TokenEndpoint: ts.URL + "/token",
+		Resource:      ts.URL + "/mcp",
+		ClientID:      "cid_1",
+		AccessToken:   "tok_fresh_rotated_2",
+		RefreshToken:  "ref_1",
+		ExpiresAt:     now.Add(1 * time.Hour),
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	// Stale failedToken must reuse already-rotated token without calling /token.
+	tok, err := store.AccessTokenWithFailed(context.Background(), "notion", "tok_stale_1", true)
+	if err != nil || tok != "tok_fresh_rotated_2" || refreshCalls.Load() != 0 {
+		t.Fatalf("expected stale failedToken to reuse rotated token without refresh, tok=%q err=%v calls=%d", tok, err, refreshCalls.Load())
+	}
+
+	// Transient 503 on forced refresh of current token must NOT mark auth_expired.
+	if _, err := store.AccessTokenWithFailed(context.Background(), "notion", "tok_fresh_rotated_2", true); err == nil || errors.Is(err, ErrPluginOAuthExpired) {
+		t.Fatalf("expected non-terminal transient error on 503, got %v", err)
+	}
+	st, err := store.Status("notion")
+	if err != nil || st.Status != "valid" {
+		t.Fatalf("expected status to remain valid after transient 503, got %+v err=%v", st, err)
+	}
+
+	// Terminal invalid_grant MUST mark auth_expired, and subsequent calls fast-fail without hitting /token.
+	return503.Store(false)
+	if _, err := store.AccessTokenWithFailed(context.Background(), "notion", "tok_fresh_rotated_2", true); !errors.Is(err, ErrPluginOAuthExpired) {
+		t.Fatalf("expected ErrPluginOAuthExpired on invalid_grant, got %v", err)
+	}
+	beforeCalls := refreshCalls.Load()
+	if _, err := store.AccessToken(context.Background(), "notion", false); !errors.Is(err, ErrPluginOAuthExpired) {
+		t.Fatalf("expected fast-fail ErrPluginOAuthExpired, got %v", err)
+	}
+	if refreshCalls.Load() != beforeCalls {
+		t.Fatalf("expected zero IdP calls when already auth_expired, got %d -> %d", beforeCalls, refreshCalls.Load())
+	}
+
+	// 3. RFC 9207 iss mismatch rejected on callback.
+	cfg := PluginConfig{
+		Transport:      TransportStreamableHTTP,
+		URL:            ts.URL + "/mcp",
+		AllowedOrigins: []string{ts.URL},
+		AuthMode:       PluginAuthOAuth2,
+		OAuth:          &PluginOAuthConfig{ClientID: "cid_1", AuthServer: ts.URL},
+	}
+	var badIssStatus atomic.Int32
+	_, loginErr := LoginPluginOAuth(context.Background(), store, "notion", cfg, PluginOAuthLoginOptions{
+		HTTPClient: ts.Client(),
+		Timeout:    400 * time.Millisecond,
+		OpenBrowser: func(authURL string) error {
+			u, _ := url.Parse(authURL)
+			q := u.Query()
+			go func() {
+				resp, _ := http.Get(q.Get("redirect_uri") + "?state=" + url.QueryEscape(q.Get("state")) + "&code=abc&iss=https://evil.example.com")
+				if resp != nil {
+					badIssStatus.Store(int32(resp.StatusCode))
+					_ = resp.Body.Close()
+				}
+			}()
+			return nil
+		},
+	})
+	if loginErr == nil || badIssStatus.Load() != http.StatusBadRequest {
+		t.Fatalf("expected RFC 9207 iss mismatch to return 400 and fail login, status=%d err=%v", badIssStatus.Load(), loginErr)
+	}
+}
