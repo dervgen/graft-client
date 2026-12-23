@@ -112,6 +112,12 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		ghRead, ghWrite = &r, &w
 	}
 
+	leaseStore, err := tools.NewLeaseStore(filepath.Join(stateDir, "ws-leases.json"))
+	if err != nil {
+		bridges.Close()
+		return nil, err
+	}
+
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
 		Registry:                  reg,
 		Notes:                     bridges.Notes,
@@ -119,6 +125,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		Fleet:                     bridges.Fleet,
 		Reviews:                   bridges.Reviews,
 		Forker:                    bridges.Forker,
+		LeaseStore:                leaseStore,
 		MirrorLister:              bridges.MirrorLister,
 		GitHub:                    bridges.GitHub,
 		InitEnv:                   bridges.InitEnv,

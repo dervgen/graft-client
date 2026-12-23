@@ -28,7 +28,7 @@ func (e *Executor) execRunCommand(ctx context.Context, ws workspace.Workspace, a
 	case "run":
 		res = e.execRunCommandStart(ctx, ws, args, ceiling)
 	case "status":
-		res = e.execRunCommandStatus(ws, args)
+		res = e.execRunCommandStatus(ctx, ws, args)
 	case "kill":
 		res = e.execRunCommandKill(ctx, ws, args)
 	default:
@@ -252,6 +252,8 @@ func (e *Executor) reserveRunCommandTask(
 		reservedTask, resBusyID, resBusyTask, resErr := e.tasks.reserveWithConflictAndDeps(wsID, wsID, depIDs, argv, cancelFn, true)
 		wsRoot := freshWS.Root
 		if resErr == nil && resBusyID == "" && reservedTask != nil {
+			reservedTask.setOwner(SessionOwnerFromContext(ctx))
+			reservedTask.setWorkspaceMeta(freshWS.Branch, freshWS.Purpose)
 			if h, ok, _ := ComputeWorktreeFingerprint(ctx, wsRoot); ok {
 				reservedTask.mu.Lock()
 				reservedTask.startTreeHash = h
@@ -562,13 +564,13 @@ func taskCompletionResult(wsID string, task *commandTask, snap taskSnapshot, eng
 	return res
 }
 
-func (e *Executor) execRunCommandStatus(ws workspace.Workspace, args map[string]any) CallResult {
-	return e.execTaskStatusByLookup(args, ws.ID, "run_command", func(taskID string) (*commandTask, bool) {
+func (e *Executor) execRunCommandStatus(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
+	return e.execTaskStatusByLookup(ctx, args, ws.ID, "run_command", func(taskID string) (*commandTask, bool) {
 		return e.tasks.Get(ws.ID, taskID)
 	})
 }
 
-func (e *Executor) execTaskStatus(args map[string]any, ceiling workspace.PermissionMode) CallResult {
+func (e *Executor) execTaskStatus(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
 	runner := strings.ToLower(strings.TrimSpace(optionalString(args, "runner", "auto")))
 	if runner == "" {
@@ -608,7 +610,7 @@ func (e *Executor) execTaskStatus(args map[string]any, ceiling workspace.Permiss
 	}
 
 	var matchedEngine string
-	res := e.execTaskStatusByLookup(args, wsID, "task_status", func(taskID string) (*commandTask, bool) {
+	res := e.execTaskStatusByLookup(ctx, args, wsID, "task_status", func(taskID string) (*commandTask, bool) {
 		switch runner {
 		case "local":
 			t, ok := e.tasks.Get(wsID, taskID)
@@ -661,7 +663,26 @@ func (e *Executor) execTaskStatus(args map[string]any, ceiling workspace.Permiss
 	return res
 }
 
-func (e *Executor) execTaskStatusByLookup(args map[string]any, displayWSID, pollTool string, lookup func(taskID string) (*commandTask, bool)) CallResult {
+func (e *Executor) checkTaskOwner(ctx context.Context, task *commandTask, providedHandle string) (CallResult, bool) {
+	if task == nil {
+		return CallResult{}, true
+	}
+	caller := SessionOwnerFromContext(ctx)
+	if task.sourceWSID != "" && e.leases != nil {
+		if _, err := e.leases.CheckAccessWithHandle(task.sourceWSID, caller, providedHandle); err != nil {
+			return errorResultWithCode(ErrCodeSessionMismatch, "%s", err.Error()), false
+		}
+		if lease, hasLease := e.leases.Get(task.sourceWSID); hasLease && lease.LeaseHandleHash != "" {
+			return CallResult{}, true
+		}
+	}
+	if owner := task.getOwner(); owner.ConflictsWith(caller) {
+		return errorResultWithCode(ErrCodeSessionMismatch, "%s: task %q belongs to another session (%s) on workspace %q", ErrSessionMismatch, task.id, owner.DisplayID(), task.sourceWSID), false
+	}
+	return CallResult{}, true
+}
+
+func (e *Executor) execTaskStatusByLookup(ctx context.Context, args map[string]any, displayWSID, pollTool string, lookup func(taskID string) (*commandTask, bool)) CallResult {
 	taskID, err := requiredString(args, "task_id")
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
@@ -669,6 +690,9 @@ func (e *Executor) execTaskStatusByLookup(args map[string]any, displayWSID, poll
 	task, ok := lookup(taskID)
 	if !ok {
 		return errorResultWithCode(ErrCodeNotFound, "task %q not found", taskID)
+	}
+	if errRes, allowed := e.checkTaskOwner(ctx, task, optionalString(args, "lease_handle", "")); !allowed {
+		return errRes
 	}
 
 	offsetBytes := -1
@@ -701,6 +725,9 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 	task, ok := lookup(taskID)
 	if !ok {
 		return errorResultWithCode(ErrCodeNotFound, "task %q not found", taskID)
+	}
+	if errRes, allowed := e.checkTaskOwner(ctx, task, optionalString(args, "lease_handle", "")); !allowed {
+		return errRes
 	}
 
 	task.cancel()
@@ -740,6 +767,14 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 		"timed_out":    snap.TimedOut,
 		"truncated":    truncated,
 		"output":       output,
+	}
+	if branch, purpose := task.workspaceMeta(); branch != "" || purpose != "" {
+		if branch != "" {
+			payloadMap["branch"] = branch
+		}
+		if purpose != "" {
+			payloadMap["purpose"] = purpose
+		}
 	}
 	if snap.Status == taskStatusRunning {
 		payloadMap["cancellation_pending"] = true
@@ -804,6 +839,14 @@ func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detache
 		"timed_out":    snap.TimedOut,
 		"truncated":    truncated,
 		"total_bytes":  totalBytes,
+	}
+	if branch, purpose := task.workspaceMeta(); branch != "" || purpose != "" {
+		if branch != "" {
+			body["branch"] = branch
+		}
+		if purpose != "" {
+			body["purpose"] = purpose
+		}
 	}
 	if snap.Status == taskStatusRunning {
 		body["elapsed_ms"] = snap.DurationMS

@@ -28,6 +28,9 @@ type commandTask struct {
 	id            string
 	wsID          string
 	sourceWSID    string
+	wsBranch      string
+	wsPurpose     string
+	owner         SessionOwner
 	roDeps        []string
 	argv          []string
 	startTreeHash string
@@ -66,6 +69,47 @@ func (t *commandTask) wasDetached() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.detached
+}
+
+func (t *commandTask) setOwner(owner SessionOwner) {
+	if t == nil {
+		return
+	}
+	clean := owner.Normalize()
+	if clean.IsEmpty() {
+		return
+	}
+	t.mu.Lock()
+	t.owner = clean
+	t.mu.Unlock()
+}
+
+func (t *commandTask) getOwner() SessionOwner {
+	if t == nil {
+		return SessionOwner{}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.owner
+}
+
+func (t *commandTask) setWorkspaceMeta(branch, purpose string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.wsBranch = branch
+	t.wsPurpose = purpose
+	t.mu.Unlock()
+}
+
+func (t *commandTask) workspaceMeta() (branch, purpose string) {
+	if t == nil {
+		return "", ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.wsBranch, t.wsPurpose
 }
 
 type taskSnapshot struct {

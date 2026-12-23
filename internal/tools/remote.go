@@ -150,7 +150,7 @@ func (e *Executor) execSSHTool(ctx context.Context, args map[string]any, ceiling
 	case "run":
 		res = e.execSSHRunStart(ctx, targetID, wsID, args, ceiling)
 	case "status":
-		res = e.execTaskStatusByLookup(args, wsID, "ssh_exec", func(taskID string) (*commandTask, bool) {
+		res = e.execTaskStatusByLookup(ctx, args, wsID, "ssh_exec", func(taskID string) (*commandTask, bool) {
 			prefix := "ssh:"
 			if targetID != "" {
 				prefix = "ssh:" + targetID + ":"
@@ -224,6 +224,12 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 		resErr   error
 	)
 	if snap.ID != "" {
+		if e.leases != nil {
+			if _, leaseErr := e.leases.CheckAccessWithHandle(snap.ID, SessionOwnerFromContext(ctx), optionalString(args, "lease_handle", "")); leaseErr != nil {
+				taskCancel()
+				return errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error())
+			}
+		}
 		depIDs := syncSourceDepIDs(sources)
 		unlockWS := lockWorkspacesSorted(e.cfg.Registry, append([]string{snap.ID}, depIDs...))
 		if _, gErr := e.cfg.Registry.Get(snap.ID); gErr != nil {
@@ -239,12 +245,21 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 			}
 		}
 		task, busyID, busyTask, resErr = e.tasks.reserveWithConflictAndDeps(taskKey, snap.ID, depIDs, argv, taskCancel, true)
+		if resErr == nil && busyID == "" && task != nil {
+			task.setOwner(SessionOwnerFromContext(ctx))
+			if metaWS, mErr := e.cfg.Registry.Get(snap.ID); mErr == nil {
+				task.setWorkspaceMeta(metaWS.Branch, metaWS.Purpose)
+			}
+		}
 		unlockWS()
 		if resErr == nil && busyID == "" {
 			e.cfg.Registry.Touch(snap.ID)
 		}
 	} else {
 		task, busyID, busyTask, resErr = e.tasks.reserveWithConflict(taskKey, "", argv, taskCancel, true)
+		if resErr == nil && busyID == "" && task != nil {
+			task.setOwner(SessionOwnerFromContext(ctx))
+		}
 	}
 	if resErr != nil {
 		taskCancel()
@@ -497,7 +512,7 @@ func (e *Executor) execColabExecTool(ctx context.Context, args map[string]any, c
 	case "run":
 		res = e.execColabRunStart(ctx, leaseID, wsID, args, ceiling)
 	case "status":
-		res = e.execTaskStatusByLookup(args, wsID, "colab_exec", func(taskID string) (*commandTask, bool) {
+		res = e.execTaskStatusByLookup(ctx, args, wsID, "colab_exec", func(taskID string) (*commandTask, bool) {
 			prefix := "colab:"
 			if leaseID != "" {
 				prefix = "colab:" + leaseID + ":"
@@ -578,6 +593,12 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 		resErr   error
 	)
 	if snap.ID != "" {
+		if e.leases != nil {
+			if _, leaseErr := e.leases.CheckAccessWithHandle(snap.ID, SessionOwnerFromContext(ctx), optionalString(args, "lease_handle", "")); leaseErr != nil {
+				taskCancel()
+				return errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error())
+			}
+		}
 		depIDs := syncSourceDepIDs(sources)
 		unlockWS := lockWorkspacesSorted(e.cfg.Registry, append([]string{snap.ID}, depIDs...))
 		if _, gErr := e.cfg.Registry.Get(snap.ID); gErr != nil {
@@ -593,12 +614,21 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 			}
 		}
 		task, busyID, busyTask, resErr = e.tasks.reserveWithConflictAndDeps(taskKey, snap.ID, depIDs, argv, taskCancel, true)
+		if resErr == nil && busyID == "" && task != nil {
+			task.setOwner(SessionOwnerFromContext(ctx))
+			if metaWS, mErr := e.cfg.Registry.Get(snap.ID); mErr == nil {
+				task.setWorkspaceMeta(metaWS.Branch, metaWS.Purpose)
+			}
+		}
 		unlockWS()
 		if resErr == nil && busyID == "" {
 			e.cfg.Registry.Touch(snap.ID)
 		}
 	} else {
 		task, busyID, busyTask, resErr = e.tasks.reserveWithConflict(taskKey, "", argv, taskCancel, true)
+		if resErr == nil && busyID == "" && task != nil {
+			task.setOwner(SessionOwnerFromContext(ctx))
+		}
 	}
 	if resErr != nil {
 		taskCancel()

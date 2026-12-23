@@ -364,6 +364,17 @@ func (e *Executor) execGitHubClone(ctx context.Context, args map[string]any, cei
 	if err != nil {
 		return errorResultWithCode(classifyGitHubError(err), "%s", err.Error())
 	}
+	if caller := SessionOwnerFromContext(ctx); e.leases != nil && ws.Kind == workspace.KindSession && !ws.Immutable && !caller.IsEmpty() {
+		if bErr := e.leases.Bind(WorkspaceLease{
+			WorkspaceID: ws.ID,
+			Owner:       caller,
+			Repo:        ws.Repo,
+			Ref:         strings.TrimSpace(optionalString(args, "ref", "")),
+			Mode:        string(ws.Mode),
+		}); bErr != nil && e.cfg.Logger != nil {
+			e.cfg.Logger.Warn("failed to persist github_clone workspace lease", "workspace_id", ws.ID, "error", bErr)
+		}
+	}
 
 	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
 	nextHint := fmt.Sprintf("Bind all subsequent tool calls strictly to workspace_id=%q and call workspace_context(workspace_id=%q) next.", ws.ID, ws.ID)
