@@ -292,6 +292,16 @@ const api = {
   }): Promise<GitAccountSummary> => ipcRenderer.invoke("graft:addGitAccount", input),
   verifyGitAccount: (id: string): Promise<GitAccountSummary> => ipcRenderer.invoke("graft:verifyGitAccount", id),
   deleteGitAccount: (id: string): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:deleteGitAccount", id),
+  listPlugins: (): Promise<{ plugins: unknown[]; catalog: unknown[] }> => ipcRenderer.invoke("graft:listPlugins"),
+  addPluginPreset: (id: string, input?: { auth_mode?: string }): Promise<{ ok: boolean; id: string }> =>
+    ipcRenderer.invoke("graft:addPluginPreset", id, input),
+  togglePlugin: (id: string, enabled: boolean): Promise<{ ok: boolean; id: string; enabled: boolean }> =>
+    ipcRenderer.invoke("graft:togglePlugin", id, enabled),
+  loginPluginOAuth: (id: string): Promise<{ ok: boolean; id: string; status: unknown }> =>
+    ipcRenderer.invoke("graft:loginPluginOAuth", id),
+  logoutPluginOAuth: (id: string): Promise<{ ok: boolean; id: string }> =>
+    ipcRenderer.invoke("graft:logoutPluginOAuth", id),
+  removePlugin: (id: string): Promise<{ ok: boolean; id: string }> => ipcRenderer.invoke("graft:removePlugin", id),
   listOperations: (params?: {
     limit?: number;
     tool?: string;

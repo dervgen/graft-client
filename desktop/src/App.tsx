@@ -6,10 +6,12 @@ import type {
   ConfigProposal,
   FileAccessRecord,
   GitAccountSummary,
+  LocalPluginSummary,
   LogEntry,
   OperationRecord,
   PairingSnapshot,
   PendingLocalApproval,
+  PluginPresetSummary,
   ProjectConfig,
   PullRequestRecord,
   SessionRecord,
@@ -52,6 +54,7 @@ import {
 } from "./components/DaemonControls";
 import { DirectoriesTab } from "./components/DirectoriesTab";
 import { GitTab } from "./components/GitTab";
+import { PluginsTab } from "./components/PluginsTab";
 import { ProposalsTab } from "./components/ProposalsTab";
 import { ResourcesTab } from "./components/ResourcesTab";
 import {
@@ -89,6 +92,7 @@ interface BannerNotice {
 const NAV_ITEMS: Array<{ id: Tab; label: string; icon: React.JSX.Element }> = [
   { id: "overview", label: "Overview", icon: <IconOverview /> },
   { id: "proposals", label: "Proposals", icon: <IconShield /> },
+  { id: "plugins", label: "MCP Plugins", icon: <IconTerminal /> },
   { id: "activity", label: "Activity & Logs", icon: <IconActivity /> },
   { id: "resources", label: "Resources & Logging", icon: <IconSliders /> },
   { id: "directories", label: "Directory Access", icon: <IconFolder /> },
@@ -120,6 +124,11 @@ export function App(): React.JSX.Element {
   const [proposalsLoading, setProposalsLoading] = useState(false);
   const [proposalsBusyId, setProposalsBusyId] = useState<string | null>(null);
   const [proposalsError, setProposalsError] = useState("");
+  const [plugins, setPlugins] = useState<LocalPluginSummary[]>([]);
+  const [pluginCatalog, setPluginCatalog] = useState<PluginPresetSummary[]>([]);
+  const [pluginsLoading, setPluginsLoading] = useState(false);
+  const [pluginsBusyId, setPluginsBusyId] = useState<string | null>(null);
+  const [pluginsError, setPluginsError] = useState("");
 
   const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
@@ -288,6 +297,119 @@ export function App(): React.JSX.Element {
       void loadProposals();
     }
   }, [status?.paired, tab, loadProposals]);
+
+  const loadPlugins = useCallback(async () => {
+    if (!window.graftDesktop?.listPlugins) return;
+    setPluginsLoading(true);
+    setPluginsError("");
+    try {
+      const res = await window.graftDesktop.listPlugins();
+      setPlugins(res.plugins ?? []);
+      setPluginCatalog(res.catalog ?? []);
+    } catch (err) {
+      setPluginsError(errorMessage(err));
+    } finally {
+      setPluginsLoading(false);
+    }
+  }, []);
+
+  const pluginsFetchedRef = useRef(false);
+  useEffect(() => {
+    if (!pluginsFetchedRef.current || tab === "plugins") {
+      pluginsFetchedRef.current = true;
+      void loadPlugins();
+    }
+  }, [tab, loadPlugins]);
+
+  const handleAddPluginPreset = useCallback(
+    async (id: string, authMode?: string) => {
+      if (!window.graftDesktop?.addPluginPreset) return;
+      setPluginsBusyId(id);
+      setPluginsError("");
+      try {
+        await window.graftDesktop.addPluginPreset(id, authMode ? { auth_mode: authMode } : undefined);
+        showNotice({ tone: "success", text: `Added MCP plugin preset "${id}" (disabled by default).` });
+        await loadPlugins();
+      } catch (err) {
+        setPluginsError(errorMessage(err));
+      } finally {
+        setPluginsBusyId(null);
+      }
+    },
+    [loadPlugins, showNotice],
+  );
+
+  const handleTogglePlugin = useCallback(
+    async (id: string, enabled: boolean) => {
+      if (!window.graftDesktop?.togglePlugin) return;
+      setPluginsBusyId(id);
+      setPluginsError("");
+      try {
+        await window.graftDesktop.togglePlugin(id, enabled);
+        showNotice({ tone: "success", text: `Plugin "${id}" ${enabled ? "enabled" : "disabled"}.` });
+        await loadPlugins();
+      } catch (err) {
+        setPluginsError(errorMessage(err));
+      } finally {
+        setPluginsBusyId(null);
+      }
+    },
+    [loadPlugins, showNotice],
+  );
+
+  const handleLoginPluginOAuth = useCallback(
+    async (id: string) => {
+      if (!window.graftDesktop?.loginPluginOAuth) return;
+      setPluginsBusyId(id);
+      setPluginsError("");
+      try {
+        await window.graftDesktop.loginPluginOAuth(id);
+        showNotice({ tone: "success", text: `OAuth 2.1 login completed for "${id}".` });
+        await loadPlugins();
+      } catch (err) {
+        setPluginsError(errorMessage(err));
+      } finally {
+        setPluginsBusyId(null);
+      }
+    },
+    [loadPlugins, showNotice],
+  );
+
+  const handleLogoutPluginOAuth = useCallback(
+    async (id: string) => {
+      if (!window.graftDesktop?.logoutPluginOAuth) return;
+      setPluginsBusyId(id);
+      setPluginsError("");
+      try {
+        await window.graftDesktop.logoutPluginOAuth(id);
+        showNotice({ tone: "info", text: `Removed local OAuth tokens for "${id}".` });
+        await loadPlugins();
+      } catch (err) {
+        setPluginsError(errorMessage(err));
+      } finally {
+        setPluginsBusyId(null);
+      }
+    },
+    [loadPlugins, showNotice],
+  );
+
+  const handleRemovePlugin = useCallback(
+    async (id: string) => {
+      if (!window.graftDesktop?.removePlugin) return;
+      setPluginsBusyId(id);
+      setPluginsError("");
+      try {
+        await window.graftDesktop.removePlugin(id);
+        showNotice({ tone: "info", text: `Removed MCP plugin "${id}".` });
+        await loadPlugins();
+      } catch (err) {
+        setPluginsError(errorMessage(err));
+      } finally {
+        setPluginsBusyId(null);
+      }
+    },
+    [loadPlugins, showNotice],
+  );
 
   const handleDecideConfigProposal = useCallback(
     async (id: string, decision: "approve" | "reject", operatorToken: string) => {
@@ -2006,6 +2128,23 @@ export function App(): React.JSX.Element {
               onRefresh={() => void loadProposals()}
               onOpenBrowser={(url) => void window.graftDesktop?.openExternalURL?.(url)}
               onDecideInline={handleDecideConfigProposal}
+            />
+          ) : null}
+
+          {/* ── MCP PLUGINS ───────────────────────────────────────── */}
+          {!initialLoading && tab === "plugins" ? (
+            <PluginsTab
+              plugins={plugins}
+              catalog={pluginCatalog}
+              loading={pluginsLoading}
+              busyId={pluginsBusyId}
+              error={pluginsError}
+              onRefresh={() => void loadPlugins()}
+              onAddPreset={handleAddPluginPreset}
+              onTogglePlugin={handleTogglePlugin}
+              onLoginOAuth={handleLoginPluginOAuth}
+              onLogoutOAuth={handleLogoutPluginOAuth}
+              onRemovePlugin={handleRemovePlugin}
             />
           ) : null}
 
