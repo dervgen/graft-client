@@ -334,6 +334,118 @@
         "*execute*": "C"
       },
       "install_hint": "Ensure uvx (uvx.exe on Windows, not a .cmd shim) and Python 3.10+ are installed, keep the Tripo AI Blender addon active locally, and export TRIPO_API_KEY if required by your server version. Note: Tripo Studio remote https://msapi.tripo3d.ai/mcp uses OAuth."
+    },
+    {
+      "id": "notion",
+      "name": "Notion MCP (@notionhq/notion-mcp-server)",
+      "category": "productivity",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Search, read, create, and update Notion pages, databases, and comments using a local host env integration token (NOTION_TOKEN).",
+      "upstream_url": "https://github.com/makenotion/notion-mcp-server",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 60,
+      "max_tools": 12,
+      "command_candidates": ["node.exe", "node"],
+      "args_template": ["<path-to-@notionhq/notion-mcp-server>/bin/cli.mjs"],
+      "secret_env": {
+        "NOTION_TOKEN": "NOTION_TOKEN"
+      },
+      "recommended_include": ["*search*", "*retrieve*", "*get_*", "*query*", "*create*", "*append*", "*update*", "*comment*"],
+      "tool_tier_overrides": {
+        "*delete*": "C",
+        "*archive*": "C",
+        "*trash*": "C"
+      },
+      "install_hint": "Install @notionhq/notion-mcp-server locally and pass bin/cli.mjs via --arg (avoid npx.cmd shim on Windows). Export NOTION_TOKEN on the agent host; never commit it into agent.json. Note: hosted https://mcp.notion.com/mcp uses interactive OAuth (planned in Wave 2)."
+    },
+    {
+      "id": "linear",
+      "name": "Linear MCP (https://mcp.linear.app/mcp)",
+      "category": "productivity",
+      "verified_level": "preset",
+      "transport": "streamable_http",
+      "description": "Search, create, and update Linear issues, projects, cycles, and comments over Streamable HTTP using a host env Authorization header.",
+      "upstream_url": "https://linear.app/docs/mcp",
+      "license": "Proprietary",
+      "default_max_tier": "B",
+      "timeout_seconds": 60,
+      "max_tools": 14,
+      "default_url": "https://mcp.linear.app/mcp",
+      "allowed_origins": ["https://mcp.linear.app"],
+      "secret_header_env": {
+        "Authorization": "LINEAR_AUTH_HEADER"
+      },
+      "recommended_include": ["*search*", "*list_*", "*get_*", "*create_*", "*update_*", "*comment*"],
+      "tool_tier_overrides": {
+        "delete_*": "C",
+        "*delete*": "C",
+        "archive_*": "C",
+        "*archive*": "C"
+      },
+      "install_hint": "Export LINEAR_AUTH_HEADER='Bearer <your-linear-api-key>' on the agent host (never commit it into agent.json). Interactive browser OAuth for https://mcp.linear.app/mcp is planned in Wave 2."
+    },
+    {
+      "id": "jira",
+      "name": "Jira & Confluence MCP (sooperset/mcp-atlassian)",
+      "category": "productivity",
+      "verified_level": "preset",
+      "transport": "stdio",
+      "description": "Search and manage Jira issues and Confluence pages (Cloud or Data Center) via uvx mcp-atlassian using local host env credentials.",
+      "upstream_url": "https://github.com/sooperset/mcp-atlassian",
+      "license": "MIT",
+      "default_max_tier": "B",
+      "timeout_seconds": 90,
+      "max_tools": 16,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["mcp-atlassian"],
+      "allowed_env_keys": ["JIRA_URL", "JIRA_USERNAME", "CONFLUENCE_URL", "CONFLUENCE_USERNAME"],
+      "secret_env": {
+        "JIRA_API_TOKEN": "JIRA_API_TOKEN"
+      },
+      "recommended_include": ["jira_search*", "jira_get_*", "jira_create_*", "jira_update_*", "jira_add_comment*", "jira_transition_*", "confluence_search*", "confluence_get_*"],
+      "tool_tier_overrides": {
+        "*delete*": "C",
+        "*admin*": "C"
+      },
+      "install_hint": "Ensure uvx (uvx.exe on Windows, not a .cmd shim) is on PATH. Set --env JIRA_URL=https://<site>.atlassian.net --env JIRA_USERNAME=<email> and export JIRA_API_TOKEN on the agent host (add CONFLUENCE_URL/CONFLUENCE_API_TOKEN if needed). Note: Atlassian hosted https://mcp.atlassian.com/v1/mcp uses OAuth (planned in Wave 2)."
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian Local REST API MCP (mcp-obsidian)",
+      "category": "knowledge",
+      "verified_level": "preset",
+      "transport": "app_bridge",
+      "description": "Search, read, and append Markdown notes in a local Obsidian vault via the Obsidian Local REST API plugin (127.0.0.1:27124).",
+      "upstream_url": "https://github.com/MarkusPfundstein/mcp-obsidian",
+      "license": "MIT",
+      "default_max_tier": "A",
+      "timeout_seconds": 60,
+      "max_tools": 12,
+      "command_candidates": ["uvx.exe", "uvx"],
+      "args_template": ["mcp-obsidian"],
+      "bridge": {
+        "protocol": "tcp",
+        "host": "127.0.0.1",
+        "port": 27124
+      },
+      "allowed_env_keys": ["OBSIDIAN_HOST", "OBSIDIAN_PORT", "OBSIDIAN_PROTOCOL"],
+      "default_env": {
+        "OBSIDIAN_HOST": "127.0.0.1",
+        "OBSIDIAN_PORT": "27124"
+      },
+      "secret_env": {
+        "OBSIDIAN_API_KEY": "OBSIDIAN_API_KEY"
+      },
+      "tool_tier_overrides": {
+        "*append*": "B",
+        "*patch*": "B",
+        "*put*": "B",
+        "*write*": "B",
+        "*delete*": "C"
+      },
+      "install_hint": "Install and enable the Local REST API community plugin in Obsidian (default loopback 127.0.0.1:27124), ensure uvx (uvx.exe on Windows) is on PATH, and export OBSIDIAN_API_KEY on the agent host. Raise --max-tier B if you want note writes enabled."
     }
   ]
 }
