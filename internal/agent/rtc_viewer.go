@@ -133,8 +133,9 @@ type rtcViewerSession struct {
 	rateLast      time.Time
 }
 
-// RTCViewerManager accepts blind WebRTC signaling from graft-console and serves strictly
-// read-only views of the local redacted ActivityStore directly over DTLS/SCTP DataChannels.
+// RTCViewerManager accepts blind WebRTC signaling from graft-console and serves
+// local redacted ActivityStore views (plus owner-initiated clear_operations / clear_logs)
+// directly over DTLS/SCTP DataChannels.
 // Zero task content ever leaves over the control-plane SSE/HTTP tunnel.
 type RTCViewerManager struct {
 	opts RTCViewerOptions
@@ -875,8 +876,30 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			return
 		}
 		s.sendResult(req.ID, map[string]any{"logs": items, "total": total, "has_more": total > len(items)})
+	case "clear_operations":
+		var p struct{}
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
+		if err := act.ClearOperations(); err != nil {
+			s.sendError(req.ID, "clear_failed", err.Error())
+			return
+		}
+		s.sendResult(req.ID, map[string]any{"ok": true, "cleared": true, "scope": "operations"})
+	case "clear_logs":
+		var p struct{}
+		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
+			s.sendError(req.ID, "invalid_params", err.Error())
+			return
+		}
+		if err := act.ClearLogs(); err != nil {
+			s.sendError(req.ID, "clear_failed", err.Error())
+			return
+		}
+		s.sendResult(req.ID, map[string]any{"ok": true, "cleared": true, "scope": "logs"})
 	default:
-		s.sendError(req.ID, "method_not_allowed", fmt.Sprintf("unsupported read-only method %q", req.Method))
+		s.sendError(req.ID, "method_not_allowed", fmt.Sprintf("unsupported method %q", req.Method))
 	}
 }
 

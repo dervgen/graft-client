@@ -74,7 +74,7 @@ export const DEFAULT_AUTO_UPDATE: Required<Pick<AutoUpdateConfig, "mode" | "trac
 };
 
 export const DEFAULT_LOGGING: Required<LoggingConfig> = {
-  retention_days: 30,
+  retention_days: 3,
   max_file_mb: 10,
   payload_mode: "preview",
   level: "info",
@@ -228,8 +228,8 @@ export function validateConfigDraft(cfg: AgentConfig): Record<string, string> {
     errs.command_timeout_seconds = "Must be between 5 and 3,600 seconds.";
   }
   const retention = cfg.logging?.retention_days ?? DEFAULT_LOGGING.retention_days;
-  if (!Number.isFinite(retention) || retention < 1 || retention > 365) {
-    errs.retention_days = "Must be between 1 and 365 days.";
+  if (!Number.isFinite(retention) || retention < 1 || retention > 3) {
+    errs.retention_days = "Must be between 1 and 3 days.";
   }
   const maxFile = cfg.logging?.max_file_mb ?? DEFAULT_LOGGING.max_file_mb;
   if (!Number.isFinite(maxFile) || maxFile < 1 || maxFile > 100) {

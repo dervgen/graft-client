@@ -853,6 +853,12 @@ export function App(): React.JSX.Element {
     }
   };
 
+  const selectActivityView = (next: ActivityView) => {
+    setActivityView(next);
+    setConfirmClearOps(false);
+    setConfirmClearLogs(false);
+  };
+
   const handleActivityTabKeyDown = (ev: React.KeyboardEvent, idx: number) => {
     const views: ActivityView[] = ["operations", "sessions", "commands", "files", "prs", "logs"];
     let nextIdx = -1;
@@ -862,7 +868,7 @@ export function App(): React.JSX.Element {
     else if (ev.key === "End") nextIdx = views.length - 1;
     if (nextIdx >= 0) {
       ev.preventDefault();
-      setActivityView(views[nextIdx]!);
+      selectActivityView(views[nextIdx]!);
       activityTabRefs.current[nextIdx]?.focus();
     }
   };
@@ -877,6 +883,15 @@ export function App(): React.JSX.Element {
   const logging = { ...DEFAULT_LOGGING, ...(cfg?.logging ?? {}) };
   const hasOpsFilter = Boolean(opsQuery.trim() || opsStatus);
   const hasLogsFilter = Boolean(logQuery.trim() || logLevel);
+  const hasAuditRecords = opsTotal + sessionsTotal + commandsTotal + filesTotal + prsTotal > 0;
+  const auditClearProps = {
+    canClear: hasAuditRecords,
+    confirmClear: confirmClearOps,
+    clearing: clearingOps,
+    onRequestClear: () => setConfirmClearOps(true),
+    onCancelClear: () => setConfirmClearOps(false),
+    onConfirmClear: () => void clearOperations(),
+  };
   const dirtyTabs = isDirty && (tab === "overview" || tab === "resources" || tab === "directories");
 
   return (
@@ -1503,7 +1518,7 @@ export function App(): React.JSX.Element {
                     className="tab-btn"
                     aria-selected={activityView === "operations"}
                     tabIndex={activityView === "operations" ? 0 : -1}
-                    onClick={() => setActivityView("operations")}
+                    onClick={() => selectActivityView("operations")}
                     onKeyDown={(e) => handleActivityTabKeyDown(e, 0)}
                   >
                     <IconActivity className="icon-sm" />
@@ -1518,7 +1533,7 @@ export function App(): React.JSX.Element {
                     className="tab-btn"
                     aria-selected={activityView === "sessions"}
                     tabIndex={activityView === "sessions" ? 0 : -1}
-                    onClick={() => setActivityView("sessions")}
+                    onClick={() => selectActivityView("sessions")}
                     onKeyDown={(e) => handleActivityTabKeyDown(e, 1)}
                   >
                     <span>Sessions</span>
@@ -1532,7 +1547,7 @@ export function App(): React.JSX.Element {
                     className="tab-btn"
                     aria-selected={activityView === "commands"}
                     tabIndex={activityView === "commands" ? 0 : -1}
-                    onClick={() => setActivityView("commands")}
+                    onClick={() => selectActivityView("commands")}
                     onKeyDown={(e) => handleActivityTabKeyDown(e, 2)}
                   >
                     <span>Commands</span>
@@ -1546,7 +1561,7 @@ export function App(): React.JSX.Element {
                     className="tab-btn"
                     aria-selected={activityView === "files"}
                     tabIndex={activityView === "files" ? 0 : -1}
-                    onClick={() => setActivityView("files")}
+                    onClick={() => selectActivityView("files")}
                     onKeyDown={(e) => handleActivityTabKeyDown(e, 3)}
                   >
                     <span>Files</span>
@@ -1560,7 +1575,7 @@ export function App(): React.JSX.Element {
                     className="tab-btn"
                     aria-selected={activityView === "prs"}
                     tabIndex={activityView === "prs" ? 0 : -1}
-                    onClick={() => setActivityView("prs")}
+                    onClick={() => selectActivityView("prs")}
                     onKeyDown={(e) => handleActivityTabKeyDown(e, 4)}
                   >
                     <span>PRs</span>
@@ -1574,7 +1589,7 @@ export function App(): React.JSX.Element {
                     className="tab-btn"
                     aria-selected={activityView === "logs"}
                     tabIndex={activityView === "logs" ? 0 : -1}
-                    onClick={() => setActivityView("logs")}
+                    onClick={() => selectActivityView("logs")}
                     onKeyDown={(e) => handleActivityTabKeyDown(e, 5)}
                   >
                     <IconTerminal className="icon-sm" />
@@ -1653,7 +1668,7 @@ export function App(): React.JSX.Element {
                         <button
                           type="button"
                           className="btn btn-danger-ghost"
-                          disabled={opsTotal === 0}
+                          disabled={!hasAuditRecords}
                           onClick={() => setConfirmClearOps(true)}
                         >
                           <IconTrash className="icon-sm" />
@@ -1728,7 +1743,7 @@ export function App(): React.JSX.Element {
                                   {dur ? <span className="muted mono tabular">{dur}</span> : null}
                                   {op.risk_tier ? <span className="badge">Tier {op.risk_tier}</span> : null}
                                   {typeof op.exit_code === "number" ? (
-                                    <span className={`badge ${op.exit_code === 0 ? "" : "badge--danger"}`}>
+                                    <span className={`badge ${op.exit_code === 0 ? "badge--ok" : "badge--danger"}`}>
                                       exit {op.exit_code}
                                     </span>
                                   ) : null}
@@ -1937,10 +1952,10 @@ export function App(): React.JSX.Element {
                   )}
                 </div>
 
-                <SessionsPanel hidden={activityView !== "sessions"} sessions={sessions} />
-                <CommandsPanel hidden={activityView !== "commands"} commands={commands} />
-                <FilesPanel hidden={activityView !== "files"} files={fileAccesses} />
-                <PullRequestsPanel hidden={activityView !== "prs"} pullRequests={pullRequests} />
+                <SessionsPanel hidden={activityView !== "sessions"} sessions={sessions} {...auditClearProps} />
+                <CommandsPanel hidden={activityView !== "commands"} commands={commands} {...auditClearProps} />
+                <FilesPanel hidden={activityView !== "files"} files={fileAccesses} {...auditClearProps} />
+                <PullRequestsPanel hidden={activityView !== "prs"} pullRequests={pullRequests} {...auditClearProps} />
               </div>
             </div>
           ) : null}

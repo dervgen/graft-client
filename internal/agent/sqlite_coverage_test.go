@@ -421,9 +421,10 @@ func TestSQLiteParsersRunnersAndAccessKinds(t *testing.T) {
 
 func TestSQLiteBackfillRotatedCorruptAndIdempotentReopen(t *testing.T) {
 	dir := t.TempDir()
+	baseNow := time.Now().UTC()
 	opOld, _ := json.Marshal(OperationRecord{
 		ID:            "op_rot1",
-		Timestamp:     time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC),
+		Timestamp:     baseNow.Add(-24 * time.Hour),
 		Event:         "tool_call",
 		SessionID:     "sess_bf",
 		Repo:          "acme/bf",
@@ -433,7 +434,7 @@ func TestSQLiteBackfillRotatedCorruptAndIdempotentReopen(t *testing.T) {
 	})
 	opNew, _ := json.Marshal(OperationRecord{
 		ID:            "op_act1",
-		Timestamp:     time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC),
+		Timestamp:     baseNow.Add(-2 * time.Hour),
 		Event:         "tool_call",
 		SessionID:     "sess_bf",
 		Repo:          "acme/bf",

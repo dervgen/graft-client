@@ -15,7 +15,7 @@ import (
 
 func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 	act, err := NewActivityStore(filepath.Join(t.TempDir(), "logs"), LoggingConfig{
-		RetentionDays: 14,
+		RetentionDays: 3,
 		PayloadMode:   "full",
 		Level:         "info",
 	}, nil)
@@ -261,7 +261,7 @@ func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 		t.Fatalf("summary failed: %+v", sumRes.Error)
 	}
 	sumMap := sumRes.Data.(map[string]any)
-	if int(sumMap["retention_days"].(float64)) != 14 || int(sumMap["sessions_count"].(float64)) != 1 {
+	if int(sumMap["retention_days"].(float64)) != 3 || int(sumMap["sessions_count"].(float64)) != 1 {
 		t.Fatalf("unexpected summary: %+v", sumMap)
 	}
 	if sumMap["hostname"] != "workstation-01" || int(sumMap["modified_files_count"].(float64)) != 1 {
@@ -290,7 +290,22 @@ func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 		t.Fatalf("expected 5 operations, got %+v", opsMap["total"])
 	}
 
-	// 3. Mutating/unknown method rejected strictly.
+	// 2b. List commands always emits exit_code (including 0) without omitempty.
+	sendReq("r2b", "list_commands", map[string]any{"limit": 10})
+	cmdsRes, _ := readResp("r2b")
+	if !cmdsRes.OK {
+		t.Fatalf("list_commands failed: %+v", cmdsRes.Error)
+	}
+	cmdList := cmdsRes.Data.(map[string]any)["commands"].([]any)
+	if len(cmdList) == 0 {
+		t.Fatalf("expected seeded commands, got %+v", cmdsRes.Data)
+	}
+	firstCmd := cmdList[0].(map[string]any)
+	if exitVal, hasExit := firstCmd["exit_code"]; !hasExit || int(exitVal.(float64)) != 0 {
+		t.Fatalf("expected explicit exit_code=0 in list_commands response, got %+v", firstCmd)
+	}
+
+	// 3. Unknown/arbitrary mutating method rejected strictly.
 	sendReq("r3", "delete_operations", nil)
 	errRes, _ := readResp("r3")
 	if errRes.OK || errRes.Error == nil || errRes.Error.Code != "method_not_allowed" {
@@ -304,12 +319,19 @@ func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 		t.Fatalf("expected invalid_params error, got %+v", badRes)
 	}
 
-	// 4. Clearing operations locally emits records_cleared immediately!
-	if err := act.ClearOperations(); err != nil {
-		t.Fatalf("ClearOperations: %v", err)
+	// 4. Clearing operations via WebRTC DataChannel emits records_cleared and wipes records.
+	sendReq("r_clear_ops", "clear_operations", nil)
+	clearOpsRes, clearOpsEvs := readResp("r_clear_ops")
+	if !clearOpsRes.OK || clearOpsRes.Data.(map[string]any)["scope"] != "operations" {
+		t.Fatalf("clear_operations failed: %+v", clearOpsRes)
+	}
+	gotCleared := false
+	for _, ev := range clearOpsEvs {
+		if ev.Event == "records_cleared" {
+			gotCleared = true
+		}
 	}
 	timeout := time.After(3 * time.Second)
-	gotCleared := false
 	for !gotCleared {
 		select {
 		case <-timeout:
@@ -327,6 +349,35 @@ func TestRTCViewerManagerEndToEndDataChannelAndClearNotification(t *testing.T) {
 	afterClearRes, _ := readResp("r4")
 	if !afterClearRes.OK || int(afterClearRes.Data.(map[string]any)["total"].(float64)) != 0 {
 		t.Fatalf("expected 0 operations after clear, got %+v", afterClearRes)
+	}
+
+	// 5. Clearing logs via WebRTC DataChannel succeeds and emits records_cleared (scope=logs).
+	sendReq("r_clear_logs", "clear_logs", nil)
+	clearLogsRes, clearLogsEvs := readResp("r_clear_logs")
+	if !clearLogsRes.OK || clearLogsRes.Data.(map[string]any)["scope"] != "logs" {
+		t.Fatalf("clear_logs failed: %+v", clearLogsRes)
+	}
+	gotLogsCleared := false
+	for _, ev := range clearLogsEvs {
+		if ev.Event == "records_cleared" {
+			if m, ok := ev.Data.(map[string]any); ok && m["scope"] == "logs" {
+				gotLogsCleared = true
+			}
+		}
+	}
+	timeoutLogs := time.After(3 * time.Second)
+	for !gotLogsCleared {
+		select {
+		case <-timeoutLogs:
+			t.Fatal("timed out waiting for logs records_cleared event")
+		case raw := <-msgCh:
+			var ev rtcDataEvent
+			if json.Unmarshal([]byte(raw), &ev) == nil && ev.Type == "event" && ev.Event == "records_cleared" {
+				if m, ok := ev.Data.(map[string]any); ok && m["scope"] == "logs" {
+					gotLogsCleared = true
+				}
+			}
+		}
 	}
 }
 

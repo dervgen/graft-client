@@ -68,7 +68,7 @@ test("validateConfigDraft and validateHostURL enforce resource and URL bounds", 
         command_timeout_seconds: 120,
       },
       logging: {
-        retention_days: 30,
+        retention_days: 3,
         max_file_mb: 10,
       },
     };
@@ -85,7 +85,7 @@ test("validateConfigDraft and validateHostURL enforce resource and URL bounds", 
         command_timeout_seconds: 1,
       },
       logging: {
-        retention_days: 0,
+        retention_days: 4,
         max_file_mb: 500,
       },
     };

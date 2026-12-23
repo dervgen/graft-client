@@ -59,7 +59,7 @@ func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
 			"--timeout-seconds", "120",
 			"--max-concurrency", "4",
 			"--log-level", "debug",
-			"--log-retention-days", "14",
+			"--log-retention-days", "3",
 			"--log-max-file-mb", "10",
 			"--log-payload-mode", "preview",
 			"--add-allowed-root", allowedDir,
@@ -89,7 +89,7 @@ func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
 	if cfg.AgentName != "dev-box" || cfg.ConsoleURL != "https://graft.example.com" || cfg.MaxMode != "exec" ||
 		cfg.Resources.MaxMemoryMB != 2048 || cfg.Resources.TmpfsMB != 512 || cfg.Resources.MaxDiskGB != 10 ||
 		cfg.Resources.CommandTimeoutSeconds != 120 || cfg.MaxExecConcurrency != 4 ||
-		cfg.Logging.Level != "debug" || cfg.Logging.RetentionDays != 14 || cfg.Logging.MaxFileMB != 10 ||
+		cfg.Logging.Level != "debug" || cfg.Logging.RetentionDays != 3 || cfg.Logging.MaxFileMB != 10 ||
 		cfg.Logging.PayloadMode != "preview" || len(cfg.AllowedRoots) != 1 {
 		t.Fatalf("unexpected persisted config: %+v", cfg)
 	}

@@ -40,7 +40,7 @@ const baseConfig: AgentConfig = {
     command_timeout_seconds: 120,
   },
   logging: {
-    retention_days: 30,
+    retention_days: 3,
     max_file_mb: 20,
     payload_mode: "preview",
     level: "info",
@@ -71,6 +71,40 @@ describe("AuditTables panels", () => {
     );
     expect(screen.getByText("sess_1")).toBeInTheDocument();
     expect(screen.getByText("acme/demo")).toBeInTheDocument();
+
+    const onConfirmClear = vi.fn();
+    rerender(
+      <CommandsPanel
+        hidden={false}
+        commands={[
+          {
+            id: "cmd_ok",
+            operation_id: "op_1",
+            status: "completed",
+            exit_code: 0,
+            started_at: "2026-12-21T10:00:00Z",
+            finished_at: "2026-12-21T10:00:01Z",
+          },
+          {
+            id: "cmd_fail",
+            operation_id: "op_2",
+            status: "failed",
+            exit_code: 2,
+            started_at: "2026-12-21T10:01:00Z",
+            finished_at: "2026-12-21T10:01:01Z",
+          },
+        ]}
+        canClear
+        confirmClear
+        onRequestClear={vi.fn()}
+        onCancelClear={vi.fn()}
+        onConfirmClear={onConfirmClear}
+      />,
+    );
+    expect(screen.getByText("0")).toHaveClass("badge", "badge--ok");
+    expect(screen.getByText("2")).toHaveClass("badge", "badge--danger");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Clear" }));
+    expect(onConfirmClear).toHaveBeenCalledTimes(1);
 
     rerender(<CommandsPanel hidden={false} commands={[]} />);
     expect(screen.getByText("No command runs recorded yet.")).toBeInTheDocument();
