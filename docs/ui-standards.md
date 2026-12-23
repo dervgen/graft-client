@@ -38,7 +38,7 @@
 
 | 表面 | 目标形态 | 资产与位置 | 取舍说明 |
 |---|---|---|---|
-| **Desktop 侧边栏 & 标签页 Favicon** | **透明底、无圆角矩形底板** | `desktop/public/favicon.svg` / `favicon.ico` 与 `desktop/src/icons.tsx` 的 `BrandMark` 均使用透明 `graft-mark-transparent.svg`（`decoding="sync"`），由 `desktop/test/brand-icons.test.mjs` 锁定；保留 `desktop/public/graft-icon*.{png,svg}` 与 `somlab-site` / `graft-server` 字节级一致。 | 应用侧边栏已有独立容器底色，去掉圆角底板避免双重外框。 |
+| **Desktop 侧边栏 / 标签页 Favicon / 外部连接器副本** | **透明底、无圆角矩形底板** | `desktop/public/favicon.svg` / `favicon.ico` 与 `desktop/src/icons.tsx` 的 `BrandMark` 均使用透明 `graft-mark-transparent.svg`（`decoding="sync"`）；`desktop/public/graft-icon*.{png,svg}` 同步为透明无底板版并与 `somlab-site` / `graft-server` 字节级一致，由 `desktop/test/brand-icons.test.mjs` 锁定。 | 应用侧边栏已有独立容器底色，连接器图标按产品偏好采用透明背景；避免双重外框。 |
 | **Desktop 应用 & Chrome 扩展图标** | **深色圆角矩形底板** | `desktop/assets/icon.{png,ico}`、`extensions/graft-web-plugin/icons/icon-{16,48,128}.png`（iOS/PWA 兜底 `desktop/public/apple-touch-icon.png` 保持全出血不透明方底）。 | 任务栏、Dock、扩展栏与未知桌面壁纸需要实体圆角边界保证辨识度。 |
 | **系统托盘图标** | **OS 模板透明图标** | `desktop/assets/tray-*.{png,ico}` | 遵循 macOS / Windows 托盘深浅色适配规范，不加背景底板。 |
 

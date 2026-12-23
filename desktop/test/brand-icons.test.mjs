@@ -25,13 +25,11 @@ test("desktop brand icons follow the 3-tier Icon Surface Contract", () => {
   assert.ok(iconsTsx.includes('decoding="sync"'), "BrandMark must set decoding=sync for crisp first frame");
   assert.ok(!iconsTsx.includes("./graft-icon.png"), "BrandMark must not render rounded-rect PNG inside sidebar");
 
-  for (const rel of ["public/graft-mark-transparent.svg", "public/favicon.svg"]) {
-    const svg = fs.readFileSync(path.join(desktopDir, rel), "utf8");
-    assert.ok(!/<rect[^>]*fill="#0f172a"/i.test(svg), `${rel} must remain transparent without dark tile <rect>`);
+  for (const rel of ["public/graft-mark-transparent.svg", "public/favicon.svg", "public/graft-icon.svg"]) {
+    const rendered = fs.readFileSync(path.join(desktopDir, rel), "utf8").replace(/<defs>[\s\S]*?<\/defs>/i, "");
+    assert.ok(!/<rect[^>]*fill="#0f172a"/i.test(rendered), `${rel} must remain transparent without dark tile <rect>`);
+    assert.ok(!/<rect[^>]*rx="15"/i.test(rendered), `${rel} must not contain rounded-rect background tile`);
   }
-
-  const darkSvg = fs.readFileSync(path.join(desktopDir, "public/graft-icon.svg"), "utf8");
-  assert.ok(/<rect[^>]*rx="15"[^>]*fill="#0f172a"/i.test(darkSvg), "graft-icon.svg must retain dark rounded-rect tile");
 
   const darkPng = readPng("public/graft-icon.png");
   const lightPng = readPng("public/graft-icon-light.png");
@@ -40,6 +38,7 @@ test("desktop brand icons follow the 3-tier Icon Surface Contract", () => {
   assert.deepEqual([darkPng.width, darkPng.height], [512, 512]);
   assert.deepEqual([lightPng.width, lightPng.height], [512, 512]);
   assert.deepEqual([appPng.width, appPng.height], [512, 512]);
-  assert.ok(appPng.buf.equals(darkPng.buf), "desktop/assets/icon.png must stay synced with public/graft-icon.png");
+  // Connector PNGs are transparent no-tile; desktop/assets/icon.png keeps its dark rounded-rect platform tile.
+  assert.ok(!appPng.buf.equals(darkPng.buf), "desktop/assets/icon.png must keep platform tile separate from transparent connector PNG");
   assert.deepEqual([applePng.width, applePng.height], [180, 180]);
 });
