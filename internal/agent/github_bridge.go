@@ -1220,6 +1220,19 @@ func (b *localGitHubBridge) Rebase(ctx context.Context, req tools.GitHubRebaseRe
 			res.UnresolvedFiles = unresolvedFiles
 			return res, fmt.Errorf("%w: conflict markers remain in %s", tools.ErrGitHubConflictUnresolved, strings.Join(unresolvedFiles, ", "))
 		}
+		if len(conflictFiles) > 0 {
+			addArgs := make([]string, 0, len(conflictFiles)+3)
+			addArgs = append(addArgs, "add", "-A", "--")
+			addArgs = append(addArgs, conflictFiles...)
+			if _, err := gitx.Run(ctx, gitx.Options{
+				Dir:         ws.Root,
+				StdoutLimit: gitOutputLimitBytes,
+				StderrLimit: gitOutputLimitBytes,
+			}, addArgs...); err != nil {
+				res.Status = "error"
+				return res, fmt.Errorf("%w: git add resolved conflicts: %w", tools.ErrGitHubAPI, err)
+			}
+		}
 		if _, err := gitx.Run(ctx, gitx.Options{
 			Dir:         ws.Root,
 			ExtraEnv:    []string{"GIT_EDITOR=true"},
