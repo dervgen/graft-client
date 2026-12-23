@@ -125,6 +125,10 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		}
 		return res
 	}
+	ctx = tools.WithSessionOwner(ctx, tools.SessionOwner{
+		SessionID:       req.SessionID,
+		ClientSessionID: req.ClientSessionID,
+	})
 	res := a.Executor.Execute(ctx, req.Tool, req.Arguments, callerMode)
 	text := res.Text
 	if a.Redactor != nil {

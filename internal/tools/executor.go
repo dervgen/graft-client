@@ -97,6 +97,7 @@ type ExecutorConfig struct {
 	Reviews                   *workspace.ReviewStore
 	Fleet                     FleetBridge
 	Forker                    WorkspaceForker
+	LeaseStore                *LeaseStore
 	GitHub                    GitHubBridge
 	InitEnv                   InitEnvBridge
 	MirrorLister              func(ctx context.Context) []string
@@ -150,6 +151,7 @@ type Executor struct {
 	bgCtx              context.Context
 	bgCancel           context.CancelFunc
 	tasks              *taskManager
+	leases             *LeaseStore
 	closeOnce          sync.Once
 	safeGitOutputLimit int
 }
@@ -183,7 +185,14 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	tm := newTaskManager(cfg.TaskRetention, maxStoredTasks)
-	cfg.Registry.RegisterEvictHook(tm.CancelWorkspace)
+	leases := cfg.LeaseStore
+	if leases == nil {
+		leases, _ = NewLeaseStore("")
+	}
+	cfg.Registry.RegisterEvictHook(func(wsID string) {
+		tm.CancelWorkspace(wsID)
+		_ = leases.Delete(wsID)
+	})
 	if cfg.Metrics != nil {
 		cfg.Metrics.ExecSlotsLimit.Set(int64(slots))
 		cfg.Metrics.ExecSlotsInUse.Set(0)
@@ -198,6 +207,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 		bgCtx:         bgCtx,
 		bgCancel:      bgCancel,
 		tasks:         tm,
+		leases:        leases,
 	}, nil
 }
 
@@ -361,7 +371,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		return finalize(e.execGitHubIssue(ctx, args), WorkspaceSnapshot{})
 	}
 	if name == "task_status" {
-		return finalize(e.execTaskStatus(args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execTaskStatus(ctx, args, ceiling), WorkspaceSnapshot{})
 	}
 	if name == "task_cancel" {
 		return finalize(e.execTaskCancel(ctx, args, ceiling), WorkspaceSnapshot{})
@@ -445,6 +455,12 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		(name == "workspace_notes" && (notesAction == "set" || notesAction == "clear"))
 	if ws.Immutable && immutableMutating {
 		return finalize(errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
+	}
+	if !ws.Immutable && immutableMutating && e.leases != nil {
+		leaseHandle := optionalString(args, "lease_handle", "")
+		if _, leaseErr := e.leases.CheckAccessWithHandle(ws.ID, SessionOwnerFromContext(ctx), leaseHandle); leaseErr != nil {
+			return finalize(errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error()), snap)
+		}
 	}
 
 	var res CallResult
@@ -649,6 +665,60 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 	if fetchErr != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", fetchErr.Error())
 	}
+	forceNew, forceNewErr := parseOptionalBool(args, "force_new", false)
+	if forceNewErr != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", forceNewErr.Error())
+	}
+	strictLease, strictErr := parseOptionalBool(args, "strict_lease", false)
+	if strictErr != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", strictErr.Error())
+	}
+	caller := SessionOwnerFromContext(ctx)
+	if e.leases != nil && !caller.IsEmpty() {
+		unlockOwner := e.leases.LockOwner(caller)
+		defer unlockOwner()
+	}
+	if !forceNew && e.leases != nil && !caller.IsEmpty() {
+		reusedWS, reused, rErr := e.leases.FindReusableFork(caller, srcID, repo, ref, mode, e.cfg.Registry)
+		if rErr != nil {
+			return errorResultWithCode(ErrCodeSessionMismatch, "%s", rErr.Error())
+		}
+		if reused {
+			e.cfg.Registry.Touch(reusedWS.ID)
+			effectiveMode := workspace.CapMode(ceiling, reusedWS.Mode)
+			hint := fmt.Sprintf("Reusing existing session workspace_id=%q; continue binding all tool calls in this conversation to it (pass force_new=true to create a new fork).", reusedWS.ID)
+			respPayload := map[string]any{
+				"workspace":    reusedWS,
+				"workspace_id": reusedWS.ID,
+				"parent_id":    reusedWS.ParentID,
+				"purpose":      reusedWS.Purpose,
+				"reused":       true,
+			}
+			if existingLease, hasLease := e.leases.Get(reusedWS.ID); hasLease && existingLease.LeaseHandleHash != "" {
+				respPayload["strict_lease"] = true
+				hint += " Strict lease is active: continue passing your original lease_handle on mutating, exec, and task_cancel calls."
+			}
+			respPayload["pinned_hint"] = hint
+			if u := e.WorkspaceConsoleURL(reusedWS.ID, "diff"); u != "" {
+				respPayload["console_url"] = u
+			}
+			if mounts := sandboxMountsPayload(reusedWS); mounts != nil {
+				respPayload["sandbox_mounts"] = mounts
+			}
+			return jsonResultWithTelemetry(respPayload, CallTelemetry{
+				Workspace: WorkspaceSnapshot{
+					ID:            reusedWS.ID,
+					Repo:          reusedWS.Repo,
+					Branch:        reusedWS.Branch,
+					BaseSHA:       reusedWS.BaseSHA,
+					Mode:          string(reusedWS.Mode),
+					EffectiveMode: string(effectiveMode),
+				},
+				Action: "fork",
+				Engine: "git",
+			})
+		}
+	}
 
 	ws, err := e.cfg.Forker.ForkWorkspace(ctx, ForkRequest{
 		SourceWorkspaceID: srcID,
@@ -680,15 +750,47 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 		}
 		return errorResultWithCode(code, "%s", err.Error())
 	}
+	var plainLeaseHandle, leaseHandleHash string
+	if strictLease && ws.Kind == workspace.KindSession && !ws.Immutable {
+		var hErr error
+		plainLeaseHandle, leaseHandleHash, hErr = generateLeaseHandle()
+		if hErr != nil {
+			return errorResultWithCode(ErrCodeInternal, "generate strict lease handle failed: %v", hErr)
+		}
+	}
+	if e.leases != nil && ws.Kind == workspace.KindSession && !ws.Immutable && (!caller.IsEmpty() || leaseHandleHash != "") {
+		if bErr := e.leases.Bind(WorkspaceLease{
+			WorkspaceID:       ws.ID,
+			Owner:             caller,
+			LeaseHandleHash:   leaseHandleHash,
+			SourceWorkspaceID: srcID,
+			Repo:              ws.Repo,
+			Ref:               ref,
+			Mode:              string(ws.Mode),
+		}); bErr != nil {
+			if leaseHandleHash != "" {
+				return errorResultWithCode(ErrCodeInternal, "persist strict workspace lease failed: %v", bErr)
+			}
+			if e.cfg.Logger != nil {
+				e.cfg.Logger.Warn("failed to persist workspace session lease", "workspace_id", ws.ID, "error", bErr)
+			}
+		}
+	}
 
 	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+	hint := fmt.Sprintf("Bind all subsequent tool calls in this conversation strictly to workspace_id=%q; call workspace_context(workspace_id=%q) next.", ws.ID, ws.ID)
 	respPayload := map[string]any{
 		"workspace":    ws,
 		"workspace_id": ws.ID,
 		"parent_id":    ws.ParentID,
 		"purpose":      ws.Purpose,
-		"pinned_hint":  fmt.Sprintf("Bind all subsequent tool calls in this conversation strictly to workspace_id=%q; call workspace_context(workspace_id=%q) next.", ws.ID, ws.ID),
 	}
+	if plainLeaseHandle != "" {
+		respPayload["strict_lease"] = true
+		respPayload["lease_handle"] = plainLeaseHandle
+		hint += " Strict lease is active: pass this lease_handle on mutating, exec, and task_cancel calls for this workspace (only its SHA-256 hash is stored on the agent)."
+	}
+	respPayload["pinned_hint"] = hint
 	if u := e.WorkspaceConsoleURL(ws.ID, "diff"); u != "" {
 		respPayload["console_url"] = u
 	}
