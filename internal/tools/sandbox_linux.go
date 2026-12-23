@@ -14,6 +14,10 @@ import (
 )
 
 func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primaryMount string, roDeps []ReadOnlyDepMount, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
+	return runSandboxedCommandWithWorkdir(ctx, cfg, wsRoot, primaryMount, roDeps, nil, argv, outBuf)
+}
+
+func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsRoot, primaryMount string, roDeps []ReadOnlyDepMount, workdirSpec *WorkdirSandboxSpec, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
 	bwrapPath, lookErr := exec.LookPath("bwrap")
 	if lookErr == nil {
 		if cfg.AcquireCacheReadLock != nil {
@@ -24,11 +28,12 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 		if cfg.ManagedToolchainProvider != nil {
 			managedDirs, managedPaths = cfg.ManagedToolchainProvider()
 		}
-		bwrapArgs, argErr := BuildBwrapArgsWithOptions(SandboxOptions{
+		sbOpts := SandboxOptions{
 			WSRoot:               wsRoot,
 			DataDir:              cfg.DataDir,
 			PrimaryMountName:     primaryMount,
 			ReadOnlyDeps:         roDeps,
+			GitProjection:        cfg.SandboxGitProjection,
 			GomodCacheDir:        cfg.GomodCacheDir,
 			Caches:               cfg.ReadOnlyCaches,
 			ManagedToolchainDirs: managedDirs,
@@ -36,7 +41,16 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 			AllowedCommands:      cfg.AllowedCommands,
 			TmpfsMaxBytes:        cfg.SandboxTmpfsBytes,
 			Argv:                 argv,
-		})
+		}
+		if workdirSpec != nil && len(workdirSpec.Mounts) > 0 {
+			sbOpts.WorkdirMounts = workdirSpec.Mounts
+			sbOpts.WorkdirTmpDir = workdirSpec.TmpDir
+			sbOpts.PrimaryWorkdirAlias = workdirSpec.PrimaryAlias
+			if workdirSpec.GitProjection != "" {
+				sbOpts.GitProjection = workdirSpec.GitProjection
+			}
+		}
+		bwrapArgs, argErr := BuildBwrapArgsWithOptions(sbOpts)
 		if argErr != nil {
 			if cfg.Metrics != nil {
 				cfg.Metrics.BwrapFailuresTotal.Inc("prep")
@@ -77,8 +91,8 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 		}
 		return commandExecResult{}, fmt.Errorf("linux bwrap sandbox is required (not found in PATH); --unsafe-no-sandbox is permitted only on loopback")
 	}
-	if len(roDeps) > 0 {
-		return commandExecResult{}, fmt.Errorf("ro_deps multi-repo mounts require Linux bwrap sandbox")
+	if len(roDeps) > 0 || (workdirSpec != nil && len(workdirSpec.Mounts) > 0) {
+		return commandExecResult{}, fmt.Errorf("multi-repo mounts require Linux bwrap sandbox")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = wsRoot

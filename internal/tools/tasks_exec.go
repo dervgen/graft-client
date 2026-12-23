@@ -102,7 +102,7 @@ func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspa
 			res.taskCancel()
 			res.releaseSlot()
 		}()
-		cmdRes, runErr := runSandboxedCommand(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, argv, res.task.outBuf)
+		cmdRes, runErr := runSandboxedCommandWithWorkdir(res.taskCtx, cfgSnap, res.wsRoot, res.primaryMount, res.roDeps, res.workdirSpec, argv, res.task.outBuf)
 		if runErr == nil && cfgSnap.MaxWorkspaceBytes > 0 {
 			used, sizeErr := workspace.DirSizeBytesChecked(res.wsRoot)
 			if sizeErr != nil {
@@ -129,6 +129,7 @@ type reservedRunCommand struct {
 	wsRoot       string
 	roDeps       []ReadOnlyDepMount
 	primaryMount string
+	workdirSpec  *WorkdirSandboxSpec
 	releaseSlot  func()
 }
 
@@ -288,6 +289,23 @@ func (e *Executor) reserveRunCommandTask(
 			return reservedRunCommand{}, qRes, false
 		}
 
+		var workdirSpec *WorkdirSandboxSpec
+		if workdirID := strings.TrimSpace(optionalString(args, "workdir_id", "")); workdirID != "" {
+			cfgSnap := e.cfgSnapshot()
+			if cfgSnap.Workdirs == nil {
+				e.tasks.Abort(reservedTask)
+				release()
+				return reservedRunCommand{}, errorResultWithCode(ErrCodeInvalidParams, "workdir_id %q specified, but workdir bridge is not enabled on this agent", workdirID), false
+			}
+			spec, wdErr := cfgSnap.Workdirs.ResolveWorkdirSandbox(workdirID, strings.TrimSpace(optionalString(args, "repo", "")))
+			if wdErr != nil {
+				e.tasks.Abort(reservedTask)
+				release()
+				return reservedRunCommand{}, errorResultWithCode(ErrCodeInvalidParams, "resolve workdir %q sandbox mounts: %v", workdirID, wdErr), false
+			}
+			workdirSpec = &spec
+		}
+
 		return reservedRunCommand{
 			task:         reservedTask,
 			taskCtx:      reqCtx,
@@ -295,6 +313,7 @@ func (e *Executor) reserveRunCommandTask(
 			wsRoot:       wsRoot,
 			roDeps:       roDeps,
 			primaryMount: primaryMnt,
+			workdirSpec:  workdirSpec,
 			releaseSlot:  release,
 		}, CallResult{}, true
 	}

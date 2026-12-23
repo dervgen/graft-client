@@ -97,6 +97,8 @@ type ExecutorConfig struct {
 	Reviews                   *workspace.ReviewStore
 	Fleet                     FleetBridge
 	Forker                    WorkspaceForker
+	Workdirs                  WorkdirBridge
+	SandboxGitProjection      GitProjectionMode
 	LeaseStore                *LeaseStore
 	GitHub                    GitHubBridge
 	InitEnv                   InitEnvBridge

@@ -130,6 +130,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		Fleet:                     bridges.Fleet,
 		Reviews:                   bridges.Reviews,
 		Forker:                    bridges.Forker,
+		Workdirs:                  bridges.WorkdirsBridge,
 		LeaseStore:                leaseStore,
 		MirrorLister:              bridges.MirrorLister,
 		GitHub:                    bridges.GitHub,
