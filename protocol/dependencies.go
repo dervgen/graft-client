@@ -181,15 +181,22 @@ type AgentUnavailableGuidance struct {
 
 // AgentBriefOption summarizes a selectable or offline agent in guidance payloads without leaking paths.
 type AgentBriefOption struct {
-	ID                   string   `json:"id"`
-	Name                 string   `json:"name"`
-	OS                   string   `json:"os,omitempty"`
-	SandboxTier          string   `json:"sandbox_tier,omitempty"`
-	RunState             string   `json:"run_state,omitempty"`
-	LastDisconnectReason string   `json:"last_disconnect_reason,omitempty"`
-	OfflineSeconds       int64    `json:"offline_seconds,omitempty"`
-	HealthCodes          []string `json:"health_codes,omitempty"`
-	Projects             []string `json:"projects,omitempty"`
+	ID                   string             `json:"id"`
+	Name                 string             `json:"name"`
+	OS                   string             `json:"os,omitempty"`
+	Arch                 string             `json:"arch,omitempty"`
+	SandboxTier          string             `json:"sandbox_tier,omitempty"`
+	MaxMode              string             `json:"max_mode,omitempty"`
+	Labels               map[string]string  `json:"labels,omitempty"`
+	Tags                 []string           `json:"tags,omitempty"`
+	Capabilities         *AgentCapabilities `json:"capabilities,omitempty"`
+	HardwareSummary      *HardwareSummary   `json:"hardware_summary,omitempty"`
+	Plugins              []string           `json:"plugins,omitempty"`
+	RunState             string             `json:"run_state,omitempty"`
+	LastDisconnectReason string             `json:"last_disconnect_reason,omitempty"`
+	OfflineSeconds       int64              `json:"offline_seconds,omitempty"`
+	HealthCodes          []string           `json:"health_codes,omitempty"`
+	Projects             []string           `json:"projects,omitempty"`
 }
 
 // TransientDisconnectReason reports whether reason represents a transient disconnect
