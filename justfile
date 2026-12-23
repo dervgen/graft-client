@@ -47,6 +47,9 @@ ext-e2e:
 playwright-test:
     node --test plugins/playwright/test/*.test.mjs
 
+ssot-check:
+    bash scripts/check-ssot-sync.sh
+
 hygiene:
     bash scripts/check-oss-hygiene.sh
 
@@ -79,4 +82,4 @@ release:
     (cd dist && find . -type f ! -name 'SHA256SUMS' | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS)
     echo "Release binaries ready in dist/ (sign manifest with: go run ./scripts/sign_release.go sign ...)"
 
-check: fmt-check vet lint test-race build-all hygiene
+check: ssot-check fmt-check vet lint test-race build-all hygiene
