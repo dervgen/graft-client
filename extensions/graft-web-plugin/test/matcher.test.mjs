@@ -183,10 +183,23 @@ test("4-tier modes: Review blocks unconditionally, Ask forces single Allow, Turb
     cid: "trb12345",
     conversations,
   });
-  assert.equal(turboC.action, "skip");
-  assert.equal(turboC.reason, "blocked_by_policy");
-  assert.equal(turboC.blockedTool, "github_merge_pr");
+  assert.equal(turboC.action, "approve");
+  assert.equal(turboC.buttonKind, "always");
+  assert.equal(turboC.mode, "turbo");
   assert.equal(turboC.riskTier, "C");
+
+  const turboCOverrideOff = evaluatePrompt({
+    text: "Allow graft to call github_merge_pr?",
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ ...settings, tierOverrides: { C: false } }),
+    cid: "trb12345",
+    conversations,
+  });
+  assert.equal(turboCOverrideOff.action, "skip");
+  assert.equal(turboCOverrideOff.reason, "blocked_by_policy");
+  assert.equal(turboCOverrideOff.blockedTool, "github_merge_pr");
+  assert.equal(turboCOverrideOff.riskTier, "C");
 });
 
 test("default policy falls back to single Allow when Always allow button is absent", () => {
@@ -205,18 +218,38 @@ test("default policy falls back to single Allow when Always allow button is abse
 });
 
 test("multiple tools in one dialog use the highest risk tier", () => {
-  const res = evaluatePrompt({
+  const buttons = [
+    { label: "Deny", ref: "deny" },
+    { label: "Always allow", ref: "always" },
+  ];
+  const resAuto = evaluatePrompt({
     text: "graft wants to run read_file and github_merge_pr",
-    buttons: [
-      { label: "Deny", ref: "deny" },
-      { label: "Always allow", ref: "always" },
-    ],
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ defaultMode: "auto" }),
+  });
+  assert.equal(resAuto.action, "skip");
+  assert.equal(resAuto.blockedTool, "github_merge_pr");
+  assert.equal(resAuto.riskTier, "C");
+
+  const resTurbo = evaluatePrompt({
+    text: "graft wants to run read_file and github_merge_pr",
+    buttons,
     isExplicitDialog: true,
     settings: normalizeSettings({ defaultMode: "turbo" }),
   });
-  assert.equal(res.action, "skip");
-  assert.equal(res.blockedTool, "github_merge_pr");
-  assert.equal(res.riskTier, "C");
+  assert.equal(resTurbo.action, "approve");
+  assert.equal(resTurbo.riskTier, "C");
+
+  const resTurboLockC = evaluatePrompt({
+    text: "graft wants to run read_file and github_merge_pr",
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ defaultMode: "turbo", tierOverrides: { C: false } }),
+  });
+  assert.equal(resTurboLockC.action, "skip");
+  assert.equal(resTurboLockC.blockedTool, "github_merge_pr");
+  assert.equal(resTurboLockC.riskTier, "C");
 });
 
 test("per-tool and tier overrides take precedence cleanly", () => {
@@ -574,7 +607,7 @@ test("evaluatePrompt handles disabled, oversized text, missing allow/context, no
   assert.equal(zhAppRes.buttonKind, "always");
   assert.deepEqual(zhAppRes.matchedApps, ["工作区助手"]);
 
-  // Multi-tool A+B allowed in Turbo, blocked in Auto; B+C blocked in Turbo.
+  // Multi-tool A+B and B+C allowed in Turbo, blocked in Auto; explicit tierOverrides.C=false still blocks B+C in Turbo.
   const abText = "Allow graft to run read_file and ssh_run_task?";
   assert.equal(
     evaluatePrompt({ text: abText, buttons, isExplicitDialog: true, settings: normalizeSettings({ defaultMode: "auto" }) }).blockedTool,
@@ -591,9 +624,17 @@ test("evaluatePrompt handles disabled, oversized text, missing allow/context, no
     isExplicitDialog: true,
     settings: normalizeSettings({ defaultMode: "turbo" }),
   });
-  assert.equal(bcRes.action, "skip");
-  assert.equal(bcRes.blockedTool, "colab_apply");
+  assert.equal(bcRes.action, "approve");
   assert.equal(bcRes.riskTier, "C");
+  const bcBlocked = evaluatePrompt({
+    text: bcText,
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ defaultMode: "turbo", tierOverrides: { C: false } }),
+  });
+  assert.equal(bcBlocked.action, "skip");
+  assert.equal(bcBlocked.blockedTool, "colab_apply");
+  assert.equal(bcBlocked.riskTier, "C");
 });
 
 test("golden regression corpus for Gemini confirmation dialogs and false-positive traps", () => {

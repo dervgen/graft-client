@@ -134,7 +134,7 @@ test("resolveEffectivePolicy computes modes, keepalive, tab grouping, and C-tier
   assert.equal(turbo.shouldKeepalive, true);
   assert.equal(turbo.shouldGroup, true);
   assert.equal(turbo.shouldPreventDiscard, true);
-  assert.deepEqual(turbo.tiers, { A: true, B: true, C: false });
+  assert.deepEqual(turbo.tiers, { A: true, B: true, C: true });
 
   // Global keepalive toggle off disables keepalive even in Turbo.
   const noKeep = normalizeSettings({ backgroundKeepalive: false });
@@ -144,10 +144,12 @@ test("resolveEffectivePolicy computes modes, keepalive, tab grouping, and C-tier
   const paused = normalizeSettings({ enabled: false });
   assert.equal(resolveEffectivePolicy(paused, "c_turbo", convs).shouldKeepalive, false);
 
-  // Review stays off even with global tierOverrides.
+  // Review stays off even with global tierOverrides; Turbo Tier C can still be explicitly disabled.
   const unlocked = normalizeSettings({ tierOverrides: { A: true, B: true, C: true } });
   assert.equal(isTierEnabledForMode(unlocked, "review", "A"), false);
   assert.equal(isTierEnabledForMode(unlocked, "turbo", "C"), true);
+  const lockC = normalizeSettings({ tierOverrides: { C: false } });
+  assert.equal(isTierEnabledForMode(lockC, "turbo", "C"), false);
 
   // Prototype keys must never be treated as valid modes, tiers, or conversations.
   const protoResolved = resolveEffectivePolicy(base, "toString", {});

@@ -17,7 +17,7 @@
   const MAX_CONVERSATIONS = 100;
 
   // Four Antigravity-style permission modes mapped onto graft A/B/C risk tiers.
-  // Tier C (github_merge_pr, colab_apply) remains OFF in every preset unless explicitly unlocked.
+  // Turbo unlocks Tier C (github_merge_pr, colab_apply) by default unless explicitly overridden.
   const MODE_PRESETS = Object.freeze({
     review: Object.freeze({
       id: "review",
@@ -45,7 +45,7 @@
     }),
     turbo: Object.freeze({
       id: "turbo",
-      tiers: Object.freeze({ A: true, B: true, C: false }),
+      tiers: Object.freeze({ A: true, B: true, C: true }),
       forceSingle: false,
       autoWatch: true,
       allowKeepalive: true,
