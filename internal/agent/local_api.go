@@ -37,6 +37,8 @@ type LocalAPIServer struct {
 
 	cfgMu           sync.Mutex
 	autoStartMu     sync.Mutex // lock order: autoStartMu -> cfgMu (never hold cfgMu during OS subprocesses)
+	oauthLoginMu    sync.Mutex
+	oauthLoginBusy  map[string]bool
 	actMu           sync.RWMutex
 	activity        *ActivityStore
 	daemon          *DaemonController

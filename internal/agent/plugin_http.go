@@ -366,8 +366,11 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 	if c.authMode == PluginAuthOAuth2 {
 		tok, err := c.oauthStore.AccessToken(ctx, c.id, false)
 		if err != nil {
-			c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
-			return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", err, c.id)
+			if errors.Is(err, ErrPluginOAuthNotLoggedIn) || errors.Is(err, ErrPluginOAuthExpired) {
+				c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
+				return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", err, c.id)
+			}
+			return nil, fmt.Errorf("plugin_http: %w", err)
 		}
 		bearer = tok
 	}
@@ -378,10 +381,13 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 	if c.authMode == PluginAuthOAuth2 && resp.StatusCode == http.StatusUnauthorized {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		newTok, rErr := c.oauthStore.AccessToken(ctx, c.id, true)
+		newTok, rErr := c.oauthStore.AccessTokenWithFailed(ctx, c.id, bearer, true)
 		if rErr != nil {
-			c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
-			return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", rErr, c.id)
+			if errors.Is(rErr, ErrPluginOAuthNotLoggedIn) || errors.Is(rErr, ErrPluginOAuthExpired) {
+				c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
+				return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", rErr, c.id)
+			}
+			return nil, fmt.Errorf("plugin_http: %w", rErr)
 		}
 		resp, err = c.doPostOnce(ctx, payload, newTok)
 		if err != nil {

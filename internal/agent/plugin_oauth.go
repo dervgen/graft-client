@@ -108,13 +108,14 @@ type PluginOAuthStatus struct {
 
 // PluginOAuthMetadata holds discovered RFC 9728 / RFC 8414 OAuth 2.1 server endpoints.
 type PluginOAuthMetadata struct {
-	Issuer                        string   `json:"issuer"`
-	AuthorizationEndpoint         string   `json:"authorization_endpoint"`
-	TokenEndpoint                 string   `json:"token_endpoint"`
-	RegistrationEndpoint          string   `json:"registration_endpoint,omitempty"`
-	RevocationEndpoint            string   `json:"revocation_endpoint,omitempty"`
-	CodeChallengeMethodsSupported []string `json:"code_challenge_methods_supported,omitempty"`
-	Resource                      string   `json:"resource,omitempty"`
+	Issuer                                   string   `json:"issuer"`
+	AuthorizationEndpoint                    string   `json:"authorization_endpoint"`
+	TokenEndpoint                            string   `json:"token_endpoint"`
+	RegistrationEndpoint                     string   `json:"registration_endpoint,omitempty"`
+	RevocationEndpoint                       string   `json:"revocation_endpoint,omitempty"`
+	CodeChallengeMethodsSupported            []string `json:"code_challenge_methods_supported,omitempty"`
+	AuthorizationResponseIssParameterSupport bool     `json:"authorization_response_iss_parameter_supported,omitempty"`
+	Resource                                 string   `json:"resource,omitempty"`
 }
 
 // PluginOAuthLoginOptions customizes interactive loopback OAuth login (primarily for CLI and tests).
@@ -376,6 +377,13 @@ func (s *PluginOAuthStore) Status(pluginID string) (PluginOAuthStatus, error) {
 // AccessToken returns a valid Bearer access token for pluginID, performing a singleflight
 // refresh when forceRefresh is true or the token is within pluginOAuthRefreshSkew of expiry.
 func (s *PluginOAuthStore) AccessToken(ctx context.Context, pluginID string, forceRefresh bool) (string, error) {
+	return s.AccessTokenWithFailed(ctx, pluginID, "", forceRefresh)
+}
+
+// AccessTokenWithFailed behaves like AccessToken but deduplicates staggered concurrent 401
+// retries: if failedToken is non-empty and the persisted token has already rotated to a newer
+// value, the newer token is returned immediately without triggering a redundant refresh.
+func (s *PluginOAuthStore) AccessTokenWithFailed(ctx context.Context, pluginID, failedToken string, forceRefresh bool) (string, error) {
 	rec, ok, err := s.Load(pluginID)
 	if err != nil {
 		return "", err
@@ -383,8 +391,16 @@ func (s *PluginOAuthStore) AccessToken(ctx context.Context, pluginID string, for
 	if !ok {
 		return "", fmt.Errorf("%w: plugin %q (run 'graft-agent plugin login %s')", ErrPluginOAuthNotLoggedIn, pluginID, pluginID)
 	}
+	if rec.AuthExpired {
+		return "", fmt.Errorf("%w: plugin %q (run 'graft-agent plugin login %s')", ErrPluginOAuthExpired, pluginID, pluginID)
+	}
 	now := s.now().UTC()
-	needsRefresh := forceRefresh || rec.AuthExpired || strings.TrimSpace(rec.AccessToken) == "" ||
+	if forceRefresh && failedToken != "" && strings.TrimSpace(rec.AccessToken) != "" && rec.AccessToken != failedToken {
+		if rec.ExpiresAt.IsZero() || now.Before(rec.ExpiresAt.Add(-pluginOAuthRefreshSkew)) {
+			return rec.AccessToken, nil
+		}
+	}
+	needsRefresh := forceRefresh || strings.TrimSpace(rec.AccessToken) == "" ||
 		(!rec.ExpiresAt.IsZero() && !now.Before(rec.ExpiresAt.Add(-pluginOAuthRefreshSkew)))
 	if !needsRefresh {
 		return rec.AccessToken, nil
@@ -410,11 +426,11 @@ func (s *PluginOAuthStore) AccessToken(ctx context.Context, pluginID string, for
 		call.wg.Done()
 	}()
 
-	call.token, call.err = s.refreshLockedSingleflight(ctx, pluginID, httpCli)
+	call.token, call.err = s.refreshLockedSingleflight(ctx, pluginID, failedToken, httpCli)
 	return call.token, call.err
 }
 
-func (s *PluginOAuthStore) refreshLockedSingleflight(ctx context.Context, pluginID string, httpCli *http.Client) (string, error) {
+func (s *PluginOAuthStore) refreshLockedSingleflight(ctx context.Context, pluginID, failedToken string, httpCli *http.Client) (string, error) {
 	rec, ok, err := s.Load(pluginID)
 	if err != nil {
 		return "", err
@@ -422,11 +438,21 @@ func (s *PluginOAuthStore) refreshLockedSingleflight(ctx context.Context, plugin
 	if !ok {
 		return "", fmt.Errorf("%w: plugin %q", ErrPluginOAuthNotLoggedIn, pluginID)
 	}
+	if rec.AuthExpired {
+		return "", fmt.Errorf("%w: plugin %q (run 'graft-agent plugin login %s')", ErrPluginOAuthExpired, pluginID, pluginID)
+	}
+	if failedToken != "" && strings.TrimSpace(rec.AccessToken) != "" && rec.AccessToken != failedToken {
+		now := s.now().UTC()
+		if rec.ExpiresAt.IsZero() || now.Before(rec.ExpiresAt.Add(-pluginOAuthRefreshSkew)) {
+			return rec.AccessToken, nil
+		}
+	}
 	if strings.TrimSpace(rec.RefreshToken) == "" || strings.TrimSpace(rec.TokenEndpoint) == "" {
 		_ = s.MarkAuthExpired(pluginID, "no refresh_token available")
 		return "", fmt.Errorf("%w: plugin %q has no refresh_token (run 'graft-agent plugin login %s')", ErrPluginOAuthExpired, pluginID, pluginID)
 	}
-	if _, err := ValidatePluginURL(rec.TokenEndpoint, nil); err != nil {
+	allowLoopback := isResourceLoopback(rec.Resource)
+	if _, err := validatePluginOAuthEndpointURL(rec.TokenEndpoint, allowLoopback); err != nil {
 		return "", fmt.Errorf("plugin_oauth: invalid token_endpoint: %w", err)
 	}
 	if httpCli == nil {
@@ -443,8 +469,11 @@ func (s *PluginOAuthStore) refreshLockedSingleflight(ctx context.Context, plugin
 	}
 	tokResp, err := postOAuthTokenForm(ctx, httpCli, rec.TokenEndpoint, form, s.redactor)
 	if err != nil {
-		_ = s.MarkAuthExpired(pluginID, err.Error())
-		return "", fmt.Errorf("%w: plugin %q refresh failed: %v", ErrPluginOAuthExpired, pluginID, err)
+		if isTerminalOAuthError(err) {
+			_ = s.MarkAuthExpired(pluginID, err.Error())
+			return "", fmt.Errorf("%w: plugin %q refresh failed: %v", ErrPluginOAuthExpired, pluginID, err)
+		}
+		return "", fmt.Errorf("plugin_oauth: plugin %q transient refresh error: %w", pluginID, err)
 	}
 	rec.AccessToken = tokResp.AccessToken
 	if strings.TrimSpace(tokResp.RefreshToken) != "" {
@@ -467,6 +496,28 @@ func (s *PluginOAuthStore) refreshLockedSingleflight(ctx context.Context, plugin
 		return "", err
 	}
 	return rec.AccessToken, nil
+}
+
+func isResourceLoopback(rawResource string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawResource))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return isLoopbackHost(u.Hostname())
+}
+
+// validatePluginOAuthEndpointURL enforces ValidatePluginURL and additionally forbids loopback
+// OAuth endpoints when the target MCP plugin itself is a non-loopback remote origin (preventing
+// metadata-driven SSRF to localhost services).
+func validatePluginOAuthEndpointURL(rawURL string, allowLoopback bool) (*url.URL, error) {
+	u, err := ValidatePluginURL(rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !allowLoopback && isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("plugin_oauth: loopback endpoint %q is not permitted for non-loopback plugin", rawURL)
+	}
+	return u, nil
 }
 
 // newPluginOAuthHTTPClient builds an SSRF-hardened HTTP client for OAuth discovery, DCR, and token calls.
@@ -553,7 +604,8 @@ func DiscoverPluginOAuth(ctx context.Context, client *http.Client, cfg PluginCon
 		}
 	}
 
-	asURL, err := ValidatePluginURL(authServer, nil)
+	allowLoopback := isLoopbackHost(targetURL.Hostname())
+	asURL, err := validatePluginOAuthEndpointURL(authServer, allowLoopback)
 	if err != nil {
 		return PluginOAuthMetadata{}, fmt.Errorf("plugin_oauth: invalid authorization server %q: %w", authServer, err)
 	}
@@ -585,7 +637,7 @@ func DiscoverPluginOAuth(ctx context.Context, client *http.Client, cfg PluginCon
 		if strings.TrimSpace(rawEndpoint) == "" {
 			continue
 		}
-		if _, err := ValidatePluginURL(rawEndpoint, nil); err != nil {
+		if _, err := validatePluginOAuthEndpointURL(rawEndpoint, allowLoopback); err != nil {
 			return PluginOAuthMetadata{}, fmt.Errorf("plugin_oauth: unsafe %s: %w", label, err)
 		}
 	}
@@ -708,6 +760,38 @@ type oauthTokenResponse struct {
 	ErrorDesc    string `json:"error_description"`
 }
 
+type oauthTokenHTTPError struct {
+	StatusCode  int
+	Code        string
+	Description string
+}
+
+func (e *oauthTokenHTTPError) Error() string {
+	if e.Description != "" {
+		return fmt.Sprintf("%s: %s", e.Code, e.Description)
+	}
+	return fmt.Sprintf("token endpoint returned %s", e.Code)
+}
+
+func (e *oauthTokenHTTPError) IsTerminal() bool {
+	switch strings.ToLower(strings.TrimSpace(e.Code)) {
+	case "invalid_grant", "invalid_client", "unauthorized_client", "access_denied", "invalid_token":
+		return true
+	}
+	if e.StatusCode == http.StatusUnauthorized || e.StatusCode == http.StatusForbidden {
+		return true
+	}
+	return false
+}
+
+func isTerminalOAuthError(err error) bool {
+	var httpErr *oauthTokenHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.IsTerminal()
+	}
+	return false
+}
+
 func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint string, form url.Values, redactor *telemetry.Redactor) (oauthTokenResponse, error) {
 	if _, err := ValidatePluginURL(tokenEndpoint, nil); err != nil {
 		return oauthTokenResponse{}, err
@@ -737,14 +821,15 @@ func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint 
 		if code == "" {
 			code = fmt.Sprintf("http_%d", resp.StatusCode)
 		}
-		if parsed.ErrorDesc != "" {
-			desc := parsed.ErrorDesc
-			if redactor != nil {
-				desc = redactor.RedactString(desc)
-			}
-			return oauthTokenResponse{}, fmt.Errorf("%s: %s", code, desc)
+		desc := parsed.ErrorDesc
+		if desc != "" && redactor != nil {
+			desc = redactor.RedactString(desc)
 		}
-		return oauthTokenResponse{}, fmt.Errorf("token endpoint returned %s", code)
+		return oauthTokenResponse{}, &oauthTokenHTTPError{
+			StatusCode:  resp.StatusCode,
+			Code:        code,
+			Description: desc,
+		}
 	}
 	if strings.TrimSpace(parsed.AccessToken) == "" {
 		return oauthTokenResponse{}, errors.New("token endpoint returned empty access_token")
@@ -861,6 +946,14 @@ func LoginPluginOAuth(ctx context.Context, store *PluginOAuthStore, pluginID str
 			http.Error(w, "invalid oauth state", http.StatusBadRequest)
 			return
 		}
+		// RFC 9207: verify iss parameter when present or when advertised as supported by the AS.
+		gotIss := strings.TrimSpace(r.URL.Query().Get("iss"))
+		if gotIss != "" || meta.AuthorizationResponseIssParameterSupport {
+			if gotIss != strings.TrimSpace(meta.Issuer) {
+				http.Error(w, "invalid oauth issuer", http.StatusBadRequest)
+				return
+			}
+		}
 		if errCode := strings.TrimSpace(r.URL.Query().Get("error")); errCode != "" {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
@@ -974,7 +1067,7 @@ func LogoutPluginOAuth(ctx context.Context, store *PluginOAuthStore, pluginID st
 		return err
 	}
 	if ok && strings.TrimSpace(rec.RevocationEndpoint) != "" {
-		if _, vErr := ValidatePluginURL(rec.RevocationEndpoint, nil); vErr == nil {
+		if _, vErr := validatePluginOAuthEndpointURL(rec.RevocationEndpoint, isResourceLoopback(rec.Resource)); vErr == nil {
 			cli := httpClient
 			if cli == nil {
 				cli = newPluginOAuthHTTPClient(10 * time.Second)

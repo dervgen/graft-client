@@ -22,10 +22,20 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 	}
 
 	tok := "local-api-test-token-1234567890"
-	srv, err := NewLocalAPIServer(cfgPath, tok, "1.7.1", false, nil)
+	gitStore, err := NewGitHostStore(filepath.Join(tmp, "state"))
+	if err != nil {
+		t.Fatalf("NewGitHostStore: %v", err)
+	}
+	srv, err := NewLocalAPIServer(cfgPath, tok, "1.7.1", false, gitStore)
 	if err != nil {
 		t.Fatalf("NewLocalAPIServer: %v", err)
 	}
+	act, err := NewActivityStore(filepath.Join(dataDir, "logs"), LoggingConfig{RetentionDays: 3, MaxFileMB: 10}, nil)
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = act.Close() }()
+	srv.SetActivityStore(act)
 	h := srv.Handler()
 
 	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
@@ -116,5 +126,32 @@ func TestLocalAPIPluginsLifecycleAndOAuthNoTokenLeak(t *testing.T) {
 	}
 	if _, exists := afterCfg.Plugins["notion"]; exists {
 		t.Fatal("expected notion removed from agent.json")
+	}
+
+	// 5. Non-oauth2 plugin must reject OAuth login with 400, and busy login returns 409.
+	if rec := doReq(http.MethodPost, "/local/v1/plugins/obsidian/add", nil); rec.Code != http.StatusOK {
+		t.Fatalf("add obsidian status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/local/v1/plugins/obsidian/oauth/login", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oauth login on non-oauth2 plugin, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/local/v1/plugins/linear/add", map[string]any{"auth_mode": "oauth2"}); rec.Code != http.StatusOK {
+		t.Fatalf("add linear status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !srv.tryBeginPluginOAuthLogin("linear") {
+		t.Fatal("expected to acquire oauth login lock")
+	}
+	if rec := doReq(http.MethodPost, "/local/v1/plugins/linear/oauth/login", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for concurrent oauth login, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	srv.endPluginOAuthLogin("linear")
+
+	// Verify audit operations were recorded.
+	ops, _, err := act.QueryOperations(OperationQuery{Limit: 20})
+	if err != nil {
+		t.Fatalf("QueryOperations: %v", err)
+	}
+	if len(ops) < 4 {
+		t.Fatalf("expected >= 4 plugin audit operations recorded, got %d", len(ops))
 	}
 }

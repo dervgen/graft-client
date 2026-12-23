@@ -82,6 +82,38 @@ func (s *LocalAPIServer) handleListPlugins(w http.ResponseWriter, _ *http.Reques
 	})
 }
 
+func (s *LocalAPIServer) recordPluginAudit(event, pluginID, action, status string) {
+	act := s.getActivity()
+	if act == nil {
+		return
+	}
+	_ = act.RecordOperation(OperationRecord{
+		Event:  event,
+		Tool:   "plugin:" + pluginID,
+		Action: action,
+		Status: status,
+	})
+}
+
+func (s *LocalAPIServer) tryBeginPluginOAuthLogin(pluginID string) bool {
+	s.oauthLoginMu.Lock()
+	defer s.oauthLoginMu.Unlock()
+	if s.oauthLoginBusy == nil {
+		s.oauthLoginBusy = make(map[string]bool)
+	}
+	if s.oauthLoginBusy[pluginID] {
+		return false
+	}
+	s.oauthLoginBusy[pluginID] = true
+	return true
+}
+
+func (s *LocalAPIServer) endPluginOAuthLogin(pluginID string) {
+	s.oauthLoginMu.Lock()
+	delete(s.oauthLoginBusy, pluginID)
+	s.oauthLoginMu.Unlock()
+}
+
 func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := ValidatePluginID(id); err != nil {
@@ -145,6 +177,7 @@ func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.cfgMu.Unlock()
+	s.recordPluginAudit("plugin_update", id, "add", "ok")
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
@@ -192,6 +225,11 @@ func (s *LocalAPIServer) handleTogglePlugin(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.cfgMu.Unlock()
+	actLabel := "disable"
+	if pcfg.Enabled {
+		actLabel = "enable"
+	}
+	s.recordPluginAudit("plugin_update", id, actLabel, "ok")
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
@@ -216,6 +254,17 @@ func (s *LocalAPIServer) handleLoginPluginOAuth(w http.ResponseWriter, r *http.R
 		httpx.WriteErrorJSON(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
 		return
 	}
+	authMode, _ := NormalizePluginAuthMode(pcfg.AuthMode)
+	if authMode != PluginAuthOAuth2 {
+		httpx.WriteErrorJSON(w, http.StatusBadRequest, "oauth_not_configured", "plugin "+id+" does not use auth_mode=oauth2")
+		return
+	}
+	if !s.tryBeginPluginOAuthLogin(id) {
+		httpx.WriteErrorJSON(w, http.StatusConflict, "oauth_login_in_progress", "OAuth login is already in progress for plugin "+id)
+		return
+	}
+	defer s.endPluginOAuthLogin(id)
+
 	store, err := NewPluginOAuthStore(cfg.DataDir, nil)
 	if err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_store_failed", err.Error())
@@ -226,6 +275,7 @@ func (s *LocalAPIServer) handleLoginPluginOAuth(w http.ResponseWriter, r *http.R
 	if _, err := LoginPluginOAuth(ctx, store, id, pcfg, PluginOAuthLoginOptions{
 		Timeout: pluginOAuthDefaultTTL,
 	}); err != nil {
+		s.recordPluginAudit("plugin_oauth", id, "login", "error")
 		httpx.WriteErrorJSON(w, http.StatusBadRequest, "oauth_login_failed", err.Error())
 		return
 	}
@@ -234,6 +284,7 @@ func (s *LocalAPIServer) handleLoginPluginOAuth(w http.ResponseWriter, r *http.R
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_status_failed", err.Error())
 		return
 	}
+	s.recordPluginAudit("plugin_oauth", id, "login", "ok")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
 		"id":     id,
@@ -267,6 +318,7 @@ func (s *LocalAPIServer) handleLogoutPluginOAuth(w http.ResponseWriter, r *http.
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_logout_failed", err.Error())
 		return
 	}
+	s.recordPluginAudit("plugin_oauth", id, "logout", "ok")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
 		"id": id,
@@ -303,6 +355,7 @@ func (s *LocalAPIServer) handleRemovePlugin(w http.ResponseWriter, r *http.Reque
 	if store, sErr := NewPluginOAuthStore(dataDir, nil); sErr == nil {
 		_ = store.Delete(id)
 	}
+	s.recordPluginAudit("plugin_update", id, "remove", "ok")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
 		"id": id,
