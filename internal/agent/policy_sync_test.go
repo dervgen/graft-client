@@ -16,12 +16,29 @@ import (
 	"github.com/dervgen/graft-client/protocol"
 )
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		seenRevs []int64
 		gotRev7  = make(chan struct{}, 1)
-		logBuf   bytes.Buffer
+		logBuf   syncBuffer
 	)
 	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -102,6 +119,10 @@ func TestRunnerPolicySyncMonotonicAuditAndHeartbeatDrift(t *testing.T) {
 	case <-gotRev7:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for policy_sync revision 7")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(logBuf.String(), "console reports newer policy revision") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {

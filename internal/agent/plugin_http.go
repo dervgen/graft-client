@@ -368,7 +368,7 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 		if err != nil {
 			if errors.Is(err, ErrPluginOAuthNotLoggedIn) || errors.Is(err, ErrPluginOAuthExpired) {
 				c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
-				return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", err, c.id)
+				return nil, fmt.Errorf("plugin_http: %w; run 'graft-agent plugin login %s' on your agent machine to re-authenticate", err, c.id)
 			}
 			return nil, fmt.Errorf("plugin_http: %w", err)
 		}
@@ -385,7 +385,7 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 		if rErr != nil {
 			if errors.Is(rErr, ErrPluginOAuthNotLoggedIn) || errors.Is(rErr, ErrPluginOAuthExpired) {
 				c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
-				return nil, fmt.Errorf("plugin_http: %w. Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", rErr, c.id)
+				return nil, fmt.Errorf("plugin_http: %w; run 'graft-agent plugin login %s' on your agent machine to re-authenticate", rErr, c.id)
 			}
 			return nil, fmt.Errorf("plugin_http: %w", rErr)
 		}
@@ -398,7 +398,7 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 			c.recordAuthFailure(fmt.Sprintf("Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", c.id))
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("plugin_http: %w (HTTP 401 after refresh). Run 'graft-agent plugin login %s' on your agent machine to re-authenticate.", ErrPluginOAuthExpired, c.id)
+			return nil, fmt.Errorf("plugin_http: %w (HTTP 401 after refresh); run 'graft-agent plugin login %s' on your agent machine to re-authenticate", ErrPluginOAuthExpired, c.id)
 		}
 	}
 	if c.authMode == PluginAuthOAuth2 && c.deps != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {

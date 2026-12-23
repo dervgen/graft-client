@@ -471,7 +471,7 @@ func (s *PluginOAuthStore) refreshLockedSingleflight(ctx context.Context, plugin
 	if err != nil {
 		if isTerminalOAuthError(err) {
 			_ = s.MarkAuthExpired(pluginID, err.Error())
-			return "", fmt.Errorf("%w: plugin %q refresh failed: %v", ErrPluginOAuthExpired, pluginID, err)
+			return "", fmt.Errorf("%w: plugin %q refresh failed: %w", ErrPluginOAuthExpired, pluginID, err)
 		}
 		return "", fmt.Errorf("plugin_oauth: plugin %q transient refresh error: %w", pluginID, err)
 	}

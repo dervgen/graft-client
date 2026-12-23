@@ -73,6 +73,7 @@ func TestExecutorReadSearchGitAndEdit(t *testing.T) {
 		Branch: "main",
 		Root:   wsDir,
 		Mode:   workspace.ModeWrite,
+		Kind:   workspace.KindSession,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +324,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	initTestGitRepo(t, wsDir)
 
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_exec", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
+	_ = reg.Register(workspace.Workspace{ID: "wt_exec", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
 
 	// Fail-closed when UnsafeNoSandbox is false on non-Linux.
 	strictExec, err := NewExecutor(ExecutorConfig{
@@ -442,7 +443,7 @@ func TestNestedSecretsAndGlobDoubleStarExclusion(t *testing.T) {
 	}
 
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_sec", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite})
+	_ = reg.Register(workspace.Workspace{ID: "wt_sec", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite, Kind: workspace.KindSession})
 	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeExec})
 	if err != nil {
 		t.Fatal(err)
@@ -524,7 +525,7 @@ func TestPermissionReCheckUnderWorkspaceLock(t *testing.T) {
 	initTestGitRepo(t, wsDir)
 
 	reg := workspace.NewRegistry()
-	ws := workspace.Workspace{ID: "wt_lock", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite}
+	ws := workspace.Workspace{ID: "wt_lock", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeWrite, Kind: workspace.KindSession}
 	if err := reg.Register(ws); err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +613,7 @@ func TestIsolation(t *testing.T) {
 	}
 
 	reg := workspace.NewRegistry()
-	_ = reg.Register(workspace.Workspace{ID: "wt_bwrap", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec})
+	_ = reg.Register(workspace.Workspace{ID: "wt_bwrap", Repo: "demo", Branch: "main", Root: wsDir, Mode: workspace.ModeExec, Kind: workspace.KindSession})
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
@@ -718,6 +719,7 @@ func TestEditFileLifecycleDeleteRenameAndAutoDiff(t *testing.T) {
 		Branch: "main",
 		Root:   wsDir,
 		Mode:   workspace.ModeWrite,
+		Kind:   workspace.KindSession,
 	})
 	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeExec})
 	if err != nil {

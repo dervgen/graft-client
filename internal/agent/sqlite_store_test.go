@@ -217,7 +217,7 @@ func TestActivitySQLiteBackfillLegacyJSONL(t *testing.T) {
 	dir := t.TempDir()
 	legacy := OperationRecord{
 		ID:            "op_legacy1",
-		Timestamp:     time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC),
+		Timestamp:     time.Now().UTC().Add(-24 * time.Hour),
 		Event:         "tool_call",
 		SessionID:     "sess_legacy",
 		WorkspaceID:   "ws_old",

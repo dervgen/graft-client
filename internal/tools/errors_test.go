@@ -32,6 +32,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		Branch: "main",
 		Root:   wsDir,
 		Mode:   workspace.ModeExec,
+		Kind:   workspace.KindSession,
 	}); err != nil {
 		t.Fatal(err)
 	}

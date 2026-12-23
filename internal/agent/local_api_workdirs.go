@@ -103,7 +103,7 @@ func (s *LocalAPIServer) handleDeleteWorktree(w http.ResponseWriter, r *http.Req
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
 		return
 	}
-	updated, err := mgr.RemoveWorktree(r.Context(), id, alias, force, deleteBranch, nil)
+	_, updated, err := mgr.RemoveWorktree(r.Context(), id, alias, force, deleteBranch, nil)
 	if err != nil {
 		writeWorkdirAPIError(w, err)
 		return

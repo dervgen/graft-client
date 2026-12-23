@@ -397,7 +397,7 @@ func TestGitHubReadWriteCapabilitySplit(t *testing.T) {
 	wsDir := t.TempDir()
 	initTestGitRepo(t, wsDir)
 	_ = reg.Register(workspace.Workspace{
-		ID: "ws_wr", Repo: "graft", Branch: "feat/split", BaseSHA: strings.Repeat("a", 40), Root: wsDir, Mode: workspace.ModeWrite,
+		ID: "ws_wr", Repo: "graft", Branch: "feat/split", BaseSHA: strings.Repeat("a", 40), Root: wsDir, Mode: workspace.ModeWrite, Kind: workspace.KindSession,
 	})
 
 	boolFalse := false

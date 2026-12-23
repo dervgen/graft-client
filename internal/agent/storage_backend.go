@@ -314,10 +314,18 @@ func (sharedCloneBackend) Create(ctx context.Context, spec WorktreeCreateSpec) (
 	if err := os.MkdirAll(filepath.Dir(spec.DstRoot), 0o700); err != nil {
 		return WorktreeMaterialized{}, err
 	}
+	absSrc, err := filepath.Abs(spec.SourceGitDir)
+	if err != nil {
+		return WorktreeMaterialized{}, fmt.Errorf("sandbox: resolve source git dir %s: %w", spec.Alias, err)
+	}
+	if st, statErr := os.Stat(absSrc); statErr != nil || !st.IsDir() {
+		return WorktreeMaterialized{}, fmt.Errorf("sandbox: source git dir not found %s: %q", spec.Alias, spec.SourceGitDir)
+	}
 	if _, err := gitx.Run(ctx, gitx.Options{
+		ConfigArgs:  []string{"-c", "protocol.file.allow=always"},
 		StdoutLimit: gitOutputLimitBytes,
 		StderrLimit: gitOutputLimitBytes,
-	}, "clone", "--shared", "--no-checkout", "--quiet", spec.SourceGitDir, spec.DstRoot); err != nil {
+	}, "clone", "--shared", "--no-checkout", "--quiet", "--", absSrc, spec.DstRoot); err != nil {
 		_ = os.RemoveAll(spec.DstRoot)
 		return WorktreeMaterialized{}, fmt.Errorf("sandbox: shared clone %s: %w", spec.Alias, err)
 	}
