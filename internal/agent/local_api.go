@@ -1223,11 +1223,16 @@ func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Req
 	}
 	q := r.URL.Query()
 	items, total, err := act.QueryOperations(OperationFilter{
-		Limit:     parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
-		Tool:      q.Get("tool"),
-		Status:    q.Get("status"),
-		SessionID: q.Get("session_id"),
-		Query:     q.Get("q"),
+		Limit:             parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		Tool:              q.Get("tool"),
+		Status:            q.Get("status"),
+		SessionID:         q.Get("session_id"),
+		ClientSessionID:   q.Get("client_session_id"),
+		ParentSessionID:   q.Get("parent_session_id"),
+		SubAgentID:        q.Get("sub_agent_id"),
+		SubAgentRole:      q.Get("sub_agent_role"),
+		AttributionSource: q.Get("attribution_source"),
+		Query:             q.Get("q"),
 	})
 	if err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "operations_read_failed", err.Error())
@@ -1249,10 +1254,15 @@ func (s *LocalAPIServer) handleListSessions(w http.ResponseWriter, r *http.Reque
 	}
 	q := r.URL.Query()
 	items, total, err := act.QuerySessions(SessionFilter{
-		Limit:       parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
-		WorkspaceID: q.Get("workspace_id"),
-		Repo:        q.Get("repo"),
-		Status:      q.Get("status"),
+		Limit:             parseLimitParam(q.Get("limit"), defaultOpsQueryLimit),
+		WorkspaceID:       q.Get("workspace_id"),
+		Repo:              q.Get("repo"),
+		Status:            q.Get("status"),
+		ClientSessionID:   q.Get("client_session_id"),
+		ParentSessionID:   q.Get("parent_session_id"),
+		SubAgentID:        q.Get("sub_agent_id"),
+		SubAgentRole:      q.Get("sub_agent_role"),
+		AttributionSource: q.Get("attribution_source"),
 	})
 	if err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "sessions_read_failed", err.Error())
