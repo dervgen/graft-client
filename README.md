@@ -345,6 +345,10 @@ bash scripts/check-oss-hygiene.sh
 - [extensions/graft-web-plugin/README.md](extensions/graft-web-plugin/README.md) — 可选 Chrome MV3 侧边栏说明
 - [plugins/playwright/README.md](plugins/playwright/README.md) — 可选 Playwright stdio 插件说明
 
+## 支持与赞助
+
+- 爱发电官方主页：<https://afdian.com/a/graft>
+
 ## 许可证
 
 Apache-2.0 — 见 [LICENSE](LICENSE)。
