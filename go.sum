@@ -1,7 +1,5 @@
-github.com/dervgen/graft-common v0.6.3 h1:RQ9KPZ27gLh6QnPa6g+582TducdNwDLkWWeMPynIQ8k=
-github.com/dervgen/graft-common v0.6.3/go.mod h1:1ObL0zXsafsgJd1PNmVlBIfuqsrjtHDHX5anIcR+rSs=
-github.com/dervgen/graft-common v0.6.4 h1:nHL4ezeuV/iXkD8ddvjojDXjt7ba++00wrrmR6OaXz4=
-github.com/dervgen/graft-common v0.6.4/go.mod h1:1ObL0zXsafsgJd1PNmVlBIfuqsrjtHDHX5anIcR+rSs=
+github.com/dervgen/graft-common v0.6.5 h1:rrIv5f8yJ9wKWK5QRIzvP0/1ODHiQvh6sC1AOkFiSY8=
+github.com/dervgen/graft-common v0.6.5/go.mod h1:1ObL0zXsafsgJd1PNmVlBIfuqsrjtHDHX5anIcR+rSs=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=
