@@ -31,6 +31,8 @@ type PluginPreset struct {
 	ArgsTemplate       []string            `json:"args_template,omitempty"`
 	DefaultURL         string              `json:"default_url,omitempty"`
 	AllowedOrigins     []string            `json:"allowed_origins,omitempty"`
+	AuthMode           string              `json:"auth_mode,omitempty"`
+	OAuth              *PluginOAuthConfig  `json:"oauth,omitempty"`
 	Bridge             *PluginBridgeConfig `json:"bridge,omitempty"`
 	AllowedEnvKeys     []string            `json:"allowed_env_keys,omitempty"`
 	DefaultEnv         map[string]string   `json:"default_env,omitempty"`
@@ -106,6 +108,7 @@ func BuildPluginConfigFromPreset(p PluginPreset) PluginConfig {
 		Args:              slices.Clone(p.ArgsTemplate),
 		URL:               p.DefaultURL,
 		AllowedOrigins:    slices.Clone(p.AllowedOrigins),
+		AuthMode:          p.AuthMode,
 		MaxTier:           p.DefaultMaxTier,
 		TimeoutSeconds:    p.TimeoutSeconds,
 		MaxTools:          p.MaxTools,
@@ -115,6 +118,11 @@ func BuildPluginConfigFromPreset(p PluginPreset) PluginConfig {
 		Env:               maps.Clone(p.DefaultEnv),
 		SecretEnv:         maps.Clone(p.SecretEnv),
 		SecretHeaderEnv:   maps.Clone(p.SecretHeaderEnv),
+	}
+	if p.OAuth != nil {
+		oa := *p.OAuth
+		oa.Scopes = slices.Clone(p.OAuth.Scopes)
+		cfg.OAuth = &oa
 	}
 	if p.Bridge != nil {
 		b := *p.Bridge

@@ -45,6 +45,12 @@ func cmdPlugin(args []string) error {
 		return cmdPluginRemove(rest)
 	case "doctor":
 		return cmdPluginDoctor(rest)
+	case "login":
+		return cmdPluginLogin(rest)
+	case "logout":
+		return cmdPluginLogout(rest)
+	case "status":
+		return cmdPluginStatus(rest)
 	default:
 		printPluginUsage()
 		return fmt.Errorf("unknown plugin subcommand %q", sub)
@@ -52,7 +58,7 @@ func cmdPlugin(args []string) error {
 }
 
 func printPluginUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent plugin <catalog|list|add|enable|disable|remove|doctor> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent plugin <catalog|list|add|enable|disable|remove|doctor|login|logout|status> [flags]")
 }
 
 func cmdPluginCatalog(args []string) error {
@@ -149,9 +155,14 @@ func cmdPluginAdd(args []string) error {
 	maxTier := fs.String("max-tier", "", "Local risk tier ceiling (A, B, or C)")
 	timeoutSec := fs.Int("timeout", 0, "RPC timeout in seconds (5..600)")
 	maxTools := fs.Int("max-tools", 0, "Max tools exposed from this plugin (1..64)")
+	authMode := fs.String("auth-mode", "", "Auth mode override (none, secret_env, secret_header, oauth2)")
+	oauthClientID := fs.String("oauth-client-id", "", "Optional OAuth 2.1 client_id (leave empty for RFC 7591 DCR)")
+	oauthAuthServer := fs.String("oauth-auth-server", "", "Optional OAuth 2.1 authorization server issuer URL override")
+	oauthResource := fs.String("oauth-resource", "", "Optional RFC 8707 OAuth resource URI override")
 	bridgePort := fs.Int("port", 0, "Override app_bridge loopback port")
 	dbPath := fs.String("db-path", "", "Convenience replacement for <path-to-db> (e.g. sqlite preset)")
-	var extraArgs, envFlags, secretEnvFlags, includeFlags, excludeFlags, headerEnvFlags, originFlags stringSliceFlag
+	var extraArgs, envFlags, secretEnvFlags, includeFlags, excludeFlags, headerEnvFlags, originFlags, oauthScopes stringSliceFlag
+	fs.Var(&oauthScopes, "oauth-scope", "OAuth 2.1 scope to request (repeatable)")
 	fs.Var(&extraArgs, "arg", "Append/override command arg (repeatable; replaces preset args_template when specified)")
 	fs.Var(&envFlags, "env", "Non-secret child env override KEY=VALUE (repeatable)")
 	fs.Var(&secretEnvFlags, "secret-env", "Host secret env reference CHILD_KEY=HOST_ENV_NAME (repeatable)")
@@ -219,6 +230,30 @@ func cmdPluginAdd(args []string) error {
 	}
 	if *maxTools > 0 {
 		pcfg.MaxTools = *maxTools
+	}
+	if *authMode != "" {
+		normAuth, err := agent.NormalizePluginAuthMode(*authMode)
+		if err != nil {
+			return err
+		}
+		pcfg.AuthMode = normAuth
+	}
+	if *oauthClientID != "" || *oauthAuthServer != "" || *oauthResource != "" || len(oauthScopes) > 0 {
+		if pcfg.OAuth == nil {
+			pcfg.OAuth = &agent.PluginOAuthConfig{}
+		}
+		if *oauthClientID != "" {
+			pcfg.OAuth.ClientID = strings.TrimSpace(*oauthClientID)
+		}
+		if *oauthAuthServer != "" {
+			pcfg.OAuth.AuthServer = strings.TrimSpace(*oauthAuthServer)
+		}
+		if *oauthResource != "" {
+			pcfg.OAuth.Resource = strings.TrimSpace(*oauthResource)
+		}
+		if len(oauthScopes) > 0 {
+			pcfg.OAuth.Scopes = slices.Clone(oauthScopes)
+		}
 	}
 	if *bridgePort > 0 {
 		if pcfg.Bridge == nil {
@@ -418,7 +453,7 @@ func cmdPluginDoctor(args []string) error {
 	}
 	reports := make([]pluginDoctorEntry, 0, len(ids))
 	for _, id := range ids {
-		reports = append(reports, diagnosePlugin(id, cfg.Plugins[id]))
+		reports = append(reports, diagnosePluginWithDataDir(id, cfg.Plugins[id], cfg.DataDir))
 	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
@@ -443,6 +478,10 @@ func cmdPluginDoctor(args []string) error {
 }
 
 func diagnosePlugin(id string, pcfg agent.PluginConfig) pluginDoctorEntry {
+	return diagnosePluginWithDataDir(id, pcfg, "")
+}
+
+func diagnosePluginWithDataDir(id string, pcfg agent.PluginConfig, dataDir string) pluginDoctorEntry {
 	tr, err := agent.NormalizePluginTransport(pcfg.Transport)
 	entry := pluginDoctorEntry{ID: id, Enabled: pcfg.Enabled, Transport: tr, OK: true}
 	if err != nil {
@@ -454,21 +493,39 @@ func diagnosePlugin(id string, pcfg agent.PluginConfig) pluginDoctorEntry {
 		entry.OK = false
 		entry.Issues = append(entry.Issues, err.Error())
 	}
+	authMode, _ := agent.NormalizePluginAuthMode(pcfg.AuthMode)
 	if tr == agent.TransportStreamableHTTP {
 		if _, err := agent.ValidatePluginURL(pcfg.URL, pcfg.AllowedOrigins); err != nil {
 			entry.OK = false
 			entry.Issues = append(entry.Issues, err.Error())
 		}
-		headerKeys := make([]string, 0, len(pcfg.SecretHeaderEnv))
-		for hdr := range pcfg.SecretHeaderEnv {
-			headerKeys = append(headerKeys, hdr)
-		}
-		slices.Sort(headerKeys)
-		for _, hdr := range headerKeys {
-			envKey := pcfg.SecretHeaderEnv[hdr]
-			if val, ok := os.LookupEnv(strings.TrimSpace(envKey)); !ok || strings.TrimSpace(val) == "" {
+		if authMode == agent.PluginAuthOAuth2 {
+			store, sErr := agent.NewPluginOAuthStore(dataDir, nil)
+			if sErr != nil {
 				entry.OK = false
-				entry.Issues = append(entry.Issues, fmt.Sprintf("missing host env var %q for header %q", envKey, hdr))
+				entry.Issues = append(entry.Issues, sErr.Error())
+			} else if st, stErr := store.Status(id); stErr != nil {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, stErr.Error())
+			} else if st.Status == "not_logged_in" {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("oauth2 not logged in; run `graft-agent plugin login %s`", id))
+			} else if st.Status == "auth_expired" {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("oauth2 authentication expired; run `graft-agent plugin login %s`", id))
+			}
+		} else {
+			headerKeys := make([]string, 0, len(pcfg.SecretHeaderEnv))
+			for hdr := range pcfg.SecretHeaderEnv {
+				headerKeys = append(headerKeys, hdr)
+			}
+			slices.Sort(headerKeys)
+			for _, hdr := range headerKeys {
+				envKey := pcfg.SecretHeaderEnv[hdr]
+				if val, ok := os.LookupEnv(strings.TrimSpace(envKey)); !ok || strings.TrimSpace(val) == "" {
+					entry.OK = false
+					entry.Issues = append(entry.Issues, fmt.Sprintf("missing host env var %q for header %q", envKey, hdr))
+				}
 			}
 		}
 	} else {
@@ -514,4 +571,166 @@ func diagnosePlugin(id string, pcfg agent.PluginConfig) pluginDoctorEntry {
 		cancel()
 	}
 	return entry
+}
+
+func cmdPluginLogin(args []string) error {
+	fs := flag.NewFlagSet("plugin login", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	noBrowser := fs.Bool("no-browser", false, "Print authorization URL instead of launching browser")
+	timeoutSec := fs.Int("timeout", 180, "Browser callback timeout in seconds")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: graft-agent plugin login <id> [--config path] [--no-browser]")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	pcfg, ok := cfg.Plugins[id]
+	if !ok {
+		return fmt.Errorf("plugin %q not found in %s", id, *cfgPath)
+	}
+	store, err := agent.NewPluginOAuthStore(cfg.DataDir, nil)
+	if err != nil {
+		return err
+	}
+	opts := agent.PluginOAuthLoginOptions{
+		Timeout: time.Duration(*timeoutSec) * time.Second,
+		OnAuthorizeURL: func(u string) {
+			fmt.Printf("Open this URL in your browser to authorize plugin %q:\n  %s\n", id, u)
+		},
+	}
+	if *noBrowser {
+		opts.OpenBrowser = func(string) error { return nil }
+	}
+	rec, err := agent.LoginPluginOAuth(context.Background(), store, id, pcfg, opts)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("plugin %q logged in (issuer=%s, expires_at=%s)\n", id, rec.Issuer, rec.ExpiresAt.Format(time.RFC3339))
+	return nil
+}
+
+func cmdPluginLogout(args []string) error {
+	fs := flag.NewFlagSet("plugin logout", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: graft-agent plugin logout <id> [--config path]")
+	}
+	id := strings.TrimSpace(fs.Arg(0))
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg.Plugins[id]; !ok {
+		return fmt.Errorf("plugin %q not found in %s", id, *cfgPath)
+	}
+	store, err := agent.NewPluginOAuthStore(cfg.DataDir, nil)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := agent.LogoutPluginOAuth(ctx, store, id, nil); err != nil {
+		return err
+	}
+	fmt.Printf("plugin %q logged out (local OAuth credentials removed)\n", id)
+	return nil
+}
+
+type pluginStatusEntry struct {
+	ID         string    `json:"id"`
+	Enabled    bool      `json:"enabled"`
+	Transport  string    `json:"transport"`
+	AuthMode   string    `json:"auth_mode"`
+	Status     string    `json:"status"`
+	Issuer     string    `json:"issuer,omitempty"`
+	Scopes     []string  `json:"scopes,omitempty"`
+	HasRefresh bool      `json:"has_refresh,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at,omitempty"`
+	LastError  string    `json:"last_error,omitempty"`
+}
+
+func cmdPluginStatus(args []string) error {
+	fs := flag.NewFlagSet("plugin status", flag.ContinueOnError)
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
+	asJSON := fs.Bool("json", false, "Emit JSON status report")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 1 {
+		return errors.New("usage: graft-agent plugin status [<id>] [--config path] [--json]")
+	}
+	cfg, err := agent.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	if fs.NArg() == 1 {
+		target := strings.TrimSpace(fs.Arg(0))
+		if _, ok := cfg.Plugins[target]; !ok {
+			return fmt.Errorf("plugin %q not found in %s", target, *cfgPath)
+		}
+		ids = []string{target}
+	} else {
+		for id := range cfg.Plugins {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+	}
+	store, err := agent.NewPluginOAuthStore(cfg.DataDir, nil)
+	if err != nil {
+		return err
+	}
+	entries := make([]pluginStatusEntry, 0, len(ids))
+	for _, id := range ids {
+		pcfg := cfg.Plugins[id]
+		tr, _ := agent.NormalizePluginTransport(pcfg.Transport)
+		authMode, _ := agent.NormalizePluginAuthMode(pcfg.AuthMode)
+		ent := pluginStatusEntry{
+			ID:        id,
+			Enabled:   pcfg.Enabled,
+			Transport: tr,
+			AuthMode:  authMode,
+			Status:    "configured",
+		}
+		if authMode == agent.PluginAuthOAuth2 {
+			st, stErr := store.Status(id)
+			if stErr != nil {
+				ent.Status = "error"
+				ent.LastError = stErr.Error()
+			} else {
+				ent.Status = st.Status
+				ent.Issuer = st.Issuer
+				ent.Scopes = st.Scopes
+				ent.HasRefresh = st.HasRefresh
+				ent.ExpiresAt = st.ExpiresAt
+				ent.LastError = st.LastError
+			}
+		}
+		entries = append(entries, ent)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]any{"plugins": entries})
+	}
+	if len(entries) == 0 {
+		fmt.Println("No plugins configured.")
+		return nil
+	}
+	for _, e := range entries {
+		exp := ""
+		if !e.ExpiresAt.IsZero() {
+			exp = " expires=" + e.ExpiresAt.Format(time.RFC3339)
+		}
+		fmt.Printf("%-16s enabled=%-5v transport=%-15s auth=%-13s status=%s%s\n", e.ID, e.Enabled, e.Transport, e.AuthMode, e.Status, exp)
+	}
+	return nil
 }
