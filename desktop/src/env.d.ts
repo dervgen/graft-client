@@ -102,6 +102,44 @@ export interface GitAccountSummary {
   last_error?: string;
 }
 
+export interface PluginOAuthStatus {
+  plugin_id: string;
+  status: "not_logged_in" | "valid" | "expiring" | "auth_expired";
+  issuer?: string;
+  scopes?: string[];
+  has_refresh: boolean;
+  expires_at?: string;
+  updated_at?: string;
+  last_error?: string;
+}
+
+export interface LocalPluginSummary {
+  id: string;
+  enabled: boolean;
+  transport: string;
+  auth_mode: string;
+  max_tier: string;
+  url?: string;
+  command?: string;
+  preset_name?: string;
+  category?: string;
+  install_hint?: string;
+  oauth_status?: PluginOAuthStatus;
+}
+
+export interface PluginPresetSummary {
+  id: string;
+  name: string;
+  category: string;
+  verified_level: string;
+  transport: string;
+  description: string;
+  default_max_tier?: string;
+  default_url?: string;
+  auth_mode?: string;
+  install_hint?: string;
+}
+
 export interface OperationRecord {
   id: string;
   timestamp: string;
@@ -297,6 +335,12 @@ export interface GraftDesktopAPI {
   }) => Promise<GitAccountSummary>;
   verifyGitAccount: (id: string) => Promise<GitAccountSummary>;
   deleteGitAccount: (id: string) => Promise<{ ok: boolean }>;
+  listPlugins?: () => Promise<{ plugins: LocalPluginSummary[]; catalog: PluginPresetSummary[] }>;
+  addPluginPreset?: (id: string, input?: { auth_mode?: string }) => Promise<{ ok: boolean; id: string }>;
+  togglePlugin?: (id: string, enabled: boolean) => Promise<{ ok: boolean; id: string; enabled: boolean }>;
+  loginPluginOAuth?: (id: string) => Promise<{ ok: boolean; id: string; status: PluginOAuthStatus }>;
+  logoutPluginOAuth?: (id: string) => Promise<{ ok: boolean; id: string }>;
+  removePlugin?: (id: string) => Promise<{ ok: boolean; id: string }>;
   listOperations: (params?: {
     limit?: number;
     tool?: string;

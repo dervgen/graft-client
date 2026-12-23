@@ -1,6 +1,6 @@
 import type { AgentConfig, AutoUpdateConfig, AutoUpdateStatus, LoggingConfig, PairingSnapshot } from "./env";
 
-export type Tab = "overview" | "proposals" | "activity" | "resources" | "directories" | "git";
+export type Tab = "overview" | "proposals" | "plugins" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
 export type ThemePreference = "system" | "light" | "dark";
 export type ColorPalette = "indigo" | "teal" | "white" | "paper" | "sky" | "sage" | "rose";
@@ -59,6 +59,7 @@ export interface AgentStatus {
 export const TAB_TITLES: Record<Tab, string> = {
   overview: "Overview — graft-agent",
   proposals: "Config Proposals — graft-agent",
+  plugins: "MCP Plugins — graft-agent",
   activity: "Activity & Logs — graft-agent",
   resources: "Resources & Logging — graft-agent",
   directories: "Directory Access — graft-agent",

@@ -595,6 +595,22 @@ function registerIPC(): void {
   ipcMain.handle("graft:deleteGitAccount", (_ev, id: string) =>
     callLocalAPI("DELETE", `/local/v1/git-accounts/${encodeURIComponent(id)}`),
   );
+  ipcMain.handle("graft:listPlugins", () => callLocalAPI("GET", "/local/v1/plugins"));
+  ipcMain.handle("graft:addPluginPreset", (_ev, id: string, input?: { auth_mode?: string }) =>
+    callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/add`, input ?? {}),
+  );
+  ipcMain.handle("graft:togglePlugin", (_ev, id: string, enabled: boolean) =>
+    callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/toggle`, { enabled }),
+  );
+  ipcMain.handle("graft:loginPluginOAuth", (_ev, id: string) =>
+    callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/oauth/login`, {}),
+  );
+  ipcMain.handle("graft:logoutPluginOAuth", (_ev, id: string) =>
+    callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/oauth/logout`, {}),
+  );
+  ipcMain.handle("graft:removePlugin", (_ev, id: string) =>
+    callLocalAPI("DELETE", `/local/v1/plugins/${encodeURIComponent(id)}`),
+  );
   ipcMain.handle(
     "graft:listOperations",
     (_ev, params?: { limit?: number; tool?: string; status?: string; session_id?: string; q?: string }) => {
