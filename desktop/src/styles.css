@@ -836,6 +836,7 @@ pre,
   border-radius: var(--radius-full);
   border: 2px solid transparent;
   background: transparent;
+  font: inherit;
   cursor: pointer;
 }
 
