@@ -282,6 +282,7 @@ type AgentSummary struct {
 	HealthSnapshot       []HealthSnapshotItem        `json:"health_snapshot,omitempty"`
 	Dependencies         map[string]DependencyHealth `json:"dependencies,omitempty"`
 	WorkerStatus         *WorkerStatus               `json:"worker_status,omitempty"`
+	UpdateStatus         *UpdateStatusSummary        `json:"update_status,omitempty"`
 	DegradedCapabilities []string                    `json:"degraded_capabilities,omitempty"`
 	SealingPubkey        string                      `json:"sealing_pubkey,omitempty"`
 	DesiredConfigRev     int64                       `json:"desired_config_rev,omitempty"`
@@ -366,6 +367,7 @@ type AgentHeartbeatRequest struct {
 	HealthSnapshot      []HealthSnapshotItem        `json:"health_snapshot,omitempty"`
 	Dependencies        map[string]DependencyHealth `json:"dependencies,omitempty"`
 	WorkerStatus        *WorkerStatus               `json:"worker_status,omitempty"`
+	UpdateStatus        *UpdateStatusSummary        `json:"update_status,omitempty"`
 	RecentIncidents     []AgentIncident             `json:"recent_incidents,omitempty"`
 	LocalPolicyRevision int64                       `json:"local_policy_revision,omitempty"`
 	SealingPubkey       string                      `json:"sealing_pubkey,omitempty"`

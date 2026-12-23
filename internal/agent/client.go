@@ -105,6 +105,7 @@ type Runner struct {
 	onSecretPush         func(context.Context, protocol.SecretSealedPushEvent)
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	onUpdateHint         func(minVer, recVer string)
+	onServerCaps         func(map[string]any)
 	draining             atomic.Bool
 	drainGen             atomic.Uint64
 	tokenExpiresAt       time.Time
@@ -179,6 +180,14 @@ func (r *Runner) SetPluginHost(host *PluginHost) {
 func (r *Runner) SetPolicySyncHandler(fn func(protocol.PolicyDocument)) {
 	r.mu.Lock()
 	r.onPolicySync = fn
+	r.mu.Unlock()
+}
+
+// SetServerCapsHandler registers an optional callback invoked whenever a heartbeat response
+// carries dynamic server_caps (e.g. canary circuit-breaker update_paused hints).
+func (r *Runner) SetServerCapsHandler(fn func(map[string]any)) {
+	r.mu.Lock()
+	r.onServerCaps = fn
 	r.mu.Unlock()
 }
 
@@ -1249,7 +1258,10 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		r.hwCache = NewHardwareCache()
 	}
 	hwCache := r.hwCache
+	updateStateDir := r.remoteStateDir
+	onServerCaps := r.onServerCaps
 	r.mu.Unlock()
+	updateStatus := loadUpdateStatusSummary(updateStateDir, cfgSnap.DataDir, cfgSnap.EffectiveAutoUpdate().Track)
 	hb := protocol.AgentHeartbeatRequest{
 		Name:                cfgSnap.AgentName,
 		Version:             r.version,
@@ -1277,6 +1289,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		HealthSnapshot:      r.healthSnapshotItems(),
 		Dependencies:        depSnap,
 		WorkerStatus:        workerStat,
+		UpdateStatus:        updateStatus,
 		RecentIncidents:     recentInc,
 		LocalPolicyRevision: localRev,
 		SealingPubkey:       advPub,
@@ -1335,6 +1348,17 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	if hasCfgHandlers && resp.DesiredConfigRev > 0 && resp.DesiredConfigRev > r.AppliedConfigRevision() {
 		r.pullDesiredConfig(ctx, r.AppliedConfigRevision())
+	}
+	if len(resp.ServerCaps) > 0 {
+		if paused, _ := resp.ServerCaps["update_paused"].(bool); paused && r.logger != nil {
+			pausedVer, _ := resp.ServerCaps["update_paused_version"].(string)
+			r.logger.WarnContext(ctx, "console paused automatic update rollout via canary circuit breaker",
+				"paused_version", pausedVer,
+			)
+		}
+		if onServerCaps != nil {
+			onServerCaps(maps.Clone(resp.ServerCaps))
+		}
 	}
 }
 

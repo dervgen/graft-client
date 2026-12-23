@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/atomicfile"
 )
 
@@ -254,4 +255,102 @@ func (st UpdateState) Snapshot(cfg AutoUpdateConfig, currentVersion string) Upda
 		snap.UpdateAvailable = true
 	}
 	return snap
+}
+
+func normalizeUpdatePhase(phase, lastStatus string) string {
+	p := strings.ToLower(strings.TrimSpace(phase))
+	switch p {
+	case protocol.UpdatePhasePendingVerify, protocol.UpdatePhaseVerified, protocol.UpdatePhaseRolledBack:
+		return p
+	}
+	ls := strings.ToLower(strings.TrimSpace(lastStatus))
+	switch {
+	case strings.HasPrefix(ls, "deferred_"):
+		return protocol.UpdatePhaseDeferred
+	case ls == "error":
+		return protocol.UpdatePhaseFailed
+	case p == protocol.UpdatePhaseIdle:
+		return protocol.UpdatePhaseIdle
+	default:
+		return ""
+	}
+}
+
+// classifyUpdateErrorCode maps local update error strings or statuses into bounded,
+// path-free error codes so raw file paths and logs never leave the developer machine.
+func classifyUpdateErrorCode(lastError, lastStatus string) string {
+	ls := strings.ToLower(strings.TrimSpace(lastStatus))
+	if strings.HasPrefix(ls, "deferred_") || ls == "notify_readonly" || ls == "notify_managed_externally" {
+		return ls
+	}
+	raw := strings.ToLower(strings.TrimSpace(lastError))
+	if raw == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(raw, "signature") || strings.Contains(raw, "ed25519") || strings.Contains(raw, "pubkey"):
+		return "e_signature_invalid"
+	case strings.Contains(raw, "sha256") || strings.Contains(raw, "checksum") || strings.Contains(raw, "digest"):
+		return "e_checksum_mismatch"
+	case strings.Contains(raw, "timeout") || strings.Contains(raw, "deadline"):
+		return "e_update_timeout"
+	case strings.Contains(raw, "disk") || strings.Contains(raw, "space"):
+		return "e_disk_low"
+	case strings.Contains(raw, "rollback") || strings.Contains(raw, "crash"):
+		return "e_verify_rollback"
+	case strings.Contains(raw, "permission") || strings.Contains(raw, "read-only") || strings.Contains(raw, "readonly"):
+		return "e_permission_denied"
+	case strings.Contains(raw, "config"):
+		return "e_config_invalid"
+	case strings.Contains(raw, "download") || strings.Contains(raw, "http") || strings.Contains(raw, "dial") || strings.Contains(raw, "tls"):
+		return "e_download_failed"
+	default:
+		return "e_update_failed"
+	}
+}
+
+// SummarizeUpdateState builds a sanitized, metadata-only protocol.UpdateStatusSummary
+// from persistent update_state.json for heartbeat reporting (PLAN-0027 W3-P1).
+// Never includes file paths, raw error logs, or secrets.
+func SummarizeUpdateState(st UpdateState, defaultTrack string) *protocol.UpdateStatusSummary {
+	track := protocol.SanitizeUpdateTrack(st.Track)
+	if track == "" {
+		track = protocol.SanitizeUpdateTrack(defaultTrack)
+	}
+	phase := normalizeUpdatePhase(st.Phase, st.LastStatus)
+	targetVer := strings.TrimSpace(st.ToVersion)
+	if targetVer == "" {
+		targetVer = strings.TrimSpace(st.LatestVersion)
+	}
+	errCode := classifyUpdateErrorCode(st.LastError, st.LastStatus)
+	failedCount := max(len(st.FailedVersions), st.CrashCount)
+
+	if phase == "" && targetVer == "" && errCode == "" && failedCount == 0 {
+		return nil
+	}
+	if phase == "" {
+		phase = protocol.UpdatePhaseIdle
+	}
+	return protocol.SanitizeUpdateStatus(&protocol.UpdateStatusSummary{
+		Track:         track,
+		Phase:         phase,
+		TargetVersion: targetVer,
+		LastErrorCode: errCode,
+		FailedCount:   failedCount,
+	})
+}
+
+func loadUpdateStatusSummary(stateDir, dataDir, defaultTrack string) *protocol.UpdateStatusSummary {
+	dir := strings.TrimSpace(stateDir)
+	if dir == "" && strings.TrimSpace(dataDir) != "" {
+		dir = filepath.Join(strings.TrimSpace(dataDir), "state")
+	}
+	if dir == "" {
+		return nil
+	}
+	st, err := LoadUpdateState(dir)
+	if err != nil {
+		return nil
+	}
+	return SummarizeUpdateState(st, defaultTrack)
 }

@@ -329,6 +329,10 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 			healthCodes = []string{protocol.HealthWorkerCrashLoop}
 		}
 		ws := s.WorkerStatus()
+		defaultTrack := protocol.DefaultUpdateTrack
+		if s.cfg.AutoUpdate != nil && strings.TrimSpace(s.cfg.AutoUpdate.Track) != "" {
+			defaultTrack = s.cfg.AutoUpdate.Track
+		}
 		hb := protocol.AgentHeartbeatRequest{
 			Version:         s.cfg.Version,
 			CapVer:          protocol.CapVerCurrent,
@@ -343,8 +347,12 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 				hb.Name = cfg.AgentName
 				hb.Labels = cfg.Labels
 				hb.NodeLabels = cloneStringMap(cfg.NodeLabels)
+				if s.cfg.AutoUpdate == nil {
+					defaultTrack = cfg.EffectiveAutoUpdate().Track
+				}
 			}
 		}
+		hb.UpdateStatus = loadUpdateStatusSummary(s.cfg.StateDir, "", defaultTrack)
 		bCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		var resp protocol.AgentHeartbeatResponse
