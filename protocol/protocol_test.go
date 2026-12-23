@@ -161,11 +161,14 @@ func TestStripANSIAndIdempotency(t *testing.T) {
 	if got != want {
 		t.Fatalf("StripANSI() = %q, want %q", got, want)
 	}
-	if !IsIdempotentTool("list_agents") || !IsIdempotentTool("read_file") || !IsIdempotentTool("inspect_file") {
+	if !IsIdempotentTool("list_agents") || !IsIdempotentTool("list_sessions") || !IsIdempotentTool("read_file") || !IsIdempotentTool("inspect_file") {
 		t.Fatal("expected read-only tools to be idempotent")
 	}
-	if IsIdempotentTool("edit_file") || IsIdempotentTool("run_command") || IsIdempotentTool("github_merge_pr") {
+	if IsIdempotentTool("edit_file") || IsIdempotentTool("run_command") || IsIdempotentTool("github_merge_pr") || IsIdempotentTool("close_session") {
 		t.Fatal("mutating tools must not be classified as idempotent")
+	}
+	if ErrCodeSessionQuotaExceeded != "E_SESSION_QUOTA_EXCEEDED" {
+		t.Fatalf("unexpected ErrCodeSessionQuotaExceeded: %q", ErrCodeSessionQuotaExceeded)
 	}
 }
 

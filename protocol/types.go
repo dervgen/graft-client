@@ -152,17 +152,18 @@ func (t SandboxTier) DefaultRunCommandTier() string {
 type ErrorCode string
 
 const (
-	ErrCodeAgentOffline       ErrorCode = "E_AGENT_OFFLINE"
-	ErrCodeAgentUnreachable   ErrorCode = "E_AGENT_UNREACHABLE"
-	ErrCodeAgentAmbiguous     ErrorCode = "E_AGENT_AMBIGUOUS"
-	ErrCodeAgentDisconnected  ErrorCode = "E_AGENT_DISCONNECTED"
-	ErrCodeAgentDenied        ErrorCode = "E_AGENT_DENIED"
-	ErrCodeApprovalDenied     ErrorCode = "E_APPROVAL_DENIED"
-	ErrCodeApprovalPending    ErrorCode = "E_APPROVAL_PENDING"
-	ErrCodeApprovalTimeout    ErrorCode = "E_APPROVAL_TIMEOUT"
-	ErrCodeSandboxTierBlocked ErrorCode = "E_SANDBOX_TIER_BLOCKED"
-	ErrCodeKilled             ErrorCode = "E_KILLED"
-	ErrCodePlanQuotaExceeded  ErrorCode = "E_PLAN_QUOTA_EXCEEDED"
+	ErrCodeAgentOffline         ErrorCode = "E_AGENT_OFFLINE"
+	ErrCodeAgentUnreachable     ErrorCode = "E_AGENT_UNREACHABLE"
+	ErrCodeAgentAmbiguous       ErrorCode = "E_AGENT_AMBIGUOUS"
+	ErrCodeAgentDisconnected    ErrorCode = "E_AGENT_DISCONNECTED"
+	ErrCodeAgentDenied          ErrorCode = "E_AGENT_DENIED"
+	ErrCodeApprovalDenied       ErrorCode = "E_APPROVAL_DENIED"
+	ErrCodeApprovalPending      ErrorCode = "E_APPROVAL_PENDING"
+	ErrCodeApprovalTimeout      ErrorCode = "E_APPROVAL_TIMEOUT"
+	ErrCodeSandboxTierBlocked   ErrorCode = "E_SANDBOX_TIER_BLOCKED"
+	ErrCodeKilled               ErrorCode = "E_KILLED"
+	ErrCodePlanQuotaExceeded    ErrorCode = "E_PLAN_QUOTA_EXCEEDED"
+	ErrCodeSessionQuotaExceeded ErrorCode = "E_SESSION_QUOTA_EXCEEDED"
 )
 
 // SSE event names emitted by graft-console to graft-agent and graft-web-plugin.
@@ -235,6 +236,16 @@ type HelloEvent struct {
 	ServerCaps              map[string]any `json:"server_caps,omitempty"`
 }
 
+// HardwareSummary describes non-sensitive host hardware characteristics reported by graft-agent.
+type HardwareSummary struct {
+	CPUCores  int    `json:"cpu_cores,omitempty"`
+	MemoryGB  int    `json:"memory_gb,omitempty"`
+	GPU       bool   `json:"gpu,omitempty"`
+	GPUVendor string `json:"gpu_vendor,omitempty"`
+	GPUModel  string `json:"gpu_model,omitempty"`
+	VRAMMB    int    `json:"vram_mb,omitempty"`
+}
+
 // AgentSummary is the public per-user summary of a connected or offline graft-agent.
 type AgentSummary struct {
 	ID                   string                      `json:"id"`
@@ -254,6 +265,8 @@ type AgentSummary struct {
 	Projects             []ProjectSummary            `json:"projects,omitempty"`
 	Workspaces           []WorkspaceBrief            `json:"workspaces,omitempty"`
 	Labels               []string                    `json:"labels,omitempty"`
+	NodeLabels           map[string]string           `json:"node_labels,omitempty"`
+	HardwareSummary      *HardwareSummary            `json:"hardware_summary,omitempty"`
 	ActiveCalls          int                         `json:"active_calls"`
 	RunningTasks         int                         `json:"running_tasks"`
 	FreeDiskBytes        uint64                      `json:"free_disk_bytes,omitempty"`
@@ -293,6 +306,8 @@ type DeviceCodeRequest struct {
 	Capabilities    AgentCapabilities `json:"capabilities,omitempty"`
 	RequestedScopes []string          `json:"requested_scopes,omitempty"`
 	Labels          []string          `json:"labels,omitempty"`
+	NodeLabels      map[string]string `json:"node_labels,omitempty"`
+	HardwareSummary *HardwareSummary  `json:"hardware_summary,omitempty"`
 	CapVer          int               `json:"cap_ver,omitempty"`
 	CapabilitiesExt []string          `json:"capabilities_ext,omitempty"`
 }
@@ -324,6 +339,7 @@ type DeviceTokenResponse struct {
 
 // AgentHeartbeatRequest reports live state from graft-agent to graft-console.
 type AgentHeartbeatRequest struct {
+	Name                string                      `json:"name,omitempty"`
 	Version             string                      `json:"version,omitempty"`
 	SandboxTier         SandboxTier                 `json:"sandbox_tier,omitempty"`
 	MaxMode             string                      `json:"max_mode,omitempty"`
@@ -334,6 +350,9 @@ type AgentHeartbeatRequest struct {
 	PluginTools         []PluginToolSummary         `json:"plugin_tools,omitempty"`
 	Projects            []ProjectSummary            `json:"projects,omitempty"`
 	Workspaces          []WorkspaceBrief            `json:"workspaces,omitempty"`
+	Labels              []string                    `json:"labels,omitempty"`
+	NodeLabels          map[string]string           `json:"node_labels,omitempty"`
+	HardwareSummary     *HardwareSummary            `json:"hardware_summary,omitempty"`
 	InFlightCallIDs     []string                    `json:"in_flight_call_ids,omitempty"`
 	RunningTaskIDs      []string                    `json:"running_task_ids,omitempty"`
 	FreeDiskBytes       uint64                      `json:"free_disk_bytes,omitempty"`
@@ -387,6 +406,8 @@ type AuthKeyRegisterRequest struct {
 	MaxMode          string            `json:"max_mode,omitempty"`
 	Capabilities     AgentCapabilities `json:"capabilities,omitempty"`
 	Labels           []string          `json:"labels,omitempty"`
+	NodeLabels       map[string]string `json:"node_labels,omitempty"`
+	HardwareSummary  *HardwareSummary  `json:"hardware_summary,omitempty"`
 	Ephemeral        bool              `json:"ephemeral,omitempty"`
 	OfflineGCSeconds int64             `json:"offline_gc_seconds,omitempty"`
 	CapVer           int               `json:"cap_ver,omitempty"`
@@ -637,7 +658,8 @@ func IsIdempotentTool(tool string) bool {
 		"ssh_list_targets",
 		"colab_list",
 		"fleet_inspect",
-		"select_agent":
+		"select_agent",
+		"list_sessions":
 		return true
 	default:
 		return false
