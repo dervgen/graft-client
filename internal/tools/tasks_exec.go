@@ -132,11 +132,17 @@ type reservedRunCommand struct {
 	releaseSlot  func()
 }
 
+// isReadOnlyBaseline reports whether ws is an immutable read-only HEAD baseline
+// that must never be mutated directly (RFC-0026).
+func isReadOnlyBaseline(ws workspace.Workspace) bool {
+	return ws.Immutable || ws.Kind.Normalized() == workspace.KindBaseline
+}
+
 func (e *Executor) checkExecWorkspaceState(ws workspace.Workspace, getErr error, ceiling workspace.PermissionMode, args map[string]any) ([]ReadOnlyDepMount, string, CallResult, bool) {
 	if getErr != nil {
 		return nil, "", errorResultWithCode(classifyWorkspaceOrPathError(getErr), "%s", getErr.Error()), false
 	}
-	if ws.Immutable {
+	if isReadOnlyBaseline(ws) {
 		return nil, "", errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), false
 	}
 	if !workspace.CapMode(ceiling, ws.Mode).Allows(workspace.ModeExec) {

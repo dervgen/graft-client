@@ -190,3 +190,53 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 		t.Fatalf("expected E_MODE_DENIED when DisableMCPFork=true, got %+v", disabledRes)
 	}
 }
+
+func TestBaselineKindAlwaysEnforcesReadOnlyHead(t *testing.T) {
+	ctx := context.Background()
+	baseDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(baseDir, "README.md"), []byte("head\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{
+		ID:        "wt_kind_base",
+		Repo:      "demo",
+		Branch:    "main",
+		Root:      baseDir,
+		Mode:      workspace.ModeExec,
+		Kind:      workspace.KindBaseline,
+		Immutable: false, // Even if Immutable is false, KindBaseline must stay read-only.
+	}); err != nil {
+		t.Fatal(err)
+	}
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry: reg,
+		MaxMode:  workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execSvc.Close()
+
+	// Read-only tools work directly on baseline HEAD.
+	if readRes := execSvc.Execute(ctx, "read_file", map[string]any{
+		"workspace_id": "wt_kind_base",
+		"path":         "README.md",
+	}, workspace.ModeExec); readRes.IsError {
+		t.Fatalf("read_file on KindBaseline failed: %s", readRes.Text)
+	}
+
+	// Mutating tools fail closed with ErrCodeBaselineImmutable.
+	if editRes := execSvc.Execute(ctx, "edit_file", map[string]any{
+		"workspace_id":   "wt_kind_base",
+		"path":           "README.md",
+		"create_content": "mutated",
+	}, workspace.ModeExec); !editRes.IsError || editRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+		t.Fatalf("expected ErrCodeBaselineImmutable on edit_file, got %+v", editRes)
+	}
+	if testRes := execSvc.Execute(ctx, "run_tests", map[string]any{
+		"workspace_id": "wt_kind_base",
+	}, workspace.ModeExec); !testRes.IsError || testRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+		t.Fatalf("expected ErrCodeBaselineImmutable on run_tests, got %+v", testRes)
+	}
+}
