@@ -136,15 +136,15 @@ type fakeDirtyBackend struct {
 }
 
 func (f fakeDirtyBackend) Kind() StorageBackendKind { return StorageBackendGitWorktree }
-func (f fakeDirtyBackend) Create(context.Context, WorktreeMaterializeRequest) (WorktreeMaterializeResult, error) {
-	return WorktreeMaterializeResult{}, nil
+func (f fakeDirtyBackend) Create(context.Context, WorktreeCreateSpec) (WorktreeMaterialized, error) {
+	return WorktreeMaterialized{}, nil
 }
 func (f fakeDirtyBackend) Remove(context.Context, ManagedWorktree, bool) error { return nil }
-func (f fakeDirtyBackend) Status(_ context.Context, wt ManagedWorktree) (WorktreeStatus, error) {
+func (f fakeDirtyBackend) Status(_ context.Context, wt ManagedWorktree) (WorktreeGitStatus, error) {
 	if f.dirtyByRoot[wt.Root] {
-		return WorktreeStatus{Dirty: true, DirtyFiles: 1}, nil
+		return WorktreeGitStatus{Dirty: true, DirtyFiles: 1}, nil
 	}
-	return WorktreeStatus{}, nil
+	return WorktreeGitStatus{}, nil
 }
 
 func TestTieredGC_DryRunTier4SkipsDirtyWorkdir(t *testing.T) {

@@ -222,10 +222,10 @@ func (a *workdirToolsAdapter) resolveSourceGitDir(sourceWSID, repo, alias string
 		return "", resolvedRepo, resolvedAlias
 	}
 	if resolvedRepo == "" {
-		resolvedRepo = ws.Name
+		resolvedRepo = ws.Repo
 	}
 	if resolvedAlias == "" {
-		resolvedAlias = ws.Name
+		resolvedAlias = workspace.PrimaryWorkspaceMountName(ws.Repo)
 	}
 	return ws.Root, resolvedRepo, resolvedAlias
 }

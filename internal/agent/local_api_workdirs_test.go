@@ -139,8 +139,12 @@ func TestLocalAPI_WorkdirsStrictValidation(t *testing.T) {
 	if err := SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
+	gitStore, err := NewGitHostStore(filepath.Join(tmp, "state"))
+	if err != nil {
+		t.Fatalf("NewGitHostStore: %v", err)
+	}
 	const tok = "test-local-api-token-0123456789"
-	srv, err := NewLocalAPIServer(cfgPath, tok, "1.8.0", true, nil)
+	srv, err := NewLocalAPIServer(cfgPath, tok, "1.8.0", true, gitStore)
 	if err != nil {
 		t.Fatalf("NewLocalAPIServer: %v", err)
 	}
@@ -252,8 +256,12 @@ func TestLocalAPI_WorkdirsUsesAttachedRuntimeAndRunningTaskGuard(t *testing.T) {
 	}
 	mgr.SetRunningTaskChecker(func(id string) bool { return id == wd.ID })
 
+	gitStore, err := NewGitHostStore(filepath.Join(tmp, "state"))
+	if err != nil {
+		t.Fatalf("NewGitHostStore: %v", err)
+	}
 	const tok = "test-local-api-token-attached-123"
-	srv, err := NewLocalAPIServer(cfgPath, tok, "1.8.0", true, nil)
+	srv, err := NewLocalAPIServer(cfgPath, tok, "1.8.0", true, gitStore)
 	if err != nil {
 		t.Fatalf("NewLocalAPIServer: %v", err)
 	}
