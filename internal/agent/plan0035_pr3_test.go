@@ -1,0 +1,100 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/workspace"
+)
+
+func TestMinimalSystemPkgInstallEnvStripsHostSecrets(t *testing.T) {
+	t.Setenv("NPM_TOKEN", "npm_secret_value")
+	t.Setenv("GITHUB_TOKEN", "ghp_secret_value")
+	t.Setenv("GRAFT_MASTER_KEY", "master_secret")
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	env := minimalSystemPkgInstallEnv("apt")
+	joined := strings.Join(env, "\n")
+	for _, secret := range []string{"NPM_TOKEN", "GITHUB_TOKEN", "GRAFT_MASTER_KEY", "npm_secret_value", "ghp_secret_value", "master_secret"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("minimalSystemPkgInstallEnv leaked secret %q in %v", secret, env)
+		}
+	}
+	if !strings.Contains(joined, "DEBIAN_FRONTEND=noninteractive") {
+		t.Fatalf("expected DEBIAN_FRONTEND=noninteractive for apt, got %v", env)
+	}
+	if !strings.Contains(joined, "PATH=/usr/bin:/bin") {
+		t.Fatalf("expected PATH preserved, got %v", env)
+	}
+}
+
+func TestPruneWorkdirsDryRunEnforcesOwnership(t *testing.T) {
+	stateDir := t.TempDir()
+	mgr, err := NewWorkdirManager(stateDir)
+	if err != nil {
+		t.Fatalf("NewWorkdirManager: %v", err)
+	}
+
+	now := time.Now().UTC()
+	expired := now.Add(-2 * time.Hour)
+
+	ctxA := tools.WithSessionOwner(context.Background(), tools.SessionOwner{SessionID: "sess-a"})
+	ctxB := tools.WithSessionOwner(context.Background(), tools.SessionOwner{SessionID: "sess-b"})
+
+	wdA, err := mgr.CreateWorkdir(ctxA, CreateWorkdirRequest{
+		Purpose: "session-a-expired",
+		Mode:    workspace.ModeExec,
+		TTL:     time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkdir A: %v", err)
+	}
+	wdB, err := mgr.CreateWorkdir(ctxB, CreateWorkdirRequest{
+		Purpose: "session-b-expired",
+		Mode:    workspace.ModeExec,
+		TTL:     time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkdir B: %v", err)
+	}
+
+	// Force both workdirs expired
+	mgr.mu.Lock()
+	a := mgr.workdirs[wdA.ID]
+	a.ExpiresAt = expired
+	mgr.workdirs[wdA.ID] = a
+	b := mgr.workdirs[wdB.ID]
+	b.ExpiresAt = expired
+	mgr.workdirs[wdB.ID] = b
+	mgr.mu.Unlock()
+
+	// Session B dry-run must NOT see Session A's workdir
+	dryRes, err := mgr.PruneWorkdirs(ctxB, now, PruneWorkdirsOptions{
+		DryRun:      true,
+		ExpiredOnly: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("PruneWorkdirs dry-run B: %v", err)
+	}
+	if len(dryRes.RemovedWorkdirs) != 1 || dryRes.RemovedWorkdirs[0] != wdB.ID {
+		t.Fatalf("Session B dry-run leaked or mismatched workdirs: got %v, want [%s]", dryRes.RemovedWorkdirs, wdB.ID)
+	}
+
+	// Live prune by Session B must match dry-run exactly and leave Session A intact
+	liveRes, err := mgr.PruneWorkdirs(ctxB, now, PruneWorkdirsOptions{
+		DryRun:      false,
+		ExpiredOnly: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("PruneWorkdirs live B: %v", err)
+	}
+	if len(liveRes.RemovedWorkdirs) != 1 || liveRes.RemovedWorkdirs[0] != wdB.ID {
+		t.Fatalf("Session B live prune mismatch: got %v, want [%s]", liveRes.RemovedWorkdirs, wdB.ID)
+	}
+	if _, err := mgr.GetWorkdir(wdA.ID); err != nil {
+		t.Fatalf("Session A workdir should remain intact after Session B prune, got err: %v", err)
+	}
+}

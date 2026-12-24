@@ -21,6 +21,7 @@ import (
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 const (
@@ -504,9 +505,8 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 			return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "unsupported package manager %q", item.PackageManager)
 		}
 		cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
-		if item.PackageManager == "apt" {
-			cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-		}
+		workspace.ConfigureCommandCancellation(cmd)
+		cmd.Env = minimalSystemPkgInstallEnv(item.PackageManager)
 		out, cErr := cmd.CombinedOutput()
 		if cErr != nil {
 			return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "%s failed: %s (%s)", cmdArgs[0], cErr.Error(), truncateSnippet(out, 512))
@@ -537,4 +537,23 @@ func mapUserSpaceToolchainNames(id string) []string {
 	default:
 		return nil
 	}
+}
+
+// minimalSystemPkgInstallEnv builds a minimal allowlisted environment for system package
+// managers (apt-get/dnf/brew) so sensitive host tokens/credentials are never inherited.
+func minimalSystemPkgInstallEnv(pkgManager string) []string {
+	allowKeys := []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM"}
+	env := make([]string, 0, len(allowKeys)+2)
+	for _, k := range allowKeys {
+		if v, ok := os.LookupEnv(k); ok && v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	switch pkgManager {
+	case "apt":
+		env = append(env, "DEBIAN_FRONTEND=noninteractive")
+	case "brew":
+		env = append(env, "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ANALYTICS=1")
+	}
+	return env
 }

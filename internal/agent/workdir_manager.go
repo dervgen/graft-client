@@ -895,21 +895,8 @@ func (m *WorkdirManager) DeleteWorkdir(
 
 	// Step 1: Pre-check all worktrees for dirty/unpushed before mutating anything.
 	if !force {
-		for _, wt := range wd.Worktrees {
-			b := m.backends[wt.Backend]
-			if b == nil {
-				b = gitWorktreeBackend{}
-			}
-			st, err := b.Status(ctx, wt)
-			if err != nil {
-				return ManagedWorkdir{}, err
-			}
-			if st.Dirty || st.UnpushedCommits > 0 {
-				return ManagedWorkdir{}, fmt.Errorf(
-					"%w: worktree %q in %q has %d dirty files and %d unpushed commits (pass force=true to override)",
-					ErrWorktreeDirty, wt.Alias, workdirID, st.DirtyFiles, st.UnpushedCommits,
-				)
-			}
+		if err := m.precheckWorkdirClean(ctx, wd); err != nil {
+			return ManagedWorkdir{}, err
 		}
 	}
 
@@ -995,12 +982,19 @@ func (m *WorkdirManager) PruneWorkdirs(
 		return candidates[i].ID < candidates[j].ID
 	})
 
+	callerOwner := tools.SessionOwnerFromContext(ctx)
 	for _, cand := range candidates {
+		if err := checkWorkdirOwner(cand, callerOwner); err != nil {
+			continue
+		}
 		if hasRunningTasks != nil && hasRunningTasks(cand.ID) {
 			continue
 		}
 		bytes := measureDirBytes(cand.Root)
 		if opts.DryRun {
+			if err := m.precheckWorkdirClean(ctx, cand); err != nil {
+				continue
+			}
 			res.RemovedWorkdirs = append(res.RemovedWorkdirs, cand.ID)
 			res.ReclaimedBytes += bytes
 			continue
@@ -1020,6 +1014,26 @@ func (m *WorkdirManager) PruneWorkdirs(
 	res.PrunedSnapshots = prunedSnaps
 	res.ReclaimedBytes += snapBytes
 	return res, err
+}
+
+func (m *WorkdirManager) precheckWorkdirClean(ctx context.Context, wd ManagedWorkdir) error {
+	for _, wt := range wd.Worktrees {
+		b := m.backends[wt.Backend]
+		if b == nil {
+			b = gitWorktreeBackend{}
+		}
+		st, err := b.Status(ctx, wt)
+		if err != nil {
+			return err
+		}
+		if st.Dirty || st.UnpushedCommits > 0 {
+			return fmt.Errorf(
+				"%w: worktree %q in %q has %d dirty files and %d unpushed commits (pass force=true to override)",
+				ErrWorktreeDirty, wt.Alias, wd.ID, st.DirtyFiles, st.UnpushedCommits,
+			)
+		}
+	}
+	return nil
 }
 
 // ResolveWorkdirMounts returns the ordered list of writable worktree mounts and read-only
