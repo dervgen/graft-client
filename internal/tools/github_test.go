@@ -65,12 +65,12 @@ func (f *fakeGitHubBridge) PostPRComment(_ context.Context, req GitHubPostPRComm
 }
 
 func TestGitHubCatalogAndToolGuards(t *testing.T) {
-	if got := len(Catalog(false)); got != 19 {
-		t.Fatalf("Catalog(false) len = %d, want 19", got)
+	if got := len(Catalog(false)); got != 26 {
+		t.Fatalf("Catalog(false) len = %d, want 26", got)
 	}
 	full := Catalog(true)
-	if len(full) != 27 {
-		t.Fatalf("Catalog(true) len = %d, want 27", len(full))
+	if len(full) != 40 {
+		t.Fatalf("Catalog(true) len = %d, want 40", len(full))
 	}
 	for _, spec := range full {
 		if spec.Annotations.Title == "" || spec.Annotations.ReadOnlyHint == nil || spec.Annotations.DestructiveHint == nil {

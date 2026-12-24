@@ -149,6 +149,7 @@ type RuntimeBridges struct {
 	GitLab         tools.GitHubBridge
 	GitHosts       *GitHostStore
 	InitEnv        tools.InitEnvBridge
+	DevEnv         tools.DevEnvBridge
 	RemoteRunner   tools.RemoteRunnerBridge
 	Wired          WiredBridges
 	EffectiveCaps  protocol.AgentCapabilities
@@ -425,6 +426,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if reg != nil {
 		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
 	}
+	devEnvBridge := newDevEnvBridgeAdapter(devMgr, stateDir, cfg.AllowSystemPkgInstall)
 	var sandboxLayout *SandboxLayout
 	var headSnapshots *HeadSnapshotStore
 	var storageCaps StorageCapabilities
@@ -538,6 +540,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		GitLab:         glBridge,
 		GitHosts:       gitHosts,
 		InitEnv:        initEnv,
+		DevEnv:         devEnvBridge,
 		RemoteRunner:   rrStore,
 		Wired:          wired,
 		EffectiveCaps:  EffectiveCapabilities(cfg.Capabilities, wired),
