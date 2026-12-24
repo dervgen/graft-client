@@ -86,6 +86,31 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 	if b1.RemoteRunner == nil {
 		t.Fatal("expected non-nil RemoteRunner bridge")
 	}
+	if b1.GomodCacheDir == "" || b1.ManagedToolchainProvider == nil || b1.AcquireCacheReadLock == nil {
+		t.Fatalf("expected devenv sandbox hooks to be wired, got gomod=%q tc=%v lock=%v",
+			b1.GomodCacheDir, b1.ManagedToolchainProvider != nil, b1.AcquireCacheReadLock != nil)
+	}
+	foundBazelRepo := false
+	foundBazelDist := false
+	foundBazelDisk := false
+	for _, cm := range b1.ReadOnlyCaches {
+		switch cm.EnvVar {
+		case "BAZEL_REPOSITORY_CACHE":
+			foundBazelRepo = cm.MountPath == "/var/lib/graft/cache/bazel/repo_cache"
+		case "BAZEL_DISTDIR":
+			foundBazelDist = cm.MountPath == "/var/lib/graft/cache/bazel/distdir"
+		case "BAZEL_DISK_CACHE":
+			foundBazelDisk = cm.MountPath == "/var/lib/graft/cache/bazel/disk_cache"
+		}
+	}
+	if !foundBazelRepo || !foundBazelDist || !foundBazelDisk {
+		t.Fatalf("expected Bazel ReadOnlyCaches to be wired, got %+v", b1.ReadOnlyCaches)
+	}
+	unlock := b1.AcquireCacheReadLock()
+	if unlock == nil {
+		t.Fatal("expected non-nil unlock closure from AcquireCacheReadLock")
+	}
+	unlock()
 	if targets, _ := b1.RemoteRunner.ListSSHTargets(); len(targets) != 0 {
 		t.Fatalf("expected empty initial SSH targets, got %+v", targets)
 	}

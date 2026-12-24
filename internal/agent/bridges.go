@@ -134,29 +134,33 @@ func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.I
 
 // RuntimeBridges holds persistent local stores and adapters wired into tools.Executor.
 type RuntimeBridges struct {
-	Sandbox        *SandboxLayout
-	HeadSnapshots  *HeadSnapshotStore
-	StorageCaps    StorageCapabilities
-	Workdirs       *WorkdirManager
-	WorkdirsBridge tools.WorkdirBridge
-	Notes          *workspace.NotesStore
-	Fleets         *workspace.FleetStore
-	Fleet          tools.FleetBridge
-	Reviews        *workspace.ReviewStore
-	Forker         tools.WorkspaceForker
-	MirrorLister   func(ctx context.Context) []string
-	GitHub         tools.GitHubBridge
-	GitLab         tools.GitHubBridge
-	GitHosts       *GitHostStore
-	InitEnv        tools.InitEnvBridge
-	DevEnv         tools.DevEnvBridge
-	RemoteRunner   tools.RemoteRunnerBridge
-	Wired          WiredBridges
-	EffectiveCaps  protocol.AgentCapabilities
-	UnwiredCaps    []string
-	ghLocal        *localGitHubBridge
-	glLocal        *localGitLabBridge
-	closeFn        func()
+	Sandbox                  *SandboxLayout
+	HeadSnapshots            *HeadSnapshotStore
+	StorageCaps              StorageCapabilities
+	Workdirs                 *WorkdirManager
+	WorkdirsBridge           tools.WorkdirBridge
+	Notes                    *workspace.NotesStore
+	Fleets                   *workspace.FleetStore
+	Fleet                    tools.FleetBridge
+	Reviews                  *workspace.ReviewStore
+	Forker                   tools.WorkspaceForker
+	MirrorLister             func(ctx context.Context) []string
+	GitHub                   tools.GitHubBridge
+	GitLab                   tools.GitHubBridge
+	GitHosts                 *GitHostStore
+	InitEnv                  tools.InitEnvBridge
+	DevEnv                   tools.DevEnvBridge
+	GomodCacheDir            string
+	ReadOnlyCaches           []tools.CacheMount
+	ManagedToolchainProvider func() (bindDirs []string, pathDirs []string)
+	AcquireCacheReadLock     func() func()
+	RemoteRunner             tools.RemoteRunnerBridge
+	Wired                    WiredBridges
+	EffectiveCaps            protocol.AgentCapabilities
+	UnwiredCaps              []string
+	ghLocal                  *localGitHubBridge
+	glLocal                  *localGitLabBridge
+	closeFn                  func()
 }
 
 // SetDependencyTracker attaches a shared DependencyTracker to local GitHub and GitLab bridges.
@@ -540,29 +544,43 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if workdirs != nil {
 		workdirsBridge = &workdirToolsAdapter{mgr: workdirs, reg: reg}
 	}
+	gomodCacheDir := devMgr.GomodCacheDir()
+	rawCaches := devMgr.SandboxCacheMounts()
+	roCaches := make([]tools.CacheMount, 0, len(rawCaches))
+	for _, sc := range rawCaches {
+		roCaches = append(roCaches, tools.CacheMount{
+			HostDir:   sc.HostDir,
+			MountPath: sc.MountPath,
+			EnvVar:    sc.EnvVar,
+		})
+	}
 	return RuntimeBridges{
-		Sandbox:        sandboxLayout,
-		HeadSnapshots:  headSnapshots,
-		StorageCaps:    storageCaps,
-		Workdirs:       workdirs,
-		WorkdirsBridge: workdirsBridge,
-		Notes:          notes,
-		Fleets:         fleets,
-		Fleet:          fleetIface,
-		Reviews:        reviews,
-		Forker:         forkerIface,
-		MirrorLister:   mirrorLister,
-		GitHub:         ghBridge,
-		GitLab:         glBridge,
-		GitHosts:       gitHosts,
-		InitEnv:        initEnv,
-		DevEnv:         devEnvBridge,
-		RemoteRunner:   rrStore,
-		Wired:          wired,
-		EffectiveCaps:  EffectiveCapabilities(cfg.Capabilities, wired),
-		UnwiredCaps:    UnwiredCapabilities(cfg.Capabilities, wired),
-		ghLocal:        ghLocal,
-		glLocal:        glLocal,
-		closeFn:        closeFn,
+		Sandbox:                  sandboxLayout,
+		HeadSnapshots:            headSnapshots,
+		StorageCaps:              storageCaps,
+		Workdirs:                 workdirs,
+		WorkdirsBridge:           workdirsBridge,
+		Notes:                    notes,
+		Fleets:                   fleets,
+		Fleet:                    fleetIface,
+		Reviews:                  reviews,
+		Forker:                   forkerIface,
+		MirrorLister:             mirrorLister,
+		GitHub:                   ghBridge,
+		GitLab:                   glBridge,
+		GitHosts:                 gitHosts,
+		InitEnv:                  initEnv,
+		DevEnv:                   devEnvBridge,
+		GomodCacheDir:            gomodCacheDir,
+		ReadOnlyCaches:           roCaches,
+		ManagedToolchainProvider: devMgr.SandboxToolchainDirs,
+		AcquireCacheReadLock:     devMgr.AcquireCacheReadLock,
+		RemoteRunner:             rrStore,
+		Wired:                    wired,
+		EffectiveCaps:            EffectiveCapabilities(cfg.Capabilities, wired),
+		UnwiredCaps:              UnwiredCapabilities(cfg.Capabilities, wired),
+		ghLocal:                  ghLocal,
+		glLocal:                  glLocal,
+		closeFn:                  closeFn,
 	}, nil
 }

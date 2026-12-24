@@ -433,11 +433,13 @@ func (m *Manager) writeWorkspaceBazelRC(ctx context.Context, root *os.Root, wsRo
 		cacheRoot = m.CacheDir()
 	}
 	fmt.Fprintf(&b, "build --disk_cache=%s/bazel/disk_cache\n", cacheRoot)
-	fmt.Fprintf(&b, "build --repository_cache=%s/bazel/repo_cache\n", cacheRoot)
-	fmt.Fprintf(&b, "build --distdir=%s/bazel/distdir\n", cacheRoot)
+	fmt.Fprintf(&b, "common --repository_cache=%s/bazel/repo_cache\n", cacheRoot)
+	fmt.Fprintf(&b, "common --distdir=%s/bazel/distdir\n", cacheRoot)
 	if !m.cfg.UseHostCachePaths {
-		// Sandboxed bwrap mounts shared caches read-only; disable local uploads so cache hits work without EROFS.
+		// Sandboxed bwrap mounts shared caches read-only; disable local uploads so cache hits work
+		// without EROFS, and redirect Bazel 9 repo_contents_cache to writable /tmp to avoid lock errors.
 		b.WriteString("build --noremote_upload_local_results\n")
+		b.WriteString("common --repo_contents_cache=/tmp/bazel-repo-contents\n")
 	}
 	if includeLLVM {
 		if clangPath, _ := m.LookupBinary("clang"); clangPath != "" {
