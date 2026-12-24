@@ -32,6 +32,11 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 
 func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
 	tmp := t.TempDir()
+	// Isolate default config/token/data lookup from any live agent running on the host.
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("LOCALAPPDATA", tmp)
 	cfgPath := filepath.Join(tmp, "agent.json")
 	allowedDir := filepath.Join(tmp, "projects")
 	if err := os.MkdirAll(allowedDir, 0o700); err != nil {
