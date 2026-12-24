@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -125,6 +126,13 @@ func validateNonSecretURL(label, raw string, allowGOPROXYList bool) (string, err
 		scheme := strings.ToLower(u.Scheme)
 		if scheme != "https" && (scheme != "http" || !isLoopbackHostname(u.Hostname())) {
 			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s must use https:// (or loopback http://)", label)
+		}
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+		if host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
+			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s host %q is disallowed (metadata)", label, host)
+		}
+		if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && envelope.IsDisallowedDialIP(ip) {
+			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s IP %q is disallowed (private/link-local/metadata)", label, host)
 		}
 	}
 	return v, nil
@@ -306,9 +314,9 @@ func (a *devenvBridgeAdapter) handleNetDiagnose(ctx context.Context, ecosystems 
 		results = append(results, entry)
 	}
 	return map[string]any{
-		"preset":      prof.Preset,
-		"proxy_used":  prof.HTTPSProxy != "" || prof.HTTPProxy != "",
-		"results":     results,
+		"preset":     prof.Preset,
+		"proxy_used": prof.HTTPSProxy != "" || prof.HTTPProxy != "",
+		"results":    results,
 	}
 }
 
@@ -334,11 +342,56 @@ func (a *devenvBridgeAdapter) probeClientForProfile(prof devEnvPersistedProfile)
 		}
 		return nil, nil
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = proxyFn
+	// Preserve the SSRF-hardened DialContext from envelope.NewSafeHTTPClient (PLAN-0035 P1-4)
+	// instead of cloning http.DefaultTransport, while permitting explicitly configured loopback proxies.
+	var baseTr *http.Transport
+	if a.httpClient != nil {
+		if t, ok := a.httpClient.Transport.(*http.Transport); ok && t != nil {
+			baseTr = t.Clone()
+		}
+	}
+	if baseTr == nil {
+		if t, ok := envelope.NewSafeHTTPClient(devEnvProbeTTL).Transport.(*http.Transport); ok && t != nil {
+			baseTr = t.Clone()
+		} else {
+			baseTr = http.DefaultTransport.(*http.Transport).Clone()
+		}
+	}
+	allowedLoopbackProxies := map[string]struct{}{}
+	for _, rawProxy := range []string{prof.HTTPProxy, prof.HTTPSProxy} {
+		if rawProxy == "" {
+			continue
+		}
+		if pu, err := url.Parse(rawProxy); err == nil && pu != nil && isLoopbackHostname(pu.Hostname()) {
+			port := pu.Port()
+			if port == "" {
+				if strings.EqualFold(pu.Scheme, "https") {
+					port = "443"
+				} else {
+					port = "80"
+				}
+			}
+			allowedLoopbackProxies[net.JoinHostPort(strings.ToLower(pu.Hostname()), port)] = struct{}{}
+		}
+	}
+	safeDial := baseTr.DialContext
+	loopbackDialer := &net.Dialer{Timeout: devEnvProbeTTL}
+	baseTr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if _, ok := allowedLoopbackProxies[strings.ToLower(addr)]; ok {
+			host, _, err := net.SplitHostPort(addr)
+			if err == nil && isLoopbackHostname(host) {
+				return loopbackDialer.DialContext(ctx, network, addr)
+			}
+		}
+		if safeDial != nil {
+			return safeDial(ctx, network, addr)
+		}
+		return nil, errors.New("refusing direct dial without SSRF-safe dialer")
+	}
+	baseTr.Proxy = proxyFn
 	return &http.Client{
 		Timeout:   devEnvProbeTTL,
-		Transport: tr,
+		Transport: baseTr,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
