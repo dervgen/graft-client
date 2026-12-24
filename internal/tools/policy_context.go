@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"path"
+	"strings"
 	"sync"
 
 	"github.com/dervgen/graft-common/configspec"
@@ -109,8 +111,37 @@ func AllowPlaintextOrBlock(ctx context.Context) bool {
 	return pol != nil && pol.PlaintextSecrets == "warn_and_allow"
 }
 
+var immutableAgentSecretNames = map[string]bool{
+	"agent.token":        true,
+	"sealing.key":        true,
+	"git-hosts.enc":      true,
+	"console-cookie.key": true,
+	"master.key":         true,
+}
+
+func isImmutableAgentSecretPath(target string) bool {
+	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(target)), "\\", "/")
+	if norm == "" {
+		return false
+	}
+	base := path.Base(norm)
+	if immutableAgentSecretNames[base] || strings.HasPrefix(base, "auth-keys") {
+		return true
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if immutableAgentSecretNames[seg] || strings.HasPrefix(seg, "auth-keys") {
+			return true
+		}
+	}
+	return false
+}
+
 // AllowSensitivePathOrWarn returns true when a workspace-scoped sensitive file may be accessed with a warning.
+// graft-agent's own credential files remain permanently blocked even under UX-first posture.
 func AllowSensitivePathOrWarn(ctx context.Context, target string) bool {
+	if isImmutableAgentSecretPath(target) {
+		return false
+	}
 	pol := ExecutionPolicyFromContext(ctx)
 	if pol == nil || pol.WorkspaceSensitiveFiles != "warn_and_allow" {
 		return false

@@ -40,6 +40,20 @@ func TestExecutionPolicyHelpers(t *testing.T) {
 	if !AllowSensitivePathOrWarn(ctx, ".env") {
 		t.Fatal("expected ux_first to allow workspace sensitive path with warning")
 	}
+	// Immutable graft-agent credential files remain permanently blocked even under UX-first posture.
+	for _, imm := range []string{
+		"agent.token",
+		"state/sealing.key",
+		"dir\\git-hosts.enc",
+		"AGENT.TOKEN",
+		"console-cookie.key",
+		"auth-keys.json",
+		"master.key",
+	} {
+		if AllowSensitivePathOrWarn(ctx, imm) {
+			t.Fatalf("expected immutable agent secret %q to stay blocked even in ux_first", imm)
+		}
+	}
 	if !AllowProtectedBranchOrWarn(ctx, "main") {
 		t.Fatal("expected ux_first to allow protected branch op with warning")
 	}
