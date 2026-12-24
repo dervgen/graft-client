@@ -285,7 +285,7 @@ wait "${AGENT_PID}" 2>/dev/null || true
 | **Pro** | **5** / **5** | **5** | $9.9 | 按订阅周期 | **不限量** |
 | **Ultra**（隐藏 / 未来不限） | **不限量** | **不限量** | 按内部方案 | 按订阅周期 | **不限量** |
 
-超过套餐 Agent 上限、并发 MCP Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的接入并返回升级/释放提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。MCP `list_sessions` / `close_session` 与控制台带外释放入口正按控制面 `PLAN-0026` 推进落地。
+超过套餐 Agent 上限、并发活跃 MCP Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的接入并返回升级/释放提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。默认仅 **5 分钟内有更新**的会话计入活跃并发配额（空闲会话保留至 6 小时但不占槽位）；可通过 `list_sessions(status="active")`、`close_session` 或控制台 `/console/app`（及 `?tab=sessions`）随时核对和释放。
 
 ---
 
