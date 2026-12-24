@@ -245,13 +245,44 @@ func TestInitWorkspaceEnv_BazelRCAndGitExclude(t *testing.T) {
 	rcText := string(rcBytes)
 	for _, want := range []string{
 		"https://bcr.bazel.build",
-		"--disk_cache=/var/lib/graft/cache/bazel/disk_cache",
-		"--distdir=/var/lib/graft/cache/bazel/distdir",
-		"--noremote_upload_local_results",
+		"build --disk_cache=/var/lib/graft/cache/bazel/disk_cache",
+		"common --repository_cache=/var/lib/graft/cache/bazel/repo_cache",
+		"common --distdir=/var/lib/graft/cache/bazel/distdir",
+		"build --noremote_upload_local_results",
+		"common --repo_contents_cache=/tmp/bazel-repo-contents",
 	} {
 		if !strings.Contains(rcText, want) {
 			t.Fatalf(".bazelrc.user missing %q:\n%s", want, rcText)
 		}
+	}
+
+	// Host-cache mode uses direct host paths and must not inject sandbox-only overrides.
+	hostWsDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(hostWsDir, "MODULE.bazel"), []byte("module(name = \"host_demo\")\n"), 0o644)
+	hostMgr, err := NewManager(Config{DataDir: dataDir, UseHostCachePaths: true})
+	if err != nil {
+		t.Fatalf("NewManager(host): %v", err)
+	}
+	if _, err := hostMgr.InitWorkspaceEnv(context.Background(), InitWorkspaceRequest{
+		WorkspaceID:   "ws_host_demo",
+		WorkspaceRoot: hostWsDir,
+		Profiles:      []string{"bazel"},
+		Prewarm:       false,
+	}); err != nil {
+		t.Fatalf("InitWorkspaceEnv(host): %v", err)
+	}
+	hostRCBytes, err := os.ReadFile(filepath.Join(hostWsDir, ".bazelrc.user"))
+	if err != nil {
+		t.Fatalf("read host .bazelrc.user: %v", err)
+	}
+	hostRCText := string(hostRCBytes)
+	for _, forbid := range []string{"--noremote_upload_local_results", "--repo_contents_cache=/tmp/bazel-repo-contents"} {
+		if strings.Contains(hostRCText, forbid) {
+			t.Fatalf("host .bazelrc.user unexpectedly contains %q:\n%s", forbid, hostRCText)
+		}
+	}
+	if !strings.Contains(hostRCText, "common --repository_cache="+hostMgr.CacheDir()+"/bazel/repo_cache") {
+		t.Fatalf("host .bazelrc.user missing host repository_cache:\n%s", hostRCText)
 	}
 
 	excludeBytes, err := os.ReadFile(filepath.Join(wsDir, ".git", "info", "exclude"))

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -198,8 +199,9 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--ro-bind-try", "/lib64", "/lib64",
 		"--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
 		"--ro-bind-try", "/etc/ssl/certs", "/etc/ssl/certs",
-		"--ro-bind-try", "/usr/local/go", "/usr/local/go",
+		"--ro-bind-try", "/etc/os-release", "/etc/os-release",
 	)
+	args = append(args, usrLocalGoRoBindArgs("/usr/local/go", runtime.GOOS)...)
 
 	for _, dir := range opts.ManagedToolchainDirs {
 		cleanDir := filepath.Clean(strings.TrimSpace(dir))
@@ -224,6 +226,7 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		args = append(args, "--ro-bind-try", opts.GomodCacheDir, gomodTarget)
 	}
 	var cacheEnvArgs []string
+	bazelSystemRCBound := false
 	for _, cm := range opts.Caches {
 		hostDir := strings.TrimSpace(cm.HostDir)
 		mountPath := strings.TrimSpace(cm.MountPath)
@@ -231,6 +234,13 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 			continue
 		}
 		args = append(args, "--ro-bind-try", hostDir, mountPath)
+		if !bazelSystemRCBound && strings.TrimSpace(cm.EnvVar) == "BAZEL_DISK_CACHE" {
+			candRC := filepath.Join(filepath.Dir(filepath.Clean(hostDir)), "sandbox.bazelrc")
+			if info, statErr := os.Lstat(candRC); statErr == nil && info.Mode().IsRegular() {
+				args = append(args, "--ro-bind-try", candRC, "/etc/bazel.bazelrc")
+				bazelSystemRCBound = true
+			}
+		}
 		if envName := strings.TrimSpace(cm.EnvVar); envName != "" {
 			cacheEnvArgs = append(cacheEnvArgs, "--setenv", envName, mountPath)
 		}
@@ -347,6 +357,8 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--clearenv",
 		"--setenv", "PATH", sandboxPATH,
 		"--setenv", "HOME", "/tmp",
+		"--setenv", "USER", "sandbox",
+		"--setenv", "LOGNAME", "sandbox",
 		"--setenv", "TMPDIR", "/tmp",
 		"--setenv", "XDG_CACHE_HOME", "/tmp/xdg-cache",
 		"--setenv", "NO_COLOR", "1",
@@ -375,6 +387,22 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 	args = append(args, "--")
 	args = append(args, opts.Argv...)
 	return args, nil
+}
+
+func usrLocalGoRoBindArgs(hostPath, goos string) []string {
+	info, err := os.Lstat(hostPath)
+	if err == nil {
+		// Never blindly --ro-bind-try a symlinked /usr/local/go (e.g. pointing into mode 0700 /root);
+		// bwrap dereferences it against /newroot and fails. resolveLinuxToolchainPlan traces valid targets safely.
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil
+		}
+		return []string{"--ro-bind-try", hostPath, hostPath}
+	}
+	if goos != "linux" {
+		return []string{"--ro-bind-try", hostPath, hostPath}
+	}
+	return nil
 }
 
 func buildBwrapArgsWithCommands(wsRoot, gomodCacheDir string, caches []CacheMount, allowedCommands, argv []string) ([]string, error) {

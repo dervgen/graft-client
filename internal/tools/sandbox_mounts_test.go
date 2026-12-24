@@ -458,4 +458,146 @@ func TestEffectiveSandboxTmpfsBytesAutoScalesForBazel(t *testing.T) {
 	if got := EffectiveSandboxTmpfsBytes(wsBazel, []string{"bazel", "build"}, 123456789); got != 123456789 {
 		t.Fatalf("explicit tmpfs override = %d, want 123456789", got)
 	}
+
+	cacheParent := t.TempDir()
+	diskCache := filepath.Join(cacheParent, "disk_cache")
+	if err := os.MkdirAll(diskCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sbRC := filepath.Join(cacheParent, "sandbox.bazelrc")
+	if err := os.WriteFile(sbRC, []byte("common --repo_contents_cache=/tmp/bazel-repo-contents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot: wsBazel,
+		Caches: []CacheMount{
+			{
+				HostDir:   diskCache,
+				MountPath: "/var/lib/graft/cache/bazel/disk_cache",
+				EnvVar:    "BAZEL_DISK_CACHE",
+			},
+			{
+				HostDir:   diskCache,
+				MountPath: "/var/lib/graft/cache/bazel/disk_cache_dup",
+				EnvVar:    "BAZEL_DISK_CACHE",
+			},
+		},
+		Argv: []string{"bazel", "version"},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--setenv USER sandbox",
+		"--setenv LOGNAME sandbox",
+		"--ro-bind-try /etc/os-release /etc/os-release",
+		"--ro-bind-try " + sbRC + " /etc/bazel.bazelrc",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected bwrap args to contain %q\ngot: %s", want, joined)
+		}
+	}
+	if gotCount := strings.Count(joined, "/etc/bazel.bazelrc"); gotCount != 1 {
+		t.Fatalf("expected /etc/bazel.bazelrc to be bound exactly once, got %d in %s", gotCount, joined)
+	}
+}
+
+func TestBuildBwrapArgsRejectsSymlinkedSandboxBazelRC(t *testing.T) {
+	wsBazel := t.TempDir()
+	cacheParent := t.TempDir()
+	diskCache := filepath.Join(cacheParent, "disk_cache")
+	if err := os.MkdirAll(diskCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretTarget := filepath.Join(t.TempDir(), "secret.conf")
+	if err := os.WriteFile(secretTarget, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symRC := filepath.Join(cacheParent, "sandbox.bazelrc")
+	if err := os.Symlink(secretTarget, symRC); err != nil {
+		t.Skipf("symlink creation unavailable on this OS/user: %v", err)
+	}
+	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot: wsBazel,
+		Caches: []CacheMount{
+			{
+				HostDir:   diskCache,
+				MountPath: "/var/lib/graft/cache/bazel/disk_cache",
+				EnvVar:    "BAZEL_DISK_CACHE",
+			},
+		},
+		Argv: []string{"bazel", "version"},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "/etc/bazel.bazelrc") || strings.Contains(joined, secretTarget) {
+		t.Fatalf("symlinked sandbox.bazelrc must not be mounted into bwrap: %s", joined)
+	}
+}
+
+func TestUsrLocalGoRoBindArgsSkipsSymlinkAndMissingOnLinux(t *testing.T) {
+	realDir := filepath.Join(t.TempDir(), "go-real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := usrLocalGoRoBindArgs(realDir, "linux"); strings.Join(got, " ") != "--ro-bind-try "+realDir+" "+realDir {
+		t.Fatalf("real dir bind args = %v", got)
+	}
+	missing := filepath.Join(t.TempDir(), "missing-go")
+	if got := usrLocalGoRoBindArgs(missing, "linux"); len(got) != 0 {
+		t.Fatalf("missing path on linux should skip bind, got %v", got)
+	}
+	if got := usrLocalGoRoBindArgs(missing, "windows"); len(got) != 3 {
+		t.Fatalf("non-linux missing path should preserve cross-platform arg shape, got %v", got)
+	}
+	symGo := filepath.Join(t.TempDir(), "go-link")
+	if err := os.Symlink(realDir, symGo); err != nil {
+		t.Skipf("symlink creation unavailable on this OS/user: %v", err)
+	}
+	if got := usrLocalGoRoBindArgs(symGo, "linux"); len(got) != 0 {
+		t.Fatalf("symlinked /usr/local/go must be skipped so bwrap does not fail on /newroot dereference, got %v", got)
+	}
+}
+
+func TestBwrapSandboxInjectsUserAndOSRelease(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only bwrap integration test")
+	}
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("bwrap not installed")
+	}
+	wsDir := t.TempDir()
+	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot: wsDir,
+		Argv:   []string{"env"},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
+	}
+	bwrapBin, _ := exec.LookPath("bwrap")
+	out, err := exec.Command(bwrapBin, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("bwrap env failed: %v\n%s", err, string(out))
+	}
+	envText := string(out)
+	for _, want := range []string{"USER=sandbox", "LOGNAME=sandbox", "HOME=/tmp"} {
+		if !strings.Contains(envText, want) {
+			t.Fatalf("bwrap env missing %q:\n%s", want, envText)
+		}
+	}
+	if _, statErr := os.Stat("/etc/os-release"); statErr == nil {
+		osArgs, argErr := BuildBwrapArgsWithOptions(SandboxOptions{
+			WSRoot: wsDir,
+			Argv:   []string{"ls", "/etc/os-release"},
+		})
+		if argErr != nil {
+			t.Fatal(argErr)
+		}
+		if osOut, osErr := exec.Command(bwrapBin, osArgs...).CombinedOutput(); osErr != nil {
+			t.Fatalf("expected /etc/os-release to be readable inside bwrap: %v\n%s", osErr, string(osOut))
+		}
+	}
 }
