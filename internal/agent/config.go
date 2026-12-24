@@ -68,6 +68,7 @@ type Config struct {
 	DataDir                 string                     `json:"data_dir,omitempty"`
 	MaxMode                 string                     `json:"max_mode"`
 	AllowUnsandboxed        bool                       `json:"allow_unsandboxed_exec,omitempty"`
+	AllowSystemPkgInstall   bool                       `json:"allow_system_pkg_install,omitempty"`
 	AllowRemoteView         *bool                      `json:"allow_remote_view,omitempty"`
 	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
 	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`

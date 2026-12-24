@@ -1,0 +1,395 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/dervgen/graft-common/gitx"
+	"github.com/dervgen/graft-common/workspace"
+)
+
+const (
+	maxGitManagePaths      = 256
+	maxGitManageMsgBytes   = 16 << 10
+	maxGitManageOutputSize = 256 << 10
+	gitManageTimeout       = 30 * time.Second
+)
+
+var validGitManageActions = map[string]bool{
+	"branch_list":   true,
+	"branch_create": true,
+	"branch_switch": true,
+	"branch_delete": true,
+	"stage":         true,
+	"unstage":       true,
+	"commit":        true,
+	"stash_push":    true,
+	"stash_list":    true,
+	"stash_pop":     true,
+	"stash_drop":    true,
+	"cherry_pick":   true,
+	"revert":        true,
+	"reset":         true,
+	"tag_create":    true,
+	"tag_delete":    true,
+	"fetch":         true,
+	"pull":          true,
+}
+
+func isProtectedLocalBranch(branch string) bool {
+	b := strings.ToLower(strings.TrimSpace(branch))
+	return b == "" || b == "main" || b == "master" || b == "trunk"
+}
+
+func isSafeLocalTagName(tag string) bool {
+	t := strings.TrimSpace(tag)
+	if t == "" || len(t) > 128 || strings.HasPrefix(t, "-") || strings.Contains(t, "..") || strings.ContainsAny(t, " \t\r\n\x00~^:?*[\\") {
+		return false
+	}
+	return workspace.IsSafeGitRef(t)
+}
+
+func isSafeStashRef(ref string) bool {
+	r := strings.TrimSpace(ref)
+	if r == "" {
+		return true
+	}
+	if !strings.HasPrefix(r, "stash@{") || !strings.HasSuffix(r, "}") {
+		return false
+	}
+	idx := r[len("stash@{") : len(r)-1]
+	if idx == "" {
+		return false
+	}
+	for _, ch := range idx {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveToolWorkspaceRoot resolves either a standalone workspace root or an RFC-0026
+// multi-repo workdir mount when workdir_id is provided (enforcing session ownership).
+func (e *Executor) resolveToolWorkspaceRoot(ctx context.Context, ws workspace.Workspace, args map[string]any) (string, string, CallResult, bool) {
+	wdID := strings.TrimSpace(optionalString(args, "workdir_id", ""))
+	if wdID == "" {
+		return ws.Root, "", CallResult{}, true
+	}
+	if e.cfg.Workdirs == nil {
+		return "", wdID, errorResultWithCode(ErrCodeWorkdirNotFound, "workdir manager is not configured"), false
+	}
+	if err := e.cfg.Workdirs.CheckWorkdirAccess(ctx, wdID); err != nil {
+		return "", wdID, errorResultWithCode(classifyWorkdirToolError(err), "%s", err.Error()), false
+	}
+	alias := strings.TrimSpace(optionalString(args, "repo_alias", ""))
+	if alias == "" {
+		alias = strings.TrimSpace(optionalString(args, "repo", ""))
+	}
+	spec, err := e.cfg.Workdirs.ResolveWorkdirSandbox(wdID, alias)
+	if err != nil {
+		return "", wdID, errorResultWithCode(classifyWorkdirToolError(err), "%s", err.Error()), false
+	}
+	for _, m := range spec.Mounts {
+		if (alias == "" && !m.ReadOnly) || (alias != "" && m.Alias == alias) {
+			if m.ReadOnly {
+				return "", wdID, errorResultWithCode(ErrCodeHeadImmutable, "workdir mount %q is read-only", m.Alias), false
+			}
+			return m.HostRoot, wdID, CallResult{}, true
+		}
+	}
+	return "", wdID, errorResultWithCode(ErrCodeWorkdirNotFound, "writable mount %q not found in workdir %q", alias, wdID), false
+}
+
+func runSafeHostGit(ctx context.Context, dir string, args ...string) (string, string, error) {
+	cmdArgs := append(gitx.SafeBaseArgs(), "-c", "http.followRedirects=false")
+	cmdArgs = append(cmdArgs, args...)
+	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
+	cmd.Dir = dir
+	cmd.Env = append(cleanGitEnv(), "GIT_TERMINAL_PROMPT=0")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxGitManageOutputSize}
+	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxGitManageOutputSize}
+	err := cmd.Run()
+	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
+}
+
+func cleanGitEnv() []string {
+	out := make([]string, 0, 8)
+	for _, kv := range []string{
+		"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT",
+	} {
+		if v := lookupEnvTrim(kv); v != "" {
+			out = append(out, kv+"="+v)
+		}
+	}
+	return out
+}
+
+type limitedBuffer struct {
+	buf       *bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len() >= l.max {
+		l.truncated = true
+		return len(p), nil
+	}
+	rem := l.max - l.buf.Len()
+	if len(p) > rem {
+		l.truncated = true
+		_, _ = l.buf.Write(p[:rem])
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
+	action, err := requiredString(args, "action")
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	if !validGitManageActions[action] {
+		return errorResultWithCode(ErrCodeInvalidParams, "unsupported git_manage action %q", action)
+	}
+
+	unlock := e.cfg.Registry.Lock(ws.ID)
+	defer unlock()
+
+	wsRoot, wdID, errRes, ok := e.resolveToolWorkspaceRoot(ctx, ws, args)
+	if !ok {
+		return errRes
+	}
+	if action != "branch_list" && action != "stash_list" && e.HasRunningTask(ws.ID) {
+		return errorResultWithCode(ErrCodeBusyTask, "workspace %q has an active command task; wait or cancel before git_manage(%s)", ws.ID, action)
+	}
+	if wdID != "" && action != "branch_list" && action != "stash_list" && e.HasRunningTask(wdID) {
+		return errorResultWithCode(ErrCodeBusyTask, "workdir %q has an active command task; wait or cancel before git_manage(%s)", wdID, action)
+	}
+
+	gitCtx, cancel := context.WithTimeout(ctx, gitManageTimeout)
+	defer cancel()
+
+	branch := strings.TrimSpace(optionalString(args, "branch", ""))
+	baseRef := strings.TrimSpace(optionalString(args, "base_ref", ""))
+	message := optionalString(args, "message", "")
+	tag := strings.TrimSpace(optionalString(args, "tag", ""))
+	stashRef := strings.TrimSpace(optionalString(args, "stash_ref", ""))
+	mode := strings.ToLower(strings.TrimSpace(optionalString(args, "mode", "mixed")))
+	amend := optionalBool(args, "amend", false)
+	force := optionalBool(args, "force", false)
+	confirm := optionalBool(args, "confirm", false)
+
+	if len(message) > maxGitManageMsgBytes {
+		return errorResultWithCode(ErrCodeInvalidParams, "message exceeds %d byte limit", maxGitManageMsgBytes)
+	}
+	if baseRef != "" && !workspace.IsSafeGitRef(baseRef) {
+		return errorResultWithCode(ErrCodeInvalidParams, "invalid base_ref %q", baseRef)
+	}
+	if !isSafeStashRef(stashRef) {
+		return errorResultWithCode(ErrCodeInvalidParams, "invalid stash_ref %q (expected stash@{N})", stashRef)
+	}
+
+	var gitArgs []string
+	switch action {
+	case "branch_list":
+		gitArgs = []string{"branch", "--list", "--format=%(refname:short)|%(HEAD)|%(objectname:short)|%(upstream:short)"}
+	case "branch_create":
+		if !gitx.IsSafeBranchName(branch) {
+			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
+		}
+		if isProtectedLocalBranch(branch) {
+			return errorResultWithCode(ErrCodeProtectedBranch, "refusing to create protected branch %q", branch)
+		}
+		gitArgs = []string{"checkout", "-b", branch}
+		if baseRef != "" {
+			gitArgs = append(gitArgs, baseRef)
+		}
+	case "branch_switch":
+		if !gitx.IsSafeBranchName(branch) {
+			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
+		}
+		gitArgs = []string{"checkout", branch}
+	case "branch_delete":
+		if !gitx.IsSafeBranchName(branch) {
+			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
+		}
+		if isProtectedLocalBranch(branch) {
+			return errorResultWithCode(ErrCodeProtectedBranch, "refusing to delete protected branch %q", branch)
+		}
+		if force && !confirm {
+			return errorResultWithCode(ErrCodeConfirmRequired, "force deleting branch %q requires confirm=true (Tier C)", branch)
+		}
+		flag := "-d"
+		if force {
+			flag = "-D"
+		}
+		gitArgs = []string{"branch", flag, "--", branch}
+	case "stage", "unstage":
+		rawPaths, pErr := parseOptionalStringSlice(args, "paths")
+		if pErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", pErr.Error())
+		}
+		if len(rawPaths) == 0 {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"paths\" must be a non-empty array of workspace-relative paths")
+		}
+		if len(rawPaths) > maxGitManagePaths {
+			return errorResultWithCode(ErrCodeInvalidParams, "too many paths (%d > %d)", len(rawPaths), maxGitManagePaths)
+		}
+		cleanPaths := make([]string, 0, len(rawPaths))
+		for _, p := range rawPaths {
+			cleaned, vErr := workspace.ValidateRelPath(p, true)
+			if vErr != nil {
+				return errorResultWithCode(classifyWorkspaceOrPathError(vErr), "%s", vErr.Error())
+			}
+			if cleaned != "." && workspace.IsSensitivePath(cleaned) {
+				return errorResultWithCode(ErrCodeSensitivePath, "refusing to %s sensitive path %q", action, cleaned)
+			}
+			cleanPaths = append(cleanPaths, cleaned)
+		}
+		if action == "stage" {
+			gitArgs = append([]string{"add", "--"}, cleanPaths...)
+		} else {
+			gitArgs = append([]string{"reset", "HEAD", "--"}, cleanPaths...)
+		}
+	case "commit":
+		msg := strings.TrimSpace(message)
+		if msg == "" {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"message\" is required for commit")
+		}
+		gitArgs = []string{"commit", "-m", msg}
+		if amend {
+			gitArgs = append(gitArgs, "--amend")
+		}
+	case "stash_push":
+		gitArgs = []string{"stash", "push"}
+		if msg := strings.TrimSpace(message); msg != "" {
+			gitArgs = append(gitArgs, "-m", msg)
+		}
+	case "stash_list":
+		gitArgs = []string{"stash", "list"}
+	case "stash_pop":
+		gitArgs = []string{"stash", "pop"}
+		if stashRef != "" {
+			gitArgs = append(gitArgs, stashRef)
+		}
+	case "stash_drop":
+		gitArgs = []string{"stash", "drop"}
+		if stashRef != "" {
+			gitArgs = append(gitArgs, stashRef)
+		}
+	case "cherry_pick":
+		if baseRef == "" {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"base_ref\" is required for cherry_pick")
+		}
+		gitArgs = []string{"cherry-pick", baseRef}
+	case "revert":
+		if baseRef == "" {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"base_ref\" is required for revert")
+		}
+		gitArgs = []string{"revert", "--no-edit", baseRef}
+	case "reset":
+		switch mode {
+		case "soft", "mixed":
+		case "hard":
+			if !confirm {
+				return errorResultWithCode(ErrCodeConfirmRequired, "git reset --hard requires confirm=true (Tier C)")
+			}
+		default:
+			return errorResultWithCode(ErrCodeInvalidParams, "unsupported reset mode %q (expected soft, mixed, or hard)", mode)
+		}
+		gitArgs = []string{"reset", "--" + mode}
+		if baseRef != "" {
+			gitArgs = append(gitArgs, baseRef)
+		}
+	case "tag_create":
+		if !isSafeLocalTagName(tag) {
+			return errorResultWithCode(ErrCodeInvalidParams, "invalid tag name %q", tag)
+		}
+		if msg := strings.TrimSpace(message); msg != "" {
+			gitArgs = []string{"tag", "-a", tag, "-m", msg}
+		} else {
+			gitArgs = []string{"tag", tag}
+		}
+		if baseRef != "" {
+			gitArgs = append(gitArgs, baseRef)
+		}
+	case "tag_delete":
+		if !isSafeLocalTagName(tag) {
+			return errorResultWithCode(ErrCodeInvalidParams, "invalid tag name %q", tag)
+		}
+		gitArgs = []string{"tag", "-d", "--", tag}
+	case "fetch":
+		gitArgs = []string{"fetch", "--no-tags"}
+	case "pull":
+		curBranch, _, bErr := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "--abbrev-ref", "HEAD")
+		if bErr == nil && curBranch != "" && curBranch != "HEAD" {
+			gitArgs = []string{"pull", "--ff-only", "origin", curBranch}
+		} else {
+			gitArgs = []string{"pull", "--ff-only"}
+		}
+	}
+
+	stdout, stderr, runErr := runSafeHostGit(gitCtx, wsRoot, gitArgs...)
+	if runErr != nil {
+		msg := stderr
+		if msg == "" {
+			msg = stdout
+		}
+		if msg == "" {
+			msg = runErr.Error()
+		}
+		code := ErrCodeGitActionDenied
+		if errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
+			code = ErrCodeCmdTimeout
+		}
+		return errorResultWithCode(code, "git_manage(%s) failed: %s", action, msg)
+	}
+
+	headSHA, _, _ := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "HEAD")
+	curBranch, _, _ := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "--abbrev-ref", "HEAD")
+	resp := map[string]any{
+		"workspace_id": ws.ID,
+		"action":       action,
+		"branch":       curBranch,
+		"head_sha":     headSHA,
+		"output":       stdout,
+	}
+	if wdID != "" {
+		resp["workdir_id"] = wdID
+	}
+	if stderr != "" {
+		resp["stderr"] = stderr
+	}
+	if action == "branch_list" {
+		branches := make([]map[string]any, 0)
+		for _, line := range strings.Split(stdout, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			parts := strings.Split(line, "|")
+			if len(parts) < 3 {
+				continue
+			}
+			branches = append(branches, map[string]any{
+				"name":     parts[0],
+				"current":  parts[1] == "*",
+				"sha":      parts[2],
+				"upstream": func() string { if len(parts) >= 4 { return parts[3] }; return "" }(),
+			})
+		}
+		resp["branches"] = branches
+	}
+	return jsonResultWithTelemetry(resp, CallTelemetry{
+		Action: "git_manage_" + action,
+		Engine: "git",
+	})
+}

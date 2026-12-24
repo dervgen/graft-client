@@ -1,0 +1,436 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dervgen/graft-client/internal/devenv"
+	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/envelope"
+	"github.com/dervgen/graft-common/toolspec"
+)
+
+const (
+	devEnvProfileFile = "devenv_mirrors.json"
+	devEnvProbeTTL    = 5 * time.Second
+)
+
+type devEnvPersistedProfile struct {
+	Preset     string            `json:"preset,omitempty"`
+	Mirrors    map[string]string `json:"mirrors,omitempty"`
+	HTTPProxy  string            `json:"http_proxy,omitempty"`
+	HTTPSProxy string            `json:"https_proxy,omitempty"`
+	NoProxy    string            `json:"no_proxy,omitempty"`
+	UpdatedAt  time.Time         `json:"updated_at,omitempty"`
+}
+
+type devenvBridgeAdapter struct {
+	mgr                   *devenv.Manager
+	stateDir              string
+	allowSystemPkgInstall bool
+	httpClient            *http.Client
+	mu                    sync.Mutex
+}
+
+func newDevEnvBridgeAdapter(mgr *devenv.Manager, stateDir string, allowSystemPkg bool) *devenvBridgeAdapter {
+	return &devenvBridgeAdapter{
+		mgr:                   mgr,
+		stateDir:              strings.TrimSpace(stateDir),
+		allowSystemPkgInstall: allowSystemPkg,
+		httpClient:            envelope.NewSafeHTTPClient(devEnvProbeTTL),
+	}
+}
+
+func (a *devenvBridgeAdapter) profilePath() string {
+	return filepath.Join(a.stateDir, devEnvProfileFile)
+}
+
+func (a *devenvBridgeAdapter) loadProfile() devEnvPersistedProfile {
+	var prof devEnvPersistedProfile
+	if a.stateDir == "" {
+		return prof
+	}
+	raw, err := atomicfile.ReadFileNoFollow(a.profilePath(), 64<<10)
+	if err != nil {
+		return prof
+	}
+	_ = json.Unmarshal(raw, &prof)
+	if prof.Mirrors == nil {
+		prof.Mirrors = map[string]string{}
+	}
+	return prof
+}
+
+func (a *devenvBridgeAdapter) saveProfile(prof devEnvPersistedProfile) error {
+	if a.stateDir == "" {
+		return fmt.Errorf("%s: state directory is not configured", toolspec.ErrCodeInvalidParams)
+	}
+	if err := os.MkdirAll(a.stateDir, 0o700); err != nil {
+		return err
+	}
+	prof.UpdatedAt = time.Now().UTC()
+	raw, err := json.MarshalIndent(prof, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile0600(a.profilePath(), append(raw, '\n'))
+}
+
+func validateNonSecretURL(label, raw string, allowGOPROXYList bool) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(v, "\x00\r\n ") || strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("%s: %s contains disallowed whitespace, control characters, or leading dash", toolspec.ErrCodeInvalidParams, label)
+	}
+	items := []string{v}
+	if allowGOPROXYList {
+		items = strings.Split(v, ",")
+	}
+	for _, item := range items {
+		part := strings.TrimSpace(item)
+		if part == "" {
+			continue
+		}
+		if allowGOPROXYList && (part == "direct" || part == "off") {
+			continue
+		}
+		u, err := url.Parse(part)
+		if err != nil || u == nil || u.Host == "" {
+			return "", fmt.Errorf("%s: invalid %s URL %q", toolspec.ErrCodeInvalidParams, label, part)
+		}
+		if u.User != nil {
+			return "", fmt.Errorf("%s: %s must not embed plaintext credentials", toolspec.ErrCodeInvalidParams, label)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "https" && (scheme != "http" || !isLoopbackHostname(u.Hostname())) {
+			return "", fmt.Errorf("%s: %s must use https:// (or loopback http://)", toolspec.ErrCodeInvalidParams, label)
+		}
+	}
+	return v, nil
+}
+
+func detectHostPackageManager() string {
+	switch runtime.GOOS {
+	case "darwin":
+		if _, err := exec.LookPath("brew"); err == nil {
+			return "brew"
+		}
+	case "windows":
+		if _, err := exec.LookPath("winget"); err == nil {
+			return "winget"
+		}
+	case "linux":
+		if _, err := exec.LookPath("apt-get"); err == nil {
+			return "apt"
+		}
+		if _, err := exec.LookPath("dnf"); err == nil {
+			return "dnf"
+		}
+	}
+	return ""
+}
+
+func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnvRequest) (any, error) {
+	if a == nil {
+		return nil, tools.ErrDevEnvUnavailable
+	}
+	switch req.Action {
+	case "doctor":
+		return a.handleDoctor(), nil
+	case "net_diagnose":
+		return a.handleNetDiagnose(ctx, req.Ecosystems), nil
+	case "mirror_get":
+		a.mu.Lock()
+		prof := a.loadProfile()
+		a.mu.Unlock()
+		return map[string]any{
+			"preset":     prof.Preset,
+			"mirrors":    prof.Mirrors,
+			"ecosystems": toolspec.CuratedMirrorEcosystems(),
+			"updated_at": prof.UpdatedAt,
+		}, nil
+	case "mirror_set":
+		return a.handleMirrorSet(req.MirrorPreset, req.Mirrors)
+	case "proxy_get":
+		a.mu.Lock()
+		prof := a.loadProfile()
+		a.mu.Unlock()
+		return map[string]any{
+			"http_proxy":  prof.HTTPProxy,
+			"https_proxy": prof.HTTPSProxy,
+			"no_proxy":    prof.NoProxy,
+			"updated_at":  prof.UpdatedAt,
+		}, nil
+	case "proxy_set":
+		return a.handleProxySet(req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+	case "plan":
+		pkgMgr := detectHostPackageManager()
+		plan, err := toolspec.PlanToolchainInstall(req.Toolchains, req.Versions, pkgMgr, a.allowSystemPkgInstall)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"package_manager":          pkgMgr,
+			"allow_system_pkg_install": a.allowSystemPkgInstall,
+			"plan":                     plan,
+		}, nil
+	case "install", "upgrade":
+		return a.handleInstall(ctx, req.Toolchains, req.Versions, req.Action == "upgrade", req.Confirm)
+	default:
+		return nil, fmt.Errorf("%s: unsupported dev_env action %q", toolspec.ErrCodeInvalidParams, req.Action)
+	}
+}
+
+func (a *devenvBridgeAdapter) handleDoctor() map[string]any {
+	specs := toolspec.BuiltinToolchains()
+	items := make([]map[string]any, 0, len(specs))
+	for _, spec := range specs {
+		found := make(map[string]string, len(spec.ProbeBinaries))
+		missing := make([]string, 0)
+		for _, bin := range spec.ProbeBinaries {
+			if p, err := exec.LookPath(bin); err == nil {
+				found[bin] = p
+			} else {
+				missing = append(missing, bin)
+			}
+		}
+		items = append(items, map[string]any{
+			"id":               spec.ID,
+			"layer":            spec.Layer,
+			"risk_tier":        spec.RiskTier,
+			"installed":        len(missing) == 0,
+			"found_binaries":   found,
+			"missing_binaries": missing,
+		})
+	}
+	return map[string]any{
+		"os":              runtime.GOOS,
+		"arch":            runtime.GOARCH,
+		"package_manager": detectHostPackageManager(),
+		"toolchains":      items,
+	}
+}
+
+func (a *devenvBridgeAdapter) handleNetDiagnose(ctx context.Context, ecosystems []string) map[string]any {
+	a.mu.Lock()
+	prof := a.loadProfile()
+	a.mu.Unlock()
+	wanted := make(map[string]bool, len(ecosystems))
+	for _, eco := range ecosystems {
+		if spec, ok := toolspec.FindMirrorEcosystem(eco); ok {
+			wanted[spec.ID] = true
+		}
+	}
+	specs := toolspec.CuratedMirrorEcosystems()
+	results := make([]map[string]any, 0, len(specs))
+	for _, spec := range specs {
+		if len(wanted) > 0 && !wanted[spec.ID] {
+			continue
+		}
+		probeURL := spec.ProbeURL
+		if override := strings.TrimSpace(prof.Mirrors[spec.ID]); override != "" {
+			if first := strings.TrimSpace(strings.Split(override, ",")[0]); strings.HasPrefix(first, "https://") || strings.HasPrefix(first, "http://") {
+				probeURL = first
+			}
+		}
+		pCtx, cancel := context.WithTimeout(ctx, devEnvProbeTTL)
+		start := time.Now()
+		req, rErr := http.NewRequestWithContext(pCtx, http.MethodHead, probeURL, nil)
+		entry := map[string]any{
+			"ecosystem": spec.ID,
+			"probe_url": probeURL,
+			"reachable": false,
+		}
+		if rErr != nil {
+			entry["error"] = rErr.Error()
+		} else {
+			resp, err := a.httpClient.Do(req)
+			entry["latency_ms"] = time.Since(start).Milliseconds()
+			if err != nil {
+				entry["error"] = err.Error()
+			} else {
+				_ = resp.Body.Close()
+				entry["http_status"] = resp.StatusCode
+				entry["reachable"] = resp.StatusCode > 0 && resp.StatusCode < 500
+			}
+		}
+		cancel()
+		results = append(results, entry)
+	}
+	return map[string]any{
+		"preset":  prof.Preset,
+		"results": results,
+	}
+}
+
+func (a *devenvBridgeAdapter) handleMirrorSet(preset string, overrides map[string]string) (any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	prof := a.loadProfile()
+	if prof.Mirrors == nil {
+		prof.Mirrors = map[string]string{}
+	}
+	switch preset {
+	case "", "custom":
+	case "direct":
+		for _, spec := range toolspec.CuratedMirrorEcosystems() {
+			prof.Mirrors[spec.ID] = spec.DefaultUpstream
+		}
+		prof.Preset = "direct"
+	case "cn-mirrors":
+		for _, spec := range toolspec.CuratedMirrorEcosystems() {
+			if spec.CNMirrorPreset != "" {
+				prof.Mirrors[spec.ID] = spec.CNMirrorPreset
+			} else {
+				prof.Mirrors[spec.ID] = spec.DefaultUpstream
+			}
+		}
+		prof.Preset = "cn-mirrors"
+	default:
+		return nil, fmt.Errorf("%s: unsupported mirror_preset %q (expected direct, cn-mirrors, or custom)", toolspec.ErrCodeInvalidParams, preset)
+	}
+	for k, v := range overrides {
+		spec, ok := toolspec.FindMirrorEcosystem(k)
+		if !ok {
+			return nil, fmt.Errorf("%s: unknown mirror ecosystem %q", toolspec.ErrCodeInvalidParams, k)
+		}
+		clean, err := validateNonSecretURL("mirrors."+spec.ID, v, spec.ID == "go")
+		if err != nil {
+			return nil, err
+		}
+		if clean == "" {
+			delete(prof.Mirrors, spec.ID)
+		} else {
+			prof.Mirrors[spec.ID] = clean
+		}
+		if preset == "" {
+			prof.Preset = "custom"
+		}
+	}
+	if err := a.saveProfile(prof); err != nil {
+		return nil, err
+	}
+	return prof, nil
+}
+
+func (a *devenvBridgeAdapter) handleProxySet(httpProxy, httpsProxy, noProxy string) (any, error) {
+	cleanHTTP, err := validateNonSecretURL("http_proxy", httpProxy, false)
+	if err != nil {
+		return nil, err
+	}
+	cleanHTTPS, err := validateNonSecretURL("https_proxy", httpsProxy, false)
+	if err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(noProxy, "\x00\r\n ") {
+		return nil, fmt.Errorf("%s: no_proxy contains disallowed whitespace or control characters", toolspec.ErrCodeInvalidParams)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	prof := a.loadProfile()
+	prof.HTTPProxy = cleanHTTP
+	prof.HTTPSProxy = cleanHTTPS
+	prof.NoProxy = strings.TrimSpace(noProxy)
+	if err := a.saveProfile(prof); err != nil {
+		return nil, err
+	}
+	return prof, nil
+}
+
+func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, versions map[string]string, force, confirm bool) (any, error) {
+	pkgMgr := detectHostPackageManager()
+	plan, err := toolspec.PlanToolchainInstall(ids, versions, pkgMgr, a.allowSystemPkgInstall)
+	if err != nil {
+		return nil, err
+	}
+	if plan.RequiresOOBApprove && !confirm {
+		return nil, fmt.Errorf("%s: system_pkg toolchain installation requires confirm=true (Tier C)", toolspec.ErrCodeConfirmRequired)
+	}
+	results := make([]map[string]any, 0, len(plan.Items))
+	for _, item := range plan.Items {
+		if item.Layer == toolspec.ToolchainLayerUserSpace {
+			if a.mgr == nil {
+				return nil, tools.ErrDevEnvUnavailable
+			}
+			targetNames := mapUserSpaceToolchainNames(item.ID)
+			if len(targetNames) == 0 {
+				return nil, fmt.Errorf("%s: automated installer for user-space toolchain %q is not yet implemented on this host", toolspec.ErrCodeToolchainInstallDenied, item.ID)
+			}
+			installed := make([]devenv.InstallToolchainResult, 0, len(targetNames))
+			for _, name := range targetNames {
+				res, iErr := a.mgr.InstallToolchain(ctx, devenv.InstallToolchainRequest{
+					Name:    name,
+					Version: item.Version,
+					Force:   force,
+				})
+				if iErr != nil {
+					if errors.Is(iErr, devenv.ErrUnsupportedPlatform) {
+						return nil, fmt.Errorf("%s: %w", toolspec.ErrCodeToolchainInstallDenied, iErr)
+					}
+					return nil, iErr
+				}
+				installed = append(installed, res)
+			}
+			results = append(results, map[string]any{"id": item.ID, "installed": installed})
+			continue
+		}
+		// system_pkg path: strictly allowlisted packages from toolspec.PlanToolchainInstall.
+		var cmdArgs []string
+		switch item.PackageManager {
+		case "apt":
+			cmdArgs = append([]string{"apt-get", "install", "-y"}, item.Packages...)
+		case "dnf":
+			cmdArgs = append([]string{"dnf", "install", "-y"}, item.Packages...)
+		case "brew":
+			cmdArgs = append([]string{"brew", "install"}, item.Packages...)
+		case "winget":
+			return nil, fmt.Errorf("%s: winget multi-package installation requires interactive user approval", toolspec.ErrCodeToolchainInstallDenied)
+		default:
+			return nil, fmt.Errorf("%s: unsupported package manager %q", toolspec.ErrCodeToolchainInstallDenied, item.PackageManager)
+		}
+		cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+		out, cErr := cmd.CombinedOutput()
+		if cErr != nil {
+			return nil, fmt.Errorf("%s: %s failed: %w (%s)", toolspec.ErrCodeToolchainInstallDenied, cmdArgs[0], cErr, truncateSnippet(out, 512))
+		}
+		results = append(results, map[string]any{
+			"id":       item.ID,
+			"manager":  item.PackageManager,
+			"packages": item.Packages,
+			"ok":       true,
+		})
+	}
+	return map[string]any{
+		"results": results,
+		"plan":    plan,
+	}, nil
+}
+
+func mapUserSpaceToolchainNames(id string) []string {
+	switch id {
+	case "go":
+		return []string{"go"}
+	case "node-ts":
+		return []string{"node", "pnpm"}
+	case "bazelisk":
+		return []string{"bazel"}
+	case "python-uv":
+		return []string{"uv"}
+	default:
+		return nil
+	}
+}

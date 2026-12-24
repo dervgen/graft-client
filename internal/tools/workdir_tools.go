@@ -11,27 +11,10 @@ import (
 )
 
 const (
-	// RFC-0026 workdir error codes (mirrors graft-common/toolspec v0.9.0+).
-	ErrCodeWorkdirNotFound           ErrorCode = "E_WORKDIR_NOT_FOUND"
-	ErrCodeWorktreeNotFound          ErrorCode = "E_WORKTREE_NOT_FOUND"
-	ErrCodeWorkdirBusy               ErrorCode = "E_WORKDIR_BUSY"
-	ErrCodeWorktreeDirty             ErrorCode = "E_WORKTREE_DIRTY"
-	ErrCodeWorkdirQuotaExceeded      ErrorCode = "E_WORKDIR_QUOTA_EXCEEDED"
-	ErrCodeSandboxDiskLow            ErrorCode = "E_SANDBOX_DISK_LOW"
-	ErrCodeStorageBackendUnavailable ErrorCode = "E_STORAGE_BACKEND_UNAVAILABLE"
+	// Additional RFC-0026 workdir error codes not yet in graft-common/toolspec v0.7.3.
+	ErrCodeWorktreeNotFound     ErrorCode = "E_WORKTREE_NOT_FOUND"
+	ErrCodeWorkdirQuotaExceeded ErrorCode = "E_WORKDIR_QUOTA_EXCEEDED"
 )
-
-func findWorkdirToolSpec(name string) (ToolSpec, bool) {
-	switch name {
-	case "create_workdir", "add_worktree", "remove_worktree", "delete_workdir", "prune_workdirs":
-		return ToolSpec{
-			Name:         name,
-			RequiredMode: workspace.ModeWrite,
-		}, true
-	default:
-		return ToolSpec{}, false
-	}
-}
 
 func classifyWorkdirToolError(err error) ErrorCode {
 	if err == nil {

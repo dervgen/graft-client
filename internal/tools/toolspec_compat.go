@@ -55,8 +55,20 @@ const (
 	ErrCodeConflictUnresolved = toolspec.ErrCodeConflictUnresolved
 	ErrCodeFleetNotFound      = toolspec.ErrCodeFleetNotFound
 	ErrCodeReviewNotFound     = toolspec.ErrCodeReviewNotFound
-	ErrCodePreflightFailed    = toolspec.ErrCodePreflightFailed
-	ErrCodeInternal           = toolspec.ErrCodeInternal
+	ErrCodePreflightFailed           = toolspec.ErrCodePreflightFailed
+	ErrCodeWorkdirNotFound           = toolspec.ErrCodeWorkdirNotFound
+	ErrCodeWorktreeDirty             = toolspec.ErrCodeWorktreeDirty
+	ErrCodeWorkdirBusy               = toolspec.ErrCodeWorkdirBusy
+	ErrCodeHeadImmutable             = toolspec.ErrCodeHeadImmutable
+	ErrCodeSandboxDiskLow            = toolspec.ErrCodeSandboxDiskLow
+	ErrCodeStorageBackendUnavail     = toolspec.ErrCodeStorageBackendUnavail
+	ErrCodeStorageBackendUnavailable = toolspec.ErrCodeStorageBackendUnavail
+	ErrCodeToolchainUnknown          = toolspec.ErrCodeToolchainUnknown
+	ErrCodeToolchainInstallDenied    = toolspec.ErrCodeToolchainInstallDenied
+	ErrCodeGitActionDenied           = toolspec.ErrCodeGitActionDenied
+	ErrCodeMirrorUnreachable         = toolspec.ErrCodeMirrorUnreachable
+	ErrCodePublishDenied             = toolspec.ErrCodePublishDenied
+	ErrCodeInternal                  = toolspec.ErrCodeInternal
 )
 
 func DefaultCatalog() []ToolSpec { return toolspec.DefaultCatalog() }
