@@ -51,3 +51,21 @@ func TestDiagnoseNetworkReachableAndPreset(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnoseProxySelectionAndNoProxy(t *testing.T) {
+	cl := buildDiagnoseHTTPClient("http://127.0.0.1:7890", "http://127.0.0.1:7891", "localhost,.corp.internal")
+	tr, ok := cl.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		t.Fatal("expected cloned transport with custom Proxy func")
+	}
+	reqHTTPS, _ := http.NewRequest(http.MethodHead, "https://api.github.com/zen", nil)
+	gotProxy, err := tr.Proxy(reqHTTPS)
+	if err != nil || gotProxy == nil || gotProxy.Host != "127.0.0.1:7891" {
+		t.Fatalf("https proxy = (%v, %v), want 127.0.0.1:7891", gotProxy, err)
+	}
+	reqBypass, _ := http.NewRequest(http.MethodHead, "https://git.corp.internal/api", nil)
+	gotBypass, err := tr.Proxy(reqBypass)
+	if err != nil || gotBypass != nil {
+		t.Fatalf("no_proxy bypass = (%v, %v), want (nil, nil)", gotBypass, err)
+	}
+}

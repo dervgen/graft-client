@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -54,5 +56,18 @@ func TestBuildTestArgvMonorepoPackageFilter(t *testing.T) {
 	}
 	if _, err := buildTestArgvWithPackageFilter(ws, "pnpm", nil, "", "pkg && rm -rf /", false, false, false); err == nil {
 		t.Fatal("expected whitespace in package_filter to be rejected")
+	}
+}
+
+func TestAutoDetectMonorepoTestRunner(t *testing.T) {
+	ws := t.TempDir()
+	if got := autoDetectMonorepoTestRunner(ws); got != "" {
+		t.Fatalf("empty dir runner = %q, want empty", got)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "pnpm-workspace.yaml"), []byte("packages:\n  - packages/*\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := autoDetectMonorepoTestRunner(ws); got != "pnpm" {
+		t.Fatalf("pnpm-workspace.yaml runner = %q, want pnpm", got)
 	}
 }

@@ -31,9 +31,10 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 	failFast := optionalBool(args, "fail_fast", false)
 
 	if runner == "auto" {
-		if packageFilter != "" && fileExistsInWS(ws.Root, "pnpm-lock.yaml") {
-			runner = "pnpm"
-		} else {
+		if packageFilter != "" {
+			runner = autoDetectMonorepoTestRunner(ws.Root)
+		}
+		if runner == "" || runner == "auto" {
 			runner = autoDetectTestRunner(ws.Root)
 		}
 		if runner == "" {
@@ -198,6 +199,9 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 			}
 			argv = []string{runner, "run", recipe}
 		} else {
+			if !fileExistsInWS(ws.Root, "package.json") && !fileExistsInWS(ws.Root, "pnpm-workspace.yaml") {
+				return errorResultWithCode(ErrCodeRecipeNotFound, "workspace has no package.json or pnpm-workspace.yaml for runner %q with package_filter %q", runner, packageFilter)
+			}
 			switch runner {
 			case "pnpm":
 				argv = []string{"pnpm", "--filter", packageFilter, "run", recipe}
@@ -557,6 +561,23 @@ func classifyCategoryValidationErr(err error) ErrorCode {
 func fileExistsInWS(wsRoot, rel string) bool {
 	_, err := os.Lstat(filepath.Join(wsRoot, rel))
 	return err == nil
+}
+
+func autoDetectMonorepoTestRunner(wsRoot string) string {
+	switch {
+	case fileExistsInWS(wsRoot, "pnpm-lock.yaml") || fileExistsInWS(wsRoot, "pnpm-workspace.yaml"):
+		return "pnpm"
+	case fileExistsInWS(wsRoot, "yarn.lock"):
+		return "yarn"
+	case fileExistsInWS(wsRoot, "bun.lock") || fileExistsInWS(wsRoot, "bun.lockb"):
+		return "bun"
+	case fileExistsInWS(wsRoot, "package-lock.json"):
+		return "npm"
+	case fileExistsInWS(wsRoot, "Cargo.toml"):
+		return "cargo"
+	default:
+		return ""
+	}
 }
 
 func autoDetectTestRunner(wsRoot string) string {

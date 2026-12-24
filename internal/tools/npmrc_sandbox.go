@@ -11,9 +11,25 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const maxSanitizedNpmrcBytes = 64 * 1024
+
+var (
+	sanitizedNpmrcDirOnce sync.Once
+	sanitizedNpmrcDirPath string
+	sanitizedNpmrcDirErr  error
+)
+
+// sanitizedNpmrcCacheDir returns an unpredictable per-process 0700 temp directory
+// immune to shared /tmp squatting and symlink attacks.
+func sanitizedNpmrcCacheDir() (string, error) {
+	sanitizedNpmrcDirOnce.Do(func() {
+		sanitizedNpmrcDirPath, sanitizedNpmrcDirErr = os.MkdirTemp("", "graft-sanitized-npmrc-*")
+	})
+	return sanitizedNpmrcDirPath, sanitizedNpmrcDirErr
+}
 
 // safeNpmrcKeys mirrors graft-common/workspace.SanitizeNpmrcContent's strict allowlist
 // of non-secret project configuration keys safe to project read-only into bwrap.
@@ -146,7 +162,7 @@ func projectSanitizedNpmrcMasks(wsRoot, mountTarget string, maskArgs []string) (
 		}
 	}()
 
-	cacheDir := filepath.Join(os.TempDir(), "graft-sanitized-npmrc")
+	var cacheDir string
 	out := make([]string, len(maskArgs))
 	copy(out, maskArgs)
 
@@ -179,19 +195,37 @@ func projectSanitizedNpmrcMasks(wsRoot, mountTarget string, maskArgs []string) (
 			raw = raw[:maxSanitizedNpmrcBytes]
 		}
 		sanitized, _ := sanitizeNpmrcContent(raw)
-		if mkErr := os.MkdirAll(cacheDir, 0o700); mkErr != nil {
-			return nil, fmt.Errorf("create sanitized .npmrc dir: %w", mkErr)
+		if cacheDir == "" {
+			var dirErr error
+			cacheDir, dirErr = sanitizedNpmrcCacheDir()
+			if dirErr != nil {
+				return nil, fmt.Errorf("create private sanitized .npmrc dir: %w", dirErr)
+			}
 		}
 		sum := sha256.Sum256(sanitized)
 		filePath := filepath.Join(cacheDir, hex.EncodeToString(sum[:8])+".npmrc")
 		if _, statErr := os.Stat(filePath); statErr != nil {
-			tmpPath := fmt.Sprintf("%s.tmp.%d", filePath, os.Getpid())
-			if wErr := os.WriteFile(tmpPath, sanitized, 0o444); wErr != nil {
-				return nil, fmt.Errorf("write sanitized .npmrc: %w", wErr)
+			tmpFile, cErr := os.CreateTemp(cacheDir, ".npmrc-*.tmp")
+			if cErr != nil {
+				return nil, fmt.Errorf("create temp sanitized .npmrc: %w", cErr)
 			}
-			if rErr := os.Rename(tmpPath, filePath); rErr != nil {
+			tmpPath := tmpFile.Name()
+			_, wErr := tmpFile.Write(sanitized)
+			closeErr := tmpFile.Close()
+			if wErr != nil || closeErr != nil {
 				_ = os.Remove(tmpPath)
-				return nil, fmt.Errorf("rename sanitized .npmrc: %w", rErr)
+				if wErr != nil {
+					return nil, fmt.Errorf("write sanitized .npmrc: %w", wErr)
+				}
+				return nil, fmt.Errorf("close sanitized .npmrc: %w", closeErr)
+			}
+			if chErr := os.Chmod(tmpPath, 0o444); chErr != nil {
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("chmod sanitized .npmrc: %w", chErr)
+			}
+			if renErr := os.Rename(tmpPath, filePath); renErr != nil {
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("rename sanitized .npmrc: %w", renErr)
 			}
 		}
 		out[i+1] = filePath

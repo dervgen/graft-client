@@ -179,7 +179,7 @@ func DiagnoseNetwork(ctx context.Context, mirrors MirrorConfig, ecosystems []str
 
 	targets := buildProbeTargets(mirrors, ecosystems)
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = buildDiagnoseHTTPClient(httpProxy, httpsProxy, noProxy)
 	}
 
 	results := make([]EcosystemProbeResult, len(targets))
@@ -227,6 +227,71 @@ func probeOneEcosystem(ctx context.Context, client *http.Client, tgt ecosystemPr
 		res.ErrorHint = fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode)
 	}
 	return res
+}
+
+func buildDiagnoseHTTPClient(httpProxy, httpsProxy, noProxy string) *http.Client {
+	tr, ok := http.DefaultTransport.(*http.Transport)
+	var cloned *http.Transport
+	if ok && tr != nil {
+		cloned = tr.Clone()
+	} else {
+		cloned = &http.Transport{}
+	}
+	httpProxyURL, _ := url.Parse(strings.TrimSpace(httpProxy))
+	httpsProxyURL, _ := url.Parse(strings.TrimSpace(httpsProxy))
+	noProxyList := parseNoProxyList(noProxy)
+
+	cloned.Proxy = func(req *http.Request) (*url.URL, error) {
+		if req != nil && req.URL != nil && hostMatchesNoProxy(req.URL.Hostname(), noProxyList) {
+			return nil, nil
+		}
+		if req != nil && req.URL != nil {
+			switch strings.ToLower(req.URL.Scheme) {
+			case "https":
+				if httpsProxyURL != nil && httpsProxyURL.Host != "" {
+					return httpsProxyURL, nil
+				}
+			case "http":
+				if httpProxyURL != nil && httpProxyURL.Host != "" {
+					return httpProxyURL, nil
+				}
+			}
+		}
+		return http.ProxyFromEnvironment(req)
+	}
+	return &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: cloned,
+	}
+}
+
+func parseNoProxyList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if tok := strings.ToLower(strings.TrimSpace(part)); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func hostMatchesNoProxy(host string, rules []string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return false
+	}
+	for _, rule := range rules {
+		if rule == "*" || h == rule {
+			return true
+		}
+		if strings.HasPrefix(rule, ".") && strings.HasSuffix(h, rule) {
+			return true
+		}
+		if !strings.HasPrefix(rule, ".") && strings.HasSuffix(h, "."+rule) {
+			return true
+		}
+	}
+	return false
 }
 
 func firstGoProxyURL(raw, fallback string) string {
