@@ -15,10 +15,44 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
+func validatePackageFilter(raw string) error {
+	f := strings.TrimSpace(raw)
+	if f == "" {
+		return nil
+	}
+	if len(f) > 128 || strings.HasPrefix(f, "-") || strings.ContainsAny(f, "\x00\r\n \t") {
+		return fmt.Errorf("invalid package_filter %q", raw)
+	}
+	return nil
+}
+
+func applyPackageFilter(argv []string, runner, pkgFilter string) []string {
+	f := strings.TrimSpace(pkgFilter)
+	if f == "" || len(argv) == 0 {
+		return argv
+	}
+	switch runner {
+	case "pnpm", "turbo", "bun":
+		return append([]string{argv[0], "--filter", f}, argv[1:]...)
+	case "npm":
+		return append([]string{argv[0], "--workspace=" + f}, argv[1:]...)
+	case "yarn":
+		return append([]string{argv[0], "workspace", f}, argv[1:]...)
+	case "cargo":
+		return append([]string{argv[0], argv[1], "-p", f}, argv[2:]...)
+	default:
+		return argv
+	}
+}
+
 func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	runner := strings.ToLower(strings.TrimSpace(optionalString(args, "runner", "auto")))
 	if runner == "" {
 		runner = "auto"
+	}
+	pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
+	if err := validatePackageFilter(pkgFilter); err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
 	targets, err := parseOptionalStringSlice(args, "targets")
 	if err != nil {
@@ -39,6 +73,7 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 	if bErr != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
 	}
+	argv = applyPackageFilter(argv, runner, pkgFilter)
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryTest, "run_tests", false)
 }
 
@@ -117,6 +152,10 @@ func (e *Executor) execBuildProject(ctx context.Context, ws workspace.Workspace,
 	if tool == "" {
 		tool = "auto"
 	}
+	pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
+	if err := validatePackageFilter(pkgFilter); err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
 	profile := strings.ToLower(strings.TrimSpace(optionalString(args, "profile", "")))
 	if profile != "" && profile != "debug" && profile != "release" {
 		return errorResultWithCode(ErrCodeInvalidParams, "invalid profile %q: expected debug or release", profile)
@@ -135,6 +174,7 @@ func (e *Executor) execBuildProject(ctx context.Context, ws workspace.Workspace,
 	if bErr != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
 	}
+	argv = applyPackageFilter(argv, tool, pkgFilter)
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryBuild, "build_project", false)
 }
 
@@ -191,6 +231,12 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 			argv = append(argv, "--")
 			argv = append(argv, extraArgs...)
 		}
+		if pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", "")); pkgFilter != "" {
+			if pfErr := validatePackageFilter(pkgFilter); pfErr != nil {
+				return errorResultWithCode(ErrCodeInvalidParams, "%s", pfErr.Error())
+			}
+			argv = applyPackageFilter(argv, runner, pkgFilter)
+		}
 	default:
 		return errorResultWithCode(ErrCodeInvalidParams, "unsupported recipe runner %q: expected just, make, task, npm, pnpm, yarn, or bun", runner)
 	}
@@ -216,6 +262,12 @@ func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, a
 	argv, bErr := buildDepsArgv(ecosystem, action, offline)
 	if bErr != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
+	}
+	if pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", "")); pkgFilter != "" {
+		if pfErr := validatePackageFilter(pkgFilter); pfErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", pfErr.Error())
+		}
+		argv = applyPackageFilter(argv, ecosystem, pkgFilter)
 	}
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryDeps, "manage_deps", false)
 }
@@ -657,6 +709,19 @@ func buildTestArgv(wsRoot, runner string, targets []string, filter string, race,
 			argv = append(argv, "--grep", filter)
 		}
 		return append(argv, targets...), nil
+	case "pnpm", "npm", "yarn", "bun":
+		argv := []string{runner, "test"}
+		if len(targets) > 0 || filter != "" {
+			argv = append(argv, "--")
+			argv = append(argv, targets...)
+			if filter != "" {
+				argv = append(argv, filter)
+			}
+		}
+		return argv, nil
+	case "turbo":
+		argv := []string{"turbo", "run", "test"}
+		return append(argv, targets...), nil
 	case "cargo":
 		argv := []string{"cargo", "test"}
 		if len(targets) > 0 {
@@ -969,6 +1034,15 @@ func buildProjectArgv(wsRoot, tool string, targets []string, profile string) ([]
 		return append([]string{"tsc"}, targets...), nil
 	case "vite":
 		return append([]string{"vite", "build"}, targets...), nil
+	case "pnpm", "npm", "yarn", "bun":
+		argv := []string{tool, "run", "build"}
+		if len(targets) > 0 {
+			argv = append(argv, "--")
+			argv = append(argv, targets...)
+		}
+		return argv, nil
+	case "turbo":
+		return append([]string{"turbo", "run", "build"}, targets...), nil
 	case "dotnet":
 		argv := []string{"dotnet", "build"}
 		switch profile {

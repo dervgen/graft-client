@@ -233,6 +233,22 @@ func (a *workdirToolsAdapter) resolveSourceGitDir(sourceWSID, repo, alias string
 	return ws.Root, resolvedRepo, resolvedAlias
 }
 
+func (a *workdirToolsAdapter) ListOwnedWorkdirs(ctx context.Context, includeStatus bool) (any, error) {
+	if a == nil || a.mgr == nil {
+		return []WorkdirSummary{}, nil
+	}
+	owner := tools.SessionOwnerFromContext(ctx)
+	all := a.mgr.ListWorkdirs(ctx, includeStatus)
+	out := make([]WorkdirSummary, 0, len(all))
+	for _, wd := range all {
+		if !owner.IsEmpty() && a.mgr.CheckOwner(wd.ID, owner) != nil {
+			continue
+		}
+		out = append(out, wd)
+	}
+	return out, nil
+}
+
 func (a *workdirToolsAdapter) CheckWorkdirAccess(ctx context.Context, workdirID string) error {
 	if a == nil || a.mgr == nil {
 		return wrapWorkdirToolError(ErrWorkdirNotFound)

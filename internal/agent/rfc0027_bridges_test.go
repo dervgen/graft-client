@@ -144,6 +144,16 @@ func TestGitHubRFC0027BridgeRESTAndGraphQL(t *testing.T) {
 	if _, err := b.Release(ctx, tools.GitHubReleaseRequest{Action: "upload_asset", WorkspaceID: "ws_rel", ReleaseID: 42, AssetPath: "artifact.bin"}); err != nil || uploadedBody != "hello-release" {
 		t.Fatalf("Release(upload_asset): err=%v body=%q", err, uploadedBody)
 	}
+	// Cross-origin upload_url MUST be rejected before sending PAT.
+	if isAllowedReleaseUploadURL("https://github.com", "https://evil.example.com/upload") {
+		t.Fatal("expected cross-origin upload_url rejected for github.com")
+	}
+	if !isAllowedReleaseUploadURL("https://github.com", "https://uploads.github.com/repos/a/b/releases/1/assets") {
+		t.Fatal("expected uploads.github.com allowed for github.com")
+	}
+	if isAllowedReleaseUploadURL(srv.URL, "https://other.example.com/upload") {
+		t.Fatal("expected cross-origin upload_url rejected for loopback/GHE host")
+	}
 }
 
 func TestDevEnvBridgeMirrorsProxyAndPlan(t *testing.T) {
