@@ -80,13 +80,17 @@ func parseWorkdirRoMounts(raw any) ([]WorkdirRoMountInput, error) {
 }
 
 func parseWorkdirWorktreeItem(m map[string]any) (WorkdirWorktreeInput, error) {
+	backend := strings.TrimSpace(optionalString(m, "backend", ""))
+	if backend == "" {
+		backend = strings.TrimSpace(optionalString(m, "storage_backend", ""))
+	}
 	wt := WorkdirWorktreeInput{
 		Alias:             strings.TrimSpace(optionalString(m, "alias", "")),
 		Repo:              strings.TrimSpace(optionalString(m, "repo", "")),
 		SourceWorkspaceID: strings.TrimSpace(optionalString(m, "source_workspace_id", "")),
 		SHA:               strings.TrimSpace(optionalString(m, "sha", "")),
 		Branch:            strings.TrimSpace(optionalString(m, "branch", "")),
-		Backend:           strings.TrimSpace(optionalString(m, "backend", "")),
+		Backend:           backend,
 	}
 	if wt.Alias == "" && wt.Repo == "" && wt.SourceWorkspaceID == "" {
 		return WorkdirWorktreeInput{}, errors.New("worktree must specify source_workspace_id, repo, or alias")
@@ -118,6 +122,20 @@ func parseWorkdirWorktrees(raw any) ([]WorkdirWorktreeInput, error) {
 }
 
 func parseOptionalTTLSeconds(args map[string]any) (time.Duration, error) {
+	if rawTTL, exists := args["ttl"]; exists && rawTTL != nil {
+		s, ok := rawTTL.(string)
+		if !ok {
+			return 0, errors.New("parameter \"ttl\" must be a duration string")
+		}
+		clean := strings.TrimSpace(s)
+		if clean != "" {
+			d, err := time.ParseDuration(clean)
+			if err != nil || d <= 0 {
+				return 0, fmt.Errorf("parameter \"ttl\" must be a positive duration string: %q", s)
+			}
+			return d, nil
+		}
+	}
 	raw, exists := args["ttl_seconds"]
 	if !exists || raw == nil {
 		return 0, nil
@@ -234,7 +252,10 @@ func (e *Executor) execRemoveWorktree(ctx context.Context, args map[string]any) 
 		aliasOrID = strings.TrimSpace(optionalString(args, "worktree_id", ""))
 	}
 	if aliasOrID == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "either \"alias\" or \"worktree_id\" is required")
+		aliasOrID = strings.TrimSpace(optionalString(args, "repo", ""))
+	}
+	if aliasOrID == "" {
+		return errorResultWithCode(ErrCodeInvalidParams, "either \"alias\", \"worktree_id\", or \"repo\" is required")
 	}
 	force, err := parseOptionalBool(args, "force", false)
 	if err != nil {
@@ -301,7 +322,23 @@ func (e *Executor) execPruneWorkdirs(ctx context.Context, args map[string]any) C
 	if e.cfg.Workdirs == nil {
 		return errorResultWithCode(ErrCodeModeDenied, "prune_workdirs is unavailable: workdir manager is not configured")
 	}
-	scope := strings.ToLower(strings.TrimSpace(optionalString(args, "scope", "expired")))
+	scope := strings.ToLower(strings.TrimSpace(optionalString(args, "scope", "")))
+	if scope == "" {
+		mergedOnly, mErr := parseOptionalBool(args, "merged_only", false)
+		if mErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", mErr.Error())
+		}
+		expiredOnly, eErr := parseOptionalBool(args, "expired_only", false)
+		if eErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", eErr.Error())
+		}
+		switch {
+		case mergedOnly && !expiredOnly:
+			scope = "merged"
+		default:
+			scope = "expired"
+		}
+	}
 	switch scope {
 	case "expired", "merged", "clean", "all":
 	default:

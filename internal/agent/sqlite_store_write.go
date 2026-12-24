@@ -134,6 +134,27 @@ func extractCommandArgs(rawArgs string, sanitize func(string, int) string) (argv
 	return argvJSON, cwd
 }
 
+func extractCommandArgsWithResult(tool, action, rawArgs, rawResult string, sanitize func(string, int) string) (argvJSON, cwd string) {
+	argvJSON, cwd = extractCommandArgs(rawArgs, sanitize)
+	if argvJSON == "[]" && isCommandAction(tool, action) && strings.TrimSpace(rawResult) != "" {
+		// Semantic command tools (run_check, run_tests, build_project, etc.) omit "argv"
+		// from their input args and emit the executed argv array in the JSON tool result.
+		resArgvJSON, _ := extractCommandArgs(rawResult, sanitize)
+		if resArgvJSON != "[]" {
+			argvJSON = resArgvJSON
+		}
+	}
+	return argvJSON, cwd
+}
+
+func argvPreviewFromJSON(argvJSON string) string {
+	var parts []string
+	if argvJSON == "" || argvJSON == "[]" || json.Unmarshal([]byte(argvJSON), &parts) != nil || len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, " ")
+}
+
 func extractPullRequestMeta(tool, fallbackRepo, rawArgs, rawResult string, isError bool) *PullRequestMeta {
 	t := strings.ToLower(strings.TrimSpace(tool))
 	if t != "github_submit_pr" && t != "github_merge_pr" && t != "github_pr_status" {
@@ -562,7 +583,10 @@ func (s *ActivityStore) backfillLegacyOperations() {
 				}
 				rawArgs := rec.ArgsPreview
 				rawResult := rec.ResultPreview
-				argvJSON, cwd := extractCommandArgs(rawArgs, s.sanitizeString)
+				argvJSON, cwd := extractCommandArgsWithResult(rec.Tool, rec.Action, rawArgs, rawResult, s.sanitizeString)
+				if rec.ArgvPreview == "" && argvJSON != "[]" {
+					rec.ArgvPreview = argvPreviewFromJSON(argvJSON)
+				}
 				pr := extractPullRequestMeta(rec.Tool, rec.Repo, rawArgs, rawResult, rec.IsError)
 				rec = s.sanitizeOperationRecord(rec)
 				if err := s.recordOperationTx(ctx, tx, rec, argvJSON, cwd, pr); err != nil {

@@ -134,6 +134,15 @@ func TestActivitySQLiteSessionsCommandsFilesPRs(t *testing.T) {
 	if got := commandRunnerFor("run_tests", "linux_bwrap"); got != "linux_bwrap" {
 		t.Fatalf("commandRunnerFor(run_tests) = %q, want linux_bwrap", got)
 	}
+	if argvJSON, _ := extractCommandArgsWithResult("run_check", "run_check", `{"tool":"go","targets":["version"]}`, `{"argv":["go","version"],"exit_code":0}`, nil); argvJSON != `["go","version"]` {
+		t.Fatalf("extractCommandArgsWithResult(run_check) = %q, want [\"go\",\"version\"]", argvJSON)
+	}
+	if argvJSON, _ := extractCommandArgsWithResult("read_file", "read", `{"path":"a.go"}`, `{"argv":["should","ignore"]}`, nil); argvJSON != "[]" {
+		t.Fatalf("extractCommandArgsWithResult(read_file) = %q, want []", argvJSON)
+	}
+	if prev := argvPreviewFromJSON(`["go","version"]`); prev != "go version" {
+		t.Fatalf("argvPreviewFromJSON = %q, want \"go version\"", prev)
+	}
 
 	// Verify session summary counters.
 	sessions, sessTotal, err := st.QuerySessions(SessionFilter{Limit: 10})

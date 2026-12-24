@@ -528,7 +528,10 @@ func (s *ActivityStore) RecordOperation(rec OperationRecord) error {
 	// Extract structured command/PR metadata from untruncated payloads before metadata-mode stripping.
 	rawArgs := firstNonEmpty(rec.RawArgsJSON, rec.ArgsPreview)
 	rawResult := firstNonEmpty(rec.RawResultJSON, rec.ResultPreview)
-	rawArgvJSON, rawCwd := extractCommandArgs(rawArgs, s.sanitizeString)
+	rawArgvJSON, rawCwd := extractCommandArgsWithResult(rec.Tool, rec.Action, rawArgs, rawResult, s.sanitizeString)
+	if rec.ArgvPreview == "" && rawArgvJSON != "[]" {
+		rec.ArgvPreview = argvPreviewFromJSON(rawArgvJSON)
+	}
 	prMeta := extractPullRequestMeta(rec.Tool, rec.Repo, rawArgs, rawResult, rec.IsError)
 	rec = s.sanitizeOperationRecord(rec)
 
