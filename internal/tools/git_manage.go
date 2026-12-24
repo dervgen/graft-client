@@ -106,6 +106,11 @@ func (e *Executor) resolveToolWorkspaceRoot(ctx context.Context, ws workspace.Wo
 }
 
 func runSafeHostGit(ctx context.Context, dir string, args ...string) (string, string, error) {
+	stdout, stderr, err := runSafeHostGitRaw(ctx, dir, args...)
+	return strings.TrimSpace(stdout), strings.TrimSpace(stderr), err
+}
+
+func runSafeHostGitRaw(ctx context.Context, dir string, args ...string) (string, string, error) {
 	cmdArgs := append(gitx.SafeBaseArgs(), "-c", "http.followRedirects=false")
 	cmdArgs = append(cmdArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
@@ -115,7 +120,7 @@ func runSafeHostGit(ctx context.Context, dir string, args ...string) (string, st
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxGitManageOutputSize}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxGitManageOutputSize}
 	err := cmd.Run()
-	return strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()), err
+	return stdout.String(), stderr.String(), err
 }
 
 func cleanGitEnv() []string {
@@ -255,6 +260,25 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 			cleanPaths = append(cleanPaths, cleaned)
 		}
 		if action == "stage" {
+			// Guard against directory/dot staging (e.g. `git add -- .`) smuggling sensitive files.
+			// Use raw output so leading space in porcelain entries (" M .env") is preserved.
+			statusOut, _, sErr := runSafeHostGitRaw(gitCtx, wsRoot, append([]string{"status", "--porcelain", "-z", "-uall", "--"}, cleanPaths...)...)
+			if sErr == nil && statusOut != "" {
+				tokens := strings.Split(statusOut, "\x00")
+				for i := 0; i < len(tokens); i++ {
+					entry := tokens[i]
+					if len(entry) < 4 {
+						continue
+					}
+					candidate := strings.TrimSpace(entry[3:])
+					if candidate != "" && workspace.IsSensitivePath(candidate) {
+						return errorResultWithCode(ErrCodeSensitivePath, "refusing to stage sensitive path %q matched under %v", candidate, cleanPaths)
+					}
+					if entry[0] == 'R' || entry[0] == 'C' || entry[1] == 'R' || entry[1] == 'C' {
+						i++ // skip rename/copy source path token in -z format
+					}
+				}
+			}
 			gitArgs = append([]string{"add", "--"}, cleanPaths...)
 		} else {
 			gitArgs = append([]string{"reset", "HEAD", "--"}, cleanPaths...)
@@ -355,6 +379,22 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 
 	headSHA, _, _ := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "HEAD")
 	curBranch, _, _ := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "--abbrev-ref", "HEAD")
+	if wdID == "" && (action == "branch_create" || action == "branch_switch" || action == "commit" || action == "reset" || action == "cherry_pick" || action == "revert" || action == "pull") {
+		if latest, gErr := e.cfg.Registry.Get(ws.ID); gErr == nil {
+			changed := false
+			if curBranch != "" && curBranch != "HEAD" && latest.Branch != curBranch {
+				latest.Branch = curBranch
+				changed = true
+			}
+			if headSHA != "" && latest.BaseSHA != headSHA {
+				latest.BaseSHA = headSHA
+				changed = true
+			}
+			if changed {
+				_ = e.cfg.Registry.Register(latest)
+			}
+		}
+	}
 	resp := map[string]any{
 		"workspace_id": ws.ID,
 		"action":       action,

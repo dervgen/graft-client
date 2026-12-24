@@ -76,6 +76,21 @@ func TestGitManageGuardrailsAndWorkflow(t *testing.T) {
 	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{".env"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeSensitivePath {
 		t.Fatalf("expected E_SENSITIVE_PATH for .env, got %+v", r)
 	}
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{"."}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeSensitivePath {
+		t.Fatalf("expected E_SENSITIVE_PATH for staging dot with untracked .env, got %+v", r)
+	}
+	_ = os.Remove(filepath.Join(repoDir, ".env"))
+	// Verify leading-space modified entry (" M sub/.env") is also caught after initial commit.
+	if err := os.MkdirAll(filepath.Join(repoDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "sub", "id_rsa"), []byte("KEY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{"sub"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeSensitivePath {
+		t.Fatalf("expected E_SENSITIVE_PATH for staging dir containing id_rsa, got %+v", r)
+	}
+	_ = os.RemoveAll(filepath.Join(repoDir, "sub"))
 	if err := os.WriteFile(filepath.Join(repoDir, "app.txt"), []byte("v1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +99,9 @@ func TestGitManageGuardrailsAndWorkflow(t *testing.T) {
 	}
 	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "commit", "message": "add app"}, workspace.ModeWrite); r.IsError {
 		t.Fatalf("commit failed: %s", r.Text)
+	}
+	if wsSnap, gErr := reg.Get("ws_gm"); gErr != nil || wsSnap.Branch != "feat/rfc27" || wsSnap.BaseSHA == "" {
+		t.Fatalf("expected Registry synced to feat/rfc27 with BaseSHA, got ws=%+v err=%v", wsSnap, gErr)
 	}
 	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "branch_list"}, workspace.ModeWrite); r.IsError || !strings.Contains(r.Text, "feat/rfc27") {
 		t.Fatalf("branch_list unexpected: %+v", r)
@@ -147,6 +165,25 @@ func TestPackagePublishGuardrailsAndPreflight(t *testing.T) {
 	t.Setenv("NPM_TOKEN", "")
 	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "npm", "action": "publish", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodePublishDenied {
 		t.Fatalf("expected E_PUBLISH_DENIED when NPM_TOKEN empty, got %+v", r)
+	}
+	// Verify cleanPublishEnv strips unrelated host secrets.
+	t.Setenv("UNRELATED_HOST_SECRET", "must-not-leak")
+	pubEnv := strings.Join(cleanPublishEnv("npm", []string{"NPM_TOKEN=only-this"}), "\n")
+	if strings.Contains(pubEnv, "UNRELATED_HOST_SECRET") || !strings.Contains(pubEnv, "NPM_TOKEN=only-this") {
+		t.Fatalf("cleanPublishEnv leaked unrelated secret or dropped NPM_TOKEN: %s", pubEnv)
+	}
+	// Verify monorepo package_filter helper and flag-injection rejection.
+	if err := validatePackageFilter("--exec=evil"); err == nil {
+		t.Fatal("expected validatePackageFilter to reject leading dash")
+	}
+	if got := strings.Join(applyPackageFilter([]string{"pnpm", "test"}, "pnpm", "@dervgen/app"), " "); got != "pnpm --filter @dervgen/app test" {
+		t.Fatalf("applyPackageFilter(pnpm) = %q", got)
+	}
+	if got := strings.Join(applyPackageFilter([]string{"cargo", "build"}, "cargo", "core"), " "); got != "cargo build -p core" {
+		t.Fatalf("applyPackageFilter(cargo) = %q", got)
+	}
+	if got, err := buildTestArgv(dir, "pnpm", nil, "", false, false, false); err != nil || strings.Join(got, " ") != "pnpm test" {
+		t.Fatalf("buildTestArgv(pnpm) = %v err=%v", got, err)
 	}
 }
 

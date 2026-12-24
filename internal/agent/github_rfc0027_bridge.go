@@ -125,7 +125,9 @@ func (b *localGitHubBridge) Actions(ctx context.Context, req tools.GitHubActions
 			return nil, err
 		}
 		var jobs map[string]any
-		_, _ = b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?per_page=50", escO, escR, req.RunID), nil, &jobs)
+		if _, jErr := b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?per_page=50", escO, escR, req.RunID), nil, &jobs); jErr != nil {
+			return nil, jErr
+		}
 		return map[string]any{"run": run, "jobs": jobs["jobs"]}, nil
 	case "get_job_logs":
 		if req.JobID <= 0 {
@@ -403,7 +405,9 @@ func (b *localGitHubBridge) PRManage(ctx context.Context, req tools.GitHubPRMana
 			return nil, err
 		}
 		if len(req.Labels) > 0 {
-			_, _ = b.doAPI(ctx, acc, http.MethodPut, fmt.Sprintf("/repos/%s/%s/issues/%d/labels", escO, escR, prNum), map[string]any{"labels": req.Labels}, nil)
+			if _, lErr := b.doAPI(ctx, acc, http.MethodPut, fmt.Sprintf("/repos/%s/%s/issues/%d/labels", escO, escR, prNum), map[string]any{"labels": req.Labels}, nil); lErr != nil {
+				return nil, lErr
+			}
 		}
 		return out, nil
 	case "request_reviewers":
@@ -492,9 +496,10 @@ func (b *localGitHubBridge) PRReview(ctx context.Context, req tools.GitHubPRRevi
 		commitID := req.CommitID
 		if commitID == "" {
 			var prMeta rawPRPayload
-			if _, pErr := b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls/%d", escO, escR, prNum), nil, &prMeta); pErr == nil {
-				commitID = prMeta.Head.SHA
+			if _, pErr := b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/repos/%s/%s/pulls/%d", escO, escR, prNum), nil, &prMeta); pErr != nil {
+				return nil, pErr
 			}
+			commitID = prMeta.Head.SHA
 		}
 		payload := map[string]any{
 			"body":      req.Body,
@@ -665,6 +670,9 @@ func (b *localGitHubBridge) uploadReleaseAsset(ctx context.Context, acc gitAccou
 	if baseUpload == "" {
 		return nil, fmt.Errorf("%w: release %d missing upload_url", tools.ErrGitHubAPI, releaseID)
 	}
+	if !isAllowedReleaseUploadURL(acc.Summary.Host, baseUpload) {
+		return nil, fmt.Errorf("%w: refused untrusted cross-origin upload_url", tools.ErrGitHubForbidden)
+	}
 	uploadEndpoint := baseUpload + "?name=" + url.QueryEscape(filepath.Base(cleaned))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadEndpoint, f)
 	if err != nil {
@@ -688,6 +696,25 @@ func (b *localGitHubBridge) uploadReleaseAsset(ctx context.Context, acc gitAccou
 		return nil, err
 	}
 	return out, nil
+}
+
+func isAllowedReleaseUploadURL(accountHost, rawUploadURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawUploadURL))
+	if err != nil || u == nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	normAcc := normalizeHostURL(accountHost)
+	accURL, err := url.Parse(normAcc)
+	if err != nil || accURL == nil {
+		return false
+	}
+	if normAcc == "https://github.com" {
+		return strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "uploads.github.com")
+	}
+	if strings.EqualFold(accURL.Scheme, "http") && isLoopbackHostname(accURL.Hostname()) {
+		return strings.EqualFold(u.Scheme, "http") && isLoopbackHostname(u.Hostname()) && strings.EqualFold(u.Host, accURL.Host)
+	}
+	return strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Host, accURL.Host)
 }
 
 func (m *gitMuxBridge) selectWorkflowBridge(wsID, repoURL, keyID string) (tools.GitHubWorkflowBridge, error) {

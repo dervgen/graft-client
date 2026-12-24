@@ -130,3 +130,8 @@ type WorkdirBridge interface {
 	DeleteWorkdir(ctx context.Context, req DeleteWorkdirInput) (any, error)
 	PruneWorkdirs(ctx context.Context, req PruneWorkdirsInput) (any, error)
 }
+
+// WorkdirLister is an optional extension of WorkdirBridge for list_workspaces(include_workdirs=true).
+type WorkdirLister interface {
+	ListOwnedWorkdirs(ctx context.Context, includeStatus bool) (any, error)
+}

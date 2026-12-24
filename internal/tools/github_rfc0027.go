@@ -448,6 +448,20 @@ func (e *Executor) execGitHubRelease(ctx context.Context, args map[string]any, c
 		return errorResultWithCode(ErrCodeGitHubUnavailable, "host GitHub workflow bridge is not configured")
 	}
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	if action == "upload_asset" {
+		if wsID == "" {
+			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"workspace_id\" is required for github_release(upload_asset)")
+		}
+		ws, gErr := e.cfg.Registry.Get(wsID)
+		if gErr != nil {
+			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+		}
+		if !isReadOnlyBaseline(ws) && e.leases != nil {
+			if _, lErr := e.leases.CheckAccessWithHandle(ws.ID, SessionOwnerFromContext(ctx), optionalString(args, "lease_handle", "")); lErr != nil {
+				return errorResultWithCode(ErrCodeSessionMismatch, "%s", lErr.Error())
+			}
+		}
+	}
 	res, err := wb.Release(ctx, GitHubReleaseRequest{
 		Action:          action,
 		WorkspaceID:     wsID,

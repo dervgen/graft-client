@@ -359,7 +359,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	}
 
 	if name == "list_workspaces" {
-		return finalize(e.execListWorkspaces(ctx), WorkspaceSnapshot{})
+		return finalize(e.execListWorkspaces(ctx, args), WorkspaceSnapshot{})
 	}
 	if name == "fork_workspace" {
 		return finalize(e.execForkWorkspace(ctx, args, ceiling), WorkspaceSnapshot{})
@@ -523,7 +523,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	case "git_manage":
 		res = e.execGitManage(ctx, ws, args)
 	case "package_publish":
-		res = e.execPackagePublish(ctx, ws, args)
+		res = e.execPackagePublish(ctx, ws, args, ceiling)
 	case "edit_file":
 		res = e.execEditFileLocked(ctx, ws, args, ceiling)
 	case "run_tests":
@@ -621,7 +621,7 @@ func computeBaselineAge(ws workspace.Workspace, now time.Time, threshold time.Du
 	return ageHours, stale
 }
 
-func (e *Executor) execListWorkspaces(ctx context.Context) CallResult {
+func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) CallResult {
 	baselines, sessionCount := e.cfg.Registry.ListBaselines()
 	now := time.Now().UTC()
 	threshold := e.baselineStaleAfter()
@@ -652,6 +652,13 @@ func (e *Executor) execListWorkspaces(ctx context.Context) CallResult {
 		"active_session_count": sessionCount,
 		"mirrors":              mirrors,
 		"capabilities":         e.cfg.Capabilities.ToMap(),
+	}
+	if optionalBool(args, "include_workdirs", false) && e.cfg.Workdirs != nil {
+		if lister, ok := e.cfg.Workdirs.(WorkdirLister); ok {
+			if wds, wErr := lister.ListOwnedWorkdirs(ctx, false); wErr == nil {
+				payload["workdirs"] = wds
+			}
+		}
 	}
 	if staleCount > 0 {
 		payload["stale_count"] = staleCount

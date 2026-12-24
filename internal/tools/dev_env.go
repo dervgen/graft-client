@@ -15,6 +15,19 @@ var ErrDevEnvUnavailable = errors.New("tools: dev_env bridge unavailable")
 // ErrDevEnvDenied indicates a policy gate blocked a dev_env mutation.
 var ErrDevEnvDenied = errors.New("tools: dev_env operation denied")
 
+// DevEnvToolError carries a typed ErrorCode across the agent->tools bridge boundary.
+type DevEnvToolError struct {
+	Code ErrorCode
+	Msg  string
+}
+
+func (e *DevEnvToolError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Msg
+}
+
 // DevEnvRequest carries parameters for RFC-0027 dev_env actions.
 type DevEnvRequest struct {
 	Action       string
@@ -101,6 +114,9 @@ func (e *Executor) execDevEnv(ctx context.Context, args map[string]any, ceiling 
 			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
 		}
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
+		if !effectiveMode.Allows(workspace.ModeWrite) {
+			return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow dev_env(init_workspace)", ws.ID, ws.Mode)
+		}
 		if isReadOnlyBaseline(ws) {
 			return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; fork first", ws.ID)
 		}
@@ -157,19 +173,19 @@ func (e *Executor) execDevEnv(ctx context.Context, args map[string]any, ceiling 
 }
 
 func classifyDevEnvError(err error) ErrorCode {
-	var msg = err.Error()
+	if err == nil {
+		return ErrCodeOK
+	}
+	var dte *DevEnvToolError
+	if errors.As(err, &dte) && dte.Code != "" {
+		return dte.Code
+	}
 	switch {
 	case errors.Is(err, ErrDevEnvUnavailable):
 		return ErrCodeInitEnvUnavailable
-	case errors.Is(err, ErrDevEnvDenied), strings.Contains(msg, string(ErrCodeToolchainInstallDenied)):
+	case errors.Is(err, ErrDevEnvDenied):
 		return ErrCodeToolchainInstallDenied
-	case strings.Contains(msg, string(ErrCodeToolchainUnknown)):
-		return ErrCodeToolchainUnknown
-	case strings.Contains(msg, string(ErrCodeConfirmRequired)):
-		return ErrCodeConfirmRequired
-	case strings.Contains(msg, string(ErrCodeMirrorUnreachable)):
-		return ErrCodeMirrorUnreachable
-	case strings.Contains(msg, string(ErrCodeInvalidParams)), errors.Is(err, ErrInitEnvInvalid):
+	case errors.Is(err, ErrInitEnvInvalid):
 		return ErrCodeInvalidParams
 	default:
 		return ErrCodeInternal

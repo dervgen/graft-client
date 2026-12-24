@@ -73,9 +73,16 @@ func (a *devenvBridgeAdapter) loadProfile() devEnvPersistedProfile {
 	return prof
 }
 
+func devEnvErr(code toolspec.ErrorCode, format string, args ...any) error {
+	return &tools.DevEnvToolError{
+		Code: code,
+		Msg:  fmt.Sprintf("%s: "+format, append([]any{code}, args...)...),
+	}
+}
+
 func (a *devenvBridgeAdapter) saveProfile(prof devEnvPersistedProfile) error {
 	if a.stateDir == "" {
-		return fmt.Errorf("%s: state directory is not configured", toolspec.ErrCodeInvalidParams)
+		return devEnvErr(toolspec.ErrCodeInvalidParams, "state directory is not configured")
 	}
 	if err := os.MkdirAll(a.stateDir, 0o700); err != nil {
 		return err
@@ -94,7 +101,7 @@ func validateNonSecretURL(label, raw string, allowGOPROXYList bool) (string, err
 		return "", nil
 	}
 	if strings.ContainsAny(v, "\x00\r\n ") || strings.HasPrefix(v, "-") {
-		return "", fmt.Errorf("%s: %s contains disallowed whitespace, control characters, or leading dash", toolspec.ErrCodeInvalidParams, label)
+		return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s contains disallowed whitespace, control characters, or leading dash", label)
 	}
 	items := []string{v}
 	if allowGOPROXYList {
@@ -110,14 +117,14 @@ func validateNonSecretURL(label, raw string, allowGOPROXYList bool) (string, err
 		}
 		u, err := url.Parse(part)
 		if err != nil || u == nil || u.Host == "" {
-			return "", fmt.Errorf("%s: invalid %s URL %q", toolspec.ErrCodeInvalidParams, label, part)
+			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "invalid %s URL %q", label, part)
 		}
 		if u.User != nil {
-			return "", fmt.Errorf("%s: %s must not embed plaintext credentials", toolspec.ErrCodeInvalidParams, label)
+			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s must not embed plaintext credentials", label)
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if scheme != "https" && (scheme != "http" || !isLoopbackHostname(u.Hostname())) {
-			return "", fmt.Errorf("%s: %s must use https:// (or loopback http://)", toolspec.ErrCodeInvalidParams, label)
+			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s must use https:// (or loopback http://)", label)
 		}
 	}
 	return v, nil
@@ -181,7 +188,7 @@ func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnv
 		pkgMgr := detectHostPackageManager()
 		plan, err := toolspec.PlanToolchainInstall(req.Toolchains, req.Versions, pkgMgr, a.allowSystemPkgInstall)
 		if err != nil {
-			return nil, err
+			return nil, wrapPlanError(err)
 		}
 		return map[string]any{
 			"package_manager":          pkgMgr,
@@ -191,7 +198,24 @@ func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnv
 	case "install", "upgrade":
 		return a.handleInstall(ctx, req.Toolchains, req.Versions, req.Action == "upgrade", req.Confirm)
 	default:
-		return nil, fmt.Errorf("%s: unsupported dev_env action %q", toolspec.ErrCodeInvalidParams, req.Action)
+		return nil, devEnvErr(toolspec.ErrCodeInvalidParams, "unsupported dev_env action %q", req.Action)
+	}
+}
+
+func wrapPlanError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	switch {
+	case strings.HasPrefix(msg, string(toolspec.ErrCodeToolchainUnknown)):
+		return &tools.DevEnvToolError{Code: toolspec.ErrCodeToolchainUnknown, Msg: msg}
+	case strings.HasPrefix(msg, string(toolspec.ErrCodeToolchainInstallDenied)):
+		return &tools.DevEnvToolError{Code: toolspec.ErrCodeToolchainInstallDenied, Msg: msg}
+	case strings.HasPrefix(msg, string(toolspec.ErrCodeInvalidParams)):
+		return &tools.DevEnvToolError{Code: toolspec.ErrCodeInvalidParams, Msg: msg}
+	default:
+		return err
 	}
 }
 
@@ -200,10 +224,18 @@ func (a *devenvBridgeAdapter) handleDoctor() map[string]any {
 	items := make([]map[string]any, 0, len(specs))
 	for _, spec := range specs {
 		found := make(map[string]string, len(spec.ProbeBinaries))
+		sources := make(map[string]string, len(spec.ProbeBinaries))
 		missing := make([]string, 0)
 		for _, bin := range spec.ProbeBinaries {
-			if p, err := exec.LookPath(bin); err == nil {
+			var p, src string
+			if a.mgr != nil {
+				p, src = a.mgr.LookupBinary(bin)
+			} else if lp, err := exec.LookPath(bin); err == nil {
+				p, src = lp, "host"
+			}
+			if p != "" {
 				found[bin] = p
+				sources[bin] = src
 			} else {
 				missing = append(missing, bin)
 			}
@@ -214,6 +246,7 @@ func (a *devenvBridgeAdapter) handleDoctor() map[string]any {
 			"risk_tier":        spec.RiskTier,
 			"installed":        len(missing) == 0,
 			"found_binaries":   found,
+			"sources":          sources,
 			"missing_binaries": missing,
 		})
 	}
@@ -235,6 +268,7 @@ func (a *devenvBridgeAdapter) handleNetDiagnose(ctx context.Context, ecosystems 
 			wanted[spec.ID] = true
 		}
 	}
+	cli := a.probeClientForProfile(prof)
 	specs := toolspec.CuratedMirrorEcosystems()
 	results := make([]map[string]any, 0, len(specs))
 	for _, spec := range specs {
@@ -258,7 +292,7 @@ func (a *devenvBridgeAdapter) handleNetDiagnose(ctx context.Context, ecosystems 
 		if rErr != nil {
 			entry["error"] = rErr.Error()
 		} else {
-			resp, err := a.httpClient.Do(req)
+			resp, err := cli.Do(req)
 			entry["latency_ms"] = time.Since(start).Milliseconds()
 			if err != nil {
 				entry["error"] = err.Error()
@@ -272,8 +306,42 @@ func (a *devenvBridgeAdapter) handleNetDiagnose(ctx context.Context, ecosystems 
 		results = append(results, entry)
 	}
 	return map[string]any{
-		"preset":  prof.Preset,
-		"results": results,
+		"preset":      prof.Preset,
+		"proxy_used":  prof.HTTPSProxy != "" || prof.HTTPProxy != "",
+		"results":     results,
+	}
+}
+
+func (a *devenvBridgeAdapter) probeClientForProfile(prof devEnvPersistedProfile) *http.Client {
+	if prof.HTTPProxy == "" && prof.HTTPSProxy == "" {
+		return a.httpClient
+	}
+	// Honor persisted non-secret proxy settings in net_diagnose without mutating process env.
+	noProxyHosts := strings.Split(prof.NoProxy, ",")
+	proxyFn := func(r *http.Request) (*url.URL, error) {
+		host := strings.ToLower(r.URL.Hostname())
+		for _, np := range noProxyHosts {
+			clean := strings.TrimSpace(strings.ToLower(np))
+			if clean != "" && (clean == "*" || host == clean || strings.HasSuffix(host, "."+strings.TrimPrefix(clean, "."))) {
+				return nil, nil
+			}
+		}
+		if strings.EqualFold(r.URL.Scheme, "https") && prof.HTTPSProxy != "" {
+			return url.Parse(prof.HTTPSProxy)
+		}
+		if prof.HTTPProxy != "" {
+			return url.Parse(prof.HTTPProxy)
+		}
+		return nil, nil
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = proxyFn
+	return &http.Client{
+		Timeout:   devEnvProbeTTL,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 
@@ -355,10 +423,10 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 	pkgMgr := detectHostPackageManager()
 	plan, err := toolspec.PlanToolchainInstall(ids, versions, pkgMgr, a.allowSystemPkgInstall)
 	if err != nil {
-		return nil, err
+		return nil, wrapPlanError(err)
 	}
 	if plan.RequiresOOBApprove && !confirm {
-		return nil, fmt.Errorf("%s: system_pkg toolchain installation requires confirm=true (Tier C)", toolspec.ErrCodeConfirmRequired)
+		return nil, devEnvErr(toolspec.ErrCodeConfirmRequired, "system_pkg toolchain installation requires confirm=true (Tier C)")
 	}
 	results := make([]map[string]any, 0, len(plan.Items))
 	for _, item := range plan.Items {
@@ -368,7 +436,7 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 			}
 			targetNames := mapUserSpaceToolchainNames(item.ID)
 			if len(targetNames) == 0 {
-				return nil, fmt.Errorf("%s: automated installer for user-space toolchain %q is not yet implemented on this host", toolspec.ErrCodeToolchainInstallDenied, item.ID)
+				return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "automated installer for user-space toolchain %q is not yet implemented on this host", item.ID)
 			}
 			installed := make([]devenv.InstallToolchainResult, 0, len(targetNames))
 			for _, name := range targetNames {
@@ -379,7 +447,7 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 				})
 				if iErr != nil {
 					if errors.Is(iErr, devenv.ErrUnsupportedPlatform) {
-						return nil, fmt.Errorf("%s: %w", toolspec.ErrCodeToolchainInstallDenied, iErr)
+						return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "%s", iErr.Error())
 					}
 					return nil, iErr
 				}
@@ -398,14 +466,17 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 		case "brew":
 			cmdArgs = append([]string{"brew", "install"}, item.Packages...)
 		case "winget":
-			return nil, fmt.Errorf("%s: winget multi-package installation requires interactive user approval", toolspec.ErrCodeToolchainInstallDenied)
+			return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "winget multi-package installation requires interactive user approval")
 		default:
-			return nil, fmt.Errorf("%s: unsupported package manager %q", toolspec.ErrCodeToolchainInstallDenied, item.PackageManager)
+			return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "unsupported package manager %q", item.PackageManager)
 		}
 		cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+		if item.PackageManager == "apt" {
+			cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		}
 		out, cErr := cmd.CombinedOutput()
 		if cErr != nil {
-			return nil, fmt.Errorf("%s: %s failed: %w (%s)", toolspec.ErrCodeToolchainInstallDenied, cmdArgs[0], cErr, truncateSnippet(out, 512))
+			return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "%s failed: %s (%s)", cmdArgs[0], cErr.Error(), truncateSnippet(out, 512))
 		}
 		results = append(results, map[string]any{
 			"id":       item.ID,
