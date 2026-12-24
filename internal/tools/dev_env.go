@@ -94,7 +94,7 @@ func (e *Executor) execDevEnv(ctx context.Context, args map[string]any, ceiling 
 		if !ceiling.Allows(workspace.ModeWrite) {
 			return errorResultWithCode(ErrCodeModeDenied, "permission denied: dev_env(proxy_set) requires write mode (ceiling is %q)", ceiling)
 		}
-		if !optionalBool(args, "confirm", false) {
+		if !optionalBool(args, "confirm", false) && RequireConfirmOrWarn(ctx, "dev_env(proxy_set)") {
 			return errorResultWithCode(ErrCodeConfirmRequired, "dev_env(proxy_set) requires confirm=true (Tier C)")
 		}
 	case "install", "upgrade":

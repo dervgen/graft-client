@@ -405,9 +405,26 @@ func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceil
 		e.cfg.Registry.Touch(ws.ID)
 	}
 	confirm := optionalBool(args, "confirm", false)
+	accelRaw := strings.TrimSpace(optionalString(args, "accelerator", ""))
+	if !confirm {
+		var expensiveTier string
+		if norm, nErr := remoterun.NormalizeColabAccelerator(accelRaw); nErr == nil && remoterun.IsExpensiveColabGPU(norm) {
+			expensiveTier = norm
+		} else {
+			for _, fb := range fallbacks {
+				if norm, nErr := remoterun.NormalizeColabAccelerator(fb); nErr == nil && remoterun.IsExpensiveColabGPU(norm) {
+					expensiveTier = norm
+					break
+				}
+			}
+		}
+		if expensiveTier != "" && !RequireConfirmOrWarn(ctx, fmt.Sprintf("colab_apply allocating high-cost GPU tier %s", expensiveTier)) {
+			confirm = true
+		}
+	}
 	lease, err := e.cfg.RemoteRunner.ApplyColabLease(ctx, remoterun.ApplyColabInput{
 		AccountID:    strings.TrimSpace(optionalString(args, "account_id", "")),
-		Accelerator:  strings.TrimSpace(optionalString(args, "accelerator", "")),
+		Accelerator:  accelRaw,
 		FallbackGPUs: fallbacks,
 		Purpose:      strings.TrimSpace(optionalString(args, "purpose", "")),
 		WorkspaceID:  wsID,

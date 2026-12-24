@@ -44,11 +44,13 @@ type ConfigSnapshot struct {
 
 // ConfigSyncEvent delivers a validated Tier 1 or human-approved Tier 2 configuration revision.
 type ConfigSyncEvent struct {
-	Revision   int64          `json:"revision"`
-	Patch      map[string]any `json:"patch"`
-	ProposalID string         `json:"proposal_id,omitempty"`
-	Reason     string         `json:"reason,omitempty"`
-	IssuedAt   time.Time      `json:"issued_at,omitzero"`
+	Revision         int64          `json:"revision"`
+	Patch            map[string]any `json:"patch"`
+	ProposalID       string         `json:"proposal_id,omitempty"`
+	Reason           string         `json:"reason,omitempty"`
+	SecretMode       string         `json:"secret_mode,omitempty"`
+	AutoApproveTier2 bool           `json:"auto_approve_tier2,omitempty"`
+	IssuedAt         time.Time      `json:"issued_at,omitzero"`
 }
 
 // ConfigAckRequest reports the outcome of applying a ConfigSyncEvent on graft-agent.

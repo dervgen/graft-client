@@ -18,6 +18,7 @@ import (
 	"github.com/dervgen/graft-client/internal/devenv"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/toolspec"
 )
@@ -95,7 +96,7 @@ func (a *devenvBridgeAdapter) saveProfile(prof devEnvPersistedProfile) error {
 	return atomicfile.WriteFile0600(a.profilePath(), append(raw, '\n'))
 }
 
-func validateNonSecretURL(label, raw string, allowGOPROXYList bool) (string, error) {
+func validateNonSecretURL(ctx context.Context, label, raw string, allowGOPROXYList bool) (string, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
 		return "", nil
@@ -120,7 +121,17 @@ func validateNonSecretURL(label, raw string, allowGOPROXYList bool) (string, err
 			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "invalid %s URL %q", label, part)
 		}
 		if u.User != nil {
-			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s must not embed plaintext credentials", label)
+			if !tools.AllowPlaintextOrBlock(ctx) {
+				return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s must not embed plaintext credentials", label)
+			}
+			redacted, _ := configspec.RedactURLUserinfo(part)
+			tools.RecordPolicyWarning(ctx, configspec.PolicyWarning{
+				Code:        toolspec.WarnPlaintextSecretTransmitted,
+				Severity:    "high",
+				Category:    "plaintext_secrets",
+				Message:     fmt.Sprintf("%s includes embedded plaintext credentials (%s); allowed under UX-first posture.", label, redacted),
+				Remediation: "Rotate credentials after use or switch plaintext_secrets to security_first in Console personal settings.",
+			})
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if scheme != "https" && (scheme != "http" || !isLoopbackHostname(u.Hostname())) {
@@ -151,6 +162,28 @@ func detectHostPackageManager() string {
 	return ""
 }
 
+func redactDevEnvProfile(prof devEnvPersistedProfile) devEnvPersistedProfile {
+	out := prof
+	if out.HTTPProxy != "" {
+		out.HTTPProxy, _ = configspec.RedactURLUserinfo(out.HTTPProxy)
+	}
+	if out.HTTPSProxy != "" {
+		out.HTTPSProxy, _ = configspec.RedactURLUserinfo(out.HTTPSProxy)
+	}
+	if len(prof.Mirrors) > 0 {
+		m := make(map[string]string, len(prof.Mirrors))
+		for k, v := range prof.Mirrors {
+			parts := strings.Split(v, ",")
+			for i, p := range parts {
+				parts[i], _ = configspec.RedactURLUserinfo(p)
+			}
+			m[k] = strings.Join(parts, ",")
+		}
+		out.Mirrors = m
+	}
+	return out
+}
+
 func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnvRequest) (any, error) {
 	if a == nil {
 		return nil, tools.ErrDevEnvUnavailable
@@ -162,7 +195,7 @@ func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnv
 		return a.handleNetDiagnose(ctx, req.Ecosystems), nil
 	case "mirror_get":
 		a.mu.Lock()
-		prof := a.loadProfile()
+		prof := redactDevEnvProfile(a.loadProfile())
 		a.mu.Unlock()
 		return map[string]any{
 			"preset":     prof.Preset,
@@ -171,10 +204,10 @@ func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnv
 			"updated_at": prof.UpdatedAt,
 		}, nil
 	case "mirror_set":
-		return a.handleMirrorSet(req.MirrorPreset, req.Mirrors)
+		return a.handleMirrorSet(ctx, req.MirrorPreset, req.Mirrors)
 	case "proxy_get":
 		a.mu.Lock()
-		prof := a.loadProfile()
+		prof := redactDevEnvProfile(a.loadProfile())
 		a.mu.Unlock()
 		return map[string]any{
 			"http_proxy":  prof.HTTPProxy,
@@ -183,7 +216,7 @@ func (a *devenvBridgeAdapter) HandleDevEnv(ctx context.Context, req tools.DevEnv
 			"updated_at":  prof.UpdatedAt,
 		}, nil
 	case "proxy_set":
-		return a.handleProxySet(req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
+		return a.handleProxySet(ctx, req.HTTPProxy, req.HTTPSProxy, req.NoProxy)
 	case "plan":
 		pkgMgr := detectHostPackageManager()
 		plan, err := toolspec.PlanToolchainInstall(req.Toolchains, req.Versions, pkgMgr, a.allowSystemPkgInstall)
@@ -306,9 +339,9 @@ func (a *devenvBridgeAdapter) handleNetDiagnose(ctx context.Context, ecosystems 
 		results = append(results, entry)
 	}
 	return map[string]any{
-		"preset":      prof.Preset,
-		"proxy_used":  prof.HTTPSProxy != "" || prof.HTTPProxy != "",
-		"results":     results,
+		"preset":     prof.Preset,
+		"proxy_used": prof.HTTPSProxy != "" || prof.HTTPProxy != "",
+		"results":    results,
 	}
 }
 
@@ -345,7 +378,7 @@ func (a *devenvBridgeAdapter) probeClientForProfile(prof devEnvPersistedProfile)
 	}
 }
 
-func (a *devenvBridgeAdapter) handleMirrorSet(preset string, overrides map[string]string) (any, error) {
+func (a *devenvBridgeAdapter) handleMirrorSet(ctx context.Context, preset string, overrides map[string]string) (any, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	prof := a.loadProfile()
@@ -376,7 +409,7 @@ func (a *devenvBridgeAdapter) handleMirrorSet(preset string, overrides map[strin
 		if !ok {
 			return nil, fmt.Errorf("%s: unknown mirror ecosystem %q", toolspec.ErrCodeInvalidParams, k)
 		}
-		clean, err := validateNonSecretURL("mirrors."+spec.ID, v, spec.ID == "go")
+		clean, err := validateNonSecretURL(ctx, "mirrors."+spec.ID, v, spec.ID == "go")
 		if err != nil {
 			return nil, err
 		}
@@ -392,15 +425,15 @@ func (a *devenvBridgeAdapter) handleMirrorSet(preset string, overrides map[strin
 	if err := a.saveProfile(prof); err != nil {
 		return nil, err
 	}
-	return prof, nil
+	return redactDevEnvProfile(prof), nil
 }
 
-func (a *devenvBridgeAdapter) handleProxySet(httpProxy, httpsProxy, noProxy string) (any, error) {
-	cleanHTTP, err := validateNonSecretURL("http_proxy", httpProxy, false)
+func (a *devenvBridgeAdapter) handleProxySet(ctx context.Context, httpProxy, httpsProxy, noProxy string) (any, error) {
+	cleanHTTP, err := validateNonSecretURL(ctx, "http_proxy", httpProxy, false)
 	if err != nil {
 		return nil, err
 	}
-	cleanHTTPS, err := validateNonSecretURL("https_proxy", httpsProxy, false)
+	cleanHTTPS, err := validateNonSecretURL(ctx, "https_proxy", httpsProxy, false)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +449,7 @@ func (a *devenvBridgeAdapter) handleProxySet(httpProxy, httpsProxy, noProxy stri
 	if err := a.saveProfile(prof); err != nil {
 		return nil, err
 	}
-	return prof, nil
+	return redactDevEnvProfile(prof), nil
 }
 
 func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, versions map[string]string, force, confirm bool) (any, error) {
@@ -425,7 +458,7 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 	if err != nil {
 		return nil, wrapPlanError(err)
 	}
-	if plan.RequiresOOBApprove && !confirm {
+	if plan.RequiresOOBApprove && !confirm && tools.RequireConfirmOrWarn(ctx, "system_pkg toolchain installation") {
 		return nil, devEnvErr(toolspec.ErrCodeConfirmRequired, "system_pkg toolchain installation requires confirm=true (Tier C)")
 	}
 	results := make([]map[string]any, 0, len(plan.Items))

@@ -193,6 +193,9 @@ func ConfigToSnapshotMap(cfg Config) map[string]any {
 		}
 		m["projects"] = sanitized
 	}
+	if stripped, _, err := configspec.StripSecretsForPersistence(m); err == nil {
+		return stripped
+	}
 	return m
 }
 
@@ -283,7 +286,17 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		}
 	}
 	baseMap := ConfigToRedactedMap(current)
-	plan := configspec.ClassifyConfigPatch(baseMap, ev.Patch)
+	localManualLocked := current.RemoteConfigMaxAutoTier != nil && *current.RemoteConfigMaxAutoTier == 0
+	opts := configspec.ClassifyOptions{
+		SecretMode: configspec.SecretModeBlock,
+	}
+	if !localManualLocked && ev.AutoApproveTier2 {
+		opts.AutoApproveTier2 = true
+	}
+	if !localManualLocked && ev.SecretMode == string(configspec.SecretModeWarn) {
+		opts.SecretMode = configspec.SecretModeWarn
+	}
+	plan := configspec.ClassifyConfigPatchWithOptions(baseMap, ev.Patch, opts)
 	if plan.SecretBlocked {
 		ack.Status = "rejected"
 		ack.ErrorCode = string(toolspec.ErrCodeSecretPolicyBlocked)
@@ -303,6 +316,9 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		return current, ack
 	}
 	maxAuto := current.EffectiveRemoteConfigMaxAutoTier()
+	if !localManualLocked && opts.AutoApproveTier2 && maxAuto < 2 {
+		maxAuto = 2
+	}
 	if int(plan.MaxTier) > maxAuto && strings.TrimSpace(ev.ProposalID) == "" {
 		ack.Status = "rejected"
 		ack.ErrorCode = string(toolspec.ErrCodeConfigProposalReq)

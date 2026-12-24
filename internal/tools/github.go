@@ -569,7 +569,7 @@ func (e *Executor) execGitHubMergePR(ctx context.Context, ws workspace.Workspace
 	}
 
 	confirm := optionalBool(args, "confirm", false)
-	if !confirm {
+	if !confirm && RequireConfirmOrWarn(ctx, "github_merge_pr (sha="+sha+")") {
 		return errorResultWithCode(ErrCodeConfirmRequired,
 			"explicit user confirmation required: present PR details, checks_summary, merge_method, and head_sha=%q to the user, then re-invoke github_merge_pr with confirm=true only after the user explicitly confirms",
 			sha,

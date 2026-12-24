@@ -226,10 +226,10 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		if !gitx.IsSafeBranchName(branch) {
 			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
 		}
-		if isProtectedLocalBranch(branch) {
+		if isProtectedLocalBranch(branch) && !AllowProtectedBranchOrWarn(ctx, branch) {
 			return errorResultWithCode(ErrCodeProtectedBranch, "refusing to delete protected branch %q", branch)
 		}
-		if force && !confirm {
+		if force && !confirm && RequireConfirmOrWarn(ctx, "git_manage(branch_delete --force "+branch+")") {
 			return errorResultWithCode(ErrCodeConfirmRequired, "force deleting branch %q requires confirm=true (Tier C)", branch)
 		}
 		flag := "-d"
@@ -254,7 +254,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 			if vErr != nil {
 				return errorResultWithCode(classifyWorkspaceOrPathError(vErr), "%s", vErr.Error())
 			}
-			if cleaned != "." && workspace.IsSensitivePath(cleaned) {
+			if cleaned != "." && workspace.IsSensitivePath(cleaned) && !AllowSensitivePathOrWarn(ctx, cleaned) {
 				return errorResultWithCode(ErrCodeSensitivePath, "refusing to %s sensitive path %q", action, cleaned)
 			}
 			cleanPaths = append(cleanPaths, cleaned)
@@ -271,7 +271,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 						continue
 					}
 					candidate := strings.TrimSpace(entry[3:])
-					if candidate != "" && workspace.IsSensitivePath(candidate) {
+					if candidate != "" && workspace.IsSensitivePath(candidate) && !AllowSensitivePathOrWarn(ctx, candidate) {
 						return errorResultWithCode(ErrCodeSensitivePath, "refusing to stage sensitive path %q matched under %v", candidate, cleanPaths)
 					}
 					if entry[0] == 'R' || entry[0] == 'C' || entry[1] == 'R' || entry[1] == 'C' {
@@ -323,7 +323,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		switch mode {
 		case "soft", "mixed":
 		case "hard":
-			if !confirm {
+			if !confirm && RequireConfirmOrWarn(ctx, "git_manage(reset --hard)") {
 				return errorResultWithCode(ErrCodeConfirmRequired, "git reset --hard requires confirm=true (Tier C)")
 			}
 		default:
@@ -420,10 +420,15 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 				continue
 			}
 			branches = append(branches, map[string]any{
-				"name":     parts[0],
-				"current":  parts[1] == "*",
-				"sha":      parts[2],
-				"upstream": func() string { if len(parts) >= 4 { return parts[3] }; return "" }(),
+				"name":    parts[0],
+				"current": parts[1] == "*",
+				"sha":     parts[2],
+				"upstream": func() string {
+					if len(parts) >= 4 {
+						return parts[3]
+					}
+					return ""
+				}(),
 			})
 		}
 		resp["branches"] = branches
