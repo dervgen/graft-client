@@ -210,4 +210,47 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_missing"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != ErrCodeWorkdirNotFound {
 		t.Fatalf("expected E_WORKDIR_NOT_FOUND from reserveRunCommandTask, got ok=%v res=%+v", ok, errRes.Telemetry)
 	}
+
+	// 9. Canonical graft-common v0.7.3 parameter aliases (ttl, storage_backend, repo, merged_only).
+	stub.resolveErr = nil
+	if r := exec.Execute(ctx, "create_workdir", map[string]any{
+		"purpose": "canonical-aliases",
+		"ttl":     "2h",
+		"worktrees": []any{
+			map[string]any{"repo": "dervgen/app", "storage_backend": "git_worktree"},
+		},
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("create_workdir canonical aliases error: %s", r.Text)
+	}
+	if stub.lastCreate.TTL != 2*time.Hour || len(stub.lastCreate.Worktrees) != 1 || stub.lastCreate.Worktrees[0].Backend != "git_worktree" {
+		t.Fatalf("unexpected canonical create input: %+v", stub.lastCreate)
+	}
+	if r := exec.Execute(ctx, "add_worktree", map[string]any{
+		"workdir_id":      "wd_test_1",
+		"repo":            "dervgen/lib",
+		"storage_backend": "shared_clone",
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("add_worktree canonical alias error: %s", r.Text)
+	}
+	if stub.lastAdd.Worktree.Backend != "shared_clone" {
+		t.Fatalf("expected storage_backend=shared_clone, got %+v", stub.lastAdd.Worktree)
+	}
+	if r := exec.Execute(ctx, "remove_worktree", map[string]any{
+		"workdir_id": "wd_test_1",
+		"repo":       "lib",
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("remove_worktree repo alias error: %s", r.Text)
+	}
+	if stub.lastRemove.AliasOrID != "lib" {
+		t.Fatalf("expected remove_worktree repo alias mapped to lib, got %+v", stub.lastRemove)
+	}
+	if r := exec.Execute(ctx, "prune_workdirs", map[string]any{
+		"merged_only": true,
+		"dry_run":     true,
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("prune_workdirs merged_only alias error: %s", r.Text)
+	}
+	if stub.lastPrune.Scope != "merged" || !stub.lastPrune.DryRun {
+		t.Fatalf("expected prune scope=merged dry_run=true, got %+v", stub.lastPrune)
+	}
 }

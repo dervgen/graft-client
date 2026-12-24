@@ -232,11 +232,13 @@ func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
 		Branch: "main",
 		Root:   wsDir,
 		Mode:   workspace.ModeExec,
+		Kind:   workspace.KindSession,
 	})
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
 		UnsafeNoSandbox: false,
+		Capabilities:    CapabilityPolicy{AllowLegacyRunCommand: true},
 	})
 	if err != nil {
 		t.Fatal(err)

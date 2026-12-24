@@ -618,6 +618,7 @@ func TestIsolation(t *testing.T) {
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
 		UnsafeNoSandbox: false,
+		Capabilities:    CapabilityPolicy{AllowLegacyRunCommand: true},
 	})
 	if err != nil {
 		t.Fatal(err)
