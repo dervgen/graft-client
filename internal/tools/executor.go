@@ -102,6 +102,7 @@ type ExecutorConfig struct {
 	LeaseStore                *LeaseStore
 	GitHub                    GitHubBridge
 	InitEnv                   InitEnvBridge
+	DevEnv                    DevEnvBridge
 	MirrorLister              func(ctx context.Context) []string
 	Capabilities              CapabilityPolicy
 	RemoteRunner              RemoteRunnerBridge
@@ -347,9 +348,6 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	e.cfgMu.RUnlock()
 	spec, ok := FindSpec(catalog, name)
 	if !ok {
-		spec, ok = findWorkdirToolSpec(name)
-	}
-	if !ok {
 		return finalize(errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name), WorkspaceSnapshot{})
 	}
 	if !callerCeiling.Valid() {
@@ -374,6 +372,24 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	}
 	if name == "github_issue" {
 		return finalize(e.execGitHubIssue(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "github_actions" {
+		return finalize(e.execGitHubActions(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "github_search" {
+		return finalize(e.execGitHubSearch(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "github_issue_manage" {
+		if !ceiling.Allows(workspace.ModeWrite) {
+			return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: github_issue_manage requires write mode (ceiling is %q)", ceiling), WorkspaceSnapshot{})
+		}
+		return finalize(e.execGitHubIssueManage(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "github_release" {
+		return finalize(e.execGitHubRelease(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "dev_env" {
+		return finalize(e.execDevEnv(ctx, args, ceiling), WorkspaceSnapshot{})
 	}
 	if name == "task_status" {
 		return finalize(e.execTaskStatus(ctx, args, ceiling), WorkspaceSnapshot{})
@@ -458,12 +474,17 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if notesAction == "" {
 		notesAction = "get"
 	}
+	gitManageAction := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "")))
 	immutableMutating := name == "edit_file" ||
 		name == "init_workspace_env" ||
 		name == "github_submit_pr" ||
 		name == "github_merge_pr" ||
 		name == "github_rebase" ||
 		name == "github_pr_comment" ||
+		name == "github_pr_manage" ||
+		name == "github_pr_review" ||
+		name == "package_publish" ||
+		(name == "git_manage" && gitManageAction != "branch_list" && gitManageAction != "stash_list") ||
 		name == "run_tests" ||
 		name == "run_check" ||
 		name == "format_code" ||
@@ -499,6 +520,10 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		res = e.execInspectFile(ws, args)
 	case "git_inspect":
 		res = e.execGitInspect(ctx, ws, args)
+	case "git_manage":
+		res = e.execGitManage(ctx, ws, args)
+	case "package_publish":
+		res = e.execPackagePublish(ctx, ws, args)
 	case "edit_file":
 		res = e.execEditFileLocked(ctx, ws, args, ceiling)
 	case "run_tests":
@@ -527,6 +552,10 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		res = e.execGitHubRebase(ctx, ws, args)
 	case "github_pr_comment":
 		res = e.execGitHubPRComment(ctx, ws, args)
+	case "github_pr_manage":
+		res = e.execGitHubPRManage(ctx, ws, args)
+	case "github_pr_review":
+		res = e.execGitHubPRReview(ctx, ws, args)
 	case "init_workspace_env":
 		res = e.execInitWorkspaceEnv(ctx, ws, args, effectiveMode)
 	default:

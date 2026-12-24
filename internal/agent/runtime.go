@@ -135,6 +135,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		MirrorLister:              bridges.MirrorLister,
 		GitHub:                    bridges.GitHub,
 		InitEnv:                   bridges.InitEnv,
+		DevEnv:                    bridges.DevEnv,
 		RemoteRunner:              bridges.RemoteRunner,
 		MaxMode:                   maxMode,
 		DataDir:                   cfg.DataDir,
