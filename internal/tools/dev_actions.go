@@ -421,8 +421,10 @@ func (e *Executor) execCategorizedArgv(
 		}
 	}
 	// Preserve explicit agent.json allowed_commands tightening if configured.
-	if len(cfgSnap.AllowedCommands) > 0 && !skipCategoryCheck && !strings.HasPrefix(argv[0], "./") && !strings.HasPrefix(argv[0], `.\`) {
-		if err := ValidateCommandArgv(argv, cfgSnap.AllowedCommands); err != nil {
+	// Applies uniformly across all tools including skipCategoryCheck paths (run_custom,
+	// package_publish) and relative wrapper scripts (./gradlew, ./mvnw) per RFC-0028.
+	if len(cfgSnap.AllowedCommands) > 0 {
+		if err := validateExplicitAllowedCommand(argv, cfgSnap.AllowedCommands); err != nil {
 			return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
 		}
 	}
