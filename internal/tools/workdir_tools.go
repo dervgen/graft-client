@@ -180,7 +180,7 @@ func (e *Executor) execCreateWorkdir(ctx context.Context, args map[string]any, c
 	}
 	sessionID := strings.TrimSpace(optionalString(args, "session_id", ""))
 	if sessionID == "" {
-		sessionID = SessionOwnerFromContext(ctx).Key()
+		sessionID = SessionOwnerFromContext(ctx).DisplayID()
 	}
 	res, err := e.cfg.Workdirs.CreateWorkdir(ctx, CreateWorkdirInput{
 		Purpose:   purpose,
