@@ -166,21 +166,22 @@ func ExtractPermissionResources(tool string, args map[string]any) []string {
 		}
 	}
 	for _, key := range []string{
-		"url", "path", "compare_path", "rename_to", "repo_url", "target_id",
-		"action", "cwd", "subdir", "workspace_id", "source_workspace_id",
-		"repo", "base_ref", "head_ref", "branch", "onto",
+		"url", "path", "compare_path", "rename_to", "asset_path", "repo_url", "target_id",
+		"action", "cwd", "subdir", "workspace_id", "source_workspace_id", "workdir_id",
+		"repo", "repo_alias", "base_ref", "head_ref", "branch", "onto",
 		"fleet_id", "review_id", "lease_id",
 		"runner", "recipe", "name", "tool", "category", "ecosystem",
+		"registry_url", "package_filter", "version", "workflow", "tag", "tag_name",
 	} {
 		if v, ok := args[key].(string); ok && strings.TrimSpace(v) != "" {
-			if key == "path" || key == "compare_path" || key == "rename_to" || key == "cwd" || key == "subdir" {
+			if key == "path" || key == "compare_path" || key == "rename_to" || key == "asset_path" || key == "cwd" || key == "subdir" {
 				add(cleanRulePath(v))
 			} else {
 				add(v)
 			}
 		}
 	}
-	for _, listKey := range []string{"targets", "paths", "checks"} {
+	for _, listKey := range []string{"targets", "paths", "checks", "ro_mounts"} {
 		switch items := args[listKey].(type) {
 		case []any:
 			for _, item := range items {
@@ -245,8 +246,13 @@ func ExtractPermissionResources(tool string, args map[string]any) []string {
 		if rt, ok := m["rename_to"].(string); ok && strings.TrimSpace(rt) != "" {
 			add(cleanRulePath(rt))
 		}
+		for _, k := range []string{"repo", "repo_alias", "branch", "ref", "source_workspace_id"} {
+			if v, ok := m[k].(string); ok && strings.TrimSpace(v) != "" {
+				add(v)
+			}
+		}
 	}
-	for _, listKey := range []string{"batch_edits", "files"} {
+	for _, listKey := range []string{"batch_edits", "files", "worktrees"} {
 		switch items := args[listKey].(type) {
 		case []any:
 			for _, item := range items {
