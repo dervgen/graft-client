@@ -61,15 +61,22 @@ var (
 
 // MirrorConfig defines optional private mirror overrides and upstream URLs for toolchains and caches.
 type MirrorConfig struct {
-	BCRURLs        []string `json:"bcr_urls"`
-	BazelMirrorURL string   `json:"bazel_mirror_url"`
-	GoProxy        string   `json:"goproxy"`
-	NPMRegistry    string   `json:"npm_registry"`
-	ScopedNPMReg   string   `json:"scoped_npm_registry"`
-	PyPIIndexURL   string   `json:"pypi_index_url"`
-	LLVMBaseURL    string   `json:"llvm_base_url"`
-	ToolsBaseURL   string   `json:"tools_base_url"`
-	DistdirBaseURL string   `json:"distdir_base_url"`
+	BCRURLs               []string `json:"bcr_urls"`
+	BazelMirrorURL        string   `json:"bazel_mirror_url"`
+	GoProxy               string   `json:"goproxy"`
+	NPMRegistry           string   `json:"npm_registry"`
+	ScopedNPMReg          string   `json:"scoped_npm_registry"`
+	PyPIIndexURL          string   `json:"pypi_index_url"`
+	LLVMBaseURL           string   `json:"llvm_base_url"`
+	ToolsBaseURL          string   `json:"tools_base_url"`
+	DistdirBaseURL        string   `json:"distdir_base_url"`
+	GitHubMirrorURL       string   `json:"github_mirror_url,omitempty"`
+	DockerRegistryMirrors []string `json:"docker_registry_mirrors,omitempty"`
+	RustupDistServer      string   `json:"rustup_dist_server,omitempty"`
+	RustupUpdateRoot      string   `json:"rustup_update_root,omitempty"`
+	HTTPProxy             string   `json:"http_proxy,omitempty"`
+	HTTPSProxy            string   `json:"https_proxy,omitempty"`
+	NoProxy               string   `json:"no_proxy,omitempty"`
 }
 
 // DefaultMirrors returns neutral public upstream defaults with no vendor-specific mirrors.
