@@ -84,7 +84,7 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   }
 });
 
-test("toolSummary returns localized text for all 37 tools", () => {
+test("toolSummary returns localized text for all 51 tools", () => {
   for (const tool of TOOLS) {
     const zh = i18n.toolSummary("zh-CN", tool);
     const en = i18n.toolSummary("en", tool);
