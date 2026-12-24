@@ -129,7 +129,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer disabledExec.Close()
-	disRes := disabledExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "sautille-stroke/graft"}, workspace.ModeExec)
+	disRes := disabledExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "example-org/sample-repo"}, workspace.ModeExec)
 	if !disRes.IsError || disRes.Telemetry.ErrorCode != ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool when AllowMCPGitHub=false, got %+v", disRes)
 	}
@@ -142,7 +142,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 			}
 			ws := workspace.Workspace{
 				ID:        "gh_graft_1234",
-				Repo:      "sautille-stroke--graft",
+				Repo:      "example-org--sample-repo",
 				Branch:    "main",
 				BaseSHA:   headSHA,
 				Root:      t.TempDir(),
@@ -232,7 +232,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 
 	// 1. github_clone blocks mode escalation above caller ceiling, succeeds within ceiling.
 	escRes := execSvc.Execute(context.Background(), "github_clone", map[string]any{
-		"repo_url": "sautille-stroke/graft",
+		"repo_url": "example-org/sample-repo",
 		"mode":     "exec",
 	}, workspace.ModeRead)
 	if !escRes.IsError || escRes.Telemetry.ErrorCode != ErrCodeModeDenied {
@@ -240,7 +240,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 	}
 
 	cloneRes := execSvc.Execute(context.Background(), "github_clone", map[string]any{
-		"repo_url": "sautille-stroke/graft",
+		"repo_url": "example-org/sample-repo",
 		"mode":     "write",
 		"purpose":  "fix-auth",
 	}, workspace.ModeWrite)
@@ -453,7 +453,7 @@ func TestGitHubReadWriteCapabilitySplit(t *testing.T) {
 	}
 	defer woExec.Close()
 
-	if res := woExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "sautille-stroke/graft"}, workspace.ModeRead); !res.IsError || res.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	if res := woExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "example-org/sample-repo"}, workspace.ModeRead); !res.IsError || res.Telemetry.ErrorCode != ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool for disabled read tool github_clone, got %+v", res)
 	}
 	if res := woExec.Execute(context.Background(), "github_submit_pr", map[string]any{

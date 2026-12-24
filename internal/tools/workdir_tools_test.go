@@ -253,4 +253,25 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 	if stub.lastPrune.Scope != "merged" || !stub.lastPrune.DryRun {
 		t.Fatalf("expected prune scope=merged dry_run=true, got %+v", stub.lastPrune)
 	}
+
+	// 10. create_workdir ro_mounts parses optional '<workspace_id>:<alias>' syntax and rejects malformed colons.
+	if r := exec.Execute(ctx, "create_workdir", map[string]any{
+		"purpose":   "ro-mount-alias",
+		"ro_mounts": []any{"ws_base", "ws_graft_common:graft-common"},
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("create_workdir ro_mounts alias error: %s", r.Text)
+	}
+	if len(stub.lastCreate.RoMounts) != 2 ||
+		stub.lastCreate.RoMounts[0].SourceWorkspaceID != "ws_base" || stub.lastCreate.RoMounts[0].Alias != "" ||
+		stub.lastCreate.RoMounts[1].SourceWorkspaceID != "ws_graft_common" || stub.lastCreate.RoMounts[1].Alias != "graft-common" {
+		t.Fatalf("unexpected parsed ro_mounts: %+v", stub.lastCreate.RoMounts)
+	}
+	for _, bad := range []string{":alias", "ws_base:", "ws_base:a:b"} {
+		if r := exec.Execute(ctx, "create_workdir", map[string]any{
+			"purpose":   "ro-mount-bad",
+			"ro_mounts": []any{bad},
+		}, workspace.ModeWrite); !r.IsError {
+			t.Fatalf("expected error for malformed ro_mounts entry %q, got ok", bad)
+		}
+	}
 }
