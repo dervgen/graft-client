@@ -15,11 +15,16 @@ import (
 type CommandCategory string
 
 const (
-	CategoryBuild CommandCategory = "build"
-	CategoryTest  CommandCategory = "test"
-	CategoryCheck CommandCategory = "check"
-	CategoryDeps  CommandCategory = "deps"
-	CategoryDiag  CommandCategory = "diag"
+	CategoryEnv      CommandCategory = "env"
+	CategoryDeps     CommandCategory = "deps"
+	CategoryBuild    CommandCategory = "build"
+	CategoryTest     CommandCategory = "test"
+	CategoryQuality  CommandCategory = "quality"
+	CategoryCheck    CommandCategory = "check" // backward-compatible alias of CategoryQuality
+	CategoryVCS      CommandCategory = "vcs"
+	CategoryWorkflow CommandCategory = "workflow"
+	CategoryRelease  CommandCategory = "release"
+	CategoryDiag     CommandCategory = "diag"
 )
 
 // CustomCommandSpec allows a user to register a local command in agent.json
@@ -78,30 +83,30 @@ func BuiltinCommandProfiles() []CommandProfile {
 		},
 		{
 			ID:           "cpp",
-			Description:  "C/C++ compilers, CMake/Ninja/Meson build tools, formatters, and binary inspectors.",
-			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck},
-			Commands:     []string{"clang", "clang++", "gcc", "g++", "cmake", "ninja", "ctest", "meson", "clang-format", "clang-tidy", "ccache", "pkg-config", "ar", "nm", "objdump"},
+			Description:  "C/C++ compilers, LLVM/Clang toolchain, CMake/Ninja/Meson build tools, formatters, and binary inspectors.",
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryQuality, CategoryDiag},
+			Commands:     []string{"clang", "clang++", "gcc", "g++", "cmake", "ninja", "ctest", "meson", "clang-format", "clang-tidy", "ccache", "pkg-config", "ar", "nm", "objdump", "lld", "lldb", "gdb", "llvm-symbolizer", "llvm-cov", "llvm-profdata", "readelf", "ldd", "vcpkg", "conan", "bear"},
 			NetworkClass: "offline",
 		},
 		{
 			ID:           "python",
 			Description:  "Python runtimes, uv/poetry/pdm managers, test runners, and static analyzers.",
-			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDeps},
-			Commands:     []string{"uv", "python", "python3", "pytest", "ruff", "mypy", "pyright", "poetry", "pdm", "tox", "nox", "black", "flake8", "maturin"},
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryQuality, CategoryDeps},
+			Commands:     []string{"uv", "python", "python3", "pytest", "ruff", "mypy", "pyright", "poetry", "pdm", "tox", "nox", "black", "flake8", "maturin", "pip-audit", "bandit"},
 			NetworkClass: "offline",
 		},
 		{
 			ID:           "node-ts",
-			Description:  "JavaScript/TypeScript runtimes, package managers, bundlers, linters, and test runners.",
-			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDeps},
-			Commands:     []string{"node", "npm", "pnpm", "yarn", "bun", "deno", "tsc", "eslint", "prettier", "biome", "oxlint", "vitest", "jest", "mocha", "turbo", "nx", "vite", "esbuild"},
+			Description:  "JavaScript/TypeScript runtimes, package managers, monorepo orchestrators, bundlers, linters, and test runners.",
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryQuality, CategoryDeps},
+			Commands:     []string{"node", "npm", "pnpm", "yarn", "bun", "deno", "tsc", "tsx", "eslint", "prettier", "biome", "oxlint", "knip", "vitest", "jest", "mocha", "turbo", "nx", "vite", "esbuild"},
 			NetworkClass: "offline",
 		},
 		{
 			ID:           "rust",
-			Description:  "Rust Cargo toolchain, formatter, and clippy.",
-			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDeps},
-			Commands:     []string{"cargo", "rustc", "rustfmt", "clippy-driver"},
+			Description:  "Rust Cargo toolchain, formatter, clippy, nextest, and security audit tools.",
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryQuality, CategoryDeps},
+			Commands:     []string{"cargo", "rustc", "rustfmt", "clippy-driver", "cargo-nextest", "cargo-audit", "cargo-deny", "cargo-expand"},
 			NetworkClass: "offline",
 		},
 		{
@@ -131,6 +136,27 @@ func BuiltinCommandProfiles() []CommandProfile {
 			Description:  "Zig, Swift, Dart/Flutter, and Elixir toolchains.",
 			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck},
 			Commands:     []string{"zig", "swift", "dart", "flutter", "mix"},
+			NetworkClass: "offline",
+		},
+		{
+			ID:           "codegen",
+			Description:  "IDL, schema, and API code generators (Protobuf, Buf, SQLC, FlatBuffers, OpenAPI).",
+			Categories:   []CommandCategory{CategoryBuild, CategoryCheck, CategoryQuality},
+			Commands:     []string{"protoc", "buf", "sqlc", "flatc", "thrift", "openapi-generator-cli"},
+			NetworkClass: "offline",
+		},
+		{
+			ID:           "sec-scan",
+			Description:  "Read-only SAST, SCA, and secret-scanning security analyzers.",
+			Categories:   []CommandCategory{CategoryCheck, CategoryQuality, CategoryDiag},
+			Commands:     []string{"govulncheck", "trivy", "semgrep", "gitleaks", "osv-scanner", "pip-audit", "cargo-audit"},
+			NetworkClass: "offline",
+		},
+		{
+			ID:           "perf-diag",
+			Description:  "Read-only binary inspection and micro-benchmarking diagnostics.",
+			Categories:   []CommandCategory{CategoryDiag},
+			Commands:     []string{"pprof", "hyperfine", "readelf", "ldd", "objdump", "nm"},
 			NetworkClass: "offline",
 		},
 		{
@@ -327,7 +353,11 @@ func ValidateProfileIDs(profileIDs []string) error {
 // ValidateCustomCommands checks user-defined command specs for path traversal,
 // unsafe Windows script shims, invalid categories, and invalid risk tiers.
 func ValidateCustomCommands(custom []CustomCommandSpec) error {
-	validCats := []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDeps, CategoryDiag}
+	validCats := []CommandCategory{
+		CategoryEnv, CategoryDeps, CategoryBuild, CategoryTest,
+		CategoryQuality, CategoryCheck, CategoryVCS, CategoryWorkflow,
+		CategoryRelease, CategoryDiag,
+	}
 	for i, c := range custom {
 		name := strings.TrimSpace(c.Name)
 		if name == "" || name != c.Name {

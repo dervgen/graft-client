@@ -25,17 +25,23 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
 	filter := strings.TrimSpace(optionalString(args, "filter", ""))
+	packageFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
 	race := optionalBool(args, "race", false)
 	verbose := optionalBool(args, "verbose", false)
 	failFast := optionalBool(args, "fail_fast", false)
 
 	if runner == "auto" {
-		runner = autoDetectTestRunner(ws.Root)
+		if packageFilter != "" {
+			runner = autoDetectMonorepoTestRunner(ws.Root)
+		}
+		if runner == "" || runner == "auto" {
+			runner = autoDetectTestRunner(ws.Root)
+		}
 		if runner == "" {
 			return errorResultWithCode(ErrCodeInvalidParams, "could not auto-detect test runner in workspace %q; specify runner explicitly or use run_recipe", ws.ID)
 		}
 	}
-	argv, bErr := buildTestArgv(ws.Root, runner, targets, filter, race, verbose, failFast)
+	argv, bErr := buildTestArgvWithPackageFilter(ws.Root, runner, targets, filter, packageFilter, race, verbose, failFast)
 	if bErr != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
 	}
@@ -179,14 +185,34 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 		}
 		argv = append([]string{"task", recipe}, extraArgs...)
 	case "npm", "pnpm", "yarn", "bun":
-		if probe.PackageScripts == nil {
-			return errorResultWithCode(ErrCodeRecipeNotFound, "workspace has no package.json scripts for runner %q", runner)
+		packageFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
+		if err := validatePackageFilter(packageFilter); err != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 		}
-		if _, exists := probe.PackageScripts[recipe]; !exists {
-			keys := sortedMapKeys(probe.PackageScripts)
-			return errorResultWithCode(ErrCodeRecipeNotFound, "script %q is not declared in package.json (available: %s)", recipe, strings.Join(keys, ", "))
+		if packageFilter == "" {
+			if probe.PackageScripts == nil {
+				return errorResultWithCode(ErrCodeRecipeNotFound, "workspace has no package.json scripts for runner %q", runner)
+			}
+			if _, exists := probe.PackageScripts[recipe]; !exists {
+				keys := sortedMapKeys(probe.PackageScripts)
+				return errorResultWithCode(ErrCodeRecipeNotFound, "script %q is not declared in package.json (available: %s)", recipe, strings.Join(keys, ", "))
+			}
+			argv = []string{runner, "run", recipe}
+		} else {
+			if !fileExistsInWS(ws.Root, "package.json") && !fileExistsInWS(ws.Root, "pnpm-workspace.yaml") {
+				return errorResultWithCode(ErrCodeRecipeNotFound, "workspace has no package.json or pnpm-workspace.yaml for runner %q with package_filter %q", runner, packageFilter)
+			}
+			switch runner {
+			case "pnpm":
+				argv = []string{"pnpm", "--filter", packageFilter, "run", recipe}
+			case "npm":
+				argv = []string{"npm", "--workspace", packageFilter, "run", recipe}
+			case "yarn":
+				argv = []string{"yarn", "workspace", packageFilter, recipe}
+			case "bun":
+				argv = []string{"bun", "--filter", packageFilter, "run", recipe}
+			}
 		}
-		argv = []string{runner, "run", recipe}
 		if len(extraArgs) > 0 {
 			argv = append(argv, "--")
 			argv = append(argv, extraArgs...)
@@ -537,6 +563,23 @@ func fileExistsInWS(wsRoot, rel string) bool {
 	return err == nil
 }
 
+func autoDetectMonorepoTestRunner(wsRoot string) string {
+	switch {
+	case fileExistsInWS(wsRoot, "pnpm-lock.yaml") || fileExistsInWS(wsRoot, "pnpm-workspace.yaml"):
+		return "pnpm"
+	case fileExistsInWS(wsRoot, "yarn.lock"):
+		return "yarn"
+	case fileExistsInWS(wsRoot, "bun.lock") || fileExistsInWS(wsRoot, "bun.lockb"):
+		return "bun"
+	case fileExistsInWS(wsRoot, "package-lock.json"):
+		return "npm"
+	case fileExistsInWS(wsRoot, "Cargo.toml"):
+		return "cargo"
+	default:
+		return ""
+	}
+}
+
 func autoDetectTestRunner(wsRoot string) string {
 	switch {
 	case fileExistsInWS(wsRoot, "MODULE.bazel") || fileExistsInWS(wsRoot, "WORKSPACE.bazel") || fileExistsInWS(wsRoot, "WORKSPACE"):
@@ -586,9 +629,29 @@ func validateSemanticTargets(targets []string) error {
 	return nil
 }
 
+func validatePackageFilter(pkg string) error {
+	if pkg == "" {
+		return nil
+	}
+	if strings.HasPrefix(pkg, "-") {
+		return fmt.Errorf("package_filter %q must not start with '-'", pkg)
+	}
+	if strings.ContainsAny(pkg, " \t\r\n\x00") {
+		return fmt.Errorf("package_filter %q must not contain whitespace or control characters", pkg)
+	}
+	return nil
+}
+
 func buildTestArgv(wsRoot, runner string, targets []string, filter string, race, verbose, failFast bool) ([]string, error) {
+	return buildTestArgvWithPackageFilter(wsRoot, runner, targets, filter, "", race, verbose, failFast)
+}
+
+func buildTestArgvWithPackageFilter(wsRoot, runner string, targets []string, filter, packageFilter string, race, verbose, failFast bool) ([]string, error) {
 	if strings.ContainsAny(filter, "\x00\r\n") {
 		return nil, fmt.Errorf("filter contains control characters")
+	}
+	if err := validatePackageFilter(packageFilter); err != nil {
+		return nil, err
 	}
 	if err := validateSemanticTargets(targets); err != nil {
 		return nil, err
@@ -597,6 +660,60 @@ func buildTestArgv(wsRoot, runner string, targets []string, filter string, race,
 		return nil, fmt.Errorf("cargo filter %q must not start with '-'", filter)
 	}
 	switch runner {
+	case "pnpm":
+		argv := []string{"pnpm"}
+		if packageFilter != "" {
+			argv = append(argv, "--filter", packageFilter)
+		}
+		argv = append(argv, "test")
+		if len(targets) > 0 || filter != "" {
+			argv = append(argv, "--")
+			if filter != "" {
+				argv = append(argv, "-t", filter)
+			}
+			argv = append(argv, targets...)
+		}
+		return argv, nil
+	case "npm":
+		argv := []string{"npm"}
+		if packageFilter != "" {
+			argv = append(argv, "--workspace", packageFilter)
+		}
+		argv = append(argv, "test")
+		if len(targets) > 0 || filter != "" {
+			argv = append(argv, "--")
+			if filter != "" {
+				argv = append(argv, "-t", filter)
+			}
+			argv = append(argv, targets...)
+		}
+		return argv, nil
+	case "yarn":
+		argv := []string{"yarn"}
+		if packageFilter != "" {
+			argv = append(argv, "workspace", packageFilter)
+		}
+		argv = append(argv, "test")
+		if filter != "" {
+			argv = append(argv, "-t", filter)
+		}
+		return append(argv, targets...), nil
+	case "bun":
+		argv := []string{"bun"}
+		if packageFilter != "" {
+			argv = append(argv, "--filter", packageFilter)
+		}
+		argv = append(argv, "test")
+		if filter != "" {
+			argv = append(argv, "-t", filter)
+		}
+		return append(argv, targets...), nil
+	case "turbo":
+		argv := []string{"turbo", "run", "test"}
+		if packageFilter != "" {
+			argv = append(argv, "--filter="+packageFilter)
+		}
+		return append(argv, targets...), nil
 	case "go":
 		argv := []string{"go", "test"}
 		if race {
@@ -659,6 +776,9 @@ func buildTestArgv(wsRoot, runner string, targets []string, filter string, race,
 		return append(argv, targets...), nil
 	case "cargo":
 		argv := []string{"cargo", "test"}
+		if packageFilter != "" {
+			argv = append(argv, "-p", packageFilter)
+		}
 		if len(targets) > 0 {
 			argv = append(argv, targets...)
 		}
