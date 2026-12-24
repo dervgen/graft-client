@@ -769,7 +769,11 @@ func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) 
 // workspaces, masked in read-only deps) so run_command cannot read or exfiltrate workspace secrets.
 // It fails closed on unreadable paths or when the mask cap is exceeded.
 func collectSensitiveSandboxMaskArgsAt(wsRoot, mountTarget string, readOnly bool) ([]string, error) {
-	return workspace.CollectSensitiveBwrapMaskArgs(wsRoot, mountTarget, readOnly)
+	maskArgs, err := workspace.CollectSensitiveBwrapMaskArgs(wsRoot, mountTarget, readOnly)
+	if err != nil {
+		return nil, err
+	}
+	return projectSanitizedNpmrcMasks(wsRoot, mountTarget, maskArgs)
 }
 
 // buildWorkdirRepoMountArgs builds bwrap mount arguments for a single repository inside an
