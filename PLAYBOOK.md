@@ -276,16 +276,16 @@ wait "${AGENT_PID}" 2>/dev/null || true
 3. 启动 `./bin/graft-agent run`（或 `graft-agent daemon`），并在需要时通过 `./bin/graft-agent status --verify`、`./bin/graft-agent history`、`./bin/graft-agent logs --follow` 或 `./bin/graft-agent logout` 管理连接与本地审计记录。
 4. （可选）在个人门户 **Task Records**（`/console/app?tab=tasks`）通过端到端加密 WebRTC DataChannel（`graft-tasks-v1`）直接查看本地 `agent.db`、`agent.log`、主机名与进程资源快照；服务端不保存任何任务副本，执行 `history --clear` 或 `logs --clear` 后记录即永久消失并实时清空已打开的查看页。如需禁止远程查看，可在 `agent.json` 中设置 `"allow_remote_view": false`（支持热重载）。
 
-### Agent 与并发 MCP Session 套餐策略速查
+### Agent 配额与 MCP 并发策略速查
 
-| 套餐 | 最大 Agent 数（已配对 / 在线） | 最大并发 MCP Session 数 | 月费 | 有效期 | 调用量 |
-|---|---|---|---|---|---|
-| **Free** | **1** / **1** | **1** | $0 | **7 天**（自首次建号/启用起算） | **不限量** |
-| **Starter** | **2** / **2** | **2** | $4.9 | 按订阅周期 | **不限量** |
-| **Pro** | **5** / **5** | **5** | $9.9 | 按订阅周期 | **不限量** |
-| **Ultra**（隐藏 / 未来不限） | **不限量** | **不限量** | 按内部方案 | 按订阅周期 | **不限量** |
+| 套餐 | 最大 Agent 数（已配对 / 在线） | 传输 `Mcp-Session-Id`（`max_sessions`） | 在途 MCP 请求并发（`max_concurrent_calls`） | 月费 | 有效期 | 调用量 |
+|---|---|---|---|---|---|---|
+| **Free** | **1** / **1** | **不限**（`0`） | **暂不设限**（`0`） | $0 | **7 天**（自首次建号/启用起算） | **不限量** |
+| **Starter** | **2** / **2** | **不限**（`0`） | **暂不设限**（`0`） | $4.9 | 按订阅周期 | **不限量** |
+| **Pro** | **5** / **5** | **不限**（`0`） | **暂不设限**（`0`） | $9.9 | 按订阅周期 | **不限量** |
+| **Ultra**（隐藏 / 未来不限） | **不限量** | **不限**（`0`） | **暂不设限**（`0`） | 按内部方案 | 按订阅周期 | **不限量** |
 
-超过套餐 Agent 上限、并发活跃 MCP Session 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的接入并返回升级/释放提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。默认仅 **5 分钟内有更新**的会话计入活跃并发配额（空闲会话保留至 6 小时但不占槽位）；可通过 `list_sessions(status="active")`、`close_session` 或控制台 `/console/app`（及 `?tab=sessions`）随时核对和释放。
+超过套餐 Agent 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的接入并返回升级提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。传输层 `Mcp-Session-Id` 与在途工具请求并发默认均不设商业上限；如需查看或清理历史会话，仍可使用 `list_sessions(status="active")`、`close_session` 或控制台 `/console/app`（及 `?tab=sessions`）。
 
 ---
 
