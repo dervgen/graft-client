@@ -178,15 +178,17 @@ func (e *Executor) execCreateWorkdir(ctx context.Context, args map[string]any, c
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
-	sessionID := strings.TrimSpace(optionalString(args, "session_id", ""))
-	if sessionID == "" {
-		sessionID = SessionOwnerFromContext(ctx).DisplayID()
+	owner := SessionOwnerFromContext(ctx)
+	sessionID := owner.DisplayID()
+	if owner.IsEmpty() {
+		sessionID = strings.TrimSpace(optionalString(args, "session_id", ""))
 	}
 	res, err := e.cfg.Workdirs.CreateWorkdir(ctx, CreateWorkdirInput{
 		Purpose:   purpose,
 		Mode:      mode,
 		TTL:       ttl,
 		SessionID: sessionID,
+		Owner:     owner,
 		Pinned:    pinned,
 		RoMounts:  roMounts,
 		Worktrees: worktrees,

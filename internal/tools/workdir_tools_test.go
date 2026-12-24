@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -13,10 +14,19 @@ type stubWorkdirBridge struct {
 	lastRemove RemoveWorktreeInput
 	lastDelete DeleteWorkdirInput
 	lastPrune  PruneWorkdirsInput
+	accessErr  error
+	resolveErr error
 	nextErr    error
 }
 
+func (s *stubWorkdirBridge) CheckWorkdirAccess(context.Context, string) error {
+	return s.accessErr
+}
+
 func (s *stubWorkdirBridge) ResolveWorkdirSandbox(string, string) (WorkdirSandboxSpec, error) {
+	if s.resolveErr != nil {
+		return WorkdirSandboxSpec{}, s.resolveErr
+	}
 	return WorkdirSandboxSpec{}, nil
 }
 
@@ -153,5 +163,51 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 	// 5. HasRunningTask reports false when idle.
 	if exec.HasRunningTask("wd_test_1") {
 		t.Fatalf("expected HasRunningTask=false for idle workdir")
+	}
+
+	// 6. Spoofed args["session_id"] must NOT override authoritative context SessionOwner.
+	stub.nextErr = nil
+	spoofRes := exec.Execute(ctx, "create_workdir", map[string]any{
+		"purpose":    "spoof-check",
+		"session_id": "victim_session",
+	}, workspace.ModeWrite)
+	if spoofRes.IsError {
+		t.Fatalf("create_workdir spoof-check unexpected error: %s", spoofRes.Text)
+	}
+	if stub.lastCreate.SessionID != "sess_abc" || stub.lastCreate.Owner.SessionID != "sess_abc" {
+		t.Fatalf("expected context owner sess_abc to prevail over spoofed session_id, got %+v", stub.lastCreate)
+	}
+
+	// 7. Stateless create_workdir retains optional legacy session_id fallback only when ctx owner is empty.
+	if r := exec.Execute(context.Background(), "create_workdir", map[string]any{
+		"purpose":    "legacy-stateless",
+		"session_id": "legacy_id",
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("create_workdir legacy-stateless error: %s", r.Text)
+	}
+	if stub.lastCreate.SessionID != "legacy_id" || !stub.lastCreate.Owner.IsEmpty() {
+		t.Fatalf("unexpected legacy fallback input: %+v", stub.lastCreate)
+	}
+
+	// 8. reserveRunCommandTask enforces CheckWorkdirAccess and preserves E_WORKDIR_NOT_FOUND.
+	wsRoot := t.TempDir()
+	if err := reg.Register(workspace.Workspace{
+		ID:     "ws_wd_exec",
+		Repo:   "demo",
+		Branch: "main",
+		Root:   wsRoot,
+		Mode:   workspace.ModeExec,
+		Kind:   workspace.KindSession,
+	}); err != nil {
+		t.Fatalf("register workspace: %v", err)
+	}
+	stub.accessErr = &WorkdirToolError{Code: ErrCodeSessionMismatch, Msg: "owned by another session"}
+	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_foreign"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+		t.Fatalf("expected E_SESSION_MISMATCH from reserveRunCommandTask, got ok=%v res=%+v", ok, errRes.Telemetry)
+	}
+	stub.accessErr = nil
+	stub.resolveErr = &WorkdirToolError{Code: ErrCodeWorkdirNotFound, Msg: "workdir missing"}
+	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_missing"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != ErrCodeWorkdirNotFound {
+		t.Fatalf("expected E_WORKDIR_NOT_FOUND from reserveRunCommandTask, got ok=%v res=%+v", ok, errRes.Telemetry)
 	}
 }

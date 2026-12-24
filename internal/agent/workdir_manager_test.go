@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -170,5 +171,106 @@ func TestWorkdirManagerReflinkUnavailableError(t *testing.T) {
 	})
 	if !errors.Is(err, ErrStorageBackendUnavailable) {
 		t.Fatalf("expected ErrStorageBackendUnavailable, got %v", err)
+	}
+}
+
+func TestWorkdirManagerSessionOwnerIsolationAndLegacyFallback(t *testing.T) {
+	ctx := context.Background()
+	repoA, _ := initTestGitRepo(t)
+	repoB, _ := initTestGitRepo(t)
+
+	layout, err := EnsureSandboxLayout(t.TempDir())
+	if err != nil {
+		t.Fatalf("EnsureSandboxLayout: %v", err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatalf("NewHeadSnapshotStore: %v", err)
+	}
+	caps := StorageCapabilities{DefaultBackend: StorageBackendGitWorktree}
+	mgr, err := NewWorkdirManager(layout, snaps, caps)
+	if err != nil {
+		t.Fatalf("NewWorkdirManager: %v", err)
+	}
+
+	ownerA := tools.SessionOwner{SessionID: "mcp_a", ClientSessionID: "gem_a"}
+	ownerAReconnect := tools.SessionOwner{SessionID: "mcp_a2", ClientSessionID: "gem_a"}
+	ownerB := tools.SessionOwner{SessionID: "mcp_b", ClientSessionID: "gem_b"}
+	ctxA := tools.WithSessionOwner(ctx, ownerA)
+	ctxAReconnect := tools.WithSessionOwner(ctx, ownerAReconnect)
+	ctxB := tools.WithSessionOwner(ctx, ownerB)
+
+	wd, err := mgr.CreateWorkdir(ctxA, CreateWorkdirRequest{
+		Purpose: "owned-by-a",
+		Mode:    workspace.ModeExec,
+		Owner:   ownerA,
+		Worktrees: []WorktreeInput{
+			{Alias: "repo-a", Repo: "dervgen/repo-a", SourceGitDir: repoA, Backend: StorageBackendGitWorktree},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkdir: %v", err)
+	}
+	if wd.SessionID != "gem_a" || wd.Owner.ClientSessionID != "gem_a" {
+		t.Fatalf("expected owner persisted as gem_a, got session_id=%q owner=%+v", wd.SessionID, wd.Owner)
+	}
+
+	// Make repo-a dirty and simulate busy task: Session B MUST receive ErrSessionMismatch
+	// (NOT ErrWorktreeDirty / ErrWorkdirBusy) so no workdir state leaks across sessions.
+	wtA := wd.Worktrees["repo-a"]
+	if err := os.WriteFile(filepath.Join(wtA.Root, "dirty.txt"), []byte("secret\n"), 0o600); err != nil {
+		t.Fatalf("write dirty file: %v", err)
+	}
+	busy := func(string) bool { return true }
+
+	if err := mgr.CheckOwner(wd.ID, ownerB); !errors.Is(err, tools.ErrSessionMismatch) {
+		t.Fatalf("CheckOwner(ownerB) = %v, want ErrSessionMismatch", err)
+	}
+	if _, _, err := mgr.AddWorktree(ctxB, wd.ID, WorktreeInput{Alias: "repo-b", Repo: "dervgen/repo-b", SourceGitDir: repoB}); !errors.Is(err, tools.ErrSessionMismatch) {
+		t.Fatalf("AddWorktree(ctxB) = %v, want ErrSessionMismatch", err)
+	}
+	if _, _, err := mgr.RemoveWorktree(ctxB, wd.ID, "repo-a", false, true, busy); !errors.Is(err, tools.ErrSessionMismatch) {
+		t.Fatalf("RemoveWorktree(ctxB) = %v, want ErrSessionMismatch (before busy/dirty)", err)
+	}
+	if _, err := mgr.DeleteWorkdir(ctxB, wd.ID, false, true, busy); !errors.Is(err, tools.ErrSessionMismatch) {
+		t.Fatalf("DeleteWorkdir(ctxB) = %v, want ErrSessionMismatch (before busy/dirty)", err)
+	}
+
+	// Owner reconnect with same ClientSessionID succeeds, and stateless empty caller (CLI/LocalAPI) succeeds.
+	if err := mgr.CheckOwner(wd.ID, ownerAReconnect); err != nil {
+		t.Fatalf("CheckOwner(ownerAReconnect) unexpected err: %v", err)
+	}
+	if err := mgr.CheckOwner(wd.ID, tools.SessionOwner{}); err != nil {
+		t.Fatalf("CheckOwner(empty) unexpected err: %v", err)
+	}
+	if _, _, err := mgr.AddWorktree(ctxAReconnect, wd.ID, WorktreeInput{Alias: "repo-b", Repo: "dervgen/repo-b", SourceGitDir: repoB, Backend: StorageBackendSharedClone}); err != nil {
+		t.Fatalf("AddWorktree(ctxAReconnect) unexpected err: %v", err)
+	}
+
+	// Reload from disk and verify owner survives restart; then verify legacy SessionID-only record also blocks ownerB.
+	reloaded, err := NewWorkdirManager(layout, snaps, caps)
+	if err != nil {
+		t.Fatalf("reload NewWorkdirManager: %v", err)
+	}
+	if err := reloaded.CheckOwner(wd.ID, ownerB); !errors.Is(err, tools.ErrSessionMismatch) {
+		t.Fatalf("reloaded CheckOwner(ownerB) = %v, want ErrSessionMismatch", err)
+	}
+
+	reloaded.mu.Lock()
+	legacy := reloaded.workdirs[wd.ID]
+	legacy.Owner = tools.SessionOwner{}
+	legacy.SessionID = "gem_a"
+	reloaded.workdirs[wd.ID] = legacy
+	reloaded.mu.Unlock()
+	if err := reloaded.CheckOwner(wd.ID, ownerB); !errors.Is(err, tools.ErrSessionMismatch) {
+		t.Fatalf("legacy CheckOwner(ownerB) = %v, want ErrSessionMismatch", err)
+	}
+	if err := reloaded.CheckOwner(wd.ID, ownerAReconnect); err != nil {
+		t.Fatalf("legacy CheckOwner(ownerAReconnect) unexpected err: %v", err)
+	}
+
+	// Host-local caller (empty context owner) can force delete cleanly.
+	if _, err := reloaded.DeleteWorkdir(ctx, wd.ID, true, true, nil); err != nil {
+		t.Fatalf("host-local DeleteWorkdir unexpected err: %v", err)
 	}
 }
