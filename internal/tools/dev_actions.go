@@ -269,6 +269,12 @@ func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, a
 		}
 		argv = applyPackageFilter(argv, ecosystem, pkgFilter)
 	}
+	// Issue #177: allow controlled, script-free host-side Go module download when
+	// ecosystem=go, action=sync_locked, offline=false so warmed read-only GOMODCACHE
+	// serves subsequent offline bwrap test/build runs without granting network access to tests.
+	if ecosystem == "go" && action == "sync_locked" && !offline {
+		return e.execControlledGoModDownload(ctx, ws, args, ceiling, argv)
+	}
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryDeps, "manage_deps", false)
 }
 
@@ -502,8 +508,8 @@ func (e *Executor) execCategorizedSequence(
 		if err := ValidateCommandForCategory(ws.Root, argv, category, profiles, cfgSnap.CustomCommands); err != nil {
 			return errorResultWithCode(classifyCategoryValidationErr(err), "%s", err.Error())
 		}
-		if len(cfgSnap.AllowedCommands) > 0 && !strings.HasPrefix(argv[0], "./") && !strings.HasPrefix(argv[0], `.\`) {
-			if err := ValidateCommandArgv(argv, cfgSnap.AllowedCommands); err != nil {
+		if len(cfgSnap.AllowedCommands) > 0 {
+			if err := validateExplicitAllowedCommand(argv, cfgSnap.AllowedCommands); err != nil {
 				return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
 			}
 		}

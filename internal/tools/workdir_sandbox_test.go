@@ -43,7 +43,7 @@ func TestBuildBwrapArgsWithOptions_WorkdirMultiRepoAndGitIsolation(t *testing.T)
 	}
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"--bind " + wdTmp + " /tmp",
+		"--tmpfs /tmp",
 		"--bind " + wtApp + " /workspace/app",
 		"--ro-bind /dev/null /workspace/app/.git",
 		"--ro-bind " + roLib + " /workspace/lib",
@@ -54,6 +54,9 @@ func TestBuildBwrapArgsWithOptions_WorkdirMultiRepoAndGitIsolation(t *testing.T)
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected bwrap args to contain %q, got:\n%s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "--bind "+wdTmp+" /tmp") {
+		t.Fatalf("expected workdir /tmp to use size-bounded tmpfs instead of host bind, got:\n%s", joined)
 	}
 
 	// Verify GitProjectionReadOnly projects HEAD and objects read-only on dir .git
@@ -100,6 +103,9 @@ func TestBuildBwrapArgsWithOptions_WorkdirOverlayFS(t *testing.T) {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(upper, ".env"), []byte("UPPER_SECRET=1\n"), 0o600); err != nil {
+		t.Fatalf("write upper .env: %v", err)
+	}
 
 	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
 		WSRoot: lower,
@@ -121,6 +127,9 @@ func TestBuildBwrapArgsWithOptions_WorkdirOverlayFS(t *testing.T) {
 	want := "--overlay-src " + lower + " --overlay " + upper + " " + work + " /workspace/svc"
 	if !strings.Contains(joined, want) {
 		t.Fatalf("expected overlay mount %q in args:\n%s", want, joined)
+	}
+	if !strings.Contains(joined, "--ro-bind /dev/null /workspace/svc/.env") {
+		t.Fatalf("expected sensitive file in overlay upperdir to be masked, got:\n%s", joined)
 	}
 
 	// Reject combining ReadOnly with overlay layers.

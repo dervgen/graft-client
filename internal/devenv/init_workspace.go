@@ -719,8 +719,8 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 	}
 
 	tcDir := filepath.Clean(m.ToolchainsDir())
-	if _, err := os.Stat(tcDir); err == nil {
-		args = append(args, "--ro-bind", tcDir, tcDir)
+	if info, err := os.Lstat(tcDir); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+		args = append(args, "--ro-bind-try", tcDir, tcDir)
 	}
 
 	cacheDir := filepath.Clean(m.CacheDir())
@@ -739,12 +739,15 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 
 	binDir := filepath.Clean(filepath.Dir(bin))
 	if filepath.IsAbs(binDir) && !isCoveredByPrewarmMounts(binDir, tcDir, cacheDir, gomodDir, cleanWS) {
-		args = append(args, "--ro-bind", binDir, binDir)
+		if info, err := os.Lstat(binDir); err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir() {
+			args = append(args, "--ro-bind-try", binDir, binDir)
+		}
 	}
 
 	args = append(args, "--bind", cleanWS, cleanWS)
 
-	// Protect top-level .git metadata (case-insensitive) from hook/config tampering.
+	// Isolate top-level .git metadata (case-insensitive) per RFC-0026 so .git/config and host
+	// worktree/mirror paths are never exposed inside the prewarm sandbox.
 	foundTopGit := false
 	if entries, err := os.ReadDir(cleanWS); err == nil {
 		for _, entry := range entries {
@@ -758,10 +761,10 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 				continue
 			}
 			foundTopGit = true
-			if info.Mode()&os.ModeSymlink != 0 {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 				args = append(args, "--ro-bind", "/dev/null", full)
 			} else {
-				args = append(args, "--ro-bind-try", full, full)
+				args = append(args, "--size", "4096", "--tmpfs", full)
 			}
 		}
 	}
@@ -835,12 +838,31 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 				Message:    fmt.Sprintf("prepare bwrap prewarm sandbox: %v", err),
 			}
 		}
-		// Inject allowlisted environment explicitly after `--clearenv`.
+		// Inject allowlisted environment explicitly after `--clearenv`, ensuring USER/LOGNAME/HOME
+		// are always populated so Bazel and similar tools never fail UID lookup inside bwrap (#437).
 		var envArgs []string
+		hasUser, hasLogname, hasHome := false, false, false
 		for _, kv := range env {
 			if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+				switch k {
+				case "USER":
+					hasUser = true
+				case "LOGNAME":
+					hasLogname = true
+				case "HOME":
+					hasHome = true
+				}
 				envArgs = append(envArgs, "--setenv", k, v)
 			}
+		}
+		if !hasUser {
+			envArgs = append(envArgs, "--setenv", "USER", "sandbox")
+		}
+		if !hasLogname {
+			envArgs = append(envArgs, "--setenv", "LOGNAME", "sandbox")
+		}
+		if !hasHome {
+			envArgs = append(envArgs, "--setenv", "HOME", "/tmp")
 		}
 		// Place --setenv flags before `--chdir`.
 		insertAt := len(bwrapArgs) - (len(args) + 4)

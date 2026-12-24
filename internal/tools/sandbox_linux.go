@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/dervgen/graft-common/configspec"
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primaryMount string, roDeps []ReadOnlyDepMount, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
@@ -57,21 +60,12 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 			}
 			return commandExecResult{}, fmt.Errorf("bwrap sandbox preparation failed: %w", argErr)
 		}
-		var cmd *exec.Cmd
-		if cfg.MaxMemoryBytes > 0 {
-			if sdPath, sdErr := exec.LookPath("systemd-run"); sdErr == nil && hasSystemdUserBus() {
-				sdArgs := []string{
-					"--user", "--scope", "-q",
-					fmt.Sprintf("-pMemoryMax=%d", cfg.MaxMemoryBytes),
-					"-pTasksMax=512",
-					"--", bwrapPath,
-				}
-				sdArgs = append(sdArgs, bwrapArgs...)
-				cmd = exec.CommandContext(ctx, sdPath, sdArgs...)
+		cmd, degraded := buildResourceLimitedBwrapCmd(ctx, cfg.MaxMemoryBytes, bwrapPath, bwrapArgs, exec.LookPath, hasSystemdUserBus)
+		if degraded != nil {
+			RecordPolicyWarning(ctx, *degraded)
+			if cfg.Logger != nil {
+				cfg.Logger.Warn("sandbox resource limit degraded", "code", degraded.Code, "detail", degraded.Message)
 			}
-		}
-		if cmd == nil {
-			cmd = exec.CommandContext(ctx, bwrapPath, bwrapArgs...)
 		}
 		res, err := runCapturedCommand(ctx, cmd, argv[0], outBuf)
 		if err == nil && res.ExitCode != 0 && !res.TimedOut && !res.Killed {
@@ -107,6 +101,51 @@ func hasSystemdUserBus() bool {
 		}
 	}
 	return false
+}
+
+// buildResourceLimitedBwrapCmd wraps bwrap in a systemd-run user scope enforcing MemoryMax and
+// TasksMax when available. When systemd-run or the user D-Bus is unavailable while MaxMemoryBytes
+// is configured, it emits W_RESOURCE_LIMIT_DEGRADED and falls back to prlimit (when present)
+// for a best-effort --nofile=1024 bound without using RLIMIT_AS (which breaks Go/Bazel mmaps).
+func buildResourceLimitedBwrapCmd(
+	ctx context.Context,
+	maxMemoryBytes int64,
+	bwrapPath string,
+	bwrapArgs []string,
+	lookPath func(string) (string, error),
+	hasUserBus func() bool,
+) (*exec.Cmd, *configspec.PolicyWarning) {
+	if maxMemoryBytes <= 0 {
+		return exec.CommandContext(ctx, bwrapPath, bwrapArgs...), nil
+	}
+	if sdPath, sdErr := lookPath("systemd-run"); sdErr == nil && hasUserBus() {
+		sdArgs := []string{
+			"--user", "--scope", "-q",
+			fmt.Sprintf("-pMemoryMax=%d", maxMemoryBytes),
+			"-pTasksMax=512",
+			"--", bwrapPath,
+		}
+		sdArgs = append(sdArgs, bwrapArgs...)
+		return exec.CommandContext(ctx, sdPath, sdArgs...), nil
+	}
+	if prPath, prErr := lookPath("prlimit"); prErr == nil {
+		prArgs := []string{"--nofile=4096", "--", bwrapPath}
+		prArgs = append(prArgs, bwrapArgs...)
+		return exec.CommandContext(ctx, prPath, prArgs...), &configspec.PolicyWarning{
+			Code:        toolspec.WarnResourceLimitDegraded,
+			Severity:    "medium",
+			Category:    "sandbox_limits",
+			Message:     fmt.Sprintf("systemd-run --user scope unavailable; MaxMemoryBytes=%d could not be enforced via cgroup, fell back to prlimit --nofile=4096", maxMemoryBytes),
+			Remediation: "Enable systemd user D-Bus (XDG_RUNTIME_DIR/bus) so MemoryMax and TasksMax cgroup limits can be enforced.",
+		}
+	}
+	return exec.CommandContext(ctx, bwrapPath, bwrapArgs...), &configspec.PolicyWarning{
+		Code:        toolspec.WarnResourceLimitDegraded,
+		Severity:    "high",
+		Category:    "sandbox_limits",
+		Message:     fmt.Sprintf("neither systemd-run --user scope nor prlimit is available; MaxMemoryBytes=%d and TasksMax=512 are unenforced", maxMemoryBytes),
+		Remediation: "Enable systemd user D-Bus or install util-linux prlimit on the host.",
+	}
 }
 
 func unsafeLocalEnv(gomodCacheDir string) []string {

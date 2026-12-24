@@ -686,9 +686,9 @@ func TestBwrapReadOnlyDotGitAndGlobBacktrackingGuard(t *testing.T) {
 	}
 	args := BuildBwrapArgs(wsRoot, "", []string{"go", "test", "./..."})
 	joined := strings.Join(args, " ")
-	wantRO := "--ro-bind-try " + filepath.Join(wsRoot, ".git") + " /work/.git"
-	if !strings.Contains(joined, wantRO) {
-		t.Fatalf("expected bwrap args to mount .git read-only (%q), got %v", wantRO, args)
+	wantMask := "--size 4096 --tmpfs /work/.git"
+	if !strings.Contains(joined, wantMask) {
+		t.Fatalf("expected bwrap args to mask .git with isolated tmpfs (%q), got %v", wantMask, args)
 	}
 	if !strings.Contains(joined, "--ro-bind /dev/null /work/.env") {
 		t.Fatalf("expected bwrap args to mask .env with /dev/null, got %v", args)

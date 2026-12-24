@@ -234,25 +234,102 @@ func (reflinkSharedBackend) Create(ctx context.Context, spec WorktreeCreateSpec)
 	if spec.HeadSnapshotRoot == "" {
 		return WorktreeMaterialized{}, fmt.Errorf("%w: reflink_shared requires an immutable head snapshot", ErrStorageBackendUnavailable)
 	}
-	if err := os.MkdirAll(filepath.Dir(spec.DstRoot), 0o700); err != nil {
+	if err := os.MkdirAll(spec.DstRoot, 0o700); err != nil {
 		return WorktreeMaterialized{}, err
 	}
-	if err := copyTreeReflink(spec.HeadSnapshotRoot, spec.DstRoot); err != nil {
+	cleanup := func() {
 		_ = makeTreeWritable(spec.DstRoot)
 		_ = os.RemoveAll(spec.DstRoot)
-		return WorktreeMaterialized{}, fmt.Errorf("%w: reflink clone %s: %w", ErrStorageBackendUnavailable, spec.Alias, err)
 	}
-	if err := makeTreeWritable(spec.DstRoot); err != nil {
-		_ = os.RemoveAll(spec.DstRoot)
-		return WorktreeMaterialized{}, err
-	}
+
+	// RFC-0026 three-step reflink materialization:
+	// 1. Initialize an independent .git dir pointing objects/info/alternates to the bare mirror
+	//    (or snapshot .git/objects fallback) with core.hooksPath=/dev/null.
 	if _, err := gitx.Run(ctx, gitx.Options{
 		Dir:         spec.DstRoot,
 		StdoutLimit: gitOutputLimitBytes,
 		StderrLimit: gitOutputLimitBytes,
-	}, "checkout", "-B", spec.Branch, spec.BaseSHA); err != nil {
-		_ = os.RemoveAll(spec.DstRoot)
-		return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink checkout branch %s: %w", spec.Branch, err)
+	}, "init", "--quiet"); err != nil {
+		cleanup()
+		return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink git init %s: %w", spec.Alias, err)
+	}
+	altObjects := ""
+	if strings.TrimSpace(spec.SourceGitDir) != "" {
+		if absSrc, err := filepath.Abs(spec.SourceGitDir); err == nil {
+			cand := filepath.Join(absSrc, "objects")
+			if st, statErr := os.Stat(cand); statErr == nil && st.IsDir() {
+				altObjects = cand
+			}
+		}
+	}
+	if altObjects == "" {
+		cand := filepath.Join(spec.HeadSnapshotRoot, ".git", "objects")
+		if st, statErr := os.Stat(cand); statErr == nil && st.IsDir() {
+			if absCand, err := filepath.Abs(cand); err == nil {
+				altObjects = absCand
+			}
+		}
+	}
+	if altObjects != "" {
+		altFile := filepath.Join(spec.DstRoot, ".git", "objects", "info", "alternates")
+		if err := os.MkdirAll(filepath.Dir(altFile), 0o700); err != nil {
+			cleanup()
+			return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink alternates dir %s: %w", spec.Alias, err)
+		}
+		if err := os.WriteFile(altFile, []byte(altObjects+"\n"), 0o600); err != nil {
+			cleanup()
+			return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink write alternates %s: %w", spec.Alias, err)
+		}
+	}
+	_, _ = gitx.Run(ctx, gitx.Options{
+		Dir:         spec.DstRoot,
+		StdoutLimit: gitOutputLimitBytes,
+		StderrLimit: gitOutputLimitBytes,
+	}, "config", "core.hooksPath", "/dev/null")
+
+	// 2. Reflink-copy the immutable HEAD snapshot working tree while excluding .git.
+	if err := copyTreeReflinkSkipGit(spec.HeadSnapshotRoot, spec.DstRoot); err != nil {
+		cleanup()
+		return WorktreeMaterialized{}, fmt.Errorf("%w: reflink clone %s: %w", ErrStorageBackendUnavailable, spec.Alias, err)
+	}
+	if err := makeTreeWritable(spec.DstRoot); err != nil {
+		cleanup()
+		return WorktreeMaterialized{}, err
+	}
+
+	// 3. Point HEAD at spec.Branch/spec.BaseSHA and align index via git read-tree + update-index.
+	if strings.TrimSpace(spec.BaseSHA) != "" {
+		if spec.Branch != "" && gitx.IsSafeBranchName(spec.Branch) {
+			if _, err := gitx.Run(ctx, gitx.Options{
+				Dir:         spec.DstRoot,
+				StdoutLimit: gitOutputLimitBytes,
+				StderrLimit: gitOutputLimitBytes,
+			}, "branch", "-f", spec.Branch, spec.BaseSHA); err != nil {
+				cleanup()
+				return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink create branch %s: %w", spec.Branch, err)
+			}
+			if _, err := gitx.Run(ctx, gitx.Options{
+				Dir:         spec.DstRoot,
+				StdoutLimit: gitOutputLimitBytes,
+				StderrLimit: gitOutputLimitBytes,
+			}, "symbolic-ref", "HEAD", "refs/heads/"+spec.Branch); err != nil {
+				cleanup()
+				return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink point HEAD %s: %w", spec.Branch, err)
+			}
+		}
+		if _, err := gitx.Run(ctx, gitx.Options{
+			Dir:         spec.DstRoot,
+			StdoutLimit: gitOutputLimitBytes,
+			StderrLimit: gitOutputLimitBytes,
+		}, "read-tree", spec.BaseSHA); err != nil {
+			cleanup()
+			return WorktreeMaterialized{}, fmt.Errorf("sandbox: reflink read-tree %s: %w", spec.Alias, err)
+		}
+		_, _ = gitx.Run(ctx, gitx.Options{
+			Dir:         spec.DstRoot,
+			StdoutLimit: gitOutputLimitBytes,
+			StderrLimit: gitOutputLimitBytes,
+		}, "update-index", "--refresh")
 	}
 	return WorktreeMaterialized{
 		Backend: StorageBackendReflinkShared,
@@ -272,7 +349,7 @@ func (reflinkSharedBackend) Status(ctx context.Context, wt ManagedWorktree) (Wor
 	return inspectGitWorktreeStatus(ctx, wt.Root)
 }
 
-func copyTreeReflink(srcRoot, dstRoot string) error {
+func copyTreeReflinkSkipGit(srcRoot, dstRoot string) error {
 	return filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -280,6 +357,12 @@ func copyTreeReflink(srcRoot, dstRoot string) error {
 		rel, err := filepath.Rel(srcRoot, path)
 		if err != nil {
 			return err
+		}
+		if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		target := dstRoot
 		if rel != "." {

@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/envelope"
+	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -435,9 +435,10 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
 	cmd.Dir = wsRoot
 	cmd.Env = cleanPublishEnv(ecosystem, extraEnv)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxGitManageOutputSize}
-	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxGitManageOutputSize}
+	stdout := &gitx.CappedBuffer{Limit: maxGitManageOutputSize}
+	stderr := &gitx.CappedBuffer{Limit: maxGitManageOutputSize}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	runErr := cmd.Run()
 	preflight["argv"] = stage2Argv
 	preflight["stdout"] = scrubSecretOutput(strings.TrimSpace(stdout.String()), credSecret)

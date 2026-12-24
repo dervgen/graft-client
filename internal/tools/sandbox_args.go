@@ -186,11 +186,7 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--new-session",
 		"--proc", "/proc",
 		"--dev", "/dev",
-	}
-	if len(opts.WorkdirMounts) > 0 && strings.TrimSpace(opts.WorkdirTmpDir) != "" {
-		args = append(args, "--bind", filepath.Clean(strings.TrimSpace(opts.WorkdirTmpDir)), "/tmp")
-	} else {
-		args = append(args, "--size", tmpfsSize, "--tmpfs", "/tmp")
+		"--size", tmpfsSize, "--tmpfs", "/tmp",
 	}
 	args = append(args,
 		"--ro-bind", "/usr", "/usr",
@@ -741,13 +737,14 @@ const maxSandboxSensitiveMasks = workspace.MaxSandboxSensitiveMasks
 
 // buildSandboxWorkspaceBindArgs binds hostRoot into mountTarget inside bwrap and isolates
 // .git metadata (case-insensitively) and sensitive files via os.OpenRoot overlays.
+// Per RFC-0026, top-level .git is always masked (/dev/null for files/symlinks, empty 4 KiB
+// tmpfs for directories) so .git/config and host worktree/mirror paths are never exposed.
 func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) ([]string, error) {
 	bindFlag := "--bind"
 	if readOnly {
 		bindFlag = "--ro-bind"
 	}
 	args := []string{bindFlag, hostRoot, mountTarget}
-	gitMetaPath := filepath.Join(hostRoot, ".git")
 	if _, wsStatErr := os.Stat(hostRoot); wsStatErr == nil {
 		entries, readErr := os.ReadDir(hostRoot)
 		if readErr != nil {
@@ -759,23 +756,14 @@ func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) 
 				continue
 			}
 			foundTopGit = true
-			entryHostPath := filepath.Join(hostRoot, entry.Name())
 			entryTarget := mountTarget + "/" + entry.Name()
-			if entry.Type()&os.ModeSymlink != 0 {
-				// Never pass a host symlink as --ro-bind source; mask it with /dev/null.
+			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+				// Never expose a .git pointer file or symlink (host bare mirror paths).
 				args = append(args, "--ro-bind", "/dev/null", entryTarget)
 				continue
 			}
-			if readOnly {
-				// Mask .git inside read-only dependency trees so sibling repos reveal code without .git internals.
-				if entry.IsDir() {
-					args = append(args, "--size", "4096", "--tmpfs", entryTarget)
-				} else {
-					args = append(args, "--ro-bind", "/dev/null", entryTarget)
-				}
-			} else {
-				args = append(args, "--ro-bind-try", entryHostPath, entryTarget)
-			}
+			// Mask .git directory with an empty isolated tmpfs per RFC-0026.
+			args = append(args, "--size", "4096", "--tmpfs", entryTarget)
 		}
 		if !foundTopGit && !readOnly {
 			args = append(args, "--size", "4096", "--tmpfs", mountTarget+"/.git")
@@ -786,15 +774,15 @@ func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) 
 		}
 		args = append(args, maskArgs...)
 	} else if !readOnly {
-		args = append(args, "--ro-bind-try", gitMetaPath, mountTarget+"/.git")
+		args = append(args, "--ro-bind", "/dev/null", mountTarget+"/.git")
 	}
 	return args, nil
 }
 
 // collectSensitiveSandboxMaskArgsAt scans wsRoot via os.OpenRoot and returns bwrap
 // mount overlays under mountTarget that mask sensitive files (with /dev/null), sensitive
-// directories (with an isolated empty tmpfs), and nested .git metadata (read-only in primary
-// workspaces, masked in read-only deps) so run_command cannot read or exfiltrate workspace secrets.
+// directories (with an isolated empty tmpfs), and nested .git metadata (always masked per
+// RFC-0026) so sandboxed commands cannot read or exfiltrate workspace secrets.
 // It fails closed on unreadable paths or when the mask cap is exceeded.
 func collectSensitiveSandboxMaskArgsAt(wsRoot, mountTarget string, readOnly bool) ([]string, error) {
 	return workspace.CollectSensitiveBwrapMaskArgs(wsRoot, mountTarget, readOnly)
@@ -802,7 +790,8 @@ func collectSensitiveSandboxMaskArgsAt(wsRoot, mountTarget string, readOnly bool
 
 // buildWorkdirRepoMountArgs builds bwrap mount arguments for a single repository inside an
 // RFC-0026 multi-repo Workdir (supporting standard bind, read-only bind, and Linux native
-// kernel OverlayFS via --overlay-src / --overlay), plus .git isolation and sensitive masks.
+// kernel OverlayFS via --overlay-src / --overlay), plus .git isolation and sensitive masks
+// across both lowerdir and OverlayFS upperdir.
 func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj GitProjectionMode) ([]string, error) {
 	hostRoot := filepath.Clean(strings.TrimSpace(m.HostRoot))
 	upper := strings.TrimSpace(m.OverlayUpperDir)
@@ -835,6 +824,18 @@ func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj G
 			return nil, maskErr
 		}
 		args = append(args, maskArgs...)
+	}
+	// PLAN-0035 P1-2: also scan OverlayFS upperdir so secrets created in an earlier command
+	// remain masked on subsequent executions against the same overlay workdir.
+	if upper != "" {
+		cleanUpper := filepath.Clean(upper)
+		if _, statErr := os.Stat(cleanUpper); statErr == nil {
+			upperMaskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(cleanUpper, mountTarget, false)
+			if maskErr != nil {
+				return nil, maskErr
+			}
+			args = append(args, upperMaskArgs...)
+		}
 	}
 	return args, nil
 }

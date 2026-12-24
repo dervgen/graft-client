@@ -53,8 +53,8 @@ func TestBuildSandboxWorkspaceBindArgs_SymlinkAndUppercaseDotGit(t *testing.T) {
 	if strings.Contains(rwJoined, "/work/sub/.git") {
 		t.Fatalf("symlinked nested .git must not be bind-mounted into bwrap, got %v", rwArgs)
 	}
-	if !strings.Contains(rwJoined, "--ro-bind-try "+filepath.Join(wsRoot, ".GIT")+" /work/.GIT") {
-		t.Fatalf("expected top-level uppercase .GIT to be isolated read-only, got %v", rwArgs)
+	if !strings.Contains(rwJoined, "--size 4096 --tmpfs /work/.GIT") {
+		t.Fatalf("expected top-level uppercase .GIT to be masked with tmpfs, got %v", rwArgs)
 	}
 
 	// 2. Read-only dep with nested .git directory must mask with --tmpfs (not expose via --ro-bind).
