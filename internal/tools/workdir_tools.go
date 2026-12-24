@@ -43,7 +43,17 @@ func parseWorkdirRoMounts(raw any) ([]WorkdirRoMountInput, error) {
 			if ref == "" {
 				continue
 			}
-			out = append(out, WorkdirRoMountInput{SourceWorkspaceID: ref})
+			sourceID, alias, hasColon := strings.Cut(ref, ":")
+			if hasColon {
+				sourceID = strings.TrimSpace(sourceID)
+				alias = strings.TrimSpace(alias)
+				if sourceID == "" || alias == "" || strings.Contains(alias, ":") {
+					return nil, fmt.Errorf("ro_mounts[%d] invalid '<workspace_id>:<alias>' syntax %q", i, ref)
+				}
+				out = append(out, WorkdirRoMountInput{SourceWorkspaceID: sourceID, Alias: alias})
+			} else {
+				out = append(out, WorkdirRoMountInput{SourceWorkspaceID: ref})
+			}
 		case map[string]any:
 			m := WorkdirRoMountInput{
 				Alias:             strings.TrimSpace(optionalString(v, "alias", "")),
