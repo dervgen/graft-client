@@ -17,6 +17,20 @@ import (
 const maxWorkdirAPIJSONBytes = 64 << 10
 
 func (s *LocalAPIServer) openWorkdirManager() (*SandboxLayout, *WorkdirManager, StorageCapabilities, error) {
+	s.actMu.RLock()
+	attachedLayout := s.workdirLayout
+	attachedMgr := s.workdirMgr
+	attachedCaps := s.storageCaps
+	tunnel := s.tunnel
+	s.actMu.RUnlock()
+	if attachedMgr != nil && attachedLayout != nil {
+		return attachedLayout, attachedMgr, attachedCaps, nil
+	}
+	if tunnel != nil {
+		if tLayout, tMgr, tCaps := tunnel.WorkdirRuntime(); tMgr != nil && tLayout != nil {
+			return tLayout, tMgr, tCaps, nil
+		}
+	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
 		return nil, nil, StorageCapabilities{}, err

@@ -195,19 +195,44 @@ type persistedWorkdirManagerState struct {
 // inside <DataDir>/sandbox/workdirs/ with pluggable storage backends and refcounted
 // immutable HEAD snapshots.
 type WorkdirManager struct {
-	layout        *SandboxLayout
-	snapshots     *HeadSnapshotStore
-	caps          StorageCapabilities
-	statePath     string
-	backends      map[StorageBackendKind]WorktreeBackend
-	now           func() time.Time
-	diskFreeFn    func(string) (uint64, error)
-	softDiskBytes uint64
-	hardDiskBytes uint64
+	layout          *SandboxLayout
+	snapshots       *HeadSnapshotStore
+	caps            StorageCapabilities
+	statePath       string
+	backends        map[StorageBackendKind]WorktreeBackend
+	now             func() time.Time
+	diskFreeFn      func(string) (uint64, error)
+	softDiskBytes   uint64
+	hardDiskBytes   uint64
+	hasRunningTasks func(string) bool
 
 	mu       sync.RWMutex
 	workdirs map[string]ManagedWorkdir
 	wdLocks  map[string]*repoLockEntry
+}
+
+// SetRunningTaskChecker registers a live callback used by preflight checks,
+// PR-merge cleanup, and background GC when callers do not supply an explicit checker.
+func (m *WorkdirManager) SetRunningTaskChecker(fn func(string) bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.hasRunningTasks = fn
+	m.mu.Unlock()
+}
+
+func (m *WorkdirManager) runningTaskChecker(override func(string) bool) func(string) bool {
+	if override != nil {
+		return override
+	}
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	fn := m.hasRunningTasks
+	m.mu.RUnlock()
+	return fn
 }
 
 // NewWorkdirManager initializes a persistent WorkdirManager backed by layout and snapshots.
@@ -360,7 +385,7 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 	if !mode.Valid() {
 		return ManagedWorkdir{}, fmt.Errorf("%w: invalid mode %q", ErrWorkdirInvalid, mode)
 	}
-	if err := m.CheckDiskAndQuotaPreflight(ctx, nil); err != nil {
+	if err := m.CheckDiskAndQuotaPreflight(ctx, m.runningTaskChecker(nil)); err != nil {
 		return ManagedWorkdir{}, err
 	}
 	ttl := req.TTL
@@ -706,6 +731,7 @@ func (m *WorkdirManager) RemoveWorktree(
 	unlockWD := m.lockWorkdir(workdirID)
 	defer unlockWD()
 
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	if hasRunningTasks != nil && hasRunningTasks(workdirID) {
 		return ManagedWorktree{}, ManagedWorkdir{}, fmt.Errorf("%w: workdir %q has active running tasks", ErrWorkdirBusy, workdirID)
 	}
@@ -790,6 +816,7 @@ func (m *WorkdirManager) DeleteWorkdir(
 	unlockWD := m.lockWorkdir(workdirID)
 	defer unlockWD()
 
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	if hasRunningTasks != nil && hasRunningTasks(workdirID) {
 		return ManagedWorkdir{}, fmt.Errorf("%w: workdir %q has active running tasks", ErrWorkdirBusy, workdirID)
 	}
@@ -879,6 +906,7 @@ func (m *WorkdirManager) PruneWorkdirs(
 	if m == nil {
 		return res, nil
 	}
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	m.mu.RLock()
 	candidates := make([]ManagedWorkdir, 0, len(m.workdirs))
 	for _, wd := range m.workdirs {

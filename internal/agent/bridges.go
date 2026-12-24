@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/dervgen/graft-client/internal/devenv"
 	"github.com/dervgen/graft-client/internal/remoterun"
@@ -177,6 +180,54 @@ func (b *RuntimeBridges) Close() {
 
 type workdirToolsAdapter struct {
 	mgr *WorkdirManager
+	reg *workspace.Registry
+}
+
+func wrapWorkdirToolError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var code tools.ErrorCode
+	switch {
+	case errors.Is(err, ErrWorkdirNotFound):
+		code = tools.ErrCodeWorkdirNotFound
+	case errors.Is(err, ErrWorktreeNotFound):
+		code = tools.ErrCodeWorktreeNotFound
+	case errors.Is(err, ErrWorkdirBusy):
+		code = tools.ErrCodeWorkdirBusy
+	case errors.Is(err, ErrWorktreeDirty):
+		code = tools.ErrCodeWorktreeDirty
+	case errors.Is(err, ErrWorkdirQuotaExceeded):
+		code = tools.ErrCodeWorkdirQuotaExceeded
+	case errors.Is(err, ErrSandboxDiskLow):
+		code = tools.ErrCodeSandboxDiskLow
+	case errors.Is(err, ErrStorageBackendUnavailable):
+		code = tools.ErrCodeStorageBackendUnavailable
+	case errors.Is(err, ErrWorkdirInvalid), errors.Is(err, ErrSandboxInvalid):
+		code = tools.ErrCodeInvalidParams
+	default:
+		return err
+	}
+	return &tools.WorkdirToolError{Code: code, Msg: err.Error()}
+}
+
+func (a *workdirToolsAdapter) resolveSourceGitDir(sourceWSID, repo, alias string) (string, string, string) {
+	resolvedAlias := strings.TrimSpace(alias)
+	resolvedRepo := strings.TrimSpace(repo)
+	if a == nil || a.reg == nil || strings.TrimSpace(sourceWSID) == "" {
+		return "", resolvedRepo, resolvedAlias
+	}
+	ws, err := a.reg.Get(strings.TrimSpace(sourceWSID))
+	if err != nil {
+		return "", resolvedRepo, resolvedAlias
+	}
+	if resolvedRepo == "" {
+		resolvedRepo = ws.Name
+	}
+	if resolvedAlias == "" {
+		resolvedAlias = ws.Name
+	}
+	return ws.Root, resolvedRepo, resolvedAlias
 }
 
 func (a *workdirToolsAdapter) ResolveWorkdirSandbox(workdirID, repo string) (tools.WorkdirSandboxSpec, error) {
@@ -203,6 +254,130 @@ func (a *workdirToolsAdapter) ResolveWorkdirSandbox(workdirID, repo string) (too
 		TmpDir:       tmpDir,
 		Mounts:       mounts,
 	}, nil
+}
+
+func (a *workdirToolsAdapter) CreateWorkdir(ctx context.Context, req tools.CreateWorkdirInput) (any, error) {
+	if a == nil || a.mgr == nil {
+		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
+	}
+	roMounts := make([]RoMountInput, 0, len(req.RoMounts))
+	for _, rm := range req.RoMounts {
+		srcDir, repo, alias := a.resolveSourceGitDir(rm.SourceWorkspaceID, rm.Repo, rm.Alias)
+		roMounts = append(roMounts, RoMountInput{
+			Alias:             alias,
+			Repo:              repo,
+			SourceWorkspaceID: rm.SourceWorkspaceID,
+			SourceGitDir:      srcDir,
+			SHA:               rm.SHA,
+		})
+	}
+	worktrees := make([]WorktreeInput, 0, len(req.Worktrees))
+	for _, wt := range req.Worktrees {
+		srcDir, repo, alias := a.resolveSourceGitDir(wt.SourceWorkspaceID, wt.Repo, wt.Alias)
+		worktrees = append(worktrees, WorktreeInput{
+			Alias:             alias,
+			Repo:              repo,
+			SourceWorkspaceID: wt.SourceWorkspaceID,
+			SourceGitDir:      srcDir,
+			SHA:               wt.SHA,
+			Branch:            wt.Branch,
+			Backend:           StorageBackendKind(strings.TrimSpace(wt.Backend)),
+		})
+	}
+	wd, err := a.mgr.CreateWorkdir(ctx, CreateWorkdirRequest{
+		Purpose:   req.Purpose,
+		Mode:      req.Mode,
+		TTL:       req.TTL,
+		SessionID: req.SessionID,
+		Pinned:    req.Pinned,
+		RoMounts:  roMounts,
+		Worktrees: worktrees,
+	})
+	if err != nil {
+		return nil, wrapWorkdirToolError(err)
+	}
+	return map[string]any{
+		"workdir_id": wd.ID,
+		"workdir":    wd,
+	}, nil
+}
+
+func (a *workdirToolsAdapter) AddWorktree(ctx context.Context, req tools.AddWorktreeInput) (any, error) {
+	if a == nil || a.mgr == nil {
+		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
+	}
+	srcDir, repo, alias := a.resolveSourceGitDir(req.Worktree.SourceWorkspaceID, req.Worktree.Repo, req.Worktree.Alias)
+	wd, wt, err := a.mgr.AddWorktree(ctx, req.WorkdirID, WorktreeInput{
+		Alias:             alias,
+		Repo:              repo,
+		SourceWorkspaceID: req.Worktree.SourceWorkspaceID,
+		SourceGitDir:      srcDir,
+		SHA:               req.Worktree.SHA,
+		Branch:            req.Worktree.Branch,
+		Backend:           StorageBackendKind(strings.TrimSpace(req.Worktree.Backend)),
+	})
+	if err != nil {
+		return nil, wrapWorkdirToolError(err)
+	}
+	return map[string]any{
+		"workdir_id": wd.ID,
+		"worktree":   wt,
+		"workdir":    wd,
+	}, nil
+}
+
+func (a *workdirToolsAdapter) RemoveWorktree(ctx context.Context, req tools.RemoveWorktreeInput) (any, error) {
+	if a == nil || a.mgr == nil {
+		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
+	}
+	removed, updated, err := a.mgr.RemoveWorktree(ctx, req.WorkdirID, req.AliasOrID, req.Force, req.DeleteBranch, nil)
+	if err != nil {
+		return nil, wrapWorkdirToolError(err)
+	}
+	return map[string]any{
+		"removed":  true,
+		"worktree": removed,
+		"workdir":  updated,
+	}, nil
+}
+
+func (a *workdirToolsAdapter) DeleteWorkdir(ctx context.Context, req tools.DeleteWorkdirInput) (any, error) {
+	if a == nil || a.mgr == nil {
+		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
+	}
+	deleted, err := a.mgr.DeleteWorkdir(ctx, req.WorkdirID, req.Force, req.DeleteBranches, nil)
+	if err != nil {
+		return nil, wrapWorkdirToolError(err)
+	}
+	return map[string]any{
+		"deleted": true,
+		"workdir": deleted,
+	}, nil
+}
+
+func (a *workdirToolsAdapter) PruneWorkdirs(ctx context.Context, req tools.PruneWorkdirsInput) (any, error) {
+	if a == nil || a.mgr == nil {
+		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
+	}
+	now := time.Now().UTC()
+	switch req.Scope {
+	case "clean", "all":
+		res, err := a.mgr.RunTieredGC(ctx, now, TieredGCOptions{DryRun: req.DryRun}, nil)
+		if err != nil {
+			return nil, wrapWorkdirToolError(err)
+		}
+		return res, nil
+	default:
+		res, err := a.mgr.PruneWorkdirs(ctx, now, PruneWorkdirsOptions{
+			ExpiredOnly: req.Scope == "" || req.Scope == "expired",
+			MergedOnly:  req.Scope == "merged",
+			DryRun:      req.DryRun,
+		}, nil)
+		if err != nil {
+			return nil, wrapWorkdirToolError(err)
+		}
+		return res, nil
+	}
 }
 
 // BuildRuntimeBridges constructs all persistent local stores and ready-to-use adapters
@@ -327,7 +502,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	}
 	var workdirsBridge tools.WorkdirBridge
 	if workdirs != nil {
-		workdirsBridge = &workdirToolsAdapter{mgr: workdirs}
+		workdirsBridge = &workdirToolsAdapter{mgr: workdirs, reg: reg}
 	}
 	return RuntimeBridges{
 		Sandbox:        sandboxLayout,

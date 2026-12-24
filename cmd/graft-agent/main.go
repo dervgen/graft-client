@@ -1158,6 +1158,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		}
 		localAPI.SetActivityStore(act)
 		localAPI.SetDaemonController(dc)
+		localAPI.SetWorkdirRuntime(rt.Bridges.Sandbox, rt.Bridges.Workdirs, rt.Bridges.StorageCaps)
 		localAPI.SetShutdownHandler(stop)
 		absCfgPath, absErr := filepath.Abs(*cfgPath)
 		if absErr != nil {

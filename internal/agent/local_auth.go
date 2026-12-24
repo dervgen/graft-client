@@ -572,6 +572,19 @@ type TunnelManager struct {
 	cancel         context.CancelFunc
 	done           chan struct{}
 	runner         *Runner
+	workdirLayout  *SandboxLayout
+	workdirMgr     *WorkdirManager
+	storageCaps    StorageCapabilities
+}
+
+// WorkdirRuntime returns the live WorkdirManager owned by the active in-process tunnel, if running.
+func (tm *TunnelManager) WorkdirRuntime() (*SandboxLayout, *WorkdirManager, StorageCapabilities) {
+	if tm == nil {
+		return nil, nil, StorageCapabilities{}
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	return tm.workdirLayout, tm.workdirMgr, tm.storageCaps
 }
 
 // NewTunnelManager creates a TunnelManager for standalone `ui-api` sessions.
@@ -650,6 +663,9 @@ func (tm *TunnelManager) Start() error {
 			tm.running = false
 			tm.starting = false
 			tm.runner = nil
+			tm.workdirLayout = nil
+			tm.workdirMgr = nil
+			tm.storageCaps = StorageCapabilities{}
 			tm.cancel = nil
 			tm.done = nil
 			tm.connectedSince = time.Time{}
@@ -764,6 +780,9 @@ func (tm *TunnelManager) Start() error {
 	tm.connectedSince = time.Time{}
 	tm.done = done
 	tm.runner = rt.Runner
+	tm.workdirLayout = rt.Bridges.Sandbox
+	tm.workdirMgr = rt.Bridges.Workdirs
+	tm.storageCaps = rt.Bridges.StorageCaps
 	tm.mu.Unlock()
 
 	if act != nil {

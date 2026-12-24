@@ -165,6 +165,10 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		bridges.Close()
 		return nil, err
 	}
+	if bridges.Workdirs != nil {
+		bridges.Workdirs.SetRunningTaskChecker(execSvc.HasRunningTask)
+		bridges.Workdirs.StartAutoGC(ctx, defaultAutoGCInterval, execSvc.HasRunningTask)
+	}
 
 	pluginHost := NewPluginHost(redactor)
 	if oauthStore, oaErr := NewPluginOAuthStore(cfg.DataDir, redactor); oaErr != nil {

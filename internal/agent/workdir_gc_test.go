@@ -130,3 +130,78 @@ func TestTieredGC_TrashRetentionPurgesExpiredPatches(t *testing.T) {
 		t.Fatalf("expected recent patch preserved, stat err=%v", err)
 	}
 }
+
+type fakeDirtyBackend struct {
+	dirtyByRoot map[string]bool
+}
+
+func (f fakeDirtyBackend) Kind() StorageBackendKind { return StorageBackendGitWorktree }
+func (f fakeDirtyBackend) Create(context.Context, WorktreeMaterializeRequest) (WorktreeMaterializeResult, error) {
+	return WorktreeMaterializeResult{}, nil
+}
+func (f fakeDirtyBackend) Remove(context.Context, ManagedWorktree, bool) error { return nil }
+func (f fakeDirtyBackend) Status(_ context.Context, wt ManagedWorktree) (WorktreeStatus, error) {
+	if f.dirtyByRoot[wt.Root] {
+		return WorktreeStatus{Dirty: true, DirtyFiles: 1}, nil
+	}
+	return WorktreeStatus{}, nil
+}
+
+func TestTieredGC_DryRunTier4SkipsDirtyWorkdir(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	layout, err := EnsureSandboxLayout(tmp)
+	if err != nil {
+		t.Fatalf("EnsureSandboxLayout: %v", err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatalf("NewHeadSnapshotStore: %v", err)
+	}
+	mgr, err := NewWorkdirManager(layout, snaps, StorageCapabilities{
+		DefaultBackend: StorageBackendGitWorktree,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkdirManager: %v", err)
+	}
+	baseTime := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	mgr.now = func() time.Time { return baseTime }
+	mgr.diskFreeFn = func(string) (uint64, error) { return uint64(50) << 30, nil }
+
+	wdDirty, err := mgr.CreateWorkdir(ctx, CreateWorkdirRequest{Purpose: "dirty-oldest"})
+	if err != nil {
+		t.Fatalf("CreateWorkdir dirty: %v", err)
+	}
+	mgr.now = func() time.Time { return baseTime.Add(5 * time.Minute) }
+	wdClean, err := mgr.CreateWorkdir(ctx, CreateWorkdirRequest{Purpose: "clean-newer"})
+	if err != nil {
+		t.Fatalf("CreateWorkdir clean: %v", err)
+	}
+
+	// Attach one dirty worktree to wdDirty and one clean worktree to wdClean.
+	dirtyRoot := filepath.Join(wdDirty.Root, "repos", "app")
+	cleanRoot := filepath.Join(wdClean.Root, "repos", "app")
+	mgr.mu.Lock()
+	wdD := mgr.workdirs[wdDirty.ID]
+	wdD.Worktrees["app"] = ManagedWorktree{ID: "wt_d", Alias: "app", Backend: StorageBackendGitWorktree, Root: dirtyRoot}
+	mgr.workdirs[wdDirty.ID] = wdD
+	wdC := mgr.workdirs[wdClean.ID]
+	wdC.Worktrees["app"] = ManagedWorktree{ID: "wt_c", Alias: "app", Backend: StorageBackendGitWorktree, Root: cleanRoot}
+	mgr.workdirs[wdClean.ID] = wdC
+	mgr.backends[StorageBackendGitWorktree] = fakeDirtyBackend{
+		dirtyByRoot: map[string]bool{dirtyRoot: true},
+	}
+	mgr.mu.Unlock()
+
+	res, err := mgr.RunTieredGC(ctx, baseTime.Add(10*time.Minute), TieredGCOptions{
+		DryRun:            true,
+		SoftDiskFreeBytes: defaultSoftDiskFreeBytes,
+		DiskFreeFn:        func(string) (uint64, error) { return uint64(5) << 30, nil },
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunTieredGC dry-run: %v", err)
+	}
+	if len(res.LRUEvicted) != 1 || res.LRUEvicted[0] != wdClean.ID {
+		t.Fatalf("expected dry-run Tier 4 to skip dirty %q and only select clean %q, got %v", wdDirty.ID, wdClean.ID, res.LRUEvicted)
+	}
+}

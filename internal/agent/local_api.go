@@ -51,6 +51,19 @@ type LocalAPIServer struct {
 	saveConfig      func(string, Config) error
 	hwOnce          sync.Once
 	hwCache         *HardwareCache
+	workdirLayout   *SandboxLayout
+	workdirMgr      *WorkdirManager
+	storageCaps     StorageCapabilities
+}
+
+// SetWorkdirRuntime attaches the live daemon/runtime WorkdirManager so /local/v1/workdirs*
+// endpoints share in-memory locks and state.json writes instead of opening a competing handle.
+func (s *LocalAPIServer) SetWorkdirRuntime(layout *SandboxLayout, mgr *WorkdirManager, caps StorageCapabilities) {
+	s.actMu.Lock()
+	s.workdirLayout = layout
+	s.workdirMgr = mgr
+	s.storageCaps = caps
+	s.actMu.Unlock()
 }
 
 // SetServiceControl attaches the OS ServiceManager used to reconcile local auto_start changes
