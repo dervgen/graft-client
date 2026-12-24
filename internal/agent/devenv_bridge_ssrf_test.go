@@ -39,12 +39,12 @@ func TestValidateNonSecretURL_BlocksMetadataAndPrivateIPs(t *testing.T) {
 		"https://10.0.0.1:8443/proxy",
 		"https://metadata.google.internal/computeMetadata/v1",
 	} {
-		if _, err := validateNonSecretURL("proxy", raw, false); err == nil {
+		if _, err := validateNonSecretURL(context.Background(), "proxy", raw, false); err == nil {
 			t.Fatalf("expected validateNonSecretURL to reject %q", raw)
 		}
 	}
 	// Loopback proxy remains permitted per design.
-	if _, err := validateNonSecretURL("http_proxy", "http://127.0.0.1:7890", false); err != nil {
+	if _, err := validateNonSecretURL(context.Background(), "http_proxy", "http://127.0.0.1:7890", false); err != nil {
 		t.Fatalf("expected loopback http_proxy to be allowed, got: %v", err)
 	}
 }

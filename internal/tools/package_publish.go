@@ -432,7 +432,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	// Stage 2 (PLAN-0035 P0-1): Upload pre-verified artifacts from the host with lifecycle scripts
 	// disabled (--ignore-scripts / --no-verify) and process-group cancellation enforced.
 	cmd := exec.CommandContext(pubCtx, stage2Argv[0], stage2Argv[1:]...)
-	workspace.ConfigureCommandCancellation(cmd)
+	workspace.ConfigureCommandCancellation(cmd, cmdWaitDelay)
 	cmd.Dir = wsRoot
 	cmd.Env = cleanPublishEnv(ecosystem, extraEnv)
 	var stdout, stderr bytes.Buffer
