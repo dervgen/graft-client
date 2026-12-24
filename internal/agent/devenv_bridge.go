@@ -558,7 +558,7 @@ func (a *devenvBridgeAdapter) handleInstall(ctx context.Context, ids []string, v
 			return nil, devEnvErr(toolspec.ErrCodeToolchainInstallDenied, "unsupported package manager %q", item.PackageManager)
 		}
 		cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
-		workspace.ConfigureCommandCancellation(cmd)
+		workspace.ConfigureCommandCancellation(cmd, 2*time.Second)
 		cmd.Env = minimalSystemPkgInstallEnv(item.PackageManager)
 		out, cErr := cmd.CombinedOutput()
 		if cErr != nil {

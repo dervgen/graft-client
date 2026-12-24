@@ -187,10 +187,14 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--proc", "/proc",
 		"--dev", "/dev",
 	}
+	// Always enforce a size-capped tmpfs for /tmp even in Workdir mode (PLAN-0035 P1-1)
+	// so runaway commands cannot exhaust host disk via an unbounded host bind mount.
+	args = append(args, "--size", tmpfsSize, "--tmpfs", "/tmp")
 	if len(opts.WorkdirMounts) > 0 && strings.TrimSpace(opts.WorkdirTmpDir) != "" {
-		args = append(args, "--bind", filepath.Clean(strings.TrimSpace(opts.WorkdirTmpDir)), "/tmp")
-	} else {
-		args = append(args, "--size", tmpfsSize, "--tmpfs", "/tmp")
+		args = append(args,
+			"--bind", filepath.Clean(strings.TrimSpace(opts.WorkdirTmpDir)), "/workspace/.tmp",
+			"--setenv", "GRAFT_WORKDIR_TMP", "/workspace/.tmp",
+		)
 	}
 	args = append(args,
 		"--ro-bind", "/usr", "/usr",
@@ -835,6 +839,18 @@ func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj G
 			return nil, maskErr
 		}
 		args = append(args, maskArgs...)
+	}
+	// PLAN-0035 P1-2: Also scan the OverlayFS upper layer so newly written sensitive files
+	// or nested .git metadata cannot bypass masking on subsequent sandboxed executions.
+	if upper != "" {
+		cleanUpper := filepath.Clean(upper)
+		if _, statErr := os.Stat(cleanUpper); statErr == nil {
+			upperMasks, maskErr := collectSensitiveSandboxMaskArgsAt(cleanUpper, mountTarget, m.ReadOnly)
+			if maskErr != nil {
+				return nil, maskErr
+			}
+			args = append(args, upperMasks...)
+		}
 	}
 	return args, nil
 }
