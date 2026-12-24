@@ -86,6 +86,7 @@ type CreateWorkdirInput struct {
 	Mode      workspace.PermissionMode
 	TTL       time.Duration
 	SessionID string
+	Owner     SessionOwner
 	Pinned    bool
 	RoMounts  []WorkdirRoMountInput
 	Worktrees []WorkdirWorktreeInput
@@ -121,6 +122,7 @@ type PruneWorkdirsInput struct {
 // WorkdirBridge bridges host-side RFC-0026 WorkdirManager state into internal/tools without
 // creating a circular import between internal/tools and internal/agent.
 type WorkdirBridge interface {
+	CheckWorkdirAccess(ctx context.Context, workdirID string) error
 	ResolveWorkdirSandbox(workdirID, repo string) (WorkdirSandboxSpec, error)
 	CreateWorkdir(ctx context.Context, req CreateWorkdirInput) (any, error)
 	AddWorktree(ctx context.Context, req AddWorktreeInput) (any, error)

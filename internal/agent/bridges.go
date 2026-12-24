@@ -189,6 +189,8 @@ func wrapWorkdirToolError(err error) error {
 	}
 	var code tools.ErrorCode
 	switch {
+	case errors.Is(err, tools.ErrSessionMismatch):
+		code = tools.ErrCodeSessionMismatch
 	case errors.Is(err, ErrWorkdirNotFound):
 		code = tools.ErrCodeWorkdirNotFound
 	case errors.Is(err, ErrWorktreeNotFound):
@@ -230,13 +232,20 @@ func (a *workdirToolsAdapter) resolveSourceGitDir(sourceWSID, repo, alias string
 	return ws.Root, resolvedRepo, resolvedAlias
 }
 
+func (a *workdirToolsAdapter) CheckWorkdirAccess(ctx context.Context, workdirID string) error {
+	if a == nil || a.mgr == nil {
+		return wrapWorkdirToolError(ErrWorkdirNotFound)
+	}
+	return wrapWorkdirToolError(a.mgr.CheckOwner(workdirID, tools.SessionOwnerFromContext(ctx)))
+}
+
 func (a *workdirToolsAdapter) ResolveWorkdirSandbox(workdirID, repo string) (tools.WorkdirSandboxSpec, error) {
 	if a == nil || a.mgr == nil {
-		return tools.WorkdirSandboxSpec{}, ErrWorkdirNotFound
+		return tools.WorkdirSandboxSpec{}, wrapWorkdirToolError(ErrWorkdirNotFound)
 	}
 	entries, tmpDir, err := a.mgr.ResolveWorkdirMounts(workdirID)
 	if err != nil {
-		return tools.WorkdirSandboxSpec{}, err
+		return tools.WorkdirSandboxSpec{}, wrapWorkdirToolError(err)
 	}
 	mounts := make([]tools.WorkdirRepoMount, 0, len(entries))
 	for _, entry := range entries {
@@ -284,11 +293,20 @@ func (a *workdirToolsAdapter) CreateWorkdir(ctx context.Context, req tools.Creat
 			Backend:           StorageBackendKind(strings.TrimSpace(wt.Backend)),
 		})
 	}
+	owner := req.Owner.Normalize()
+	if owner.IsEmpty() {
+		owner = tools.SessionOwnerFromContext(ctx)
+	}
+	sessionID := req.SessionID
+	if !owner.IsEmpty() {
+		sessionID = owner.DisplayID()
+	}
 	wd, err := a.mgr.CreateWorkdir(ctx, CreateWorkdirRequest{
 		Purpose:   req.Purpose,
 		Mode:      req.Mode,
 		TTL:       req.TTL,
-		SessionID: req.SessionID,
+		SessionID: sessionID,
+		Owner:     owner,
 		Pinned:    req.Pinned,
 		RoMounts:  roMounts,
 		Worktrees: worktrees,

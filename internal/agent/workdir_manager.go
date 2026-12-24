@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/workspace"
@@ -82,6 +83,7 @@ type ManagedWorkdir struct {
 	LastUsedAt time.Time                  `json:"last_used_at,omitzero"`
 	ExpiresAt  time.Time                  `json:"expires_at,omitzero"`
 	SessionID  string                     `json:"session_id,omitempty"`
+	Owner      tools.SessionOwner         `json:"owner,omitempty"`
 }
 
 // IsExpired reports whether the workdir TTL has elapsed at now.
@@ -145,6 +147,7 @@ type CreateWorkdirRequest struct {
 	Mode      workspace.PermissionMode
 	TTL       time.Duration
 	SessionID string
+	Owner     tools.SessionOwner
 	Pinned    bool
 	RoMounts  []RoMountInput
 	Worktrees []WorktreeInput
@@ -372,6 +375,48 @@ func (m *WorkdirManager) resolveBackend(requested StorageBackendKind) (WorktreeB
 	return b, nil
 }
 
+// CheckOwner verifies caller does not conflict with the recorded session owner of workdirID.
+// Empty callers (stateless reconnects, host-local CLI, LocalAPI, and Auto-GC) are allowed.
+func (m *WorkdirManager) CheckOwner(workdirID string, caller tools.SessionOwner) error {
+	if m == nil {
+		return nil
+	}
+	cleanCaller := caller.Normalize()
+	if cleanCaller.IsEmpty() {
+		return nil
+	}
+	m.mu.RLock()
+	wd, ok := m.workdirs[workdirID]
+	now := m.now().UTC()
+	m.mu.RUnlock()
+	if !ok || wd.IsExpired(now) {
+		return fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	return checkWorkdirOwner(wd, cleanCaller)
+}
+
+func checkWorkdirOwner(wd ManagedWorkdir, caller tools.SessionOwner) error {
+	cleanCaller := caller.Normalize()
+	if cleanCaller.IsEmpty() {
+		return nil
+	}
+	if !wd.Owner.IsEmpty() {
+		if wd.Owner.ConflictsWith(cleanCaller) {
+			return fmt.Errorf("%w: workdir %q is owned by another session (%s)", tools.ErrSessionMismatch, wd.ID, wd.Owner.DisplayID())
+		}
+		return nil
+	}
+	// Legacy state.json fallback when only SessionID (DisplayID) was persisted.
+	legacyID := strings.TrimSpace(wd.SessionID)
+	if legacyID == "" {
+		return nil
+	}
+	if cleanCaller.ClientSessionID == legacyID || cleanCaller.SessionID == legacyID {
+		return nil
+	}
+	return fmt.Errorf("%w: workdir %q is owned by another session (%s)", tools.ErrSessionMismatch, wd.ID, legacyID)
+}
+
 // CreateWorkdir creates a new isolated multi-repo Workdir inside <DataDir>/sandbox/workdirs/,
 // attaches any requested read-only sibling snapshots, and materializes initial writable worktrees.
 func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirRequest) (ManagedWorkdir, error) {
@@ -424,6 +469,15 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 		return ManagedWorkdir{}, fmt.Errorf("workdir: create tmp dir: %w", err)
 	}
 
+	owner := req.Owner.Normalize()
+	if owner.IsEmpty() {
+		owner = tools.SessionOwnerFromContext(ctx)
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	if !owner.IsEmpty() {
+		sessionID = owner.DisplayID()
+	}
+
 	wd := ManagedWorkdir{
 		ID:         wdID,
 		Purpose:    workspace.SanitizePurpose(req.Purpose),
@@ -436,7 +490,8 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 		CreatedAt:  now,
 		LastUsedAt: now,
 		ExpiresAt:  now.Add(ttl),
-		SessionID:  strings.TrimSpace(req.SessionID),
+		SessionID:  sessionID,
+		Owner:      owner,
 	}
 
 	// Track acquired snapshot refs for clean rollback if any step fails.
@@ -541,6 +596,9 @@ func (m *WorkdirManager) AddWorktree(ctx context.Context, workdirID string, in W
 	m.mu.RUnlock()
 	if !ok || wd.IsExpired(now) {
 		return ManagedWorkdir{}, ManagedWorktree{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	if err := checkWorkdirOwner(wd, tools.SessionOwnerFromContext(ctx)); err != nil {
+		return ManagedWorkdir{}, ManagedWorktree{}, err
 	}
 	if _, exists := wd.Worktrees[alias]; exists {
 		return ManagedWorkdir{}, ManagedWorktree{}, fmt.Errorf("%w: worktree alias %q already exists in %q", ErrWorkdirInvalid, alias, workdirID)
@@ -731,16 +789,19 @@ func (m *WorkdirManager) RemoveWorktree(
 	unlockWD := m.lockWorkdir(workdirID)
 	defer unlockWD()
 
-	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
-	if hasRunningTasks != nil && hasRunningTasks(workdirID) {
-		return ManagedWorktree{}, ManagedWorkdir{}, fmt.Errorf("%w: workdir %q has active running tasks", ErrWorkdirBusy, workdirID)
-	}
-
 	m.mu.RLock()
 	wd, ok := m.workdirs[workdirID]
 	m.mu.RUnlock()
 	if !ok {
 		return ManagedWorktree{}, ManagedWorkdir{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	if err := checkWorkdirOwner(wd, tools.SessionOwnerFromContext(ctx)); err != nil {
+		return ManagedWorktree{}, ManagedWorkdir{}, err
+	}
+
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
+	if hasRunningTasks != nil && hasRunningTasks(workdirID) {
+		return ManagedWorktree{}, ManagedWorkdir{}, fmt.Errorf("%w: workdir %q has active running tasks", ErrWorkdirBusy, workdirID)
 	}
 
 	key := strings.TrimSpace(aliasOrID)
@@ -816,16 +877,19 @@ func (m *WorkdirManager) DeleteWorkdir(
 	unlockWD := m.lockWorkdir(workdirID)
 	defer unlockWD()
 
-	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
-	if hasRunningTasks != nil && hasRunningTasks(workdirID) {
-		return ManagedWorkdir{}, fmt.Errorf("%w: workdir %q has active running tasks", ErrWorkdirBusy, workdirID)
-	}
-
 	m.mu.RLock()
 	wd, ok := m.workdirs[workdirID]
 	m.mu.RUnlock()
 	if !ok {
 		return ManagedWorkdir{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	if err := checkWorkdirOwner(wd, tools.SessionOwnerFromContext(ctx)); err != nil {
+		return ManagedWorkdir{}, err
+	}
+
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
+	if hasRunningTasks != nil && hasRunningTasks(workdirID) {
+		return ManagedWorkdir{}, fmt.Errorf("%w: workdir %q has active running tasks", ErrWorkdirBusy, workdirID)
 	}
 	wd = cloneManagedWorkdir(wd)
 

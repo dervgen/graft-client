@@ -297,11 +297,16 @@ func (e *Executor) reserveRunCommandTask(
 				release()
 				return reservedRunCommand{}, errorResultWithCode(ErrCodeInvalidParams, "workdir_id %q specified, but workdir bridge is not enabled on this agent", workdirID), false
 			}
+			if accErr := cfgSnap.Workdirs.CheckWorkdirAccess(ctx, workdirID); accErr != nil {
+				e.tasks.Abort(reservedTask)
+				release()
+				return reservedRunCommand{}, errorResultWithCode(classifyWorkdirToolError(accErr), "%s", accErr.Error()), false
+			}
 			spec, wdErr := cfgSnap.Workdirs.ResolveWorkdirSandbox(workdirID, strings.TrimSpace(optionalString(args, "repo", "")))
 			if wdErr != nil {
 				e.tasks.Abort(reservedTask)
 				release()
-				return reservedRunCommand{}, errorResultWithCode(ErrCodeInvalidParams, "resolve workdir %q sandbox mounts: %v", workdirID, wdErr), false
+				return reservedRunCommand{}, errorResultWithCode(classifyWorkdirToolError(wdErr), "resolve workdir %q sandbox mounts: %v", workdirID, wdErr), false
 			}
 			workdirSpec = &spec
 		}
