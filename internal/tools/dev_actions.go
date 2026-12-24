@@ -123,7 +123,7 @@ func (e *Executor) execFormatCode(ctx context.Context, ws workspace.Workspace, a
 		if pErr != nil {
 			return errorResultWithCode(classifyWorkspaceOrPathError(pErr), "%s", pErr.Error())
 		}
-		if workspace.IsSensitivePath(clean) {
+		if workspace.IsSensitivePath(clean) && !AllowSensitivePathOrWarn(ctx, clean) {
 			return errorResultWithCode(ErrCodeSensitivePath, "access to sensitive path %q is blocked", clean)
 		}
 		if strings.HasPrefix(clean, "-") {

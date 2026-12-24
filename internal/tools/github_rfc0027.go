@@ -148,7 +148,7 @@ func (e *Executor) execGitHubActions(ctx context.Context, args map[string]any, c
 		if !ceiling.Allows(workspace.ModeWrite) {
 			return errorResultWithCode(ErrCodeModeDenied, "permission denied: github_actions(%s) requires write mode (ceiling is %q)", action, ceiling)
 		}
-		if action == "dispatch_workflow" && !optionalBool(args, "confirm", false) {
+		if action == "dispatch_workflow" && !optionalBool(args, "confirm", false) && RequireConfirmOrWarn(ctx, "github_actions(dispatch_workflow)") {
 			return errorResultWithCode(ErrCodeConfirmRequired, "github_actions(dispatch_workflow) requires confirm=true (Tier C)")
 		}
 	default:
@@ -248,7 +248,7 @@ func (e *Executor) execGitHubIssueManage(ctx context.Context, args map[string]an
 	switch action {
 	case "create", "edit", "comment", "reopen":
 	case "close":
-		if !optionalBool(args, "confirm", false) {
+		if !optionalBool(args, "confirm", false) && RequireConfirmOrWarn(ctx, "github_issue_manage(close)") {
 			return errorResultWithCode(ErrCodeConfirmRequired, "github_issue_manage(close) requires confirm=true (Tier C)")
 		}
 	default:
@@ -298,7 +298,7 @@ func (e *Executor) execGitHubPRManage(ctx context.Context, ws workspace.Workspac
 	switch action {
 	case "edit", "request_reviewers", "ready_for_review", "convert_to_draft", "reopen", "update_branch":
 	case "close":
-		if !optionalBool(args, "confirm", false) {
+		if !optionalBool(args, "confirm", false) && RequireConfirmOrWarn(ctx, "github_pr_manage(close)") {
 			return errorResultWithCode(ErrCodeConfirmRequired, "github_pr_manage(close) requires confirm=true (Tier C)")
 		}
 	default:
@@ -355,7 +355,7 @@ func (e *Executor) execGitHubPRReview(ctx context.Context, ws workspace.Workspac
 		switch event {
 		case "COMMENT", "REQUEST_CHANGES":
 		case "APPROVE":
-			if !confirm {
+			if !confirm && RequireConfirmOrWarn(ctx, "github_pr_review(submit_review, event=APPROVE)") {
 				return errorResultWithCode(ErrCodeConfirmRequired, "github_pr_review(submit_review, event='APPROVE') requires confirm=true (Tier C)")
 			}
 		default:
@@ -437,7 +437,7 @@ func (e *Executor) execGitHubRelease(ctx context.Context, args map[string]any, c
 		if !ceiling.Allows(workspace.ModeWrite) {
 			return errorResultWithCode(ErrCodeModeDenied, "permission denied: github_release(publish) requires write mode")
 		}
-		if !optionalBool(args, "confirm", false) {
+		if !optionalBool(args, "confirm", false) && RequireConfirmOrWarn(ctx, "github_release(publish)") {
 			return errorResultWithCode(ErrCodeConfirmRequired, "github_release(publish) requires confirm=true (Tier C)")
 		}
 	default:

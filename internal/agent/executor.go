@@ -129,7 +129,31 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		SessionID:       req.SessionID,
 		ClientSessionID: req.ClientSessionID,
 	})
+	var toolPol *tools.ExecutionPolicy
+	if req.ExecutionPolicy != nil {
+		toolPol = &tools.ExecutionPolicy{
+			Posture:                 req.ExecutionPolicy.Posture,
+			PlaintextSecrets:        req.ExecutionPolicy.PlaintextSecrets,
+			RemoteConfigApproval:    req.ExecutionPolicy.RemoteConfigApproval,
+			HighRiskConfirm:         req.ExecutionPolicy.HighRiskConfirm,
+			WorkspaceSensitiveFiles: req.ExecutionPolicy.WorkspaceSensitiveFiles,
+			ProtectedBranchOps:      req.ExecutionPolicy.ProtectedBranchOps,
+			SettingsURL:             req.ExecutionPolicy.SettingsURL,
+		}
+	}
+	ctx, warnCol := tools.WithExecutionPolicy(ctx, toolPol)
 	res := a.Executor.Execute(ctx, req.Tool, req.Arguments, callerMode)
+	var wireWarnings []protocol.PolicyWarning
+	for _, w := range warnCol.Snapshot() {
+		wireWarnings = append(wireWarnings, protocol.PolicyWarning{
+			Code:        w.Code,
+			Severity:    w.Severity,
+			Category:    w.Category,
+			Message:     w.Message,
+			Remediation: w.Remediation,
+			SettingsURL: w.SettingsURL,
+		})
+	}
 	text := res.Text
 	if a.Redactor != nil {
 		text = a.Redactor.RedactString(text)
@@ -155,6 +179,7 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		Images:    images,
 		IsError:   res.IsError,
 		ErrorCode: topErrCode,
+		Warnings:  wireWarnings,
 		Telemetry: protocol.CallTelemetry{
 			WorkspaceID:        meta.Workspace.ID,
 			Repo:               meta.Workspace.Repo,

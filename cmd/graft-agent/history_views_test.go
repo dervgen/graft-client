@@ -24,7 +24,7 @@ func TestHistoryAuditViewsCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t0 := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	t0 := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
 	seed := []agent.OperationRecord{
 		{
 			Timestamp:     t0,

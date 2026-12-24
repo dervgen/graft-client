@@ -100,7 +100,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	provenance := optionalBool(args, "provenance", false)
 	confirm := optionalBool(args, "confirm", false)
 
-	if action == "publish" && !confirm {
+	if action == "publish" && !confirm && RequireConfirmOrWarn(ctx, "package_publish(ecosystem="+ecosystem+", action=publish)") {
 		return errorResultWithCode(ErrCodeConfirmRequired, "package_publish(ecosystem=%q, action='publish') requires confirm=true (Tier C)", ecosystem)
 	}
 

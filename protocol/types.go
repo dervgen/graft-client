@@ -455,24 +455,25 @@ type CreateAuthKeyResponse struct {
 
 // CallRequest is dispatched from graft-console to graft-agent over SSE.
 type CallRequest struct {
-	CallID            string         `json:"call_id"`
-	IdempotencyKey    string         `json:"idempotency_key,omitempty"`
-	TraceID           string         `json:"trace_id,omitempty"`
-	UserID            string         `json:"user_id"`
-	AgentID           string         `json:"agent_id"`
-	SessionID         string         `json:"session_id,omitempty"`
-	ClientSessionID   string         `json:"client_session_id,omitempty"`
-	ParentSessionID   string         `json:"parent_session_id,omitempty"`
-	SubAgentID        string         `json:"sub_agent_id,omitempty"`
-	SubAgentRole      string         `json:"sub_agent_role,omitempty"`
-	AttributionSource string         `json:"attribution_source,omitempty"`
-	Tool              string         `json:"tool"`
-	Arguments         map[string]any `json:"arguments,omitempty"`
-	CallerMaxMode     string         `json:"caller_max_mode"`
-	DeadlineUnixMS    int64          `json:"deadline_ms,omitempty"`
-	RiskTier          string         `json:"risk_tier,omitempty"`
-	Idempotent        bool           `json:"idempotent"`
-	DispatchedAtMS    int64          `json:"dispatched_at_ms"`
+	CallID            string           `json:"call_id"`
+	IdempotencyKey    string           `json:"idempotency_key,omitempty"`
+	TraceID           string           `json:"trace_id,omitempty"`
+	UserID            string           `json:"user_id"`
+	AgentID           string           `json:"agent_id"`
+	SessionID         string           `json:"session_id,omitempty"`
+	ClientSessionID   string           `json:"client_session_id,omitempty"`
+	ParentSessionID   string           `json:"parent_session_id,omitempty"`
+	SubAgentID        string           `json:"sub_agent_id,omitempty"`
+	SubAgentRole      string           `json:"sub_agent_role,omitempty"`
+	AttributionSource string           `json:"attribution_source,omitempty"`
+	Tool              string           `json:"tool"`
+	Arguments         map[string]any   `json:"arguments,omitempty"`
+	CallerMaxMode     string           `json:"caller_max_mode"`
+	DeadlineUnixMS    int64            `json:"deadline_ms,omitempty"`
+	RiskTier          string           `json:"risk_tier,omitempty"`
+	Idempotent        bool             `json:"idempotent"`
+	DispatchedAtMS    int64            `json:"dispatched_at_ms"`
+	ExecutionPolicy   *ExecutionPolicy `json:"execution_policy,omitempty"`
 }
 
 // CallAckRequest confirms that graft-agent accepted a dispatched CallRequest.
@@ -529,12 +530,13 @@ type CallTelemetry struct {
 
 // CallResult is sent from graft-agent back to graft-console when a tool call finishes or detaches.
 type CallResult struct {
-	Text      string        `json:"text"`
-	Images    []CallImage   `json:"images,omitempty"`
-	IsError   bool          `json:"is_error,omitempty"`
-	ErrorCode ErrorCode     `json:"error_code,omitempty"`
-	Failure   *FailureInfo  `json:"failure,omitempty"`
-	Telemetry CallTelemetry `json:"telemetry,omitempty"`
+	Text      string          `json:"text"`
+	Images    []CallImage     `json:"images,omitempty"`
+	IsError   bool            `json:"is_error,omitempty"`
+	ErrorCode ErrorCode       `json:"error_code,omitempty"`
+	Failure   *FailureInfo    `json:"failure,omitempty"`
+	Telemetry CallTelemetry   `json:"telemetry,omitempty"`
+	Warnings  []PolicyWarning `json:"warnings,omitempty"`
 }
 
 // CallCancelEvent instructs graft-agent to abort an in-flight call or background task.
