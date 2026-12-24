@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -47,7 +49,179 @@ func validateSafeRegistryURL(raw string) error {
 	if !strings.EqualFold(u.Scheme, "https") {
 		return fmt.Errorf("registry_url must use https scheme, got %q", u.Scheme)
 	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" {
+		return fmt.Errorf("invalid registry_url %q: missing host", raw)
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
+		host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
+		return fmt.Errorf("registry_url host %q is disallowed (loopback/internal/metadata)", host)
+	}
+	if ip := net.ParseIP(host); ip != nil && envelope.IsDisallowedDialIP(ip) {
+		return fmt.Errorf("registry_url IP %q is disallowed (non-public/private/loopback/metadata)", host)
+	}
 	return nil
+}
+
+func scrubSecretOutput(s, secret string) string {
+	if secret == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "[REDACTED]")
+}
+
+func buildPublishDryRunArgv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version string, provenance bool) ([]string, error) {
+	switch ecosystem {
+	case "go":
+		return []string{"go", "vet", "./..."}, nil
+	case "npm":
+		argv := []string{"npm", "publish", "--dry-run"}
+		if pkgFilter != "" {
+			argv = append(argv, "--workspace="+pkgFilter)
+		}
+		if distTag != "" {
+			argv = append(argv, "--tag", distTag)
+		}
+		if access != "" {
+			argv = append(argv, "--access", access)
+		}
+		if provenance {
+			argv = append(argv, "--provenance")
+		}
+		if registryURL != "" {
+			argv = append(argv, "--registry", registryURL)
+		}
+		return argv, nil
+	case "pnpm":
+		argv := []string{"pnpm"}
+		if pkgFilter != "" {
+			argv = append(argv, "--filter", pkgFilter)
+		}
+		argv = append(argv, "publish", "--no-git-checks", "--dry-run")
+		if distTag != "" {
+			argv = append(argv, "--tag", distTag)
+		}
+		if access != "" {
+			argv = append(argv, "--access", access)
+		}
+		if provenance {
+			argv = append(argv, "--provenance")
+		}
+		if registryURL != "" {
+			argv = append(argv, "--registry", registryURL)
+		}
+		return argv, nil
+	case "pypi":
+		return []string{"uv", "build"}, nil
+	case "crates":
+		argv := []string{"cargo", "publish", "--dry-run"}
+		if pkgFilter != "" {
+			argv = append(argv, "-p", pkgFilter)
+		}
+		return argv, nil
+	case "docker":
+		if distTag == "" && version == "" {
+			return nil, errors.New("version or dist_tag is required for docker publish")
+		}
+		tag := distTag
+		if tag == "" {
+			tag = version
+		}
+		ref := filepath.Base(wsRoot) + ":" + tag
+		if registryURL != "" {
+			u, _ := url.Parse(registryURL)
+			ref = strings.TrimRight(u.Host+u.Path, "/") + ":" + tag
+		}
+		return []string{"docker", "build", "--check", "-t", ref, "."}, nil
+	default:
+		return nil, fmt.Errorf("no dry_run command configured for ecosystem %q", ecosystem)
+	}
+}
+
+// buildPublishStage1Argv returns the sandboxed, credential-free build/pack command
+// executed inside Linux bwrap before host-side registry upload (PLAN-0035 P0-1).
+func buildPublishStage1Argv(ecosystem, pkgFilter, distTag, access, registryURL string, provenance bool) []string {
+	switch ecosystem {
+	case "npm", "pnpm", "pypi", "crates":
+		argv, _ := buildPublishDryRunArgv(ecosystem, pkgFilter, distTag, access, registryURL, "", "", provenance)
+		return argv
+	default:
+		return nil
+	}
+}
+
+// buildPublishStage2Argv returns the restricted host-side upload command with lifecycle
+// scripts and host-side build hooks disabled (--ignore-scripts / --no-verify) so untrusted
+// repository code never runs unsandboxed alongside live publish credentials (PLAN-0035 P0-1).
+func buildPublishStage2Argv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version string, provenance bool) ([]string, error) {
+	switch ecosystem {
+	case "npm":
+		argv := []string{"npm", "publish", "--ignore-scripts"}
+		if pkgFilter != "" {
+			argv = append(argv, "--workspace="+pkgFilter)
+		}
+		if distTag != "" {
+			argv = append(argv, "--tag", distTag)
+		}
+		if access != "" {
+			argv = append(argv, "--access", access)
+		}
+		if provenance {
+			argv = append(argv, "--provenance")
+		}
+		if registryURL != "" {
+			argv = append(argv, "--registry", registryURL)
+		}
+		return argv, nil
+	case "pnpm":
+		argv := []string{"pnpm"}
+		if pkgFilter != "" {
+			argv = append(argv, "--filter", pkgFilter)
+		}
+		argv = append(argv, "publish", "--no-git-checks", "--ignore-scripts")
+		if distTag != "" {
+			argv = append(argv, "--tag", distTag)
+		}
+		if access != "" {
+			argv = append(argv, "--access", access)
+		}
+		if provenance {
+			argv = append(argv, "--provenance")
+		}
+		if registryURL != "" {
+			argv = append(argv, "--registry", registryURL)
+		}
+		return argv, nil
+	case "pypi":
+		argv := []string{"uv", "publish"}
+		if registryURL != "" {
+			argv = append(argv, "--publish-url", registryURL)
+		}
+		return argv, nil
+	case "crates":
+		argv := []string{"cargo", "publish", "--no-verify"}
+		if pkgFilter != "" {
+			argv = append(argv, "-p", pkgFilter)
+		}
+		return argv, nil
+	case "docker":
+		if distTag == "" && version == "" {
+			return nil, errors.New("version or dist_tag is required for docker publish")
+		}
+		tag := distTag
+		if tag == "" {
+			tag = version
+		}
+		ref := filepath.Base(wsRoot) + ":" + tag
+		if registryURL != "" {
+			u, _ := url.Parse(registryURL)
+			ref = strings.TrimRight(u.Host+u.Path, "/") + ":" + tag
+		}
+		return []string{"docker", "buildx", "build", "--push", "-t", ref, "."}, nil
+	default:
+		return nil, fmt.Errorf("no publish command configured for ecosystem %q", ecosystem)
+	}
 }
 
 func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
@@ -105,7 +279,14 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	}
 
 	unlock := e.cfg.Registry.Lock(ws.ID)
-	defer unlock()
+	locked := true
+	releaseLock := func() {
+		if locked {
+			locked = false
+			unlock()
+		}
+	}
+	defer releaseLock()
 
 	wsRoot, wdID, errRes, ok := e.resolveToolWorkspaceRoot(ctx, ws, args)
 	if !ok {
@@ -179,127 +360,55 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		})
 	}
 
-	// Build exact command argv & optional host-only credential env injection.
-	var argv []string
-	var extraEnv []string
-	switch ecosystem {
-	case "go":
-		if action == "dry_run" {
-			argv = []string{"go", "vet", "./..."}
-		} else {
-			if version == "" {
-				return errorResultWithCode(ErrCodeInvalidParams, "version tag (e.g. 'v1.8.0') is required for Go publish")
-			}
-			tag := version
-			if !strings.HasPrefix(tag, "v") {
-				tag = "v" + tag
-			}
-			if !isSafeLocalTagName(tag) {
-				return errorResultWithCode(ErrCodeInvalidParams, "invalid Go module tag %q", tag)
-			}
-			if _, stderr, tErr := runSafeHostGit(pubCtx, wsRoot, "tag", "-a", tag, "-m", "release "+tag); tErr != nil {
-				return errorResultWithCode(ErrCodePublishDenied, "failed to create tag %q: %s", tag, stderr)
-			}
-			preflight["tag_created"] = tag
-			preflight["published"] = false
-			preflight["note"] = "Local annotated tag created safely with hooks disabled; push tag via host-mediated git credential or GitHub Release to publish to GOPROXY."
-			return jsonResultWithTelemetry(preflight, CallTelemetry{
-				Action: "package_publish_publish",
-				Engine: "go",
-			})
-		}
-	case "npm":
-		argv = []string{"npm", "publish"}
-		if action == "dry_run" {
-			argv = append(argv, "--dry-run")
-		}
-		if pkgFilter != "" {
-			argv = append(argv, "--workspace="+pkgFilter)
-		}
-		if distTag != "" {
-			argv = append(argv, "--tag", distTag)
-		}
-		if access != "" {
-			argv = append(argv, "--access", access)
-		}
-		if provenance {
-			argv = append(argv, "--provenance")
-		}
-		if registryURL != "" {
-			argv = append(argv, "--registry", registryURL)
-		}
-	case "pnpm":
-		argv = []string{"pnpm"}
-		if pkgFilter != "" {
-			argv = append(argv, "--filter", pkgFilter)
-		}
-		argv = append(argv, "publish", "--no-git-checks")
-		if action == "dry_run" {
-			argv = append(argv, "--dry-run")
-		}
-		if distTag != "" {
-			argv = append(argv, "--tag", distTag)
-		}
-		if access != "" {
-			argv = append(argv, "--access", access)
-		}
-		if provenance {
-			argv = append(argv, "--provenance")
-		}
-		if registryURL != "" {
-			argv = append(argv, "--registry", registryURL)
-		}
-	case "pypi":
-		if action == "dry_run" {
-			argv = []string{"uv", "build"}
-		} else {
-			argv = []string{"uv", "publish"}
-			if registryURL != "" {
-				argv = append(argv, "--publish-url", registryURL)
-			}
-		}
-	case "crates":
-		argv = []string{"cargo", "publish"}
-		if action == "dry_run" {
-			argv = append(argv, "--dry-run")
-		}
-		if pkgFilter != "" {
-			argv = append(argv, "-p", pkgFilter)
-		}
-	case "docker":
-		if distTag == "" && version == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "version or dist_tag is required for docker publish")
-		}
-		tag := distTag
-		if tag == "" {
-			tag = version
-		}
-		ref := filepath.Base(wsRoot) + ":" + tag
-		if registryURL != "" {
-			u, _ := url.Parse(registryURL)
-			ref = strings.TrimRight(u.Host+u.Path, "/") + ":" + tag
-		}
-		if action == "dry_run" {
-			argv = []string{"docker", "build", "--check", "-t", ref, "."}
-		} else {
-			argv = []string{"docker", "buildx", "build", "--push", "-t", ref, "."}
-		}
-	}
-
 	// Route dry_run through the categorized sandbox executor (Linux bwrap) so untrusted
 	// lifecycle scripts (prepublishOnly, build.rs, PEP 517 hooks) never execute unsandboxed on the host.
 	if action == "dry_run" {
-		if argv == nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "no dry_run command configured for ecosystem %q", ecosystem)
+		dryArgv, err := buildPublishDryRunArgv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version, provenance)
+		if err != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 		}
-		return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryBuild, "package_publish_dry_run", true)
+		// Release Registry lock before calling execCategorizedArgv, which acquires it internally.
+		releaseLock()
+		return e.execCategorizedArgv(ctx, ws, args, ceiling, dryArgv, CategoryBuild, "package_publish_dry_run", true)
 	}
 
+	if ecosystem == "go" {
+		if version == "" {
+			return errorResultWithCode(ErrCodeInvalidParams, "version tag (e.g. 'v1.8.0') is required for Go publish")
+		}
+		tag := version
+		if !strings.HasPrefix(tag, "v") {
+			tag = "v" + tag
+		}
+		if !isSafeLocalTagName(tag) {
+			return errorResultWithCode(ErrCodeInvalidParams, "invalid Go module tag %q", tag)
+		}
+		if _, stderr, tErr := runSafeHostGit(pubCtx, wsRoot, "tag", "-a", tag, "-m", "release "+tag); tErr != nil {
+			return errorResultWithCode(ErrCodePublishDenied, "failed to create tag %q: %s", tag, stderr)
+		}
+		preflight["tag_created"] = tag
+		preflight["published"] = false
+		preflight["note"] = "Local annotated tag created safely with hooks disabled; push tag via host-mediated git credential or GitHub Release to publish to GOPROXY."
+		return jsonResultWithTelemetry(preflight, CallTelemetry{
+			Action: "package_publish_publish",
+			Engine: "go",
+		})
+	}
+
+	// Verify publish command & host credentials before running Stage 1 sandbox build.
+	stage2Argv, err := buildPublishStage2Argv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version, provenance)
+	if err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+
+	var extraEnv []string
+	var credSecret string
 	if credEnvName != "" {
 		tok := lookupEnvTrim(credEnvName)
 		if tok == "" {
 			return errorResultWithCode(ErrCodePublishDenied, "host credential %s is not configured for %s publish (R-GOV-03: refusing unauthenticated publish)", credEnvName, ecosystem)
 		}
+		credSecret = tok
 		if ecosystem == "npm" || ecosystem == "pnpm" {
 			extraEnv = append(extraEnv, "NODE_AUTH_TOKEN="+tok, "NPM_TOKEN="+tok)
 		} else {
@@ -307,21 +416,37 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		}
 	}
 
-	cmd := exec.CommandContext(pubCtx, argv[0], argv[1:]...)
+	// Stage 1 (PLAN-0035 P0-1): Run build/pack verification inside Linux bwrap with zero credentials.
+	stage1Argv := buildPublishStage1Argv(ecosystem, pkgFilter, distTag, access, registryURL, provenance)
+	if len(stage1Argv) > 0 {
+		releaseLock()
+		stage1Res := e.execCategorizedArgv(ctx, ws, args, ceiling, stage1Argv, CategoryBuild, "package_publish_stage1_build", true)
+		if stage1Res.IsError {
+			return stage1Res
+		}
+		unlock = e.cfg.Registry.Lock(ws.ID)
+		locked = true
+		preflight["stage1_sandboxed"] = true
+	}
+
+	// Stage 2 (PLAN-0035 P0-1): Upload pre-verified artifacts from the host with lifecycle scripts
+	// disabled (--ignore-scripts / --no-verify) and process-group cancellation enforced.
+	cmd := exec.CommandContext(pubCtx, stage2Argv[0], stage2Argv[1:]...)
+	workspace.ConfigureCommandCancellation(cmd)
 	cmd.Dir = wsRoot
 	cmd.Env = cleanPublishEnv(ecosystem, extraEnv)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxGitManageOutputSize}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxGitManageOutputSize}
 	runErr := cmd.Run()
-	preflight["argv"] = argv
-	preflight["stdout"] = strings.TrimSpace(stdout.String())
-	preflight["stderr"] = strings.TrimSpace(stderr.String())
+	preflight["argv"] = stage2Argv
+	preflight["stdout"] = scrubSecretOutput(strings.TrimSpace(stdout.String()), credSecret)
+	preflight["stderr"] = scrubSecretOutput(strings.TrimSpace(stderr.String()), credSecret)
 	if runErr != nil {
 		if errors.Is(pubCtx.Err(), context.DeadlineExceeded) {
 			return errorResultWithCode(ErrCodeCmdTimeout, "package_publish(%s, %s) timed out", ecosystem, action)
 		}
-		preflight["error"] = runErr.Error()
+		preflight["error"] = scrubSecretOutput(runErr.Error(), credSecret)
 		out := jsonResultWithTelemetry(preflight, CallTelemetry{
 			ErrorCode: ErrCodePublishDenied,
 			Outcome:   outcomeForErrorCode(ErrCodePublishDenied),
