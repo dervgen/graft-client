@@ -224,3 +224,50 @@ func TestWriteWorkdirAPIErrorMapping(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalAPI_WorkdirsUsesAttachedRuntimeAndRunningTaskGuard(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.yaml")
+	cfg := DefaultConfig()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	layout, err := EnsureSandboxLayout(cfg.DataDir)
+	if err != nil {
+		t.Fatalf("EnsureSandboxLayout: %v", err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatalf("NewHeadSnapshotStore: %v", err)
+	}
+	caps := StorageCapabilities{DefaultBackend: StorageBackendGitWorktree}
+	mgr, err := NewWorkdirManager(layout, snaps, caps)
+	if err != nil {
+		t.Fatalf("NewWorkdirManager: %v", err)
+	}
+	wd, err := mgr.CreateWorkdir(context.Background(), CreateWorkdirRequest{Purpose: "attached-busy"})
+	if err != nil {
+		t.Fatalf("CreateWorkdir: %v", err)
+	}
+	mgr.SetRunningTaskChecker(func(id string) bool { return id == wd.ID })
+
+	const tok = "test-local-api-token-attached-123"
+	srv, err := NewLocalAPIServer(cfgPath, tok, "1.8.0", true, nil)
+	if err != nil {
+		t.Fatalf("NewLocalAPIServer: %v", err)
+	}
+	srv.SetWorkdirRuntime(layout, mgr, caps)
+	h := srv.Handler()
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/local/v1/workdirs/"+wd.ID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+tok)
+	delRec := httptest.NewRecorder()
+	h.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 workdir_busy from attached live manager, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+	if !strings.Contains(delRec.Body.String(), "workdir_busy") {
+		t.Fatalf("expected workdir_busy error code in body, got %s", delRec.Body.String())
+	}
+}

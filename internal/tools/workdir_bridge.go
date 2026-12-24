@@ -1,6 +1,12 @@
 package tools
 
-import "strings"
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/dervgen/graft-common/workspace"
+)
 
 // GitProjectionMode controls how top-level .git metadata is exposed inside RFC-0026 multi-repo
 // Workdir bwrap sandboxes.
@@ -43,8 +49,82 @@ type WorkdirSandboxSpec struct {
 	GitProjection GitProjectionMode
 }
 
+// WorkdirToolError carries an RFC-0026 ErrorCode across the agent->tools bridge boundary.
+type WorkdirToolError struct {
+	Code ErrorCode
+	Msg  string
+}
+
+func (e *WorkdirToolError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Msg
+}
+
+// WorkdirRoMountInput requests a read-only sibling snapshot mount inside a Workdir.
+type WorkdirRoMountInput struct {
+	Alias             string
+	Repo              string
+	SourceWorkspaceID string
+	SHA               string
+}
+
+// WorkdirWorktreeInput requests a writable repository worktree inside a Workdir.
+type WorkdirWorktreeInput struct {
+	Alias             string
+	Repo              string
+	SourceWorkspaceID string
+	SHA               string
+	Branch            string
+	Backend           string
+}
+
+// CreateWorkdirInput configures creating a new multi-repo Workdir via MCP.
+type CreateWorkdirInput struct {
+	Purpose   string
+	Mode      workspace.PermissionMode
+	TTL       time.Duration
+	SessionID string
+	Pinned    bool
+	RoMounts  []WorkdirRoMountInput
+	Worktrees []WorkdirWorktreeInput
+}
+
+// AddWorktreeInput configures attaching a writable worktree to an existing Workdir.
+type AddWorktreeInput struct {
+	WorkdirID string
+	Worktree  WorkdirWorktreeInput
+}
+
+// RemoveWorktreeInput configures detaching and removing a single worktree from a Workdir.
+type RemoveWorktreeInput struct {
+	WorkdirID    string
+	AliasOrID    string
+	Force        bool
+	DeleteBranch bool
+}
+
+// DeleteWorkdirInput configures deleting an entire Workdir container.
+type DeleteWorkdirInput struct {
+	WorkdirID      string
+	Force          bool
+	DeleteBranches bool
+}
+
+// PruneWorkdirsInput configures reclaiming expired, merged, clean, or all eligible workdirs.
+type PruneWorkdirsInput struct {
+	Scope  string
+	DryRun bool
+}
+
 // WorkdirBridge bridges host-side RFC-0026 WorkdirManager state into internal/tools without
 // creating a circular import between internal/tools and internal/agent.
 type WorkdirBridge interface {
 	ResolveWorkdirSandbox(workdirID, repo string) (WorkdirSandboxSpec, error)
+	CreateWorkdir(ctx context.Context, req CreateWorkdirInput) (any, error)
+	AddWorktree(ctx context.Context, req AddWorktreeInput) (any, error)
+	RemoveWorktree(ctx context.Context, req RemoveWorktreeInput) (any, error)
+	DeleteWorkdir(ctx context.Context, req DeleteWorkdirInput) (any, error)
+	PruneWorkdirs(ctx context.Context, req PruneWorkdirsInput) (any, error)
 }

@@ -66,6 +66,7 @@ func (m *WorkdirManager) RunTieredGC(
 	if m == nil {
 		return res, nil
 	}
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	if now.IsZero() {
 		now = m.now().UTC()
 	}
@@ -198,6 +199,9 @@ func (m *WorkdirManager) RunTieredGC(
 			}
 			bytesUsed := measureDirBytes(cand.Root)
 			if opts.DryRun {
+				if !m.isWorkdirCleanForEviction(ctx, cand) {
+					continue
+				}
 				res.LRUEvicted = append(res.LRUEvicted, cand.ID)
 				res.RemovedWorkdirs = append(res.RemovedWorkdirs, cand.ID)
 				res.ReclaimedBytes += bytesUsed
@@ -222,12 +226,27 @@ func (m *WorkdirManager) RunTieredGC(
 	return res, nil
 }
 
+func (m *WorkdirManager) isWorkdirCleanForEviction(ctx context.Context, wd ManagedWorkdir) bool {
+	for _, wt := range wd.Worktrees {
+		b := m.backends[wt.Backend]
+		if b == nil {
+			b = gitWorktreeBackend{}
+		}
+		st, err := b.Status(ctx, wt)
+		if err != nil || st.Dirty || st.UnpushedCommits > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // CheckDiskAndQuotaPreflight runs tiered GC when approaching quota or disk soft watermark,
 // and fails closed with ErrSandboxDiskLow if disk free space stays below the 2 GiB hard threshold.
 func (m *WorkdirManager) CheckDiskAndQuotaPreflight(ctx context.Context, hasRunningTasks func(string) bool) error {
 	if m == nil || m.layout == nil {
 		return nil
 	}
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	diskFn := m.diskFreeFn
 	if diskFn == nil {
 		diskFn = sandboxDiskFreeBytes
@@ -281,6 +300,7 @@ func (m *WorkdirManager) CleanupMergedWorktree(
 	if m == nil {
 		return 0, 0
 	}
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	type target struct {
 		workdirID string
 		alias     string
@@ -321,6 +341,7 @@ func (m *WorkdirManager) StartAutoGC(ctx context.Context, interval time.Duration
 	if interval <= 0 {
 		interval = defaultAutoGCInterval
 	}
+	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()

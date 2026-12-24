@@ -347,6 +347,9 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	e.cfgMu.RUnlock()
 	spec, ok := FindSpec(catalog, name)
 	if !ok {
+		spec, ok = findWorkdirToolSpec(name)
+	}
+	if !ok {
 		return finalize(errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name), WorkspaceSnapshot{})
 	}
 	if !callerCeiling.Valid() {
@@ -410,6 +413,21 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	}
 	if name == "review_ledger" {
 		return finalize(e.execReviewLedger(args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "create_workdir" {
+		return finalize(e.execCreateWorkdir(ctx, args, ceiling), WorkspaceSnapshot{})
+	}
+	if name == "add_worktree" {
+		return finalize(e.execAddWorktree(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "remove_worktree" {
+		return finalize(e.execRemoveWorktree(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "delete_workdir" {
+		return finalize(e.execDeleteWorkdir(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "prune_workdirs" {
+		return finalize(e.execPruneWorkdirs(ctx, args), WorkspaceSnapshot{})
 	}
 
 	wsID, err := requiredString(args, "workspace_id")
@@ -624,6 +642,15 @@ func (e *Executor) execListWorkspaces(ctx context.Context) CallResult {
 		}
 	}
 	return jsonResult(payload)
+}
+
+// HasRunningTask reports whether any active background task is currently executing
+// against the given workspace or workdir ID.
+func (e *Executor) HasRunningTask(id string) bool {
+	if e == nil || e.tasks == nil || strings.TrimSpace(id) == "" {
+		return false
+	}
+	return e.tasks.RunningForWorkspace(id) != ""
 }
 
 func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
