@@ -50,7 +50,7 @@ func validateSafeRegistryURL(raw string) error {
 	return nil
 }
 
-func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
+func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	ecosystem := strings.ToLower(strings.TrimSpace(optionalString(args, "ecosystem", "")))
 	if ecosystem == "" {
 		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"ecosystem\" is required")
@@ -78,8 +78,8 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		}
 	}
 	pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
-	if pkgFilter != "" && (strings.HasPrefix(pkgFilter, "-") || strings.ContainsAny(pkgFilter, "\x00\r\n")) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid package_filter %q", pkgFilter)
+	if err := validatePackageFilter(pkgFilter); err != nil {
+		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
 	distTag := strings.TrimSpace(optionalString(args, "dist_tag", ""))
 	if distTag != "" && !publishTagRe.MatchString(distTag) {
@@ -286,7 +286,16 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		}
 	}
 
-	if action == "publish" && credEnvName != "" {
+	// Route dry_run through the categorized sandbox executor (Linux bwrap) so untrusted
+	// lifecycle scripts (prepublishOnly, build.rs, PEP 517 hooks) never execute unsandboxed on the host.
+	if action == "dry_run" {
+		if argv == nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "no dry_run command configured for ecosystem %q", ecosystem)
+		}
+		return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryBuild, "package_publish_dry_run", true)
+	}
+
+	if credEnvName != "" {
 		tok := lookupEnvTrim(credEnvName)
 		if tok == "" {
 			return errorResultWithCode(ErrCodePublishDenied, "host credential %s is not configured for %s publish (R-GOV-03: refusing unauthenticated publish)", credEnvName, ecosystem)
@@ -300,11 +309,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 
 	cmd := exec.CommandContext(pubCtx, argv[0], argv[1:]...)
 	cmd.Dir = wsRoot
-	env := append(os.Environ(), extraEnv...)
-	if ecosystem == "npm" || ecosystem == "pnpm" {
-		env = append(env, "npm_config_yes=true")
-	}
-	cmd.Env = env
+	cmd.Env = cleanPublishEnv(ecosystem, extraEnv)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxGitManageOutputSize}
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxGitManageOutputSize}
@@ -316,14 +321,10 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		if errors.Is(pubCtx.Err(), context.DeadlineExceeded) {
 			return errorResultWithCode(ErrCodeCmdTimeout, "package_publish(%s, %s) timed out", ecosystem, action)
 		}
-		code := ErrCodeCmdNonZeroExit
-		if action == "publish" {
-			code = ErrCodePublishDenied
-		}
 		preflight["error"] = runErr.Error()
 		out := jsonResultWithTelemetry(preflight, CallTelemetry{
-			ErrorCode: code,
-			Outcome:   outcomeForErrorCode(code),
+			ErrorCode: ErrCodePublishDenied,
+			Outcome:   outcomeForErrorCode(ErrCodePublishDenied),
 			Action:    "package_publish_" + action,
 			Engine:    ecosystem,
 		})
@@ -335,6 +336,24 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		Action: "package_publish_" + action,
 		Engine: ecosystem,
 	})
+}
+
+func cleanPublishEnv(ecosystem string, extraEnv []string) []string {
+	out := make([]string, 0, 16+len(extraEnv))
+	for _, key := range []string{
+		"PATH", "HOME", "USERPROFILE", "SystemRoot", "COMSPEC",
+		"TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL",
+		"GOCACHE", "GOMODCACHE", "GOPROXY",
+		"NPM_CONFIG_REGISTRY", "UV_DEFAULT_INDEX",
+	} {
+		if v := lookupEnvTrim(key); v != "" {
+			out = append(out, key+"="+v)
+		}
+	}
+	if ecosystem == "npm" || ecosystem == "pnpm" {
+		out = append(out, "npm_config_yes=true")
+	}
+	return append(out, extraEnv...)
 }
 
 func (e *Executor) execBCRPackagePublish(wsRoot, wdID, wsID, action, version, bcrRepo, registryURL string, out map[string]any) CallResult {
