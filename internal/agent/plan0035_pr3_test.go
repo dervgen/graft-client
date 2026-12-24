@@ -32,8 +32,17 @@ func TestMinimalSystemPkgInstallEnvStripsHostSecrets(t *testing.T) {
 }
 
 func TestPruneWorkdirsDryRunEnforcesOwnership(t *testing.T) {
-	stateDir := t.TempDir()
-	mgr, err := NewWorkdirManager(stateDir)
+	layout, err := EnsureSandboxLayout(t.TempDir())
+	if err != nil {
+		t.Fatalf("EnsureSandboxLayout: %v", err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatalf("NewHeadSnapshotStore: %v", err)
+	}
+	mgr, err := NewWorkdirManager(layout, snaps, StorageCapabilities{
+		DefaultBackend: StorageBackendGitWorktree,
+	})
 	if err != nil {
 		t.Fatalf("NewWorkdirManager: %v", err)
 	}
@@ -94,7 +103,15 @@ func TestPruneWorkdirsDryRunEnforcesOwnership(t *testing.T) {
 	if len(liveRes.RemovedWorkdirs) != 1 || liveRes.RemovedWorkdirs[0] != wdB.ID {
 		t.Fatalf("Session B live prune mismatch: got %v, want [%s]", liveRes.RemovedWorkdirs, wdB.ID)
 	}
-	if _, err := mgr.GetWorkdir(wdA.ID); err != nil {
-		t.Fatalf("Session A workdir should remain intact after Session B prune, got err: %v", err)
+	// GetWorkdir intentionally hides expired entries; check internal map directly.
+	mgr.mu.RLock()
+	_, okA := mgr.workdirs[wdA.ID]
+	_, okB := mgr.workdirs[wdB.ID]
+	mgr.mu.RUnlock()
+	if !okA {
+		t.Fatalf("Session A workdir %q should remain intact after Session B prune", wdA.ID)
+	}
+	if okB {
+		t.Fatalf("Session B workdir %q should have been pruned", wdB.ID)
 	}
 }
