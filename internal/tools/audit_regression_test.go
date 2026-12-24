@@ -139,8 +139,8 @@ func TestBwrapMaskingFailsClosedOnCapIgnoredDirAndNestedGit(t *testing.T) {
 	if !strings.Contains(joined, "--ro-bind /dev/null /work/build/.env") {
 		t.Fatalf("expected build/.env to be masked inside bwrap, got: %s", joined)
 	}
-	if !strings.Contains(joined, "--ro-bind "+filepath.Join(ws, "subrepo", ".git")+" /work/subrepo/.git") {
-		t.Fatalf("expected nested subrepo/.git to be mounted read-only inside bwrap, got: %s", joined)
+	if !strings.Contains(joined, "--size 4096 --tmpfs /work/subrepo/.git") {
+		t.Fatalf("expected nested subrepo/.git to be masked with tmpfs inside bwrap, got: %s", joined)
 	}
 
 	// 2. Cap exhaustion (> maxSandboxSensitiveMasks) must fail closed instead of leaving .env unmasked.

@@ -414,7 +414,7 @@ func TestBuildBwrapArgsRoDepsLayoutAndIsolation(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--bind " + wsRoot + " /workspace/fulgur",
-		"--ro-bind-try " + filepath.Join(wsRoot, ".git") + " /workspace/fulgur/.git",
+		"--size 4096 --tmpfs /workspace/fulgur/.git",
 		"--ro-bind /dev/null /workspace/fulgur/.env",
 		"--ro-bind " + depDirRoot + " /workspace/aether",
 		"--tmpfs /workspace/aether/.git",

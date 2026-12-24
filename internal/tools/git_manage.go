@@ -1,10 +1,8 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -99,6 +97,9 @@ func (e *Executor) resolveToolWorkspaceRoot(ctx context.Context, ws workspace.Wo
 			if m.ReadOnly {
 				return "", wdID, errorResultWithCode(ErrCodeHeadImmutable, "workdir mount %q is read-only", m.Alias), false
 			}
+			if strings.TrimSpace(m.OverlayUpperDir) != "" || strings.TrimSpace(m.OverlayWorkDir) != "" {
+				return "", wdID, errorResultWithCode(ErrCodeHeadImmutable, "workdir mount %q uses bwrap_overlay and cannot be operated directly on the host (shared immutable HEAD snapshot); use git_worktree or reflink_shared", m.Alias), false
+			}
 			return m.HostRoot, wdID, CallResult{}, true
 		}
 	}
@@ -111,48 +112,20 @@ func runSafeHostGit(ctx context.Context, dir string, args ...string) (string, st
 }
 
 func runSafeHostGitRaw(ctx context.Context, dir string, args ...string) (string, string, error) {
-	cmdArgs := append(gitx.SafeBaseArgs(), "-c", "http.followRedirects=false")
-	cmdArgs = append(cmdArgs, args...)
-	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Dir = dir
-	cmd.Env = append(cleanGitEnv(), "GIT_TERMINAL_PROMPT=0")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxGitManageOutputSize}
-	cmd.Stderr = &limitedBuffer{buf: &stderr, max: maxGitManageOutputSize}
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
-}
-
-func cleanGitEnv() []string {
-	out := make([]string, 0, 8)
-	for _, kv := range []string{
-		"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT",
-	} {
-		if v := lookupEnvTrim(kv); v != "" {
-			out = append(out, kv+"="+v)
+	var extraEnv []string
+	for _, k := range []string{"HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT"} {
+		if v := lookupEnvTrim(k); v != "" {
+			extraEnv = append(extraEnv, k+"="+v)
 		}
 	}
-	return out
-}
-
-type limitedBuffer struct {
-	buf       *bytes.Buffer
-	max       int
-	truncated bool
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if l.buf.Len() >= l.max {
-		l.truncated = true
-		return len(p), nil
-	}
-	rem := l.max - l.buf.Len()
-	if len(p) > rem {
-		l.truncated = true
-		_, _ = l.buf.Write(p[:rem])
-		return len(p), nil
-	}
-	return l.buf.Write(p)
+	res, err := gitx.Run(ctx, gitx.Options{
+		Dir:         dir,
+		ConfigArgs:  []string{"-c", "http.followRedirects=false"},
+		ExtraEnv:    extraEnv,
+		StdoutLimit: maxGitManageOutputSize,
+		StderrLimit: maxGitManageOutputSize,
+	}, args...)
+	return res.Stdout, res.Stderr, err
 }
 
 func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {

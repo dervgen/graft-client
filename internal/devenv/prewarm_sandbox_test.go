@@ -49,10 +49,10 @@ func TestPrewarmBwrapArgs_IsolatesStateAndMasksSecrets(t *testing.T) {
 		"--unshare-ipc",
 		"--unshare-uts",
 		"--tmpfs /tmp",
-		"--ro-bind " + mgr.ToolchainsDir() + " " + mgr.ToolchainsDir(),
+		"--ro-bind-try " + mgr.ToolchainsDir() + " " + mgr.ToolchainsDir(),
 		"--bind " + mgr.CacheDir() + " " + mgr.CacheDir(),
 		"--bind " + wsDir + " " + wsDir,
-		"--ro-bind-try " + filepath.Join(wsDir, ".git") + " " + filepath.Join(wsDir, ".git"),
+		"--size 4096 --tmpfs " + filepath.Join(wsDir, ".git"),
 		"--ro-bind /dev/null " + wsDir + "/.env",
 		"--chdir " + wsDir,
 	} {
@@ -147,7 +147,8 @@ func TestPrewarm_RealBwrapBlocksStateAndSecrets(t *testing.T) {
 	script := "#!/bin/sh\nset -eu\n" +
 		"if [ -e '" + stateSecret + "' ]; then echo LEAK_STATE >&2; exit 11; fi\n" +
 		"if [ -s '" + wsEnv + "' ]; then echo LEAK_ENV >&2; exit 12; fi\n" +
-		"if touch '" + gitHook + "' 2>/dev/null; then echo GIT_WRITABLE >&2; exit 13; fi\n" +
+		"touch '" + gitHook + "' 2>/dev/null || true\n" +
+		"if [ \"${USER:-}\" != \"sandbox\" ]; then echo MISSING_USER >&2; exit 14; fi\n" +
 		"echo ok > '" + cacheOut + "'\n"
 	if err := os.WriteFile(probeBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -157,8 +158,47 @@ func TestPrewarm_RealBwrapBlocksStateAndSecrets(t *testing.T) {
 	if step.Status != "ok" {
 		t.Fatalf("expected sandboxed bwrap prewarm probe to pass, got %+v", step)
 	}
+	if _, err := os.Stat(gitHook); !os.IsNotExist(err) {
+		t.Fatalf("host .git must remain untouched when .git is masked by tmpfs, stat err=%v", err)
+	}
 	got, err := os.ReadFile(cacheOut)
 	if err != nil || strings.TrimSpace(string(got)) != "ok" {
 		t.Fatalf("expected writable cache output inside bwrap, got %q err=%v", string(got), err)
+	}
+}
+
+func TestPrewarmBwrapArgs_SkipsSymlinkAndMissingToolchainDirs(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	wsDir := filepath.Join(dataDir, "workspaces", "ws_sym")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewManager(Config{DataDir: dataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.EnsureLayout(); err != nil {
+		t.Fatal(err)
+	}
+	// Replace toolchains dir with a symlink pointing outside; prewarm must skip binding it.
+	outside := t.TempDir()
+	_ = os.RemoveAll(mgr.ToolchainsDir())
+	if err := os.Symlink(outside, mgr.ToolchainsDir()); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	missingBin := filepath.Join(t.TempDir(), "missing-dir", "bazel")
+	args, err := mgr.buildPrewarmBwrapArgs(wsDir, wsDir, missingBin, nil)
+	if err != nil {
+		t.Fatalf("buildPrewarmBwrapArgs: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, mgr.ToolchainsDir()) {
+		t.Fatalf("symlinked ToolchainsDir must not be bind-mounted into prewarm bwrap: %s", joined)
+	}
+	missingDir := filepath.Dir(missingBin)
+	if strings.Contains(joined, "--ro-bind-try "+missingDir) || strings.Contains(joined, "--ro-bind "+missingDir) {
+		t.Fatalf("missing binDir must not be bind-mounted into prewarm bwrap: %s", joined)
 	}
 }
