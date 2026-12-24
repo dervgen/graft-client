@@ -97,16 +97,16 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
 - **使用预编译二进制（推荐）**：运行时**零依赖**（零 CGO、无需 Go/Node/Python）；推荐安装 `git`（worktree / PR 工具），可选 `rg`（加速检索）与 Linux `bwrap`（启用内核级断网沙箱 `linux_bwrap`）。
 - **从源码编译 / 可选组件**：`Go 1.27.4+`（仅编译 `graft-agent`）、`Node.js 22+` 与 `pnpm 10+`（仅 Electron 桌面端）、`Chrome 114+`（仅侧边栏插件）。
 
-### 3.0 预编译二进制直接安装（推荐，`v1.9.0`）
+### 3.0 预编译二进制直接安装（推荐，`v1.10.0`）
 
-完整中英双语安装说明见 [`https://graft.somlab.top/install.html`](https://graft.somlab.top/install.html)；以下均从 `https://graft.somlab.top/downloads/v1.9.0/` 拉取并校验 `SHA256SUMS`（所有 `v1.9.0` 二进制已内置 Ed25519 发布公钥 `445c82390dd8ee09dc41bd394fca54442c022654d6067935af26c7b33bee3ed7`）：
+完整中英双语安装说明见 [`https://graft.somlab.top/install.html`](https://graft.somlab.top/install.html)；以下均从 `https://graft.somlab.top/downloads/v1.10.0/` 拉取并校验 `SHA256SUMS`（所有 `v1.10.0` 二进制已内置 Ed25519 发布公钥 `445c82390dd8ee09dc41bd394fca54442c022654d6067935af26c7b33bee3ed7`）：
 
 - **macOS（自动识别 Apple Silicon `arm64` / Intel `amd64`）**：
   ```bash
   ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.9.0-darwin-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.9.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.9.0/SHA256SUMS"
+  PKG="graft-agent-1.10.0-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.10.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.10.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "${PKG}"
   xattr -d com.apple.quarantine ./graft-agent 2>/dev/null || true
@@ -116,9 +116,9 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
 - **Linux（自动识别 `amd64` / `arm64`）**：
   ```bash
   ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.9.0-linux-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.9.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.9.0/SHA256SUMS"
+  PKG="graft-agent-1.10.0-linux-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.10.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.10.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | sha256sum -c -
   tar -xzf "${PKG}"
   sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
@@ -127,8 +127,8 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
 - **Windows（`pwsh`，自动识别 `amd64` / `ARM64`）**：
   ```powershell
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
-  $pkg  = "graft-agent-1.9.0-windows-$arch.zip"
-  $base = "https://graft.somlab.top/downloads/v1.9.0"
+  $pkg  = "graft-agent-1.10.0-windows-$arch.zip"
+  $base = "https://graft.somlab.top/downloads/v1.10.0"
   Invoke-WebRequest "$base/$pkg" -OutFile $pkg
   Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
   $expected = ((Select-String -Path SHA256SUMS -SimpleMatch "  $pkg").Line -split '\s+')[0]
@@ -140,7 +140,7 @@ CLI 与可选 Electron 共享同一份本地目录（**100% 留存本机，永�
   & (Join-Path $dst "graft-agent.exe") doctor
   ```
 
-> 也可以直接从公开的 [GitHub Releases `v1.9.0`](https://github.com/dervgen/graft-client/releases/tag/v1.9.0) 下载；发行版 `daemon` / `service` 默认开启签名自动升级（默认每 6 小时检查 `https://graft.somlab.top/downloads/channels/stable/manifest.json`，空闲排空后切换并在崩溃时自动回滚；可通过 `graft-agent config set --auto-update notify|off` 或 `GRAFT_AUTO_UPDATE=off` 退出）。问题反馈与交流请使用本仓库的 [Issues](https://github.com/dervgen/graft-client/issues) 与 [Discussions](https://github.com/dervgen/graft-client/discussions)。
+> 也可以直接从公开的 [GitHub Releases `v1.10.0`](https://github.com/dervgen/graft-client/releases/tag/v1.10.0) 下载；发行版 `daemon` / `service` 默认开启签名自动升级（默认每 6 小时检查 `https://graft.somlab.top/downloads/channels/stable/manifest.json`，空闲排空后切换并在崩溃时自动回滚；可通过 `graft-agent config set --auto-update notify|off` 或 `GRAFT_AUTO_UPDATE=off` 退出）。问题反馈与交流请使用本仓库的 [Issues](https://github.com/dervgen/graft-client/issues) 与 [Discussions](https://github.com/dervgen/graft-client/discussions)。
 
 ### 3.1 使用 Antigravity 直接完成安装（推荐）
 
