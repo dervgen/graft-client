@@ -652,7 +652,7 @@ func TestBuildPrewarmBwrapArgsMasksNestedSecretsAndClearsEnv(t *testing.T) {
 		"--clearenv",
 		"--ro-bind /dev/null " + filepath.Clean(wsDir) + "/sub/.env",
 		"--ro-bind /dev/null " + filepath.Clean(wsDir) + "/config/credentials.json",
-		"--ro-bind " + filepath.Join(filepath.Clean(wsDir), "sub", ".git"),
+		"--size 4096 --tmpfs " + filepath.Join(filepath.Clean(wsDir), "sub", ".git"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("prewarm bwrap args missing %q:\n%s", want, joined)

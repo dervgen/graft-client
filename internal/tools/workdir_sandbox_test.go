@@ -43,7 +43,9 @@ func TestBuildBwrapArgsWithOptions_WorkdirMultiRepoAndGitIsolation(t *testing.T)
 	}
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"--bind " + wdTmp + " /tmp",
+		"--size " + bwrapTmpfsMaxBytes + " --tmpfs /tmp",
+		"--bind " + wdTmp + " /workspace/.tmp",
+		"--setenv GRAFT_WORKDIR_TMP /workspace/.tmp",
 		"--bind " + wtApp + " /workspace/app",
 		"--ro-bind /dev/null /workspace/app/.git",
 		"--ro-bind " + roLib + " /workspace/lib",
@@ -100,6 +102,10 @@ func TestBuildBwrapArgsWithOptions_WorkdirOverlayFS(t *testing.T) {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
 	}
+	// Verify secrets written in OverlayUpperDir are also masked (PLAN-0035 P1-2).
+	if err := os.WriteFile(filepath.Join(upper, ".env"), []byte("UPPER_SECRET=1\n"), 0o600); err != nil {
+		t.Fatalf("write upper .env: %v", err)
+	}
 
 	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
 		WSRoot: lower,
@@ -118,6 +124,9 @@ func TestBuildBwrapArgsWithOptions_WorkdirOverlayFS(t *testing.T) {
 		t.Fatalf("BuildBwrapArgsWithOptions overlay: %v", err)
 	}
 	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--ro-bind /dev/null /workspace/svc/.env") {
+		t.Fatalf("expected OverlayUpperDir .env to be masked, got:\n%s", joined)
+	}
 	want := "--overlay-src " + lower + " --overlay " + upper + " " + work + " /workspace/svc"
 	if !strings.Contains(joined, want) {
 		t.Fatalf("expected overlay mount %q in args:\n%s", want, joined)

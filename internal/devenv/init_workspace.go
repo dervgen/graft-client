@@ -614,7 +614,7 @@ func (m *Manager) checkLLVMReady(cachePaths map[string]string) InitStepResult {
 func (m *Manager) basePrewarmEnv(cachePaths map[string]string) []string {
 	return []string{
 		"PATH=" + m.HostPathEnv(),
-		"HOME=" + m.CacheDir(),
+		"HOME=/tmp/prewarm-home",
 		"NO_COLOR=1",
 		"TERM=dumb",
 		"CI=true",
@@ -682,6 +682,7 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 	args := []string{
 		"--die-with-parent",
 		"--clearenv",
+		"--hostname", "graft-prewarm",
 		"--cap-drop", "ALL",
 		"--unshare-pid",
 		"--unshare-ipc",
@@ -744,7 +745,8 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 
 	args = append(args, "--bind", cleanWS, cleanWS)
 
-	// Protect top-level .git metadata (case-insensitive) from hook/config tampering.
+	// Mask top-level .git metadata completely (PLAN-0035 P0-2 / P1-5) so prewarm processes
+	// can never read or tamper with .git/config, hooks, or host worktree pointers.
 	foundTopGit := false
 	if entries, err := os.ReadDir(cleanWS); err == nil {
 		for _, entry := range entries {
@@ -758,18 +760,18 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 				continue
 			}
 			foundTopGit = true
-			if info.Mode()&os.ModeSymlink != 0 {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 				args = append(args, "--ro-bind", "/dev/null", full)
 			} else {
-				args = append(args, "--ro-bind-try", full, full)
+				args = append(args, "--size", "4096", "--tmpfs", full)
 			}
 		}
 	}
 	if !foundTopGit {
 		args = append(args, "--size", "4096", "--tmpfs", filepath.Join(cleanWS, ".git"))
 	}
-	// Recursively mask nested .git metadata and sensitive paths using the shared sandbox walker.
-	maskArgs, err := workspace.CollectSensitiveBwrapMaskArgs(cleanWS, cleanWS, false)
+	// Recursively mask nested .git metadata and sensitive paths (readOnly=true masks nested .git completely).
+	maskArgs, err := workspace.CollectSensitiveBwrapMaskArgs(cleanWS, cleanWS, true)
 	if err != nil {
 		return nil, err
 	}
@@ -837,10 +839,17 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 		}
 		// Inject allowlisted environment explicitly after `--clearenv`.
 		var envArgs []string
+		unshareNet := false
 		for _, kv := range env {
 			if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
 				envArgs = append(envArgs, "--setenv", k, v)
+				if profile == "go" && k == "GOPROXY" && strings.EqualFold(strings.TrimSpace(v), "off") {
+					unshareNet = true
+				}
 			}
+		}
+		if unshareNet {
+			envArgs = append([]string{"--unshare-net"}, envArgs...)
 		}
 		// Place --setenv flags before `--chdir`.
 		insertAt := len(bwrapArgs) - (len(args) + 4)

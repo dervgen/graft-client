@@ -48,11 +48,12 @@ func TestPrewarmBwrapArgs_IsolatesStateAndMasksSecrets(t *testing.T) {
 		"--unshare-pid",
 		"--unshare-ipc",
 		"--unshare-uts",
+		"--hostname graft-prewarm",
 		"--tmpfs /tmp",
 		"--ro-bind " + mgr.ToolchainsDir() + " " + mgr.ToolchainsDir(),
 		"--bind " + mgr.CacheDir() + " " + mgr.CacheDir(),
 		"--bind " + wsDir + " " + wsDir,
-		"--ro-bind-try " + filepath.Join(wsDir, ".git") + " " + filepath.Join(wsDir, ".git"),
+		"--size 4096 --tmpfs " + filepath.Join(wsDir, ".git"),
 		"--ro-bind /dev/null " + wsDir + "/.env",
 		"--chdir " + wsDir,
 	} {
