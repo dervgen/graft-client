@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -434,10 +435,13 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if err != nil {
 		return RuntimeBridges{}, fmt.Errorf("agent: open review store: %w", err)
 	}
+	selfExe, _ := os.Executable()
 	devMgr, err := devenv.NewManager(devenv.Config{
-		DataDir:           cfg.DataDir,
-		UseHostCachePaths: cfg.AllowUnsandboxed,
-		Logger:            logger,
+		DataDir:             cfg.DataDir,
+		UseHostCachePaths:   cfg.AllowUnsandboxed,
+		NetBridgeBinary:     selfExe,
+		NetBridgePrefixArgs: []string{"_prewarm-netbridge"},
+		Logger:              logger,
 	})
 	if err != nil {
 		return RuntimeBridges{}, fmt.Errorf("agent: init devenv manager: %w", err)

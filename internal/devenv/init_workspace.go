@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-client/internal/sandbox"
 	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -666,14 +667,22 @@ func (m *Manager) lookupBwrap() string {
 	return p
 }
 
-// buildPrewarmBwrapArgs builds a filesystem-isolated bubblewrap invocation for dependency prewarming.
-// Network access is intentionally preserved so package/module downloads reach configured mirrors, while
-// host secrets (DataDir/state, /root, /home, /etc/shadow, and sibling workspaces) are never mounted.
-func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []string) ([]string, error) {
-	return m.buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin, binArgs, false)
+type prewarmBwrapOpts struct {
+	OmitTmpfsSize    bool
+	SanitizedTempDir string
+	ProxySocketPath  string
+	BridgeBin        string
+	BridgePrefixArgs []string
 }
 
-func (m *Manager) buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin string, binArgs []string, omitTmpfsSize bool) ([]string, error) {
+// buildPrewarmBwrapArgs builds a filesystem-isolated bubblewrap invocation for dependency prewarming.
+// When paired with a host SSRFProxy + NetBridgeBinary, `--unshare-net` physically isolates the
+// sandbox from host loopback/IMDS while still permitting public package downloads via the proxy.
+func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []string) ([]string, error) {
+	return m.buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin, binArgs, prewarmBwrapOpts{})
+}
+
+func (m *Manager) buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin string, binArgs []string, opts prewarmBwrapOpts) ([]string, error) {
 	cleanWS := filepath.Clean(strings.TrimSpace(wsRoot))
 	cleanDir := filepath.Clean(strings.TrimSpace(workDir))
 	if cleanWS == "" || !filepath.IsAbs(cleanWS) {
@@ -683,22 +692,13 @@ func (m *Manager) buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin string, bin
 		cleanDir = cleanWS
 	}
 
-	args := []string{
-		"--die-with-parent",
-		"--clearenv",
-		"--cap-drop", "ALL",
-		"--unshare-pid",
-		"--unshare-ipc",
-		"--unshare-uts",
-		"--new-session",
-		"--proc", "/proc",
-		"--dev", "/dev",
-	}
-	if omitTmpfsSize {
-		args = append(args, "--tmpfs", "/tmp")
-	} else {
-		args = append(args, "--size", "2147483648", "--tmpfs", "/tmp")
-	}
+	useNetBridge := strings.TrimSpace(opts.ProxySocketPath) != "" && strings.TrimSpace(opts.BridgeBin) != ""
+	args := sandbox.BaseIsolationArgs(sandbox.BaseOptions{
+		ClearEnv:       true,
+		UnshareNet:     useNetBridge,
+		TmpfsSizeBytes: "2147483648",
+		OmitTmpfsSize:  opts.OmitTmpfsSize,
+	})
 
 	for _, sysDir := range []string{"/usr", "/lib", "/lib64", "/bin", "/sbin", "/opt"} {
 		if _, err := os.Stat(sysDir); err == nil {
@@ -751,49 +751,36 @@ func (m *Manager) buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin string, bin
 		}
 	}
 
+	if useNetBridge {
+		bridgeClean := filepath.Clean(opts.BridgeBin)
+		args = append(args,
+			"--bind", filepath.Clean(opts.ProxySocketPath), sandbox.ContainerProxySocketPath,
+			"--ro-bind", bridgeClean, sandbox.ContainerNetBridgePath,
+		)
+	}
+
 	args = append(args, "--bind", cleanWS, cleanWS)
 
-	// Isolate top-level .git metadata (case-insensitive) per RFC-0026 so .git/config and host
-	// worktree/mirror paths are never exposed inside the prewarm sandbox.
-	foundTopGit := false
-	if entries, err := os.ReadDir(cleanWS); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			if !strings.EqualFold(name, ".git") {
-				continue
-			}
-			full := filepath.Join(cleanWS, name)
-			info, lErr := os.Lstat(full)
-			if lErr != nil {
-				continue
-			}
-			foundTopGit = true
-			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-				args = append(args, "--ro-bind", "/dev/null", full)
-			} else if omitTmpfsSize {
-				args = append(args, "--tmpfs", full)
-			} else {
-				args = append(args, "--size", "4096", "--tmpfs", full)
-			}
-		}
+	// Isolate top-level .git metadata (case-insensitive) and recursively mask nested .git
+	// and sensitive files (with safe .npmrc projection) via the unified sandbox builder.
+	var err error
+	args, err = sandbox.AppendTopLevelGitMask(args, cleanWS, cleanWS, false, false, opts.OmitTmpfsSize)
+	if err != nil {
+		return nil, err
 	}
-	if !foundTopGit {
-		if omitTmpfsSize {
-			args = append(args, "--tmpfs", filepath.Join(cleanWS, ".git"))
-		} else {
-			args = append(args, "--size", "4096", "--tmpfs", filepath.Join(cleanWS, ".git"))
-		}
-	}
-	// Recursively mask nested .git metadata and sensitive paths using the shared sandbox walker.
-	maskArgs, err := workspace.CollectSensitiveBwrapMaskArgsWithOptions(cleanWS, cleanWS, false, workspace.BwrapMaskOptions{
-		OmitTmpfsSize: omitTmpfsSize,
-	})
+	maskArgs, err := sandbox.CollectSensitiveMasks(cleanWS, cleanWS, false, opts.SanitizedTempDir, opts.OmitTmpfsSize)
 	if err != nil {
 		return nil, err
 	}
 	args = append(args, maskArgs...)
 
-	args = append(args, "--chdir", cleanDir, "--", bin)
+	args = append(args, "--chdir", cleanDir, "--")
+	if useNetBridge {
+		args = append(args, sandbox.ContainerNetBridgePath)
+		args = append(args, opts.BridgePrefixArgs...)
+		args = append(args, "--uds", sandbox.ContainerProxySocketPath, "--")
+	}
+	args = append(args, bin)
 	args = append(args, binArgs...)
 	return args, nil
 }
@@ -842,7 +829,32 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 				Message:    "refused unsandboxed host prewarm: bwrap binary not found (install bubblewrap or run with --unsafe-no-sandbox on loopback)",
 			}
 		}
-		bwrapArgs, err := m.buildPrewarmBwrapArgsWithOpts(wsRoot, dir, bin, args, !workspace.BwrapSupportsTmpfsSize(bwrapBin))
+		sanitizedDir, sErr := sandbox.CreateSanitizedTempDir()
+		if sErr == nil {
+			defer func() { _ = os.RemoveAll(sanitizedDir) }()
+		}
+		bOpts := prewarmBwrapOpts{
+			OmitTmpfsSize:    !workspace.BwrapSupportsTmpfsSize(bwrapBin),
+			SanitizedTempDir: sanitizedDir,
+		}
+		if !sandbox.PrewarmDirectNetEnabled(m.cfg.PrewarmDirectNet) && strings.TrimSpace(m.cfg.NetBridgeBinary) != "" {
+			if stBridge, stErr := os.Stat(m.cfg.NetBridgeBinary); stErr == nil && stBridge.Mode().IsRegular() {
+				proxyDir, pDirErr := os.MkdirTemp("", "graft-prewarm-proxy-*")
+				if pDirErr == nil {
+					_ = os.Chmod(proxyDir, 0o700)
+					defer func() { _ = os.RemoveAll(proxyDir) }()
+					proxySock := filepath.Join(proxyDir, "proxy.sock")
+					proxy, pErr := sandbox.StartSSRFProxy(pctx, proxySock, sandbox.SSRFProxyOptions{})
+					if pErr == nil {
+						defer func() { _ = proxy.Close() }()
+						bOpts.ProxySocketPath = proxySock
+						bOpts.BridgeBin = m.cfg.NetBridgeBinary
+						bOpts.BridgePrefixArgs = m.cfg.NetBridgePrefixArgs
+					}
+				}
+			}
+		}
+		bwrapArgs, err := m.buildPrewarmBwrapArgsWithOpts(wsRoot, dir, bin, args, bOpts)
 		if err != nil {
 			return InitStepResult{
 				Profile:    profile,
@@ -854,9 +866,9 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 			}
 		}
 		// Inject allowlisted environment explicitly after `--clearenv`, ensuring USER/LOGNAME/HOME
-		// are always populated so Bazel and similar tools never fail UID lookup inside bwrap (#437).
+		// and isolated per-run scratch caches are always populated inside bwrap (#437).
 		var envArgs []string
-		hasUser, hasLogname, hasHome := false, false, false
+		hasUser, hasLogname, hasHome, hasXDG, hasGoCache := false, false, false, false, false
 		for _, kv := range env {
 			if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
 				switch k {
@@ -866,6 +878,10 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 					hasLogname = true
 				case "HOME":
 					hasHome = true
+				case "XDG_CACHE_HOME":
+					hasXDG = true
+				case "GOCACHE":
+					hasGoCache = true
 				}
 				envArgs = append(envArgs, "--setenv", k, v)
 			}
@@ -879,10 +895,19 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 		if !hasHome {
 			envArgs = append(envArgs, "--setenv", "HOME", "/tmp")
 		}
-		// Place --setenv flags before `--chdir`.
-		insertAt := len(bwrapArgs) - (len(args) + 4)
-		if insertAt < 0 {
-			insertAt = 0
+		if !hasXDG {
+			envArgs = append(envArgs, "--setenv", "XDG_CACHE_HOME", "/tmp/xdg-cache")
+		}
+		if !hasGoCache {
+			envArgs = append(envArgs, "--setenv", "GOCACHE", "/tmp/gocache")
+		}
+		// Place --setenv flags immediately before `--chdir`.
+		insertAt := len(bwrapArgs)
+		for i, tok := range bwrapArgs {
+			if tok == "--chdir" {
+				insertAt = i
+				break
+			}
 		}
 		finalArgs := make([]string, 0, len(bwrapArgs)+len(envArgs))
 		finalArgs = append(finalArgs, bwrapArgs[:insertAt]...)
