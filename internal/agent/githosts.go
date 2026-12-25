@@ -281,6 +281,22 @@ func (s *GitHostStore) List() []GitAccountSummary {
 	return out
 }
 
+// SecretsForRedaction returns active stored tokens solely for registering with a local telemetry.Redactor.
+func (s *GitHostStore) SecretsForRedaction() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.items))
+	for _, rec := range s.items {
+		if tok := strings.TrimSpace(rec.Token); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
 // Add encrypts and persists a new GitHub or GitLab credential.
 func (s *GitHostStore) Add(in AddGitAccountInput) (GitAccountSummary, error) {
 	prov := GitProvider(strings.ToLower(strings.TrimSpace(string(in.Provider))))

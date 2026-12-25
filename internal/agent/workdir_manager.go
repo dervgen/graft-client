@@ -417,6 +417,23 @@ func checkWorkdirOwner(wd ManagedWorkdir, caller tools.SessionOwner) error {
 	return fmt.Errorf("%w: workdir %q is owned by another session (%s)", tools.ErrSessionMismatch, wd.ID, legacyID)
 }
 
+// isWorkdirVisibleToCaller strictly enforces ownership during MCP GC/prune:
+// when caller is non-empty, only workdirs explicitly owned by caller are eligible.
+func isWorkdirVisibleToCaller(wd ManagedWorkdir, caller tools.SessionOwner) bool {
+	cleanCaller := caller.Normalize()
+	if cleanCaller.IsEmpty() {
+		return true
+	}
+	if !wd.Owner.IsEmpty() {
+		return !wd.Owner.ConflictsWith(cleanCaller)
+	}
+	legacyID := strings.TrimSpace(wd.SessionID)
+	if legacyID == "" {
+		return false
+	}
+	return cleanCaller.ClientSessionID == legacyID || cleanCaller.SessionID == legacyID
+}
+
 // CreateWorkdir creates a new isolated multi-repo Workdir inside <DataDir>/sandbox/workdirs/,
 // attaches any requested read-only sibling snapshots, and materializes initial writable worktrees.
 func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirRequest) (ManagedWorkdir, error) {
@@ -984,7 +1001,7 @@ func (m *WorkdirManager) PruneWorkdirs(
 
 	callerOwner := tools.SessionOwnerFromContext(ctx)
 	for _, cand := range candidates {
-		if err := checkWorkdirOwner(cand, callerOwner); err != nil {
+		if !isWorkdirVisibleToCaller(cand, callerOwner) {
 			continue
 		}
 		if hasRunningTasks != nil && hasRunningTasks(cand.ID) {

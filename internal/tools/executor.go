@@ -127,6 +127,7 @@ type ExecutorConfig struct {
 	AllowedCommands           []string
 	CommandProfiles           []string
 	CustomCommands            []CustomCommandSpec
+	OnTaskStateChange         func(taskID, callID, tool, status, detail string)
 }
 
 // ImageContent carries a base64-encoded image returned by multimodal MCP tools (e.g. read_file mode='image').
@@ -188,6 +189,9 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	tm := newTaskManager(cfg.TaskRetention, maxStoredTasks)
+	if cfg.OnTaskStateChange != nil {
+		tm.SetTaskLifecycleHook(cfg.OnTaskStateChange)
+	}
 	leases := cfg.LeaseStore
 	if leases == nil {
 		leases, _ = NewLeaseStore("")
@@ -308,6 +312,14 @@ func (e *Executor) ApplyRuntimeLimits(
 	if customCmds != nil {
 		e.cfg.CustomCommands = append([]CustomCommandSpec(nil), customCmds...)
 	}
+}
+
+// SetTaskLifecycleHook attaches a callback invoked on background task start and exit transitions.
+func (e *Executor) SetTaskLifecycleHook(fn func(taskID, callID, tool, status, detail string)) {
+	if e == nil || e.tasks == nil {
+		return
+	}
+	e.tasks.SetTaskLifecycleHook(fn)
 }
 
 // KillTask sends cancellation to the background task identified by taskID if present.

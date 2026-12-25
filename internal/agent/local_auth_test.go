@@ -498,3 +498,69 @@ func TestTunnelManagerConcurrentStartAndStopDuringStart(t *testing.T) {
 	}
 	tm.Stop()
 }
+
+func TestTunnelManagerStopDuringStartupWaitsForLockRelease(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "agent.json")
+	cfg := DefaultConfig()
+	cfg.DataDir = filepath.Join(dir, "data")
+	cfg.TokenFile = filepath.Join(dir, "agent.token")
+	cfg.ConsoleURL = "http://127.0.0.1:1"
+	if err := SavePairedCredentials(cfgPath, cfg, "gagt1_"+"startup_stop_race_1234"); err != nil {
+		t.Fatal(err)
+	}
+
+	enteredBuild := make(chan struct{})
+	releaseBuild := make(chan struct{})
+	var buildFinished atomic.Bool
+
+	tm := NewTunnelManager(cfgPath, "1.11.0-test", false, nil)
+	tm.buildRuntimeFn = func(ctx context.Context, _ RuntimeOptions) (*Runtime, error) {
+		close(enteredBuild)
+		// Wait until Stop cancels ctx, then keep holding lock slightly longer to verify Stop waits on tm.done.
+		<-ctx.Done()
+		<-releaseBuild
+		buildFinished.Store(true)
+		return nil, ctx.Err()
+	}
+
+	startErrCh := make(chan error, 1)
+	go func() {
+		startErrCh <- tm.Start()
+	}()
+
+	<-enteredBuild
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		tm.Stop()
+	}()
+
+	// Stop MUST NOT return while BuildRuntime is still finishing and holding agent.lock.
+	select {
+	case <-stopDone:
+		t.Fatal("Stop() returned before Start() finished BuildRuntime and released agent.lock")
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	close(releaseBuild)
+	select {
+	case <-stopDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop() did not return after BuildRuntime exited")
+	}
+	if !buildFinished.Load() {
+		t.Fatal("expected BuildRuntime to have completed before Stop returned")
+	}
+	if startErr := <-startErrCh; !errors.Is(startErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from aborted Start, got %v", startErr)
+	}
+
+	// agent.lock must already be released immediately after Stop returns.
+	lockPath := filepath.Join(cfg.DataDir, "state", "agent.lock")
+	lock, err := atomicfile.AcquireDirLock(lockPath)
+	if err != nil {
+		t.Fatalf("expected agent.lock to be released after Stop during startup: %v", err)
+	}
+	_ = lock.Close()
+}

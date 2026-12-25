@@ -248,7 +248,8 @@ func (s *LocalAPIServer) handlePruneWorkdirs(w http.ResponseWriter, r *http.Requ
 		httpx.WriteJSON(w, http.StatusOK, res)
 	case "clean", "all":
 		res, gcErr := mgr.RunTieredGC(r.Context(), now, TieredGCOptions{
-			DryRun: body.DryRun,
+			DryRun:    body.DryRun,
+			CleanOnly: scope == "clean",
 		}, nil)
 		if gcErr != nil {
 			writeWorkdirAPIError(w, gcErr)

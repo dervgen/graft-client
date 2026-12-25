@@ -20,10 +20,34 @@ type ToolsExecutorAdapter struct {
 	Registry        *workspace.Registry
 	Redactor        *telemetry.Redactor
 	PluginHost      *PluginHost
+	Incidents       *IncidentStore
 	Permissions     []PermissionRule
 	permMu          sync.RWMutex
 	ApprovalHandler func(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool
 	SandboxKind     protocol.SandboxTier
+}
+
+// SetIncidentStore attaches an IncidentStore to track background task lifecycles
+// and ensures task details are scrubbed with the adapter's shared Redactor.
+func (a *ToolsExecutorAdapter) SetIncidentStore(inc *IncidentStore) {
+	if a == nil {
+		return
+	}
+	a.permMu.Lock()
+	a.Incidents = inc
+	a.permMu.Unlock()
+	if inc != nil {
+		if a.Redactor != nil {
+			inc.SetRedactor(a.Redactor)
+		}
+		if a.Executor != nil {
+			a.Executor.SetTaskLifecycleHook(inc.TrackBackgroundTask)
+		}
+		return
+	}
+	if a.Executor != nil {
+		a.Executor.SetTaskLifecycleHook(nil)
+	}
 }
 
 // SetPermissions safely replaces the active local permission rules at runtime (e.g. via LocalAPI /reload).
@@ -129,6 +153,7 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 		SessionID:       req.SessionID,
 		ClientSessionID: req.ClientSessionID,
 	})
+	ctx = tools.WithCallMeta(ctx, req.CallID, req.Tool)
 	var toolPol *tools.ExecutionPolicy
 	if req.ExecutionPolicy != nil {
 		toolPol = &tools.ExecutionPolicy{

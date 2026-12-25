@@ -819,6 +819,8 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	}
 	if incStore != nil {
 		defer func() { _ = incStore.Close() }()
+		incStore.SetRedactor(redactor)
+		adapter.SetIncidentStore(incStore)
 		incStore.ReconcileLostTasks(adapter.RunningTaskIDs())
 	}
 	attachIncidents := func(r *agent.Runner) {
@@ -831,8 +833,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				ErrorClass: toolspec.ErrClassUnknown,
 			})
 		}
-		r.SetIncidentSyncHooks(incStore.DrainPending, incStore.MarkAcked)
-		r.SetIncidentPendingProvider(incStore.PendingCount)
+		r.SetIncidentStore(incStore)
 		r.SetCrashHandler(func(comp, fp string, _ any) {
 			_ = incStore.Record(protocol.AgentIncident{
 				Source:      "client",
@@ -1161,6 +1162,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 			)
 		}
 		localAPI.SetActivityStore(act)
+		localAPI.SetIncidentStore(incStore)
 		localAPI.SetDaemonController(dc)
 		localAPI.SetWorkdirRuntime(rt.Bridges.Sandbox, rt.Bridges.Workdirs, rt.Bridges.StorageCaps)
 		localAPI.SetShutdownHandler(stop)
@@ -1426,27 +1428,29 @@ func cmdDoctor(args []string) error {
 	if !hasGit {
 		wired.HasForker = false
 		wired.HasGitHub = false
+		wired.HasGitLab = false
 		wired.HasFleetSync = false
 	}
 	stateDir := filepath.Join(cfg.DataDir, "state")
 	if _, statErr := os.Stat(filepath.Join(stateDir, "git-hosts.enc")); statErr == nil {
 		if _, gErr := agent.NewGitHostStore(stateDir); gErr != nil {
 			wired.HasGitHub = false
+			wired.HasGitLab = false
 			wired.HasFleetSync = false
 			fmt.Printf("git_host_store=error (%v)\n", gErr)
 		}
 	}
 	wiredCount := 0
 	for _, ok := range []bool{
-		wired.HasForker, wired.HasGitHub, wired.HasInitEnv,
+		wired.HasForker, wired.HasGitHub, wired.HasGitLab, wired.HasInitEnv,
 		wired.HasRemoteRunner, wired.HasFleetStore, wired.HasFleetSync, wired.HasReviews,
 	} {
 		if ok {
 			wiredCount++
 		}
 	}
-	fmt.Printf("wired_bridges=%d/7 (forker=%v github=%v init_env=%v remote_runner=%v fleet_store=%v fleet_sync=%v reviews=%v)\n",
-		wiredCount, wired.HasForker, wired.HasGitHub, wired.HasInitEnv,
+	fmt.Printf("wired_bridges=%d/8 (forker=%v github=%v gitlab=%v init_env=%v remote_runner=%v fleet_store=%v fleet_sync=%v reviews=%v)\n",
+		wiredCount, wired.HasForker, wired.HasGitHub, wired.HasGitLab, wired.HasInitEnv,
 		wired.HasRemoteRunner, wired.HasFleetStore, wired.HasFleetSync, wired.HasReviews)
 	unwired := agent.UnwiredCapabilities(cfg.Capabilities, wired)
 	if len(unwired) > 0 {
@@ -1562,9 +1566,34 @@ func cmdBugreport(args []string) error {
 	if tok == "" {
 		warnings = append(warnings, protocol.HealthNotPaired)
 	}
+	extraSecrets := []string{tok}
+	deps := make(map[string]any)
+	stateDir := filepath.Join(cfg.DataDir, "state")
+	if _, statErr := os.Stat(filepath.Join(stateDir, "git-hosts.enc")); statErr == nil {
+		if gs, gErr := agent.NewGitHostStore(stateDir); gErr == nil {
+			extraSecrets = append(extraSecrets, gs.SecretsForRedaction()...)
+			deps["git_hosts"] = map[string]any{"status": "ok", "accounts": len(gs.List())}
+		} else {
+			deps["git_hosts"] = map[string]any{"status": "degraded", "error": "vault_unreadable"}
+		}
+	}
+	if nc != nil {
+		status := "ok"
+		if !nc.Healthz.OK {
+			status = "down"
+		} else if !nc.Meta.OK || !nc.SSE.OK {
+			status = "degraded"
+		}
+		deps[toolspec.DomainConsoleHTTP] = map[string]any{
+			"status":     status,
+			"healthz_ok": nc.Healthz.OK,
+			"meta_ok":    nc.Meta.OK,
+			"sse_ok":     nc.SSE.OK,
+		}
+	}
 	var recent []agent.OperationRecord
 	logsDir := agent.DefaultLogsDir(cfg)
-	if act, _, aErr := openActivity(cfg, tok); aErr == nil {
+	if act, _, aErr := openActivity(cfg, extraSecrets...); aErr == nil {
 		if recs, _, qErr := act.QueryOperations(agent.OperationFilter{Limit: 20}); qErr == nil {
 			recent = recs
 		}
@@ -1579,8 +1608,9 @@ func cmdBugreport(args []string) error {
 		Warnings:      protocol.SanitizeHealthCodes(warnings),
 		RecentCalls:   recent,
 		LogPath:       filepath.Join(logsDir, "agent.log"),
-		IncidentsPath: filepath.Join(cfg.DataDir, "state", "incidents.jsonl"),
-		ExtraSecrets:  []string{tok},
+		IncidentsPath: filepath.Join(stateDir, "incidents.jsonl"),
+		Dependencies:  deps,
+		ExtraSecrets:  extraSecrets,
 		OutPath:       *outPath,
 	})
 	if err != nil {
@@ -2421,6 +2451,10 @@ func cmdUIAPI(args []string) error {
 		return err
 	}
 	api.SetActivityStore(act)
+	if uiInc, _, incErr := agent.OpenIncidentStore(filepath.Join(cfg.DataDir, "state"), agent.DefaultLogsDir(cfg), nil); incErr == nil && uiInc != nil {
+		defer func() { _ = uiInc.Close() }()
+		api.SetIncidentStore(uiInc)
+	}
 	absUICfg, absErr := filepath.Abs(*cfgPath)
 	if absErr != nil {
 		absUICfg = *cfgPath

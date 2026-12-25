@@ -44,6 +44,10 @@ type taskKiller interface {
 	KillTask(taskID string) bool
 }
 
+type incidentStoreBinder interface {
+	SetIncidentStore(inc *IncidentStore)
+}
+
 const (
 	defaultWatchdogTimeout    = 45 * time.Second
 	defaultHealthyResetWindow = 30 * time.Second
@@ -114,6 +118,8 @@ type Runner struct {
 	incidentDrainFn      func(limit int) []protocol.AgentIncident
 	incidentAckFn        func(ids []string)
 	incidentPendingFn    func() int
+	incStore             *IncidentStore
+	cfgSyncMu            sync.Mutex
 	workerStatusFn       func() *protocol.WorkerStatus
 	hwCache              *HardwareCache
 	runCtx               context.Context
@@ -416,6 +422,26 @@ func (r *Runner) SetIncidentPendingProvider(fn func() int) {
 	r.mu.Lock()
 	r.incidentPendingFn = fn
 	r.mu.Unlock()
+}
+
+// SetIncidentStore attaches an IncidentStore for heartbeat sync, pending counts,
+// and background/detached task lifecycle tracking.
+func (r *Runner) SetIncidentStore(inc *IncidentStore) {
+	r.mu.Lock()
+	r.incStore = inc
+	if inc != nil {
+		r.incidentDrainFn = inc.DrainPending
+		r.incidentAckFn = inc.MarkAcked
+		r.incidentPendingFn = inc.PendingCount
+	} else {
+		r.incidentDrainFn = nil
+		r.incidentAckFn = nil
+		r.incidentPendingFn = nil
+	}
+	r.mu.Unlock()
+	if binder, ok := r.exec.(incidentStoreBinder); ok {
+		binder.SetIncidentStore(inc)
+	}
 }
 
 // SetWorkerStatusProvider attaches a provider supplying supervisor WorkerStatus in heartbeats/probes.
@@ -1449,7 +1475,9 @@ func (r *Runner) pullDesiredConfig(ctx context.Context, sinceRev int64) {
 		if ev.Revision <= r.AppliedConfigRevision() {
 			continue
 		}
+		r.cfgSyncMu.Lock()
 		r.applyConfigSyncEvent(ctx, ev, cfgFn, consoleURL, false)
+		r.cfgSyncMu.Unlock()
 	}
 }
 
@@ -1631,6 +1659,24 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 		<-wdDone
 	}()
 
+	cfgSyncCh := make(chan protocol.ConfigSyncEvent, 16)
+	r.callWG.Add(1)
+	safeGo("config_sync_worker", r.logger, r.panicCallback(), func() {
+		defer r.callWG.Done()
+		for cfgEv := range cfgSyncCh {
+			r.mu.Lock()
+			cfgFn := r.onConfigSync
+			consoleURL := r.cfg.ConsoleURL
+			r.mu.Unlock()
+			if cfgFn != nil {
+				r.cfgSyncMu.Lock()
+				r.applyConfigSyncEvent(ctx, cfgEv, cfgFn, consoleURL, false)
+				r.cfgSyncMu.Unlock()
+			}
+		}
+	})
+	defer close(cfgSyncCh)
+
 	reader := protocol.NewSSEReader(resp.Body)
 	for {
 		ev, err := reader.Next()
@@ -1715,30 +1761,18 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				continue
 			}
 			if r.draining.Load() {
-				r.callWG.Add(1)
-				cid, baseURL := call.CallID, snapCfg.ConsoleURL
-				safeGo("reject_draining", r.logger, r.panicCallback(), func() {
-					defer r.callWG.Done()
-					escaped := url.PathEscape(cid)
-					_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
-						Text:      "agent draining for self-update; please retry shortly",
-						IsError:   true,
-						ErrorCode: protocol.ErrCodeAgentDisconnected,
-					}, nil)
+				r.rejectCallAsync(ctx, "reject_draining", call.CallID, snapCfg.ConsoleURL, protocol.CallResult{
+					Text:      "agent draining for self-update; please retry shortly",
+					IsError:   true,
+					ErrorCode: protocol.ErrCodeAgentDisconnected,
 				})
 				continue
 			}
 			if r.IsPaused() {
-				r.callWG.Add(1)
-				cid, baseURL := call.CallID, snapCfg.ConsoleURL
-				safeGo("reject_paused", r.logger, r.panicCallback(), func() {
-					defer r.callWG.Done()
-					escaped := url.PathEscape(cid)
-					_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
-						Text:      "agent paused locally via LocalAPI /down",
-						IsError:   true,
-						ErrorCode: protocol.ErrCodeAgentDenied,
-					}, nil)
+				r.rejectCallAsync(ctx, "reject_paused", call.CallID, snapCfg.ConsoleURL, protocol.CallResult{
+					Text:      "agent paused locally via LocalAPI /down",
+					IsError:   true,
+					ErrorCode: protocol.ErrCodeAgentDenied,
 				})
 				continue
 			}
@@ -1755,29 +1789,46 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				if r.logger != nil {
 					r.logger.WarnContext(ctx, "rejecting tool_call: concurrency limit reached", "call_id", call.CallID)
 				}
-				select {
-				case r.rejectSem <- struct{}{}:
-					r.callWG.Add(1)
-					cid, baseURL := call.CallID, snapCfg.ConsoleURL
-					safeGo("reject_busy", r.logger, r.panicCallback(), func() {
-						defer r.callWG.Done()
-						defer func() { <-r.rejectSem }()
-						escaped := url.PathEscape(cid)
-						_ = doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), protocol.CallResult{
-							Text:      "agent busy: maximum concurrent tool calls reached",
-							IsError:   true,
-							ErrorCode: protocol.ErrCodeAgentDenied,
-						}, nil)
-					})
-				default:
-				}
+				r.rejectCallAsync(ctx, "reject_busy", call.CallID, snapCfg.ConsoleURL, protocol.CallResult{
+					Text:      "agent busy: maximum concurrent tool calls reached",
+					IsError:   true,
+					ErrorCode: protocol.ErrCodeAgentDenied,
+				})
 			}
 		case protocol.EventCallCancel:
 			var cancelEv protocol.CallCancelEvent
 			if err := json.Unmarshal([]byte(ev.Data), &cancelEv); err != nil {
 				continue
 			}
-			r.cancelCall(cancelEv.CallID)
+			canceled := r.cancelCall(cancelEv.CallID)
+			if !canceled && strings.TrimSpace(cancelEv.TaskID) != "" {
+				taskID := strings.TrimSpace(cancelEv.TaskID)
+				killed := false
+				if tk, ok := r.exec.(taskKiller); ok {
+					killed = tk.KillTask(taskID)
+				}
+				if killed {
+					r.trackFallbackBackgroundTask(taskID, cancelEv.CallID, "", "killed", "call_cancel_task_fallback")
+				}
+				if act := r.getActivity(); act != nil {
+					status := "not_found"
+					if killed {
+						status = "killed"
+					}
+					if recErr := act.RecordOperation(OperationRecord{
+						Event:   "call_cancel",
+						CallID:  cancelEv.CallID,
+						AgentID: r.cfgSnapshot().AgentID,
+						Action:  taskID,
+						Status:  status,
+					}); recErr != nil && r.logger != nil {
+						r.logger.WarnContext(ctx, "failed to record call_cancel task fallback audit event", "call_id", cancelEv.CallID, "task_id", taskID, "error", recErr)
+					}
+				}
+				if r.logger != nil {
+					r.logger.InfoContext(ctx, "handled call_cancel task_id fallback", "call_id", cancelEv.CallID, "task_id", taskID, "killed", killed, "reason", cancelEv.Reason)
+				}
+			}
 		case protocol.EventTaskKill:
 			var killEv protocol.TaskKillEvent
 			if err := json.Unmarshal([]byte(ev.Data), &killEv); err != nil || strings.TrimSpace(killEv.TaskID) == "" {
@@ -1786,6 +1837,9 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			killed := false
 			if tk, ok := r.exec.(taskKiller); ok {
 				killed = tk.KillTask(strings.TrimSpace(killEv.TaskID))
+			}
+			if killed {
+				r.trackFallbackBackgroundTask(strings.TrimSpace(killEv.TaskID), "", "", "killed", "task_kill")
 			}
 			if act := r.getActivity(); act != nil {
 				status := "not_found"
@@ -1827,12 +1881,12 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				}
 				continue
 			}
-			r.mu.Lock()
-			cfgFn := r.onConfigSync
-			consoleURL := r.cfg.ConsoleURL
-			r.mu.Unlock()
-			if cfgFn != nil {
-				r.applyConfigSyncEvent(ctx, cfgEv, cfgFn, consoleURL, true)
+			select {
+			case cfgSyncCh <- cfgEv:
+			default:
+				if r.logger != nil {
+					r.logger.WarnContext(ctx, "config_sync queue full; deferring to heartbeat pull", "revision", cfgEv.Revision)
+				}
 			}
 		case protocol.EventSecretSealedPush:
 			var secEv protocol.SecretSealedPushEvent
@@ -2040,9 +2094,11 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 	callCfg := r.cfgSnapshot()
 
 	// Fast ack before invoking tool logic.
-	_ = doJSON(callCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.getToken(), protocol.CallAckRequest{
+	if err := doJSON(callCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/ack", r.getToken(), protocol.CallAckRequest{
 		AcceptedAt: time.Now().UnixMilli(),
-	}, nil)
+	}, nil); err != nil && r.logger != nil && callCtx.Err() == nil {
+		r.logger.WarnContext(callCtx, "failed to submit call ack", "call_id", call.CallID, "error", err)
+	}
 
 	var seq int64
 	var chunkMu sync.Mutex
@@ -2055,11 +2111,13 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		s := seq
 		seq++
 		chunkMu.Unlock()
-		_ = doJSON(callCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.getToken(), protocol.CallChunkRequest{
+		if err := doJSON(callCtx, r.httpCli, http.MethodPost, callCfg.ConsoleURL+"/api/v1/agent/calls/"+escapedCallID+"/chunk", r.getToken(), protocol.CallChunkRequest{
 			Seq:    s,
 			Stream: stream,
 			Data:   data,
-		}, nil)
+		}, nil); err != nil && r.logger != nil && callCtx.Err() == nil {
+			r.logger.WarnContext(callCtx, "failed to submit call chunk", "call_id", call.CallID, "seq", s, "stream", stream, "error", err)
+		}
 	}
 
 	var res protocol.CallResult
@@ -2067,6 +2125,15 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		res = r.exec.Execute(callCtx, call, emitChunk)
 	}); panicked {
 		res = panicCallResult("exec:"+call.Tool, fp)
+	}
+	if strings.TrimSpace(res.Telemetry.TaskID) != "" {
+		st := strings.TrimSpace(res.Telemetry.TaskStatus)
+		switch st {
+		case "running", "completed", "failed", "killed":
+			r.trackFallbackBackgroundTask(res.Telemetry.TaskID, call.CallID, call.Tool, st, res.Text)
+		case "timed_out":
+			r.trackFallbackBackgroundTask(res.Telemetry.TaskID, call.CallID, call.Tool, "failed", "timed_out")
+		}
 	}
 	durationMS := time.Since(started).Milliseconds()
 	errCode := string(res.ErrorCode)
@@ -2156,7 +2223,38 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 	}
 }
 
-func (r *Runner) cancelCall(callID string) {
+func (r *Runner) rejectCallAsync(ctx context.Context, label, callID, baseURL string, res protocol.CallResult) {
+	select {
+	case r.rejectSem <- struct{}{}:
+		r.callWG.Add(1)
+		safeGo(label, r.logger, r.panicCallback(), func() {
+			defer r.callWG.Done()
+			defer func() { <-r.rejectSem }()
+			escaped := url.PathEscape(callID)
+			if err := doJSON(ctx, r.httpCli, http.MethodPost, baseURL+"/api/v1/agent/calls/"+escaped+"/result", r.getToken(), res, nil); err != nil && r.logger != nil && ctx.Err() == nil {
+				r.logger.WarnContext(ctx, "failed to submit rejected call result", "call_id", callID, "reason", label, "error", err)
+			}
+		})
+	default:
+		if r.logger != nil {
+			r.logger.WarnContext(ctx, "dropping rejection result POST: reject semaphore full", "call_id", callID, "reason", label)
+		}
+	}
+}
+
+func (r *Runner) trackFallbackBackgroundTask(taskID, callID, tool, status, detail string) {
+	if _, bound := r.exec.(incidentStoreBinder); bound {
+		return
+	}
+	r.mu.Lock()
+	inc := r.incStore
+	r.mu.Unlock()
+	if inc != nil {
+		inc.TrackBackgroundTask(taskID, callID, tool, status, detail)
+	}
+}
+
+func (r *Runner) cancelCall(callID string) bool {
 	r.mu.Lock()
 	cancel := r.inFlight[callID]
 	r.mu.Unlock()
@@ -2175,7 +2273,9 @@ func (r *Runner) cancelCall(callID string) {
 		if r.logger != nil {
 			r.logger.Info("canceled in-flight tool call", "call_id", callID)
 		}
+		return true
 	}
+	return false
 }
 
 func (r *Runner) cancelAllInFlight() {

@@ -130,4 +130,57 @@ func TestLocalAPIConfigAllowedRootsAndGitHubGitLab(t *testing.T) {
 	if strings.Contains(string(diskRaw), "glpat-secret-123456") {
 		t.Fatal("git-hosts.enc leaked plaintext token on disk")
 	}
+
+	// D-05: handleBugreport passes IncidentsPath, Dependencies, and active GitHostStore secrets.
+	customOpaqueSecret := "opaque_custom_git_token_not_prefixed_12345"
+	if _, err := gitStore.Add(AddGitAccountInput{
+		Provider: ProviderGitHub,
+		Host:     "https://github.com",
+		Label:    "Opaque GH",
+		Token:    customOpaqueSecret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.DataDir = dir
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	logsDir := DefaultLogsDir(cfg)
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "agent.log"), []byte("git_secret="+customOpaqueSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state", "incidents.jsonl"), []byte(`{"id":"inc_lapi1","kind":"crash","summary_code":"worker_crashed"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(Config{ConsoleURL: "https://console.example.com", DataDir: dir, MaxMode: "read"}, "gagt1_"+"localapibugreport123", "1.11.0", stubExec{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.Dependencies().RecordSuccess("github")
+	dc := NewDaemonController(cfgPath, cfg, runner, nil)
+	api.SetDaemonController(dc)
+
+	stBug, rawBug := localReq(t, http.MethodPost, srv.URL+"/local/v1/bugreport?netcheck=0", tok, nil)
+	if stBug != http.StatusOK {
+		t.Fatalf("POST /local/v1/bugreport failed %d: %s", stBug, string(rawBug))
+	}
+	var bugResp struct {
+		ReportID string `json:"report_id"`
+		Content  string `json:"content"`
+	}
+	if err := json.Unmarshal(rawBug, &bugResp); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(bugResp.Content, customOpaqueSecret) {
+		t.Fatalf("LocalAPI bugreport leaked active GitHostStore secret:\n%s", bugResp.Content)
+	}
+	if !strings.Contains(bugResp.Content, "[incidents_tail_redacted]") || !strings.Contains(bugResp.Content, "worker_crashed") {
+		t.Fatalf("LocalAPI bugreport missing incidents section:\n%s", bugResp.Content)
+	}
+	if !strings.Contains(bugResp.Content, "[dependencies_summary]") || !strings.Contains(bugResp.Content, `"github"`) {
+		t.Fatalf("LocalAPI bugreport missing dependencies snapshot:\n%s", bugResp.Content)
+	}
 }

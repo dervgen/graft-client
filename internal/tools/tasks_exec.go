@@ -86,6 +86,11 @@ func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspa
 	if waitSec == 0 {
 		res.task.markDetachedIfRunning()
 	}
+	callID, ctxTool := CallMetaFromContext(ctx)
+	if ctxTool == "" {
+		ctxTool = "run_command"
+	}
+	e.tasks.trackRunning(res.task, callID, ctxTool)
 	go func() {
 		defer e.tasks.finishWG(res.task)
 		completed := false

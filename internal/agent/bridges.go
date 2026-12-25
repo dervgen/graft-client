@@ -400,9 +400,24 @@ func (a *workdirToolsAdapter) PruneWorkdirs(ctx context.Context, req tools.Prune
 		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
 	}
 	now := time.Now().UTC()
+	callerOwner := tools.SessionOwnerFromContext(ctx)
 	switch req.Scope {
-	case "clean", "all":
-		res, err := a.mgr.RunTieredGC(ctx, now, TieredGCOptions{DryRun: req.DryRun}, nil)
+	case "clean":
+		res, err := a.mgr.RunTieredGC(ctx, now, TieredGCOptions{
+			DryRun:      req.DryRun,
+			CleanOnly:   true,
+			CallerOwner: callerOwner,
+		}, nil)
+		if err != nil {
+			return nil, wrapWorkdirToolError(err)
+		}
+		return res, nil
+	case "all":
+		res, err := a.mgr.RunTieredGC(ctx, now, TieredGCOptions{
+			DryRun:      req.DryRun,
+			CleanOnly:   false,
+			CallerOwner: callerOwner,
+		}, nil)
 		if err != nil {
 			return nil, wrapWorkdirToolError(err)
 		}

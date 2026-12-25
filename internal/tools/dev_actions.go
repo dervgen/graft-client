@@ -86,7 +86,21 @@ func (e *Executor) execRunCheck(ctx context.Context, ws workspace.Workspace, arg
 	if tErr := validateSemanticTargets(targets); tErr != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", tErr.Error())
 	}
+	for _, t := range targets {
+		if strings.Contains(t, "=") {
+			return errorResultWithCode(ErrCodeInvalidParams, "run_check rejects target %q containing '=' (variable overrides are blocked; use run_recipe for declared Makefile/justfile/Taskfile targets)", t)
+		}
+	}
 	if toolOverride != "" {
+		baseTool := strings.TrimSuffix(strings.ToLower(filepath.Base(toolOverride)), ".exe")
+		switch baseTool {
+		case "make", "gmake", "just", "task":
+			recRunner := baseTool
+			if recRunner == "gmake" {
+				recRunner = "make"
+			}
+			return errorResultWithCode(ErrCodeInvalidParams, "run_check does not allow declarative recipe runner %q (variable overrides bypass recipe allowlists); use run_recipe(runner=%q, recipe=...) instead", toolOverride, recRunner)
+		}
 		argv := append([]string{toolOverride}, targets...)
 		return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryCheck, "run_check", false)
 	}
@@ -472,6 +486,11 @@ func (e *Executor) execCategorizedArgv(
 	if waitSec == 0 {
 		res.task.markDetachedIfRunning()
 	}
+	callID, ctxTool := CallMetaFromContext(ctx)
+	if ctxTool == "" {
+		ctxTool = toolLabel
+	}
+	e.tasks.trackRunning(res.task, callID, ctxTool)
 	go func() {
 		defer e.tasks.finishWG(res.task)
 		completed := false
@@ -555,6 +574,11 @@ func (e *Executor) execCategorizedSequence(
 	if waitSec == 0 {
 		res.task.markDetachedIfRunning()
 	}
+	callID, ctxTool := CallMetaFromContext(ctx)
+	if ctxTool == "" {
+		ctxTool = toolLabel
+	}
+	e.tasks.trackRunning(res.task, callID, ctxTool)
 	go func() {
 		defer e.tasks.finishWG(res.task)
 		completed := false

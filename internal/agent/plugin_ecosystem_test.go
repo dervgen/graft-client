@@ -176,6 +176,8 @@ func TestValidatePluginURLAndBlockedHosts(t *testing.T) {
 		{"http://169.254.169.254/latest/meta-data", []string{"http://169.254.169.254"}},
 		{"https://metadata.google.internal/computeMetadata/v1", []string{"https://metadata.google.internal"}},
 		{"https://gemini.google.com/mcp", []string{"https://gemini.google.com"}},
+		{"https://bard.google.com/mcp", []string{"https://bard.google.com"}},
+		{"https://sub.bard.google.com/mcp", []string{"https://sub.bard.google.com"}},
 		{"https://oauth-redirect-sandbox.googleusercontent.com/cb", []string{"https://oauth-redirect-sandbox.googleusercontent.com"}},
 		{"http://0.0.0.0:9000/mcp", nil},
 		{"https://other.example.com/mcp", []string{"https://allowed.example.com"}},
