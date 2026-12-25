@@ -100,7 +100,7 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 }
 
 func TestBuildPluginEnvAndSecretRedaction(t *testing.T) {
-	t.Setenv("GRAFT_TEST_SECRET_TOKEN", "super_secret_token_987654")
+	t.Setenv("TEST_PLUGIN_SECRET_TOKEN", "super_secret_token_987654")
 	red := telemetry.NewRedactor()
 	cfg := PluginConfig{
 		Env: map[string]string{
@@ -108,7 +108,7 @@ func TestBuildPluginEnvAndSecretRedaction(t *testing.T) {
 			"BLENDER_PORT": "9876",
 		},
 		SecretEnv: map[string]string{
-			"POSTGRES_CONNECTION_STRING": "GRAFT_TEST_SECRET_TOKEN",
+			"POSTGRES_CONNECTION_STRING": "TEST_PLUGIN_SECRET_TOKEN",
 		},
 	}
 	env, err := BuildPluginEnv([]string{"PATH=/bin", "GITHUB_TOKEN=should_drop"}, "blender", cfg, red)
@@ -189,7 +189,7 @@ func TestValidatePluginURLAndBlockedHosts(t *testing.T) {
 }
 
 func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
-	t.Setenv("GRAFT_TEST_HTTP_BEARER", "Bearer http_plugin_secret_123456")
+	t.Setenv("TEST_HTTP_PLUGIN_BEARER", "Bearer http_plugin_secret_123456")
 	var gotAuth, gotSession string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/redir" {
@@ -266,7 +266,7 @@ func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
 		Transport:       TransportStreamableHTTP,
 		URL:             srv.URL + "/mcp",
 		AllowedOrigins:  []string{srv.URL},
-		SecretHeaderEnv: map[string]string{"Authorization": "GRAFT_TEST_HTTP_BEARER"},
+		SecretHeaderEnv: map[string]string{"Authorization": "TEST_HTTP_PLUGIN_BEARER"},
 		ExcludeTools:    []string{"skip_*"},
 		MaxTier:         "C",
 		TimeoutSeconds:  10,

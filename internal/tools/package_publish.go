@@ -274,8 +274,11 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	provenance := optionalBool(args, "provenance", false)
 	confirm := optionalBool(args, "confirm", false)
 
-	if action == "publish" && !confirm && RequireConfirmOrWarn(ctx, "package_publish(ecosystem="+ecosystem+", action=publish)") {
-		return errorResultWithCode(ErrCodeConfirmRequired, "package_publish(ecosystem=%q, action='publish') requires confirm=true (Tier C)", ecosystem)
+	if action == "publish" && !confirm {
+		// Unsandboxed host Docker builds always require explicit confirmation even under ux_first.
+		if ecosystem == "docker" || RequireConfirmOrWarn(ctx, "package_publish(ecosystem="+ecosystem+", action=publish)") {
+			return errorResultWithCode(ErrCodeConfirmRequired, "package_publish(ecosystem=%q, action='publish') requires confirm=true (Tier C)", ecosystem)
+		}
 	}
 
 	unlock := e.cfg.Registry.Lock(ws.ID)
@@ -399,6 +402,12 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	stage2Argv, err := buildPublishStage2Argv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version, provenance)
 	if err != nil {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+	}
+	cfgSnap := e.cfgSnapshot()
+	if len(cfgSnap.AllowedCommands) > 0 {
+		if allowErr := validateExplicitAllowedCommand(stage2Argv, cfgSnap.AllowedCommands); allowErr != nil {
+			return errorResultWithCode(ErrCodeCmdAllowlist, "package_publish(%s) blocked by allowed_commands: %s", ecosystem, allowErr.Error())
+		}
 	}
 
 	var extraEnv []string

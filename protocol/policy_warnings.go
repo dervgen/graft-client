@@ -1,15 +1,10 @@
 package protocol
 
+import "github.com/dervgen/graft-common/configspec"
+
 // PolicyWarning is the wire-level structured warning emitted when a UX-first policy
 // permits a sensitive operation with an immediate user-visible notice.
-type PolicyWarning struct {
-	Code        string `json:"code"`
-	Severity    string `json:"severity"` // high | medium | low
-	Category    string `json:"category"` // plaintext_secrets | remote_config_approval | high_risk_confirm | ...
-	Message     string `json:"message"`
-	Remediation string `json:"remediation,omitempty"`
-	SettingsURL string `json:"settings_url,omitempty"`
-}
+type PolicyWarning = configspec.PolicyWarning
 
 // ExecutionPolicy conveys the caller's resolved per-call UX/security toggles to graft-agent.
 // Local hard safety floors on graft-agent always take precedence.

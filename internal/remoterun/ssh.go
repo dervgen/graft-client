@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -1048,26 +1049,68 @@ func (s *Store) prepareSSHInvocation(rec sshTargetRecord, allowAcceptNew bool, k
 	env := sanitizedSubprocessEnv()
 	batchMode := "yes"
 	if rec.Passphrase != "" {
-		askFile, askErr := os.CreateTemp(s.tmpDir, ".graft-askpass-*")
-		if askErr != nil {
-			cleanup()
-			return nil, nil, nil, askErr
-		}
-		askPath := askFile.Name()
-		tempFiles = append(tempFiles, askPath)
-		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %s\n", posixShellQuote(rec.Passphrase))
-		if _, wErr := askFile.WriteString(script); wErr != nil {
-			_ = askFile.Close()
-			cleanup()
-			return nil, nil, nil, wErr
-		}
-		if cErr := askFile.Close(); cErr != nil {
-			cleanup()
-			return nil, nil, nil, cErr
-		}
-		if chErr := os.Chmod(askPath, 0o700); chErr != nil {
-			cleanup()
-			return nil, nil, nil, chErr
+		var askPath string
+		if runtime.GOOS == "windows" {
+			// Write the passphrase verbatim to a 0600 temp file and emit a .cmd helper that
+			// prints it via `type`, avoiding POSIX #!/bin/sh failures and cmd.exe escaping issues.
+			passFile, passErr := os.CreateTemp(s.tmpDir, ".graft-pass-*")
+			if passErr != nil {
+				cleanup()
+				return nil, nil, nil, passErr
+			}
+			passPath := passFile.Name()
+			tempFiles = append(tempFiles, passPath)
+			if _, wErr := passFile.WriteString(rec.Passphrase + "\r\n"); wErr != nil {
+				_ = passFile.Close()
+				cleanup()
+				return nil, nil, nil, wErr
+			}
+			if cErr := passFile.Close(); cErr != nil {
+				cleanup()
+				return nil, nil, nil, cErr
+			}
+			_ = os.Chmod(passPath, 0o600)
+
+			askFile, askErr := os.CreateTemp(s.tmpDir, ".graft-askpass-*.cmd")
+			if askErr != nil {
+				cleanup()
+				return nil, nil, nil, askErr
+			}
+			askPath = askFile.Name()
+			tempFiles = append(tempFiles, askPath)
+			script := fmt.Sprintf("@echo off\r\ntype %q\r\n", passPath)
+			if _, wErr := askFile.WriteString(script); wErr != nil {
+				_ = askFile.Close()
+				cleanup()
+				return nil, nil, nil, wErr
+			}
+			if cErr := askFile.Close(); cErr != nil {
+				cleanup()
+				return nil, nil, nil, cErr
+			}
+			_ = os.Chmod(askPath, 0o700)
+		} else {
+			askFile, askErr := os.CreateTemp(s.tmpDir, ".graft-askpass-*")
+			if askErr != nil {
+				cleanup()
+				return nil, nil, nil, askErr
+			}
+			askPath = askFile.Name()
+			tempFiles = append(tempFiles, askPath)
+			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' %s\n", posixShellQuote(rec.Passphrase))
+			if _, wErr := askFile.WriteString(script); wErr != nil {
+				_ = askFile.Close()
+				cleanup()
+				return nil, nil, nil, wErr
+			}
+			if cErr := askFile.Close(); cErr != nil {
+				cleanup()
+				return nil, nil, nil, cErr
+			}
+			if chErr := os.Chmod(askPath, 0o700); chErr != nil {
+				cleanup()
+				return nil, nil, nil, chErr
+			}
 		}
 		batchMode = "no"
 		env = append(env,

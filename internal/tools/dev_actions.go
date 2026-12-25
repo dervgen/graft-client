@@ -201,21 +201,40 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 	taskTargets := probeTaskfileTargets(ws.Root)
 	_ = root.Close()
 
+	validateDeclarativeRecipeArgs := func(runnerName string, rawArgs []string) error {
+		for _, a := range rawArgs {
+			trimmed := strings.TrimSpace(a)
+			if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.Contains(trimmed, "=") || strings.ContainsAny(a, "\x00\r\n") {
+				return fmt.Errorf("run_recipe(%s) rejects option/variable argument %q (flags starting with '-' and key=value overrides are blocked)", runnerName, a)
+			}
+		}
+		return nil
+	}
+
 	var argv []string
 	switch runner {
 	case "just":
 		if !slices.Contains(probe.JustRecipes, recipe) {
 			return errorResultWithCode(ErrCodeRecipeNotFound, "recipe %q is not declared in workspace justfile (available: %s)", recipe, strings.Join(probe.JustRecipes, ", "))
 		}
+		if aErr := validateDeclarativeRecipeArgs("just", extraArgs); aErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", aErr.Error())
+		}
 		argv = append([]string{"just", recipe}, extraArgs...)
 	case "make":
 		if !slices.Contains(probe.MakeTargets, recipe) {
 			return errorResultWithCode(ErrCodeRecipeNotFound, "target %q is not declared in workspace Makefile (available: %s)", recipe, strings.Join(probe.MakeTargets, ", "))
 		}
+		if aErr := validateDeclarativeRecipeArgs("make", extraArgs); aErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", aErr.Error())
+		}
 		argv = append([]string{"make", recipe}, extraArgs...)
 	case "task":
 		if !slices.Contains(taskTargets, recipe) {
 			return errorResultWithCode(ErrCodeRecipeNotFound, "task %q is not declared in workspace Taskfile (available: %s)", recipe, strings.Join(taskTargets, ", "))
+		}
+		if aErr := validateDeclarativeRecipeArgs("task", extraArgs); aErr != nil {
+			return errorResultWithCode(ErrCodeInvalidParams, "%s", aErr.Error())
 		}
 		argv = append([]string{"task", recipe}, extraArgs...)
 	case "npm", "pnpm", "yarn", "bun":

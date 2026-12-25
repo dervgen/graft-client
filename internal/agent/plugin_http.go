@@ -246,6 +246,9 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 			if envKey == "" {
 				return nil, fmt.Errorf("plugin_http: secret_header_env[%q] host env var name is required", hdrName)
 			}
+			if isProtectedPluginHostSecretEnvKey(envKey) {
+				return nil, fmt.Errorf("plugin_http: secret_header_env[%q] host env var %q is protected", hdrName, envKey)
+			}
 			val, ok := os.LookupEnv(envKey)
 			if !ok || strings.TrimSpace(val) == "" {
 				return nil, fmt.Errorf("plugin_http: required host env var %q for header %q is not set", envKey, hdrName)

@@ -52,7 +52,7 @@ func TestContractMatchesGoConstants(t *testing.T) {
 		ErrCodeAgentOffline, ErrCodeAgentUnreachable, ErrCodeAgentAmbiguous,
 		ErrCodeAgentDisconnected, ErrCodeAgentDenied, ErrCodeApprovalDenied, ErrCodeApprovalPending,
 		ErrCodeApprovalTimeout, ErrCodeSandboxTierBlocked, ErrCodeKilled,
-		ErrCodePlanQuotaExceeded,
+		ErrCodePlanQuotaExceeded, ErrCodeSessionQuotaExceeded,
 	}
 	wantCodeStrings := make([]string, len(wantCodes))
 	for i, c := range wantCodes {

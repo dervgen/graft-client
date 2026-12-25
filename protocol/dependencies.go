@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 // AgentRunState represents the fine-grained lifecycle state of a graft-agent,
@@ -69,17 +71,8 @@ var forbiddenDetailKeyParts = []string{
 }
 
 // FailureInfo carries orthogonal, redacted external-dependency and runtime failure diagnostics.
-// Wire-compatible with graft-common/toolspec.FailureInfo while keeping protocol/ zero-dependency.
-type FailureInfo struct {
-	Domain          string `json:"domain"`
-	ErrorClass      string `json:"error_class"`
-	HTTPStatus      int    `json:"http_status,omitempty"`
-	Retryable       bool   `json:"retryable"`
-	RetryAfterMS    int64  `json:"retry_after_ms,omitempty"`
-	RateLimitRemain *int   `json:"rate_limit_remain,omitempty"`
-	AgentState      string `json:"agent_state,omitempty"`
-	Hint            string `json:"hint,omitempty"`
-}
+// Aliased directly to graft-common/toolspec.FailureInfo to keep one SSOT definition.
+type FailureInfo = toolspec.FailureInfo
 
 // HealthSnapshotItem describes one active health warning with severity, domain, and timestamp.
 type HealthSnapshotItem struct {
