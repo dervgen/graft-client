@@ -143,17 +143,7 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 	}
 	ctx, warnCol := tools.WithExecutionPolicy(ctx, toolPol)
 	res := a.Executor.Execute(ctx, req.Tool, req.Arguments, callerMode)
-	var wireWarnings []protocol.PolicyWarning
-	for _, w := range warnCol.Snapshot() {
-		wireWarnings = append(wireWarnings, protocol.PolicyWarning{
-			Code:        w.Code,
-			Severity:    w.Severity,
-			Category:    w.Category,
-			Message:     w.Message,
-			Remediation: w.Remediation,
-			SettingsURL: w.SettingsURL,
-		})
-	}
+	wireWarnings := warnCol.Snapshot()
 	text := res.Text
 	if a.Redactor != nil {
 		text = a.Redactor.RedactString(text)

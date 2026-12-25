@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -142,8 +143,12 @@ func ValidatePluginConfig(id string, cfg PluginConfig) error {
 		if err := validatePluginEnvOverride(childKey, ""); err != nil {
 			return fmt.Errorf("agent: plugins[%q].secret_env[%q]: %w", id, childKey, err)
 		}
-		if !validEnvKeyRe.MatchString(strings.TrimSpace(hostKey)) {
+		hk := strings.TrimSpace(hostKey)
+		if !validEnvKeyRe.MatchString(hk) {
 			return fmt.Errorf("agent: plugins[%q].secret_env[%q] invalid host env var name %q", id, childKey, hostKey)
+		}
+		if isProtectedPluginHostSecretEnvKey(hk) {
+			return fmt.Errorf("agent: plugins[%q].secret_env[%q] host env var %q is protected", id, childKey, hostKey)
 		}
 	}
 	for k, v := range cfg.Headers {
@@ -155,8 +160,12 @@ func ValidatePluginConfig(id string, cfg PluginConfig) error {
 		if err := validateHeaderKV(hdr, ""); err != nil {
 			return fmt.Errorf("agent: plugins[%q].secret_header_env[%q]: %w", id, hdr, err)
 		}
-		if !validEnvKeyRe.MatchString(strings.TrimSpace(hostKey)) {
+		hk := strings.TrimSpace(hostKey)
+		if !validEnvKeyRe.MatchString(hk) {
 			return fmt.Errorf("agent: plugins[%q].secret_header_env[%q] invalid host env var name %q", id, hdr, hostKey)
+		}
+		if isProtectedPluginHostSecretEnvKey(hk) {
+			return fmt.Errorf("agent: plugins[%q].secret_header_env[%q] host env var %q is protected", id, hdr, hostKey)
 		}
 	}
 	if cfg.Bridge != nil {
@@ -379,24 +388,14 @@ func ScrubbedPluginEnv(base []string, pluginID string, cfg map[string]any) []str
 	return out
 }
 
-func isProtectedPluginEnvKey(key string) bool {
-	k := strings.ToUpper(strings.TrimSpace(key))
-	switch k {
-	case "", "PATH", "PATHEXT", "HOME", "USERPROFILE", "TMP", "TEMP", "TMPDIR",
-		"SYSTEMROOT", "WINDIR", "COMSPEC", "LOCALAPPDATA", "APPDATA",
-		"XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY",
-		"NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONHOME", "IFS", "SHELL":
-		return true
+// isProtectedPluginHostSecretEnvKey delegates to configspec.IsProtectedEnvKey while
+// permitting the documented opt-in GRAFT_SECRET_* namespace (e.g. GRAFT_SECRET_PG_DSN).
+func isProtectedPluginHostSecretEnvKey(hostKey string) bool {
+	k := strings.ToUpper(strings.TrimSpace(hostKey))
+	if strings.HasPrefix(k, "GRAFT_SECRET_") && len(k) > len("GRAFT_SECRET_") {
+		return false
 	}
-	for _, prefix := range []string{
-		"GRAFT_", "LD_", "DYLD_", "AWS_", "GOOGLE_", "GCP_", "GITHUB_", "GITLAB_",
-		"OPENAI_", "ANTHROPIC_", "GEMINI_", "AZURE_", "SSH_",
-	} {
-		if strings.HasPrefix(k, prefix) {
-			return true
-		}
-	}
-	return false
+	return configspec.IsProtectedEnvKey(k)
 }
 
 func validatePluginEnvOverride(key, val string) error {
@@ -404,7 +403,7 @@ func validatePluginEnvOverride(key, val string) error {
 	if !validEnvKeyRe.MatchString(k) {
 		return fmt.Errorf("invalid env var name %q", key)
 	}
-	if isProtectedPluginEnvKey(k) {
+	if configspec.IsProtectedEnvKey(k) {
 		return fmt.Errorf("env var %q is protected and cannot be overridden", key)
 	}
 	if strings.ContainsRune(val, '\x00') {
@@ -442,6 +441,9 @@ func BuildPluginEnv(base []string, pluginID string, cfg PluginConfig, redactor *
 		}
 		if !validEnvKeyRe.MatchString(hostKey) {
 			return nil, fmt.Errorf("invalid secret_env host variable %q", hostKey)
+		}
+		if isProtectedPluginHostSecretEnvKey(hostKey) {
+			return nil, fmt.Errorf("secret_env host variable %q is protected and cannot be exported to plugins", hostKey)
 		}
 		val, ok := os.LookupEnv(hostKey)
 		if !ok || strings.TrimSpace(val) == "" {

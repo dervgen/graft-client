@@ -236,8 +236,23 @@ func TestSupervisorRealChildProcessIPC(t *testing.T) {
 		StateDir:         t.TempDir(),
 		Version:          "1.3.0",
 	})
-	ctx78, cancel78 := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx78, cancel78 := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel78()
+	go func() {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx78.Done():
+				return
+			case <-tick.C:
+				if st := sup78.WorkerStatus(); st.State == "auth_required" && st.LastExitCode == ExitCodeAuthFatal {
+					cancel78()
+					return
+				}
+			}
+		}
+	}()
 	_ = sup78.Run(ctx78)
 	if st := sup78.WorkerStatus(); st.State != "auth_required" || st.LastExitCode != ExitCodeAuthFatal {
 		t.Fatalf("expected auth_required/exit 78, got %+v", st)

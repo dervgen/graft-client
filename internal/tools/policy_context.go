@@ -115,8 +115,11 @@ var immutableAgentSecretNames = map[string]bool{
 	"agent.token":        true,
 	"sealing.key":        true,
 	"git-hosts.enc":      true,
+	"git-hosts.key":      true,
 	"console-cookie.key": true,
 	"master.key":         true,
+	".master.key":        true,
+	"remote-runners.enc": true,
 }
 
 func isImmutableAgentSecretPath(target string) bool {
@@ -129,7 +132,7 @@ func isImmutableAgentSecretPath(target string) bool {
 		return true
 	}
 	for _, seg := range strings.Split(norm, "/") {
-		if immutableAgentSecretNames[seg] || strings.HasPrefix(seg, "auth-keys") {
+		if immutableAgentSecretNames[seg] || strings.HasPrefix(seg, "auth-keys") || seg == "plugin-oauth" {
 			return true
 		}
 	}

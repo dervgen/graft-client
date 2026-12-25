@@ -3,7 +3,20 @@
 // and graft-web-plugin (Chrome Side Panel permission & live monitor extension).
 package protocol
 
-import "time"
+import (
+	_ "embed"
+	"encoding/json"
+	"sync"
+	"time"
+)
+
+//go:embed tools.json
+var embeddedToolsJSON []byte
+
+var (
+	idempotentToolsOnce sync.Once
+	idempotentToolsSet  map[string]bool
+)
 
 const (
 	// ProtocolVersion identifies the v1 Console <-> Agent <-> Plugin wire schema.
@@ -640,32 +653,28 @@ type PluginSnapshot struct {
 	PolicyRevision   int64                  `json:"policy_revision"`
 }
 
-// IsIdempotentTool reports whether a tool call may safely be classified as read-only / idempotent.
-// Mutating tools MUST NOT be automatically retried across disconnected SSE streams.
+// IsIdempotentTool reports whether a tool call may safely be classified as idempotent
+// according to protocol/tools.json (plus the control-plane list_sessions tool).
+// Mutating non-idempotent tools MUST NOT be automatically retried across disconnected SSE streams.
 func IsIdempotentTool(tool string) bool {
-	switch tool {
-	case "list_agents",
-		"list_workspaces",
-		"workspace_context",
-		"list_files",
-		"read_file",
-		"inspect_file",
-		"search_text",
-		"git_inspect",
-		"task_status",
-		"github_list_repos",
-		"github_pr_status",
-		"github_issue",
-		"init_workspace_env",
-		"ssh_list_targets",
-		"colab_list",
-		"fleet_inspect",
-		"select_agent",
-		"list_sessions":
-		return true
-	default:
-		return false
-	}
+	idempotentToolsOnce.Do(func() {
+		m := map[string]bool{"list_sessions": true}
+		var doc struct {
+			ActiveTools []struct {
+				Name       string `json:"name"`
+				Idempotent bool   `json:"idempotent"`
+			} `json:"active_tools"`
+		}
+		if err := json.Unmarshal(embeddedToolsJSON, &doc); err == nil {
+			for _, t := range doc.ActiveTools {
+				if t.Idempotent && t.Name != "" {
+					m[t.Name] = true
+				}
+			}
+		}
+		idempotentToolsSet = m
+	})
+	return idempotentToolsSet[tool]
 }
 
 // RTCICEServer describes a STUN/TURN endpoint advertised for WebRTC negotiation.

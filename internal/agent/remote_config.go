@@ -286,11 +286,14 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		}
 	}
 	baseMap := ConfigToRedactedMap(current)
+	// Respect explicit local caps: setting remote_config_max_auto_tier to 0 or 1 locks
+	// auto-apply locally so cloud AutoApproveTier2 cannot silently raise the cap.
 	localManualLocked := current.RemoteConfigMaxAutoTier != nil && *current.RemoteConfigMaxAutoTier == 0
+	localTierCapped := current.RemoteConfigMaxAutoTier != nil && *current.RemoteConfigMaxAutoTier <= 1
 	opts := configspec.ClassifyOptions{
 		SecretMode: configspec.SecretModeBlock,
 	}
-	if !localManualLocked && ev.AutoApproveTier2 {
+	if !localTierCapped && ev.AutoApproveTier2 {
 		opts.AutoApproveTier2 = true
 	}
 	if !localManualLocked && ev.SecretMode == string(configspec.SecretModeWarn) {
