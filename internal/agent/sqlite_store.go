@@ -403,25 +403,25 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 	if err := ensureSQLiteMigrationChecksumColumn(ctx, db); err != nil {
 		return err
 	}
-	rows, err := db.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations")
-	if err != nil {
-		return fmt.Errorf("agent: query schema_migrations: %w", err)
-	}
 	applied := make(map[int]string)
-	for rows.Next() {
-		var v int
-		var cs string
-		if err := rows.Scan(&v, &cs); err != nil {
-			_ = rows.Close()
-			return err
+	if err := func() error {
+		rows, err := db.QueryContext(ctx, "SELECT version, checksum FROM schema_migrations")
+		if err != nil {
+			return fmt.Errorf("agent: query schema_migrations: %w", err)
 		}
-		applied[v] = cs
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var v int
+			var cs string
+			if err := rows.Scan(&v, &cs); err != nil {
+				return err
+			}
+			applied[v] = cs
+		}
+		return rows.Err()
+	}(); err != nil {
 		return err
 	}
-	_ = rows.Close()
 
 	nowStr := formatSQLiteTime(time.Now().UTC())
 	for _, m := range migs {

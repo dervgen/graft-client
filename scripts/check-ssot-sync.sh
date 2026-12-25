@@ -22,6 +22,12 @@ if [[ -z "${graft_common_ver}" ]]; then
   exit 1
 fi
 
+version="$(tr -d '[:space:]' < VERSION)"
+if [[ -z "${version}" ]]; then
+  echo "failed to read VERSION" >&2
+  exit 1
+fi
+
 tool_count="$(python3 - "protocol/tools.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -29,9 +35,23 @@ print(sum(1 for t in doc.get("active_tools", []) if t.get("scope") == "agent"))
 PY
 )"
 
+preset_count="$(python3 - "plugins/catalog.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+items = doc.get("presets", doc) if isinstance(doc, dict) else doc
+print(len(items))
+PY
+)"
+
 check_contains "AGENTS.md" "(\`${graft_common_ver}\`)" "AGENTS graft-common version"
 check_contains "AGENTS.md" "${tool_count}-tool local executor" "AGENTS tool count"
+check_contains "AGENTS.md" "${preset_count} open-source MCP presets" "AGENTS preset count"
 check_contains "README.md" "${tool_count} 项核心开发工具" "README tool count"
+check_contains "README.md" "${preset_count} 项开源 MCP 预设" "README preset count"
+check_contains "README.md" "v${version}" "README release version"
+check_contains "desktop/package.json" "\"version\": \"${version}\"" "desktop/package.json version"
+check_contains "extensions/graft-web-plugin/README.md" "${tool_count} 个工具" "extension README tool count"
+check_contains "skills/graft-client-install/SKILL.md" "v${version}" "install skill version"
 
 if ! cmp -s "plugins/catalog.json" "internal/agent/plugin_catalog.json"; then
   echo "SSOT mismatch: internal/agent/plugin_catalog.json differs from plugins/catalog.json" >&2
@@ -41,4 +61,4 @@ fi
 if [[ "${fail}" -ne 0 ]]; then
   exit 1
 fi
-echo "ssot-check OK: graft_common=${graft_common_ver} tools=${tool_count} plugin_catalog=identical"
+echo "ssot-check OK: version=${version} graft_common=${graft_common_ver} tools=${tool_count} presets=${preset_count} plugin_catalog=identical"

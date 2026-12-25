@@ -323,22 +323,26 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 		{"EXPLAIN QUERY PLAN DELETE FROM file_accesses WHERE operation_id = 'op_x'", "idx_file_accesses_operation_id"},
 		{"EXPLAIN QUERY PLAN SELECT id FROM pull_requests WHERE operation_id = 'op_x'", "idx_pull_requests_operation_id"},
 	} {
-		rows, err := st.db.Query(tc.query)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.query, err)
-		}
 		var plan strings.Builder
-		for rows.Next() {
-			var id, parent, notUsed int
-			var detail string
-			if sErr := rows.Scan(&id, &parent, &notUsed, &detail); sErr != nil {
-				_ = rows.Close()
-				t.Fatalf("scan plan: %v", sErr)
+		func() {
+			rows, err := st.db.Query(tc.query)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.query, err)
 			}
-			plan.WriteString(detail)
-			plan.WriteByte('\n')
-		}
-		_ = rows.Close()
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id, parent, notUsed int
+				var detail string
+				if sErr := rows.Scan(&id, &parent, &notUsed, &detail); sErr != nil {
+					t.Fatalf("scan plan: %v", sErr)
+				}
+				plan.WriteString(detail)
+				plan.WriteByte('\n')
+			}
+			if rErr := rows.Err(); rErr != nil {
+				t.Fatalf("%s rows err: %v", tc.query, rErr)
+			}
+		}()
 		if !strings.Contains(plan.String(), tc.want) {
 			t.Fatalf("expected query plan for %q to use %s, got:\n%s", tc.query, tc.want, plan.String())
 		}
