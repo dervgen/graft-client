@@ -100,6 +100,9 @@ func main() {
 	}
 	sub := argsAll[0]
 	args := argsAll[1:]
+	if sub == "_prewarm-netbridge" {
+		os.Exit(runPrewarmNetBridge(args))
+	}
 	if sub != "version" && sub != "--version" && sub != "_worker" && sub != "update" {
 		if exe, eErr := os.Executable(); eErr == nil {
 			// Only remove "<exe>.old" after loading config successfully so a broken config

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-client/internal/sandbox"
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
@@ -33,6 +34,10 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 			managedDirs, managedPaths = cfg.ManagedToolchainProvider()
 		}
 		omitTmpfsSize := !workspace.BwrapSupportsTmpfsSize(bwrapPath)
+		sanitizedDir, sErr := sandbox.CreateSanitizedTempDir()
+		if sErr == nil {
+			defer func() { _ = os.RemoveAll(sanitizedDir) }()
+		}
 		sbOpts := SandboxOptions{
 			WSRoot:               wsRoot,
 			DataDir:              cfg.DataDir,
@@ -46,6 +51,7 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 			AllowedCommands:      cfg.AllowedCommands,
 			TmpfsMaxBytes:        cfg.SandboxTmpfsBytes,
 			OmitTmpfsSize:        omitTmpfsSize,
+			SanitizedTempDir:     sanitizedDir,
 			Argv:                 argv,
 		}
 		if workdirSpec != nil && len(workdirSpec.Mounts) > 0 {

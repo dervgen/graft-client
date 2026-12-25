@@ -312,8 +312,11 @@ type Config struct {
 	Mirrors             MirrorConfig
 	AllowedDownloadHost []string
 	AllowLoopbackURL    bool
-	UseHostCachePaths   bool // when true (e.g. --unsafe-no-sandbox), .bazelrc.user references host cache paths directly and prewarm may run without bwrap
-	DisableBazelPrewarm bool // when true, skip host-side `bazel fetch` prewarming while keeping cache/bazelrc setup
+	UseHostCachePaths   bool     // when true (e.g. --unsafe-no-sandbox), .bazelrc.user references host cache paths directly and prewarm may run without bwrap
+	DisableBazelPrewarm bool     // when true, skip host-side `bazel fetch` prewarming while keeping cache/bazelrc setup
+	PrewarmDirectNet    bool     // runtime fallback (R-CPP-02): bypass --unshare-net UDS SSRF proxy when set
+	NetBridgeBinary     string   // host binary exposing `<prefix...> --uds <sock> -- <cmd...>` inside --unshare-net
+	NetBridgePrefixArgs []string // subcommand/test flags passed to NetBridgeBinary before `--uds`
 	LookupBwrap         func() string
 	HTTPClient          *http.Client
 	Logger              *slog.Logger
