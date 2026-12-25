@@ -74,13 +74,6 @@ export const TOOL_SPECS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "auth_open",
-    description: "Open a visible isolated browser window for manual user login so credentials never pass through LLM context (Tier C).",
-    riskTier: "C",
-    annotations: { readOnlyHint: false, destructiveHint: true },
-    inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
-  },
-  {
     name: "close",
     description: "Close the isolated browser context and discard ephemeral profile state.",
     riskTier: "A",
@@ -475,11 +468,6 @@ export function createPlaywrightServer({
       case "console": {
         const items = consoleErrors.splice(0, 100);
         return okText(JSON.stringify({ errors: items }));
-      }
-      case "auth_open": {
-        const check = validateTargetURL(args.url, policy);
-        if (!check.ok) return errText(`auth_open blocked: ${check.reason}`);
-        return errText("auth_open requires local interactive desktop confirmation before launching a visible login window.");
       }
       case "close": {
         await closeBrowser();

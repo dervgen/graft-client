@@ -46,7 +46,7 @@ test("every IPC route in electron/main.ts matches a registered LocalAPIServer ro
 test("preload.ts exposes every ipcMain.handle channel in main.ts", () => {
   const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
   const preloadTS = fs.readFileSync(path.join(desktopDir, "electron/preload.ts"), "utf8");
-  const handled = [...mainTS.matchAll(/ipcMain\.handle\(\s*"(graft:[^"]+)"/g)].map((m) => m[1]);
+  const handled = [...mainTS.matchAll(/(?:ipcMain\.handle|handleIPC)\(\s*"(graft:[^"]+)"/g)].map((m) => m[1]);
   assert.ok(handled.length >= 15, `expected >= 15 IPC handlers, found ${handled.length}`);
   for (const ch of handled) {
     assert.ok(preloadTS.includes(`"${ch}"`), `preload.ts must expose IPC channel ${ch}`);

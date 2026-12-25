@@ -83,3 +83,5 @@ release:
     echo "Release binaries ready in dist/ (sign manifest with: go run ./scripts/sign_release.go sign ...)"
 
 check: ssot-check fmt-check vet lint test-race build-all hygiene
+
+check-all: check desktop-check ext-check playwright-test

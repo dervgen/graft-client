@@ -15,7 +15,7 @@
     "lint:css": "stylelint \"src/**/*.css\"",
     "check": "node test/check-no-tecton.mjs",
     "test:ui": "vitest run",
-    "test": "node --test test/*.test.mjs && pnpm run test:ui",
+    "test": "pnpm run build:electron && node --test test/*.test.mjs && pnpm run test:ui",
     "start": "electron ."
   },
   "dependencies": {

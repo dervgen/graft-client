@@ -57,9 +57,10 @@ test("playwright stdio server handles initialize, tools/list, policy blocks, and
 
     const list = await srv.send("tools/list", {});
     const names = list.result.tools.map((t) => t.name);
-    for (const want of ["navigate", "snapshot", "interact", "screenshot", "console", "auth_open", "close"]) {
+    for (const want of ["navigate", "snapshot", "interact", "screenshot", "console", "close"]) {
       assert.ok(names.includes(want), `missing tool ${want}`);
     }
+    assert.ok(!names.includes("auth_open"), "retired auth_open stub must not be advertised in tools/list");
 
     const blockedGemini = await srv.send("tools/call", {
       name: "navigate",
@@ -74,19 +75,12 @@ test("playwright stdio server handles initialize, tools/list, policy blocks, and
     });
     assert.equal(blockedIMDS.result.isError, true);
 
-    const blockedAuth = await srv.send("tools/call", {
-      name: "auth_open",
-      arguments: { url: "https://gemini.google.com" },
-    });
-    assert.equal(blockedAuth.result.isError, true);
-    assert.match(blockedAuth.result.content[0].text, /auth_open blocked/i);
-
-    const confirmAuth = await srv.send("tools/call", {
+    const retiredAuth = await srv.send("tools/call", {
       name: "auth_open",
       arguments: { url: "http://127.0.0.1:8080/login" },
     });
-    assert.equal(confirmAuth.result.isError, true);
-    assert.match(confirmAuth.result.content[0].text, /interactive desktop confirmation/i);
+    assert.equal(retiredAuth.result.isError, true);
+    assert.match(retiredAuth.result.content[0].text, /unknown tool/i);
 
     const noPageInteract = await srv.send("tools/call", {
       name: "interact",
