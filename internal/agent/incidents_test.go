@@ -118,13 +118,14 @@ func TestCorruptSQLiteQuarantineAndJSONLFallbackRing(t *testing.T) {
 }
 
 func TestTrackBackgroundTaskRedactionRestartReconcileAndProductionHook(t *testing.T) {
-	now := time.Date(2026, 12, 25, 4, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	stateDir := t.TempDir()
 	logsDir := t.TempDir()
 	st, degraded, err := OpenIncidentStore(stateDir, logsDir, func() time.Time { return now })
 	if err != nil || degraded {
 		t.Fatalf("OpenIncidentStore: degraded=%v err=%v", degraded, err)
 	}
+	defer func() { _ = st.Close() }()
 	red := telemetry.NewRedactor()
 	customSecret := "super_opaque_custom_secret_xyz987"
 	red.RegisterSecret(customSecret)
