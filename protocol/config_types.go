@@ -3,7 +3,7 @@ package protocol
 import (
 	"time"
 
-	"github.com/dervgen/graft-common/envelope"
+	"github.com/dervgen/solum/core/envelope"
 )
 
 // Shared local audit/log retention bounds enforced by both graft-client and graft-server.

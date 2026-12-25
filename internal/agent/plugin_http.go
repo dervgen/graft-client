@@ -17,9 +17,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/graft-common/envelope"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/redact"
+	solummcp "github.com/dervgen/solum/mcp"
+	solummcpclient "github.com/dervgen/solum/mcp/client"
 )
 
 func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOnly bool) (net.Conn, error) {
@@ -59,7 +61,7 @@ func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOn
 }
 
 const (
-	pluginProtocolVersion = "2025-03-26"
+	pluginProtocolVersion = solummcp.ProtocolVersion20260126
 	maxPluginHTTPRedirect = 3
 )
 
@@ -212,7 +214,7 @@ type pluginHTTPClient struct {
 	deps       *DependencyTracker
 	timeout    time.Duration
 	client     *http.Client
-	redactor   *telemetry.Redactor
+	redactor   *redact.Redactor
 
 	sessMu    sync.RWMutex
 	sessionID string
@@ -220,7 +222,7 @@ type pluginHTTPClient struct {
 	nextID    atomic.Int64
 }
 
-func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, redactor *telemetry.Redactor, oauthStore *PluginOAuthStore, deps *DependencyTracker) (*pluginHTTPClient, error) {
+func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, redactor *redact.Redactor, oauthStore *PluginOAuthStore, deps *DependencyTracker) (*pluginHTTPClient, error) {
 	u, err := ValidatePluginURL(cfg.URL, cfg.AllowedOrigins)
 	if err != nil {
 		return nil, err
@@ -303,6 +305,28 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 }
 
 func (c *pluginHTTPClient) stderrTail() string { return "" }
+
+// WatchListChanged subscribes to Streamable HTTP SSE notifications/tools/list_changed
+// using solum/mcp/client and invokes onChanged whenever the remote MCP plugin refreshes
+// its active tool catalog (supporting ForgeKit Core-12 dynamic profile activation).
+func (c *pluginHTTPClient) WatchListChanged(ctx context.Context, maxTools int, onChanged func([]solummcp.Tool)) error {
+	if c == nil || c.endpoint == nil {
+		return errors.New("plugin_http: client not initialized")
+	}
+	allowLoopback := isLoopbackHost(c.endpoint.Hostname())
+	cli, err := solummcpclient.NewHTTPClient(solummcpclient.HTTPOptions{
+		EndpointURL:       c.endpoint.String(),
+		ClientName:        "graft-agent",
+		ProtocolVersion:   pluginProtocolVersion,
+		HTTPClient:        c.client,
+		AllowLoopbackHTTP: allowLoopback,
+		MaxTools:          maxTools,
+	})
+	if err != nil {
+		return err
+	}
+	return cli.WatchNotifications(ctx, onChanged)
+}
 
 func (c *pluginHTTPClient) setSessionID(sid string) {
 	sid = strings.TrimSpace(sid)

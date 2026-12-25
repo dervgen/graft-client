@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 type stubLeaseForker struct {
@@ -398,8 +398,8 @@ func TestStrictLeaseHandleProtectsStatelessWorkspaces(t *testing.T) {
 		t.Fatalf("strict fork failed: %s", forkRes.Text)
 	}
 
-	// Verify telemetry.Redactor does NOT scrub lease_handle before returning to the caller.
-	redacted := telemetry.NewRedactor().RedactString(forkRes.Text)
+	// Verify redact.Redactor does NOT scrub lease_handle before returning to the caller.
+	redacted := redact.NewRedactor().RedactString(forkRes.Text)
 	var body map[string]any
 	if err := json.Unmarshal([]byte(redacted), &body); err != nil {
 		t.Fatalf("unmarshal redacted fork response: %v", err)

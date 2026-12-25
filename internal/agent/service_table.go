@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -84,7 +84,7 @@ type ServiceTable struct {
 	services map[string]*managedService
 	reserved int
 	maxCount int
-	redactor *telemetry.Redactor
+	redactor *redact.Redactor
 }
 
 // NewServiceTable creates a ServiceTable bounded to maxCount concurrent services.
@@ -95,12 +95,12 @@ func NewServiceTable(maxCount int) *ServiceTable {
 	return &ServiceTable{
 		services: make(map[string]*managedService),
 		maxCount: maxCount,
-		redactor: telemetry.NewRedactor(),
+		redactor: redact.NewRedactor(),
 	}
 }
 
 // SetRedactor overrides the redactor used by ReadLogs.
-func (t *ServiceTable) SetRedactor(r *telemetry.Redactor) {
+func (t *ServiceTable) SetRedactor(r *redact.Redactor) {
 	t.mu.Lock()
 	t.redactor = r
 	t.mu.Unlock()

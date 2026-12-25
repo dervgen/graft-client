@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/diskfree"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/diskfree"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -47,7 +47,7 @@ type IncidentStore struct {
 	degraded        bool
 	memAcked        map[string]bool
 	ingestedRingIDs map[string]bool
-	redactor        *telemetry.Redactor
+	redactor        *redact.Redactor
 	diskCheckFn     func(dir string) (uint64, error)
 }
 
@@ -66,7 +66,7 @@ func OpenIncidentStore(stateDir, logsDir string, now func() time.Time) (*Inciden
 		now:             now,
 		memAcked:        make(map[string]bool),
 		ingestedRingIDs: make(map[string]bool),
-		redactor:        telemetry.NewRedactor(),
+		redactor:        redact.NewRedactor(),
 		diskCheckFn:     diskfree.AvailableBytes,
 	}
 	if strings.TrimSpace(logsDir) == "" {
@@ -107,15 +107,15 @@ func NewIncidentStoreWithDB(db *sql.DB, stateDir string, now func() time.Time) *
 		now:             now,
 		memAcked:        make(map[string]bool),
 		ingestedRingIDs: make(map[string]bool),
-		redactor:        telemetry.NewRedactor(),
+		redactor:        redact.NewRedactor(),
 		diskCheckFn:     diskfree.AvailableBytes,
 	}
 	st.IngestFallbackRing()
 	return st
 }
 
-// SetRedactor attaches a shared telemetry.Redactor used to scrub background task details.
-func (s *IncidentStore) SetRedactor(r *telemetry.Redactor) {
+// SetRedactor attaches a shared redact.Redactor used to scrub background task details.
+func (s *IncidentStore) SetRedactor(r *redact.Redactor) {
 	if s == nil || r == nil {
 		return
 	}
@@ -576,7 +576,7 @@ func (s *IncidentStore) TrackBackgroundTask(taskID, callID, tool, status, detail
 	}
 	if detail != "" {
 		if red == nil {
-			red = telemetry.NewRedactor()
+			red = redact.NewRedactor()
 		}
 		detail = red.RedactString(detail)
 		detail = truncateHeadWithSuffixUTF8(detail, bgTaskDetailMaxBytes, "...")

@@ -21,9 +21,9 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/deviceauth"
-	"github.com/dervgen/graft-common/httpx"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/deviceauth"
+	"github.com/dervgen/solum/core/httpx"
 )
 
 // LocalAPIServer serves the loopback-only authenticated HTTP API consumed by the

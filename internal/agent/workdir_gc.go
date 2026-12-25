@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/gitx"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/gitx"
 )
 
 const (

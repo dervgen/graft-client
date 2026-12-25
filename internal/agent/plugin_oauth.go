@@ -21,9 +21,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/envelope"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -137,7 +137,7 @@ type oauthRefreshCall struct {
 type PluginOAuthStore struct {
 	dir        string
 	keyPath    string
-	redactor   *telemetry.Redactor
+	redactor   *redact.Redactor
 	now        func() time.Time
 	httpClient *http.Client
 
@@ -147,7 +147,7 @@ type PluginOAuthStore struct {
 }
 
 // NewPluginOAuthStore creates a local encrypted OAuth token store under <dataDir>/plugin-oauth.
-func NewPluginOAuthStore(dataDir string, redactor *telemetry.Redactor) (*PluginOAuthStore, error) {
+func NewPluginOAuthStore(dataDir string, redactor *redact.Redactor) (*PluginOAuthStore, error) {
 	base := strings.TrimSpace(dataDir)
 	if base == "" {
 		base = DefaultDataDir()
@@ -792,7 +792,7 @@ func isTerminalOAuthError(err error) bool {
 	return false
 }
 
-func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint string, form url.Values, redactor *telemetry.Redactor) (oauthTokenResponse, error) {
+func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint string, form url.Values, redactor *redact.Redactor) (oauthTokenResponse, error) {
 	if _, err := ValidatePluginURL(tokenEndpoint, nil); err != nil {
 		return oauthTokenResponse{}, err
 	}

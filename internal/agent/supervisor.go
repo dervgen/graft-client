@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -71,7 +71,7 @@ type SupervisorConfig struct {
 	HangTimeout            time.Duration
 	BeaconInterval         time.Duration
 	HTTPClient             *http.Client
-	Redactor               *telemetry.Redactor
+	Redactor               *redact.Redactor
 	Logger                 *slog.Logger
 	Now                    func() time.Time
 }

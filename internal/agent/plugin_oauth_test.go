@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestPluginOAuthStoreEncryptedPersistenceAndRedaction(t *testing.T) {
 	dir := t.TempDir()
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	store, err := NewPluginOAuthStore(dir, red)
 	if err != nil {
 		t.Fatalf("NewPluginOAuthStore: %v", err)
@@ -319,7 +319,7 @@ func TestPluginOAuthLoginDCRSingleflight401RefreshAndLogout(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	store, err := NewPluginOAuthStore(dir, red)
 	if err != nil {
 		t.Fatalf("NewPluginOAuthStore: %v", err)
@@ -480,7 +480,7 @@ func TestPluginOAuthHardeningSSRFMixUpTransientAndFailedTokenDedup(t *testing.T)
 	}))
 	defer ts.Close()
 
-	store, err := NewPluginOAuthStore(t.TempDir(), telemetry.NewRedactor())
+	store, err := NewPluginOAuthStore(t.TempDir(), redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewPluginOAuthStore: %v", err)
 	}

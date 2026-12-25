@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestSQLiteConcurrentRaceStress(t *testing.T) {
@@ -20,7 +20,7 @@ func TestSQLiteConcurrentRaceStress(t *testing.T) {
 	st, err := NewActivityStore(dir, LoggingConfig{
 		RetentionDays: 30,
 		PayloadMode:   "preview",
-	}, telemetry.NewRedactor())
+	}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestSQLiteReadOnlyCorruptAndBusyFaultInjection(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, auditDBFileName), []byte("not a valid sqlite database header"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, telemetry.NewRedactor())
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, redact.NewRedactor())
 		if err != nil {
 			t.Fatalf("expected NewActivityStore to quarantine corrupt DB and recover, got %v", err)
 		}
@@ -195,7 +195,7 @@ func TestSQLiteReadOnlyCorruptAndBusyFaultInjection(t *testing.T) {
 
 	t.Run("busy_timeout_recovery_and_deadline_error", func(t *testing.T) {
 		dir := t.TempDir()
-		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, telemetry.NewRedactor())
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, redact.NewRedactor())
 		if err != nil {
 			t.Fatalf("NewActivityStore: %v", err)
 		}
@@ -283,7 +283,7 @@ func TestSQLiteRealQuestionMarkDirAndPermissions(t *testing.T) {
 		t.Skip("NTFS forbids '?' in directory names")
 	}
 	dir := filepath.Join(t.TempDir(), "dir#1?a=%20x")
-	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, telemetry.NewRedactor())
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore on special URI dir: %v", err)
 	}

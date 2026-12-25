@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -107,7 +107,7 @@ type ExecutorConfig struct {
 	Capabilities              CapabilityPolicy
 	RemoteRunner              RemoteRunnerBridge
 	Logger                    *slog.Logger
-	Metrics                   *telemetry.Metrics
+	Metrics                   *metrics.Metrics
 	MaxMode                   workspace.PermissionMode
 	DataDir                   string
 	GomodCacheDir             string

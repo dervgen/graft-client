@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -171,7 +171,7 @@ func TestPlan0013_RemoteExecSemIndependentAndPreflightOnlyGuard(t *testing.T) {
 	if err := reg.Register(ws); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	m := telemetry.NewMetrics()
+	m := metrics.NewMetrics()
 	m.ExecSlotsInUse.Set(0)
 	spyGH := &spyGitHubListBridge{}
 	execSvc, err := NewExecutor(ExecutorConfig{

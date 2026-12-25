@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 // TestHelperMCPStdioServer acts as an in-process mock MCP stdio plugin subprocess.
@@ -107,7 +107,7 @@ func TestPluginHostEndToEndSubprocess(t *testing.T) {
 		t.Fatalf("valid plugin id rejected: %v", err)
 	}
 
-	host := NewPluginHost(telemetry.NewRedactor())
+	host := NewPluginHost(redact.NewRedactor())
 	defer host.Close()
 
 	descs, err := host.startWithExtraEnv(context.Background(), "mock", PluginConfig{
@@ -151,7 +151,7 @@ func TestPluginHostEndToEndSubprocess(t *testing.T) {
 	// 4. ToolsExecutorAdapter enforces ordered deny & fail-closed ask rules before dispatching.
 	adapter := &ToolsExecutorAdapter{
 		PluginHost:  host,
-		Redactor:    telemetry.NewRedactor(),
+		Redactor:    redact.NewRedactor(),
 		SandboxKind: protocol.SandboxLinuxBwrap,
 		Permissions: []PermissionRule{
 			{Action: "ext_mock_*", Resource: "*", Effect: EffectDeny},

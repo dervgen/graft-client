@@ -13,9 +13,9 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestIncidentStoreCoalesceACKAndTaskReconciliation(t *testing.T) {
@@ -126,7 +126,7 @@ func TestTrackBackgroundTaskRedactionRestartReconcileAndProductionHook(t *testin
 		t.Fatalf("OpenIncidentStore: degraded=%v err=%v", degraded, err)
 	}
 	defer func() { _ = st.Close() }()
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	customSecret := "super_opaque_custom_secret_xyz987"
 	red.RegisterSecret(customSecret)
 	st.SetRedactor(red)

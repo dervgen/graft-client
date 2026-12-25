@@ -184,7 +184,7 @@
       "license": "MIT",
       "default_max_tier": "B",
       "timeout_seconds": 180,
-      "max_tools": 24,
+      "max_tools": 64,
       "command_candidates": ["node.exe", "node"],
       "args_template": ["<path-to-@dervgen/forgekit-mcp-server>/dist/cli.js", "--transport", "stdio", "--mode", "headless"],
       "allowed_env_keys": ["FORGEKIT_MCP_READ_ONLY", "FORGEKIT_GATEWAY_URL", "FORGEKIT_SAFE_ROOT"],

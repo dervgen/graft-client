@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/envelope"
 )
 
 func TestConfigSyncPanicAckUsesRejectedStatus(t *testing.T) {

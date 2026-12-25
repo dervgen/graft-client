@@ -14,8 +14,8 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/nodelabels"
+	"github.com/dervgen/solum/core/atomicfile"
 )
 
 // ProjectConfig registers a local repository exposed to graft-console strictly by alias.
@@ -48,17 +48,7 @@ type LoggingConfig struct {
 	Level         string `json:"level,omitempty"`          // "debug" | "info" (default) | "warn" | "error"
 }
 
-// AutoUpdateConfig controls background signed self-updates for graft-agent.
-// Auto-update is enabled by default ("apply") on daemon/service release builds and can be
-// opted out locally via "notify", "off", or the GRAFT_AUTO_UPDATE environment variable.
-type AutoUpdateConfig struct {
-	Mode               string `json:"mode,omitempty"`                 // "apply" (default) | "notify" | "off"
-	Track              string `json:"track,omitempty"`                // "stable" (default) | "canary"
-	ManifestURL        string `json:"manifest_url,omitempty"`         // optional HTTPS override
-	CheckIntervalHours int    `json:"check_interval_hours,omitempty"` // default 6 (1..168)
-	MaintenanceWindow  string `json:"maintenance_window,omitempty"`   // optional local "HH:MM-HH:MM"
-	AllowPrerelease    bool   `json:"allow_prerelease,omitempty"`     // stable defaults false; canary always allows
-}
+// AutoUpdateConfig is aliased to github.com/dervgen/solum/updater.AutoUpdateConfig in updater_solum.go.
 
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.

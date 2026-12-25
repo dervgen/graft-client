@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const bugreportMaxLogLines = 200
@@ -44,7 +44,7 @@ type BugreportResult struct {
 	OutPath  string
 }
 
-func scrubBugText(raw string, homeDir string, red *telemetry.Redactor) string {
+func scrubBugText(raw string, homeDir string, red *redact.Redactor) string {
 	s := raw
 	if red != nil {
 		s = red.RedactString(s)
@@ -114,7 +114,7 @@ func GenerateBugreport(in BugreportInput) (BugreportResult, error) {
 	now := time.Now().UTC()
 	id := fmt.Sprintf("BUG-%s-%s", now.Format("20060102"), hex.EncodeToString(randBuf[:]))
 
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	for _, s := range in.ExtraSecrets {
 		if strings.TrimSpace(s) != "" {
 			red.RegisterSecret(s)

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/deviceauth"
 )
 
 // UpdateStatus returns the latest supervisor auto-update status snapshot (if enabled).

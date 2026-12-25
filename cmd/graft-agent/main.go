@@ -33,12 +33,12 @@ import (
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/nodelabels"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/deviceauth"
+	"github.com/dervgen/solum/core/redact"
 )
 
 var (
@@ -182,8 +182,8 @@ func hasBinary(name string) bool {
 	return err == nil
 }
 
-func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, *telemetry.Redactor, error) {
-	red := telemetry.NewRedactor()
+func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, *redact.Redactor, error) {
+	red := redact.NewRedactor()
 	for _, s := range extraSecrets {
 		if strings.TrimSpace(s) != "" {
 			red.RegisterSecret(s)

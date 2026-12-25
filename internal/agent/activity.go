@@ -21,8 +21,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/trace"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -125,7 +126,7 @@ type ActivityStore struct {
 	opsPath       string
 	logPath       string
 	cfg           LoggingConfig
-	redactor      *telemetry.Redactor
+	redactor      *redact.Redactor
 	now           func() time.Time
 	lastPrunedAt  time.Time
 	pruneInFlight atomic.Bool
@@ -157,14 +158,14 @@ func normalizeLoggingConfig(cfg LoggingConfig) LoggingConfig {
 }
 
 // NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
-func NewActivityStore(dir string, cfg LoggingConfig, redactor *telemetry.Redactor) (*ActivityStore, error) {
+func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) (*ActivityStore, error) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
 		return nil, errors.New("agent: logs directory is required")
 	}
 	cfg = normalizeLoggingConfig(cfg)
 	if redactor == nil {
-		redactor = telemetry.NewRedactor()
+		redactor = redact.NewRedactor()
 	}
 	if err := os.MkdirAll(cleanDir, 0o700); err != nil {
 		return nil, fmt.Errorf("agent: create logs dir %q: %w", cleanDir, err)
@@ -413,7 +414,7 @@ func (s *ActivityStore) sanitizeString(raw string, maxBytes int) string {
 }
 
 // ExtractArgvPreview extracts a redacted argv string from tool call arguments.
-func ExtractArgvPreview(args map[string]any, redactor *telemetry.Redactor) string {
+func ExtractArgvPreview(args map[string]any, redactor *redact.Redactor) string {
 	if args == nil {
 		return ""
 	}
@@ -445,7 +446,7 @@ func ExtractArgvPreview(args map[string]any, redactor *telemetry.Redactor) strin
 }
 
 // FormatArgsPreview serializes redacted tool arguments up to maxBytes.
-func FormatArgsPreview(args map[string]any, redactor *telemetry.Redactor, maxBytes int) string {
+func FormatArgsPreview(args map[string]any, redactor *redact.Redactor, maxBytes int) string {
 	if len(args) == 0 || maxBytes <= 0 {
 		return ""
 	}
@@ -479,13 +480,13 @@ func (s *ActivityStore) sanitizeOperationRecord(rec OperationRecord) OperationRe
 		rec.AccessedPaths[i] = s.sanitizeString(rec.AccessedPaths[i], 512)
 	}
 	rec.SessionID = s.sanitizeString(rec.SessionID, 128)
-	cleanAttr, _ := telemetry.SanitizeAttribution(telemetry.Attribution{
+	cleanAttr, _ := trace.SanitizeAttribution(trace.Attribution{
 		ClientSessionID: rec.ClientSessionID,
 		ParentSessionID: rec.ParentSessionID,
 		SubAgentID:      rec.SubAgentID,
 		SubAgentRole:    rec.SubAgentRole,
-		Source:          telemetry.AttributionSource(rec.AttributionSource),
-	}, telemetry.AttributionSource(rec.AttributionSource))
+		Source:          trace.AttributionSource(rec.AttributionSource),
+	}, trace.AttributionSource(rec.AttributionSource))
 	rec.ClientSessionID = cleanAttr.ClientSessionID
 	rec.ParentSessionID = cleanAttr.ParentSessionID
 	rec.SubAgentID = cleanAttr.SubAgentID
@@ -1242,7 +1243,7 @@ func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, 
 // NewLogHandler returns a slog.Handler that writes redacted logs to agent.log
 // and optionally mirrors human-readable text logs to mirror (e.g. os.Stdout).
 func (s *ActivityStore) NewLogHandler(mirror io.Writer) slog.Handler {
-	lvl := telemetry.ParseLogLevel(s.cfg.Level)
+	lvl := trace.ParseLogLevel(s.cfg.Level)
 	var mirrorHandler slog.Handler
 	if mirror != nil {
 		mirrorHandler = slog.NewTextHandler(mirror, &slog.HandlerOptions{Level: lvl})
@@ -1268,7 +1269,7 @@ func (h *activityLogHandler) Enabled(_ context.Context, level slog.Level) bool {
 
 func (h *activityLogHandler) sanitizeValue(key string, v slog.Value) any {
 	v = v.Resolve()
-	if telemetry.IsSensitiveKey(key) {
+	if redact.IsSensitiveKey(key) {
 		return "[REDACTED]"
 	}
 	switch v.Kind() {
@@ -1307,7 +1308,7 @@ func (h *activityLogHandler) sanitizeValue(key string, v slog.Value) any {
 
 func (h *activityLogHandler) sanitizeMirrorAttr(a slog.Attr) slog.Attr {
 	v := a.Value.Resolve()
-	if telemetry.IsSensitiveKey(a.Key) {
+	if redact.IsSensitiveKey(a.Key) {
 		return slog.String(a.Key, "[REDACTED]")
 	}
 	switch v.Kind() {
@@ -1336,10 +1337,10 @@ func (h *activityLogHandler) sanitizeMirrorAttr(a slog.Attr) slog.Attr {
 func (h *activityLogHandler) Handle(ctx context.Context, rec slog.Record) error {
 	attrs := make(map[string]any)
 	ctxAttrs := make([]slog.Attr, 0, 6)
-	if sid := telemetry.SessionFromContext(ctx); sid != "" {
+	if sid := trace.SessionFromContext(ctx); sid != "" {
 		ctxAttrs = append(ctxAttrs, slog.String("session_id", sid))
 	}
-	if attr, ok := telemetry.AttributionFromContext(ctx); ok {
+	if attr, ok := trace.AttributionFromContext(ctx); ok {
 		if attr.ClientSessionID != "" {
 			ctxAttrs = append(ctxAttrs, slog.String("client_session_id", attr.ClientSessionID))
 		}

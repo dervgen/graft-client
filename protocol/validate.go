@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dervgen/graft-common/deviceauth"
+	"github.com/dervgen/solum/core/deviceauth"
 )
 
 var (

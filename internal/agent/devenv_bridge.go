@@ -18,11 +18,11 @@ import (
 
 	"github.com/dervgen/graft-client/internal/devenv"
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/configspec"
-	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/envelope"
 )
 
 const (

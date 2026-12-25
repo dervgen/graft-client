@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/gitx"
+	"github.com/dervgen/solum/core/gitx"
 )
 
 func initTestGitRepo(t *testing.T) (repoDir, sha1 string) {

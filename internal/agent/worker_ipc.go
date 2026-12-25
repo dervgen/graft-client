@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -120,11 +120,11 @@ type RedactedStderrRing struct {
 	mu       sync.Mutex
 	buf      []byte
 	max      int
-	redactor *telemetry.Redactor
+	redactor *redact.Redactor
 }
 
 // NewRedactedStderrRing creates a bounded stderr ring buffer.
-func NewRedactedStderrRing(maxBytes int, redactor *telemetry.Redactor) *RedactedStderrRing {
+func NewRedactedStderrRing(maxBytes int, redactor *redact.Redactor) *RedactedStderrRing {
 	if maxBytes <= 0 {
 		maxBytes = WorkerStderrRingBytes
 	}

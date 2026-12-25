@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-common/httpx"
+	"github.com/dervgen/solum/core/httpx"
 )
 
 const maxWorkdirAPIJSONBytes = 64 << 10

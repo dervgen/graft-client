@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-common/gitx"
+	"github.com/dervgen/solum/core/gitx"
 )
 
 // StorageBackendKind identifies the host-side isolation/materialization strategy
