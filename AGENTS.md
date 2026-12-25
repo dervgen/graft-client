@@ -49,6 +49,7 @@
 
 ```bash
 just check            # ssot-check, fmt-check, vet, lint, test-race, build-all, hygiene
+just check-all        # full polyglot gate: check + desktop-check + ext-check + playwright-test
 just desktop-check    # desktop pnpm frozen install, lint, typecheck, check-no-tecton, css-classes, design-tokens, build, test
 just ext-check        # Chrome MV3 unit tests (incl. design-tokens) + validate.mjs drift check
 just playwright-test  # plugins/playwright policy & server tests

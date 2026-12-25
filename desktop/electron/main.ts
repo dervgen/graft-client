@@ -5,6 +5,14 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
+import {
+  isAllowedIPCSenderURL,
+  isLoopbackHost,
+  isSafeExternalURL,
+  isValidDaemonSocketPath,
+  parseLoopbackOrigin,
+  resolveSafeDevServerURL,
+} from "./security";
 
 let agentProc: ChildProcessWithoutNullStreams | null = null;
 let attachedToExternalDaemon = false;
@@ -25,6 +33,7 @@ let standalonePaired = false;
 let standaloneTunnelState = "stopped";
 let standaloneTunnelRunning = false;
 let trayPollTimer: NodeJS.Timeout | null = null;
+let activeDevOrigin: string | null = null;
 
 function resolveAgentBinary(): string {
   if (process.env.GRAFT_AGENT_BIN && process.env.GRAFT_AGENT_BIN.trim()) {
@@ -36,49 +45,6 @@ function resolveAgentBinary(): string {
     return bundled;
   }
   return exe;
-}
-
-function parseLoopbackOrigin(addr: string): string | null {
-  const trimmed = addr.trim();
-  if (
-    !trimmed ||
-    /\s/.test(trimmed) ||
-    trimmed.includes("@") ||
-    trimmed.includes("/") ||
-    trimmed.includes("\\") ||
-    trimmed.includes("?") ||
-    trimmed.includes("#")
-  ) {
-    return null;
-  }
-  const m = trimmed.match(/^(\[[^\]]+\]|[^:]+):([0-9]{1,5})$/);
-  if (!m) return null;
-  const port = Number(m[2]);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  const rawHost = m[1].replace(/^\[|\]$/g, "").toLowerCase();
-  // Reject alternate IPv4 literals (hex/octal/decimal/shorthand) while allowing canonical 127.0.0.1, localhost, and IPv6 loopback.
-  if (rawHost !== "127.0.0.1" && rawHost !== "localhost") {
-    try {
-      const u = new URL(`http://${trimmed}`);
-      if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) return null;
-      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-      if (host !== "::1") return null;
-      return u.origin;
-    } catch {
-      return null;
-    }
-  }
-  try {
-    const u = new URL(`http://${trimmed}`);
-    if (u.username || u.password || u.pathname !== "/" || u.search || u.hash) return null;
-    return u.origin;
-  } catch {
-    return null;
-  }
-}
-
-function isLoopbackHost(addr: string): boolean {
-  return parseLoopbackOrigin(addr) !== null;
 }
 
 function candidateDaemonInfoPaths(): string[] {
@@ -161,7 +127,11 @@ async function tryAttachRunningDaemon(): Promise<boolean> {
         });
         statusCode = resp.status;
         bodyText = await resp.text();
-      } else if (parsed.socket && process.platform !== "win32" && fs.existsSync(parsed.socket)) {
+      } else if (
+        parsed.socket &&
+        isValidDaemonSocketPath(parsed.socket, process.platform) &&
+        (process.platform === "win32" || fs.existsSync(parsed.socket))
+      ) {
         sockPath = parsed.socket;
         const res = await httpRequestOverSocket(sockPath, "GET", "/local/v1/status", parsed.token ?? "");
         statusCode = res.status;
@@ -430,6 +400,7 @@ async function callLocalAPI(
         ...extraHeaders,
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(15_000),
     });
     ok = resp.ok;
     status = resp.status;
@@ -459,25 +430,20 @@ async function callLocalAPI(
   return parsed;
 }
 
-function isSafeExternalURL(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return null;
+function assertAuthorizedIPC(ev: Electron.IpcMainInvokeEvent): void {
+  if (!isAllowedIPCSenderURL(ev.senderFrame?.url, activeDevOrigin)) {
+    throw new Error("Unauthorized IPC sender origin");
   }
-  try {
-    const u = new URL(trimmed);
-    if (u.username || u.password || u.hash) return null;
-    if (u.protocol === "https:") return u.toString();
-    if (u.protocol === "http:") {
-      const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-      if (host === "localhost" || host === "127.0.0.1" || host === "::1") return u.toString();
-    }
-    return null;
-  } catch {
-    return null;
-  }
+}
+
+function handleIPC<Args extends unknown[]>(
+  channel: string,
+  handler: (ev: Electron.IpcMainInvokeEvent, ...args: Args) => unknown,
+): void {
+  ipcMain.handle(channel, (ev, ...args) => {
+    assertAuthorizedIPC(ev);
+    return handler(ev, ...(args as Args));
+  });
 }
 
 function stopStandaloneTrayPoll(): void {
@@ -513,21 +479,21 @@ function startStandaloneTrayPoll(): void {
 }
 
 function registerIPC(): void {
-  ipcMain.handle("graft:getStatus", () => callLocalAPI("GET", "/local/v1/status"));
-  ipcMain.handle("graft:daemonUp", () => callLocalAPI("POST", "/local/v1/up"));
-  ipcMain.handle("graft:daemonDown", () => callLocalAPI("POST", "/local/v1/down"));
-  ipcMain.handle("graft:daemonReload", () => callLocalAPI("POST", "/local/v1/reload"));
-  ipcMain.handle("graft:listApprovals", () => callLocalAPI("GET", "/local/v1/approvals"));
-  ipcMain.handle("graft:decideApproval", (_ev, id: string, decision: "allow" | "deny") =>
+  handleIPC("graft:getStatus", () => callLocalAPI("GET", "/local/v1/status"));
+  handleIPC("graft:daemonUp", () => callLocalAPI("POST", "/local/v1/up"));
+  handleIPC("graft:daemonDown", () => callLocalAPI("POST", "/local/v1/down"));
+  handleIPC("graft:daemonReload", () => callLocalAPI("POST", "/local/v1/reload"));
+  handleIPC("graft:listApprovals", () => callLocalAPI("GET", "/local/v1/approvals"));
+  handleIPC("graft:decideApproval", (_ev, id: string, decision: "allow" | "deny") =>
     callLocalAPI("POST", `/local/v1/approvals/${encodeURIComponent(id)}/decide`, { decision }),
   );
-  ipcMain.handle("graft:listConfigProposals", (_ev, status?: string) => {
+  handleIPC("graft:listConfigProposals", (_ev, status?: string) => {
     const qs = new URLSearchParams();
     if (status && status.trim()) qs.set("status", status.trim());
     const query = qs.toString();
     return callLocalAPI("GET", query ? `/local/v1/proposals?${query}` : "/local/v1/proposals");
   });
-  ipcMain.handle(
+  handleIPC(
     "graft:decideConfigProposal",
     (_ev, id: string, decision: "approve" | "reject", operatorToken: string) => {
       if (typeof operatorToken !== "string" || !operatorToken.trim()) {
@@ -541,33 +507,33 @@ function registerIPC(): void {
       );
     },
   );
-  ipcMain.handle("graft:runNetcheck", () => callLocalAPI("GET", "/local/v1/netcheck"));
-  ipcMain.handle("graft:generateBugreport", () => callLocalAPI("POST", "/local/v1/bugreport"));
-  ipcMain.handle("graft:startPairing", (_ev, input?: unknown) =>
+  handleIPC("graft:runNetcheck", () => callLocalAPI("GET", "/local/v1/netcheck"));
+  handleIPC("graft:generateBugreport", () => callLocalAPI("POST", "/local/v1/bugreport"));
+  handleIPC("graft:startPairing", (_ev, input?: unknown) =>
     callLocalAPI("POST", "/local/v1/pair/start", input ?? {}),
   );
-  ipcMain.handle("graft:pairWithAuthKey", (_ev, input: unknown) =>
+  handleIPC("graft:pairWithAuthKey", (_ev, input: unknown) =>
     callLocalAPI("POST", "/local/v1/pair/auth-key", input),
   );
-  ipcMain.handle("graft:getPairingStatus", () => callLocalAPI("GET", "/local/v1/pair/status"));
-  ipcMain.handle("graft:cancelPairing", () => callLocalAPI("POST", "/local/v1/pair/cancel"));
-  ipcMain.handle("graft:rotateToken", () => callLocalAPI("POST", "/local/v1/auth/rotate"));
-  ipcMain.handle("graft:logout", async () => {
+  handleIPC("graft:getPairingStatus", () => callLocalAPI("GET", "/local/v1/pair/status"));
+  handleIPC("graft:cancelPairing", () => callLocalAPI("POST", "/local/v1/pair/cancel"));
+  handleIPC("graft:rotateToken", () => callLocalAPI("POST", "/local/v1/auth/rotate"));
+  handleIPC("graft:logout", async () => {
     const res = await callLocalAPI("POST", "/local/v1/logout");
     await refreshStandaloneTrayState();
     return res;
   });
-  ipcMain.handle("graft:startTunnel", async () => {
+  handleIPC("graft:startTunnel", async () => {
     const res = await callLocalAPI("POST", "/local/v1/tunnel/start");
     await refreshStandaloneTrayState();
     return res;
   });
-  ipcMain.handle("graft:stopTunnel", async () => {
+  handleIPC("graft:stopTunnel", async () => {
     const res = await callLocalAPI("POST", "/local/v1/tunnel/stop");
     await refreshStandaloneTrayState();
     return res;
   });
-  ipcMain.handle("graft:openExternalURL", async (_ev, rawURL: string) => {
+  handleIPC("graft:openExternalURL", async (_ev, rawURL: string) => {
     if (typeof rawURL !== "string") {
       throw new Error("Invalid URL");
     }
@@ -578,40 +544,40 @@ function registerIPC(): void {
     await shell.openExternal(safeURL);
     return { ok: true };
   });
-  ipcMain.handle("graft:getConfig", () => callLocalAPI("GET", "/local/v1/config"));
-  ipcMain.handle("graft:saveConfig", (_ev, cfg: unknown) => callLocalAPI("PUT", "/local/v1/config", cfg));
-  ipcMain.handle("graft:checkUpdate", () => callLocalAPI("POST", "/local/v1/update/check"));
-  ipcMain.handle("graft:applyUpdate", () => callLocalAPI("POST", "/local/v1/update/apply"));
-  ipcMain.handle("graft:checkProject", (_ev, dirPath: string) =>
+  handleIPC("graft:getConfig", () => callLocalAPI("GET", "/local/v1/config"));
+  handleIPC("graft:saveConfig", (_ev, cfg: unknown) => callLocalAPI("PUT", "/local/v1/config", cfg));
+  handleIPC("graft:checkUpdate", () => callLocalAPI("POST", "/local/v1/update/check"));
+  handleIPC("graft:applyUpdate", () => callLocalAPI("POST", "/local/v1/update/apply"));
+  handleIPC("graft:checkProject", (_ev, dirPath: string) =>
     callLocalAPI("POST", "/local/v1/projects/check", { path: dirPath }),
   );
-  ipcMain.handle("graft:listGitAccounts", () => callLocalAPI("GET", "/local/v1/git-accounts"));
-  ipcMain.handle("graft:addGitAccount", (_ev, input: unknown) =>
+  handleIPC("graft:listGitAccounts", () => callLocalAPI("GET", "/local/v1/git-accounts"));
+  handleIPC("graft:addGitAccount", (_ev, input: unknown) =>
     callLocalAPI("POST", "/local/v1/git-accounts", input),
   );
-  ipcMain.handle("graft:verifyGitAccount", (_ev, id: string) =>
+  handleIPC("graft:verifyGitAccount", (_ev, id: string) =>
     callLocalAPI("POST", `/local/v1/git-accounts/${encodeURIComponent(id)}/verify`),
   );
-  ipcMain.handle("graft:deleteGitAccount", (_ev, id: string) =>
+  handleIPC("graft:deleteGitAccount", (_ev, id: string) =>
     callLocalAPI("DELETE", `/local/v1/git-accounts/${encodeURIComponent(id)}`),
   );
-  ipcMain.handle("graft:listPlugins", () => callLocalAPI("GET", "/local/v1/plugins"));
-  ipcMain.handle("graft:addPluginPreset", (_ev, id: string, input?: { auth_mode?: string }) =>
+  handleIPC("graft:listPlugins", () => callLocalAPI("GET", "/local/v1/plugins"));
+  handleIPC("graft:addPluginPreset", (_ev, id: string, input?: { auth_mode?: string }) =>
     callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/add`, input ?? {}),
   );
-  ipcMain.handle("graft:togglePlugin", (_ev, id: string, enabled: boolean) =>
+  handleIPC("graft:togglePlugin", (_ev, id: string, enabled: boolean) =>
     callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/toggle`, { enabled }),
   );
-  ipcMain.handle("graft:loginPluginOAuth", (_ev, id: string) =>
+  handleIPC("graft:loginPluginOAuth", (_ev, id: string) =>
     callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/oauth/login`, {}),
   );
-  ipcMain.handle("graft:logoutPluginOAuth", (_ev, id: string) =>
+  handleIPC("graft:logoutPluginOAuth", (_ev, id: string) =>
     callLocalAPI("POST", `/local/v1/plugins/${encodeURIComponent(id)}/oauth/logout`, {}),
   );
-  ipcMain.handle("graft:removePlugin", (_ev, id: string) =>
+  handleIPC("graft:removePlugin", (_ev, id: string) =>
     callLocalAPI("DELETE", `/local/v1/plugins/${encodeURIComponent(id)}`),
   );
-  ipcMain.handle(
+  handleIPC(
     "graft:listOperations",
     (_ev, params?: { limit?: number; tool?: string; status?: string; session_id?: string; q?: string }) => {
       const qs = new URLSearchParams();
@@ -624,8 +590,8 @@ function registerIPC(): void {
       return callLocalAPI("GET", `/local/v1/operations${query ? `?${query}` : ""}`);
     },
   );
-  ipcMain.handle("graft:clearOperations", () => callLocalAPI("DELETE", "/local/v1/operations"));
-  ipcMain.handle(
+  handleIPC("graft:clearOperations", () => callLocalAPI("DELETE", "/local/v1/operations"));
+  handleIPC(
     "graft:listSessions",
     (_ev, params?: { limit?: number; workspace_id?: string; repo?: string; status?: string }) => {
       const qs = new URLSearchParams();
@@ -637,7 +603,7 @@ function registerIPC(): void {
       return callLocalAPI("GET", `/local/v1/sessions${query ? `?${query}` : ""}`);
     },
   );
-  ipcMain.handle(
+  handleIPC(
     "graft:listCommands",
     (_ev, params?: { limit?: number; session_id?: string; workspace_id?: string; status?: string; q?: string }) => {
       const qs = new URLSearchParams();
@@ -650,7 +616,7 @@ function registerIPC(): void {
       return callLocalAPI("GET", `/local/v1/commands${query ? `?${query}` : ""}`);
     },
   );
-  ipcMain.handle(
+  handleIPC(
     "graft:listFiles",
     (_ev, params?: { limit?: number; session_id?: string; workspace_id?: string; path?: string; kind?: string }) => {
       const qs = new URLSearchParams();
@@ -663,7 +629,7 @@ function registerIPC(): void {
       return callLocalAPI("GET", `/local/v1/files${query ? `?${query}` : ""}`);
     },
   );
-  ipcMain.handle(
+  handleIPC(
     "graft:listPRs",
     (_ev, params?: { limit?: number; session_id?: string; workspace_id?: string; repo?: string; status?: string }) => {
       const qs = new URLSearchParams();
@@ -676,7 +642,7 @@ function registerIPC(): void {
       return callLocalAPI("GET", `/local/v1/prs${query ? `?${query}` : ""}`);
     },
   );
-  ipcMain.handle("graft:listLogs", (_ev, params?: { limit?: number; level?: string; q?: string }) => {
+  handleIPC("graft:listLogs", (_ev, params?: { limit?: number; level?: string; q?: string }) => {
     const qs = new URLSearchParams();
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.level) qs.set("level", params.level);
@@ -684,8 +650,8 @@ function registerIPC(): void {
     const query = qs.toString();
     return callLocalAPI("GET", `/local/v1/logs${query ? `?${query}` : ""}`);
   });
-  ipcMain.handle("graft:clearLogs", () => callLocalAPI("DELETE", "/local/v1/logs"));
-  ipcMain.handle("graft:pickDirectory", async () => {
+  handleIPC("graft:clearLogs", () => callLocalAPI("DELETE", "/local/v1/logs"));
+  handleIPC("graft:pickDirectory", async () => {
     const opts = { properties: ["openDirectory"] as ("openDirectory")[] };
     const res = mainWin && !mainWin.isDestroyed() ? await dialog.showOpenDialog(mainWin, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
@@ -849,10 +815,12 @@ async function createWindow(): Promise<void> {
   mainWin.webContents.on("will-navigate", (ev) => ev.preventDefault());
   mainWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
-  const devURL = process.env.VITE_DEV_SERVER_URL;
+  const devURL = resolveSafeDevServerURL(process.env.VITE_DEV_SERVER_URL, app.isPackaged);
   if (devURL) {
+    activeDevOrigin = new URL(devURL).origin;
     await mainWin.loadURL(devURL);
   } else {
+    activeDevOrigin = null;
     await mainWin.loadFile(path.join(__dirname, "..", "dist", "index.html"));
   }
 }

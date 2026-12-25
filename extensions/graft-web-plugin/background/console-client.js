@@ -61,7 +61,7 @@
   const TIER_RANK = { A: 1, B: 2, C: 3 };
 
   function effectiveRiskTierForAgent(toolName, baseTier, sandboxTier) {
-    if (toolName === "github_merge_pr" || toolName === "colab_apply") {
+    if (toolName === "github_merge_pr" || toolName === "colab_apply" || toolName === "package_publish") {
       return "C";
     }
     const safeBase = typeof baseTier === "string" && VALID_TIERS.has(baseTier) ? baseTier : "C";

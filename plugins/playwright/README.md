@@ -9,8 +9,9 @@ Standalone optional MCP stdio plugin for `graft-agent`, keeping the core Go `gra
 - `interact` — `click` / `fill` / `select` / `press` (supports `credential_ref` env var injection so passwords stay out of LLM prompts)
 - `screenshot` — isolated page or selector capture capped at `max_image_bytes` (default `1.5 MiB`, hard ceiling `2 MiB`)
 - `console` — redacted console errors
-- `auth_open` — Tier C manual interactive login (credentials/cookies never sent to `graft-agent`, `graft-console`, or Gemini)
 - `close` — tears down browser context and ephemeral profile
+
+> Note: Interactive headful login (`auth_open`) is intentionally not exposed in the stdio MCP catalog until interactive desktop confirmation is wired; use `interact` with `credential_ref` against local test origins instead.
 
 ## Security Boundaries
 
