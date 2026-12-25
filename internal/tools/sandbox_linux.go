@@ -14,6 +14,7 @@ import (
 
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primaryMount string, roDeps []ReadOnlyDepMount, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
@@ -31,6 +32,7 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 		if cfg.ManagedToolchainProvider != nil {
 			managedDirs, managedPaths = cfg.ManagedToolchainProvider()
 		}
+		omitTmpfsSize := !workspace.BwrapSupportsTmpfsSize(bwrapPath)
 		sbOpts := SandboxOptions{
 			WSRoot:               wsRoot,
 			DataDir:              cfg.DataDir,
@@ -43,6 +45,7 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 			ManagedPathDirs:      managedPaths,
 			AllowedCommands:      cfg.AllowedCommands,
 			TmpfsMaxBytes:        cfg.SandboxTmpfsBytes,
+			OmitTmpfsSize:        omitTmpfsSize,
 			Argv:                 argv,
 		}
 		if workdirSpec != nil && len(workdirSpec.Mounts) > 0 {
@@ -223,7 +226,12 @@ func ProbeSandboxGoToolchain(ctx context.Context) (ok bool, skip bool, msg strin
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	bwrapArgs, argErr := buildBwrapArgsWithCommands(tmpDir, "", nil, []string{"go"}, []string{"go", "version"})
+	bwrapArgs, argErr := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot:          tmpDir,
+		AllowedCommands: []string{"go"},
+		Argv:            []string{"go", "version"},
+		OmitTmpfsSize:   !workspace.BwrapSupportsTmpfsSize(bwrapPath),
+	})
 	if argErr != nil {
 		return false, false, fmt.Sprintf("bwrap go probe preparation failed: %v", argErr)
 	}

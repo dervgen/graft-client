@@ -57,18 +57,39 @@ type PluginSupervisor struct {
 	logger     *slog.Logger
 	now        func() time.Time
 	onIncident func(kind, summary, detail string)
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
 	mu         sync.Mutex
 	entries    map[string]*pluginSuperEntry
 }
 
 // NewPluginSupervisor wraps host with supervised restart and dependency health tracking.
 func NewPluginSupervisor(host *PluginHost, deps *DependencyTracker, logger *slog.Logger) *PluginSupervisor {
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &PluginSupervisor{
-		host:    host,
-		deps:    deps,
-		logger:  logger,
-		now:     func() time.Time { return time.Now().UTC() },
-		entries: make(map[string]*pluginSuperEntry),
+		host:       host,
+		deps:       deps,
+		logger:     logger,
+		now:        func() time.Time { return time.Now().UTC() },
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+		entries:    make(map[string]*pluginSuperEntry),
+	}
+}
+
+// Close cancels the supervisor lifecycle context and stops all tracked plugin timers.
+func (s *PluginSupervisor) Close() {
+	if s.baseCancel != nil {
+		s.baseCancel()
+	}
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.entries))
+	for id := range s.entries {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		s.Stop(id)
 	}
 }
 
@@ -232,9 +253,16 @@ func (s *PluginSupervisor) ReportFailure(ctx context.Context, id string, err err
 		e.pendingTimer.Stop()
 	}
 	cfg := e.cfg
+	baseCtx := s.baseCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	e.pendingTimer = time.AfterFunc(delay, func() {
+		if baseCtx.Err() != nil {
+			return
+		}
 		safeCall("plugin_restart:"+id, s.logger, nil, func() {
-			rCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			rCtx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 			defer cancel()
 			_, _ = s.startOnce(rCtx, id, cfg)
 		})

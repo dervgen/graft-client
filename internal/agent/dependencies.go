@@ -63,6 +63,8 @@ type DependencyTracker struct {
 
 	debounceMu    sync.Mutex
 	debounceTimer *time.Timer
+	stopped       bool
+	deltaWG       sync.WaitGroup
 	healthTracker *HealthTracker
 }
 
@@ -91,14 +93,17 @@ func (t *DependencyTracker) SetDeltaHandler(fn func()) {
 	t.mu.Unlock()
 }
 
-// Stop cancels any pending debounce timer.
+// Stop cancels any pending debounce timer, prevents new delta timers from arming,
+// and waits for any in-flight delta callback to finish.
 func (t *DependencyTracker) Stop() {
 	t.debounceMu.Lock()
+	t.stopped = true
 	if t.debounceTimer != nil {
 		t.debounceTimer.Stop()
 		t.debounceTimer = nil
 	}
 	t.debounceMu.Unlock()
+	t.deltaWG.Wait()
 }
 
 func (t *DependencyTracker) triggerDelta(prev, next protocol.DependencyHealth, existed bool) {
@@ -118,10 +123,23 @@ func (t *DependencyTracker) triggerDelta(prev, next protocol.DependencyHealth, e
 	}
 	t.debounceMu.Lock()
 	defer t.debounceMu.Unlock()
+	if t.stopped {
+		return
+	}
 	if t.debounceTimer != nil {
 		t.debounceTimer.Stop()
 	}
-	t.debounceTimer = time.AfterFunc(depDeltaDebounce, fn)
+	t.debounceTimer = time.AfterFunc(depDeltaDebounce, func() {
+		t.debounceMu.Lock()
+		if t.stopped {
+			t.debounceMu.Unlock()
+			return
+		}
+		t.deltaWG.Add(1)
+		t.debounceMu.Unlock()
+		defer t.deltaWG.Done()
+		fn()
+	})
 }
 
 // RecordSuccess transitions key to status=ok and clears failure counters.

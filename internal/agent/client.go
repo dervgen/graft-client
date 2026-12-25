@@ -116,6 +116,7 @@ type Runner struct {
 	incidentPendingFn    func() int
 	workerStatusFn       func() *protocol.WorkerStatus
 	hwCache              *HardwareCache
+	runCtx               context.Context
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -794,7 +795,7 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		return nil, errors.New("agent: LocalExecutor is required")
 	}
 	if version == "" {
-		version = "1.3.1-dev"
+		version = "dev"
 	}
 	cfg.ConsoleURL = consoleURL
 	slots := cfg.MaxExecConcurrency
@@ -825,7 +826,16 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 	r.deps.SetHealthTracker(r.healthTracker)
 	r.deps.SetDeltaHandler(func() {
 		safeCall("dep_delta_hb", r.logger, r.panicCallback(), func() {
-			hbCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			r.mu.Lock()
+			base := r.runCtx
+			r.mu.Unlock()
+			if base == nil {
+				base = context.Background()
+			}
+			if base.Err() != nil {
+				return
+			}
+			hbCtx, cancel := context.WithTimeout(base, 10*time.Second)
 			defer cancel()
 			r.sendHeartbeat(hbCtx)
 		})
@@ -1023,6 +1033,9 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 // with jittered exponential backoff and read-idle watchdog protection.
 func (r *Runner) Run(ctx context.Context) error {
 	runCtx, runCancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	r.runCtx = runCtx
+	r.mu.Unlock()
 	hbDone := make(chan struct{})
 	safeGo("heartbeat_loop", r.logger, r.panicCallback(), func() {
 		defer close(hbDone)
@@ -1512,7 +1525,8 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	streamCtx, streamCancel := context.WithCancel(ctx)
 	defer streamCancel()
 
-	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, r.cfg.ConsoleURL+"/api/v1/agent/stream", nil)
+	consoleURL := r.cfgSnapshot().ConsoleURL
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, consoleURL+"/api/v1/agent/stream", nil)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -1556,7 +1570,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	r.setStreamState("online")
 	defer r.setStreamState("connecting")
 	if r.logger != nil {
-		r.logger.InfoContext(ctx, "connected to graft-console", "console_url", r.cfg.ConsoleURL, "sandbox_tier", string(r.exec.SandboxTier()))
+		r.logger.InfoContext(ctx, "connected to graft-console", "console_url", consoleURL, "sandbox_tier", string(r.exec.SandboxTier()))
 	}
 
 	clk := r.getClock()
@@ -1566,7 +1580,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 	wdDone := make(chan struct{})
 	var wdTimeout atomic.Int64
 	wdTimeout.Store(int64(r.getWatchdogTimeout()))
-	go func() {
+	safeGo("sse_watchdog", r.logger, r.panicCallback(), func() {
 		defer close(wdDone)
 		timer := clk.NewTimer(time.Duration(wdTimeout.Load()))
 		defer timer.Stop()
@@ -1611,7 +1625,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				timer.Reset(curWD - elapsed)
 			}
 		}
-	}()
+	})
 	defer func() {
 		streamCancel()
 		<-wdDone
@@ -1997,7 +2011,13 @@ func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallReq
 		SubAgentRole:    call.SubAgentRole,
 		Source:          telemetry.AttributionSource(call.AttributionSource),
 	})
-	callCtx, cancel := context.WithCancel(parentCtx)
+	var callCtx context.Context
+	var cancel context.CancelFunc
+	if call.DeadlineUnixMS > 0 {
+		callCtx, cancel = context.WithDeadline(parentCtx, time.UnixMilli(call.DeadlineUnixMS))
+	} else {
+		callCtx, cancel = context.WithCancel(parentCtx)
+	}
 	r.mu.Lock()
 	if _, exists := r.inFlight[call.CallID]; exists {
 		r.mu.Unlock()

@@ -258,11 +258,10 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 	} else {
 		// Isolate writable forks via --local --no-hardlinks so edits never leak into source.
 		// Run with Dir=wsBase so a deleted inherited process cwd never breaks git clone helpers.
-		cloneCfg := append(gitx.SafeBaseArgs(), "-c", "protocol.file.allow=always")
 		cloneOpts := gitx.Options{
-			ConfigArgs:  cloneCfg,
-			StdoutLimit: gitOutputLimitBytes,
-			StderrLimit: gitOutputLimitBytes,
+			AllowLocalFileProtocol: true,
+			StdoutLimit:            gitOutputLimitBytes,
+			StderrLimit:            gitOutputLimitBytes,
 		}
 		if filepath.IsAbs(wsBase) && filepath.IsAbs(srcRoot) {
 			cloneOpts.Dir = wsBase

@@ -566,18 +566,20 @@ func TestBwrapSandboxInjectsUserAndOSRelease(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("linux-only bwrap integration test")
 	}
-	if _, err := exec.LookPath("bwrap"); err != nil {
+	bwrapBin, err := exec.LookPath("bwrap")
+	if err != nil {
 		t.Skip("bwrap not installed")
 	}
+	omitSize := !workspace.BwrapSupportsTmpfsSize(bwrapBin)
 	wsDir := t.TempDir()
 	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
-		WSRoot: wsDir,
-		Argv:   []string{"env"},
+		WSRoot:        wsDir,
+		OmitTmpfsSize: omitSize,
+		Argv:          []string{"env"},
 	})
 	if err != nil {
 		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
 	}
-	bwrapBin, _ := exec.LookPath("bwrap")
 	out, err := exec.Command(bwrapBin, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("bwrap env failed: %v\n%s", err, string(out))
@@ -590,8 +592,9 @@ func TestBwrapSandboxInjectsUserAndOSRelease(t *testing.T) {
 	}
 	if _, statErr := os.Stat("/etc/os-release"); statErr == nil {
 		osArgs, argErr := BuildBwrapArgsWithOptions(SandboxOptions{
-			WSRoot: wsDir,
-			Argv:   []string{"ls", "/etc/os-release"},
+			WSRoot:        wsDir,
+			OmitTmpfsSize: omitSize,
+			Argv:          []string{"ls", "/etc/os-release"},
 		})
 		if argErr != nil {
 			t.Fatal(argErr)

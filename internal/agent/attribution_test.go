@@ -148,15 +148,16 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		_ = v1DB.Close()
 		t.Fatalf("insert v1 migration row: %v", err)
 	}
+	legacyTS := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
 	if _, err := v1DB.Exec(`
 INSERT INTO sessions (session_id, agent_id, workspace_id, repo, status, started_at, last_active_at, op_count)
-VALUES ('mcp_legacy', 'ag_1', 'ws_1', 'demo', 'active', '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z', 1)`); err != nil {
+VALUES ('mcp_legacy', 'ag_1', 'ws_1', 'demo', 'active', ?, ?, 1)`, legacyTS, legacyTS); err != nil {
 		_ = v1DB.Close()
 		t.Fatalf("insert legacy session: %v", err)
 	}
 	if _, err := v1DB.Exec(`
 INSERT INTO operations (id, session_id, call_id, agent_id, workspace_id, repo, event, tool, status, created_at)
-VALUES ('op_legacy', 'mcp_legacy', 'call_legacy', 'ag_1', 'ws_1', 'demo', 'tool_call', 'list_files', 'completed', '2026-12-22T00:00:00Z')`); err != nil {
+VALUES ('op_legacy', 'mcp_legacy', 'call_legacy', 'ag_1', 'ws_1', 'demo', 'tool_call', 'list_files', 'completed', ?)`, legacyTS); err != nil {
 		_ = v1DB.Close()
 		t.Fatalf("insert legacy operation: %v", err)
 	}

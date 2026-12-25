@@ -15,6 +15,7 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/graft-common/nodelabels"
 )
 
 // ProjectConfig registers a local repository exposed to graft-console strictly by alias.
@@ -425,7 +426,7 @@ func ValidateConfig(cfg Config) error {
 			return fmt.Errorf("agent: project %q: %w", alias, err)
 		}
 	}
-	if _, err := SanitizeUserNodeLabels(cfg.NodeLabels); err != nil {
+	if _, err := nodelabels.SanitizeUserLabels(cfg.NodeLabels); err != nil {
 		return fmt.Errorf("agent: %w", err)
 	}
 	return nil
