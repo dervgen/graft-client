@@ -50,7 +50,7 @@ flowchart LR
 | **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`、纯 Go `pion/webrtc/v4` 直连查看器，支持查询与本人手动清理）。提供单进程守护 `daemon`、OS 用户服务 `service`、无头 `--auth-key-file`/`--ephemeral` 接入、`auth rotate`、`netcheck`/`bugreport`、`update`、配置、审计与日志查看。 |
 | **`desktop/`（Electron 桌面端）** | 可选 | Node `22+`、`pnpm 10+` | 零 Tecton 本地管理界面（强制 `contextIsolation` + `sandbox` + CSP `connect-src 'none'`），内置 **Account & Tunnel Session** 卡片（Device Code 浏览器配对/重配、`gkey1_*` 无头接入、独立隧道连接/断开、Token 轮换与二次确认登出），优先接管运行中 `graft-agent daemon`（支持 loopback/Unix Socket `/watch` SSE、暂停/恢复、登出停隧道与重配热重启、热重载、10 项健康警告横幅与 `EffectAsk` 审批弹窗；退出时不关闭外部 daemon），无守护时自动回退拉起 `ui-api`。 |
 | **`extensions/graft-web-plugin/`（Chrome MV3）** | 可选 | Chrome `114+` | 零构建伴生 Side Panel，提供 `Review`/`Ask`/`Auto`/`Turbo` 四档弹窗确认与中英双语时间线（零 RPC/`fetch`/`XHR` 拦截）。 |
-| **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | Node / `uvx` / Python（按需） | 独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 17 项社区预设，默认全关。 |
+| **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | Node / `uvx` / Python（按需） | 独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 18 项社区预设（共 19 项），默认全关。 |
 | **`protocol/`** | 内置 | Go stdlib | 开放线协议契约（`contract.json`、`tools.json`、`plugin_tools.go`），与 `graft-server` 保持同步。 |
 | **`skills/graft-client-install/`** | 内置 | Antigravity | 供 Antigravity 直接执行跨平台安装、自检、隔离演示与配对的官方 Skill。 |
 | **`scripts/demo_mock_console.go`** | 内置 | Go stdlib | 仅绑定 `127.0.0.1` 的模拟 `graft-console`，零外部服务器完成端到端安装与演示。 |

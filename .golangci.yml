@@ -15,4 +15,6 @@ linters:
     - nolintlint
     - nosprintfhostport
     - reassign
+    - rowserrcheck
+    - sqlclosecheck
     - unconvert

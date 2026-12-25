@@ -36,8 +36,8 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   assert.equal(i18n.resolveLocale("zh-CN", "en-US"), "zh-CN");
   assert.equal(i18n.resolveLocale("en", "zh-CN"), "en");
 
-  assert.equal(i18n.t("zh-CN", "tiersHeading", { count: 37 }), "权限分档（37 个工具）");
-  assert.equal(i18n.t("en", "tiersHeading", { count: 37 }), "Permission Tiers (37 tools)");
+  assert.equal(i18n.t("zh-CN", "tiersHeading", { count: 51 }), "权限分档（51 个工具）");
+  assert.equal(i18n.t("en", "tiersHeading", { count: 51 }), "Permission Tiers (51 tools)");
   assert.equal(i18n.t("en", "nonexistent_key"), "nonexistent_key");
   assert.equal(i18n.t("unknown-locale", "statusOn"), "Active");
   assert.equal(i18n.t("zh-CN", "nonexistent_key"), "nonexistent_key");

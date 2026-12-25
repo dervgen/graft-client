@@ -330,7 +330,11 @@ LIMIT ?`, limit)
 				}
 				out = append(out, inc)
 			}
-			return out
+			if rErr := rows.Err(); rErr == nil {
+				return out
+			} else {
+				slog.Warn("agent: iterate pending incidents failed", "error", rErr)
+			}
 		}
 		s.degraded = true
 	}
@@ -422,7 +426,11 @@ LIMIT ?`, limit)
 				}
 				out = append(out, inc)
 			}
-			return out
+			if rErr := rows.Err(); rErr == nil {
+				return out
+			} else {
+				slog.Warn("agent: iterate recent incidents failed", "error", rErr)
+			}
 		}
 	}
 	return ReadIncidentRing(s.fallbackPath, limit)
@@ -477,13 +485,21 @@ func (s *IncidentStore) ReconcileLostTasks(runningNow []string) int {
 		taskID, callID, tool string
 	}
 	var lost []staleTask
-	for rows.Next() {
-		var t staleTask
-		if sErr := rows.Scan(&t.taskID, &t.callID, &t.tool); sErr == nil && !active[t.taskID] {
-			lost = append(lost, t)
+	var rowsErr error
+	func() {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var t staleTask
+			if sErr := rows.Scan(&t.taskID, &t.callID, &t.tool); sErr == nil && !active[t.taskID] {
+				lost = append(lost, t)
+			}
 		}
+		rowsErr = rows.Err()
+	}()
+	if rowsErr != nil {
+		slog.Warn("agent: iterate running background_tasks failed", "error", rowsErr)
+		return 0
 	}
-	_ = rows.Close()
 
 	nowStr := formatSQLiteTime(s.now().UTC())
 	for _, t := range lost {
