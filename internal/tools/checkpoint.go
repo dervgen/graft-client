@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +22,8 @@ import (
 const (
 	maxCheckpointsPerWorkspace = 16
 	checkpointRefPrefix        = "refs/graft/checkpoints/"
+	checkpointGitStdoutLimit   = 8 << 20
+	checkpointGitStderrLimit   = 64 << 10
 )
 
 // CheckpointRecord summarizes a lightweight Git tree snapshot taken before a
@@ -52,40 +54,33 @@ func NewCheckpointStore() *CheckpointStore {
 }
 
 func runGitSafeBytes(ctx context.Context, dir string, extraEnv []string, stdin []byte, args ...string) ([]byte, error) {
-	fullArgs := append(gitx.SafeBaseArgs(), args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	cmd.Dir = dir
-	env := append([]string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=/dev/null",
-		"LC_ALL=C",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_ATTR_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0",
-	}, extraEnv...)
-	for _, k := range []string{"SystemRoot", "SystemDrive", "TEMP", "TMP", "TMPDIR", "PATHEXT", "COMSPEC"} {
-		if v := os.Getenv(k); v != "" {
-			env = append(env, k+"="+v)
-		}
-	}
-	cmd.Env = env
-	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	var stdinRdr io.Reader
 	if len(stdin) > 0 {
-		cmd.Stdin = bytes.NewReader(stdin)
+		stdinRdr = bytes.NewReader(stdin)
 	}
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+	res, err := gitx.Run(ctx, gitx.Options{
+		Dir:              dir,
+		ExtraEnv:         extraEnv,
+		Stdin:            stdinRdr,
+		StdoutLimit:      checkpointGitStdoutLimit,
+		StderrLimit:      checkpointGitStderrLimit,
+		CancelOnOverflow: true,
+		WaitDelay:        3 * time.Second,
+	}, args...)
+	if err != nil {
+		if res.Truncated {
+			return nil, fmt.Errorf("git %s: output exceeded %d byte limit: %w", strings.Join(args, " "), checkpointGitStdoutLimit, err)
+		}
+		msg := strings.TrimSpace(res.Stderr)
 		if msg == "" {
-			msg = strings.TrimSpace(stdout.String())
+			msg = strings.TrimSpace(res.Stdout)
 		}
 		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, msg)
 	}
-	return stdout.Bytes(), nil
+	if res.Truncated {
+		return nil, fmt.Errorf("git %s: output exceeded %d byte limit", strings.Join(args, " "), checkpointGitStdoutLimit)
+	}
+	return []byte(res.Stdout), nil
 }
 
 func runGitSafe(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {

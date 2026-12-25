@@ -174,6 +174,23 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 		t.Fatalf("run_check(tool=jq) = %+v, want E_CATEGORY_DENIED", catErr)
 	}
 
+	// D-04: run_check blocks make/just/task and '=' variable overrides, guiding users to run_recipe.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"make_var_override", map[string]any{"workspace_id": "ws_dev", "tool": "make", "targets": []any{"SHELL=/bin/sh", "all"}}},
+		{"make_plain", map[string]any{"workspace_id": "ws_dev", "tool": "make", "targets": []any{"check"}}},
+		{"just_runner", map[string]any{"workspace_id": "ws_dev", "tool": "just", "targets": []any{"check"}}},
+		{"task_runner", map[string]any{"workspace_id": "ws_dev", "tool": "task", "targets": []any{"lint"}}},
+		{"generic_eq_target", map[string]any{"workspace_id": "ws_dev", "tool": "go", "targets": []any{"GOFLAGS=evil"}}},
+	} {
+		r := execSvc.Execute(context.Background(), "run_check", tc.args, workspace.ModeExec)
+		if !r.IsError || r.Telemetry.ErrorCode != ErrCodeInvalidParams || !strings.Contains(r.Text, "run_recipe") {
+			t.Fatalf("run_check(%s) = %+v, want E_INVALID_PARAMS mentioning run_recipe", tc.name, r)
+		}
+	}
+
 	// run_recipe rejects undeclared recipes and leading dashes.
 	badRecipe := execSvc.Execute(context.Background(), "run_recipe", map[string]any{
 		"workspace_id": "ws_dev", "runner": "just", "recipe": "not-declared",

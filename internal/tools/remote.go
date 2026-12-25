@@ -289,6 +289,11 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 	if waitSec == 0 {
 		task.markDetachedIfRunning()
 	}
+	callID, ctxTool := CallMetaFromContext(ctx)
+	if ctxTool == "" {
+		ctxTool = "ssh_exec"
+	}
+	e.tasks.trackRunning(task, callID, ctxTool)
 	slotOwned = false
 	go func() {
 		defer e.tasks.finishWG(task)
@@ -675,6 +680,11 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 	if waitSec == 0 {
 		task.markDetachedIfRunning()
 	}
+	callID, ctxTool := CallMetaFromContext(ctx)
+	if ctxTool == "" {
+		ctxTool = "colab_exec"
+	}
+	e.tasks.trackRunning(task, callID, ctxTool)
 	slotOwned = false
 	go func() {
 		defer e.tasks.finishWG(task)

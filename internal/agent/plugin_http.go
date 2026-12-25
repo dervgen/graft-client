@@ -165,7 +165,7 @@ func isBlockedPluginHost(host string) bool {
 	case "gemini.google.com", "bard.google.com", "metadata.google.internal", "metadata.goog":
 		return true
 	}
-	if strings.HasSuffix(h, ".gemini.google.com") || strings.HasSuffix(h, ".metadata.google.internal") {
+	if strings.HasSuffix(h, ".gemini.google.com") || strings.HasSuffix(h, ".bard.google.com") || strings.HasSuffix(h, ".metadata.google.internal") {
 		return true
 	}
 	if strings.HasPrefix(h, "oauth-redirect") && strings.HasSuffix(h, ".googleusercontent.com") {

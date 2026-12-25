@@ -23,6 +23,7 @@ import (
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/deviceauth"
 	"github.com/dervgen/graft-common/httpx"
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 // LocalAPIServer serves the loopback-only authenticated HTTP API consumed by the
@@ -41,6 +42,7 @@ type LocalAPIServer struct {
 	oauthLoginBusy  map[string]bool
 	actMu           sync.RWMutex
 	activity        *ActivityStore
+	incidents       *IncidentStore
 	daemon          *DaemonController
 	pairing         *PairingManager
 	tunnel          *TunnelManager
@@ -82,12 +84,34 @@ func (s *LocalAPIServer) SetWorkerRestartHandler(fn func() error) {
 	s.actMu.Unlock()
 }
 
+// SetIncidentStore attaches the SQLite-backed IncidentStore serving GET /local/v1/incidents.
+func (s *LocalAPIServer) SetIncidentStore(store *IncidentStore) {
+	s.actMu.Lock()
+	s.incidents = store
+	s.actMu.Unlock()
+}
+
+func (s *LocalAPIServer) getIncidents() *IncidentStore {
+	s.actMu.RLock()
+	st := s.incidents
+	s.actMu.RUnlock()
+	return st
+}
+
 func (s *LocalAPIServer) handleIncidents(w http.ResponseWriter, r *http.Request) {
 	limit := 30
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
 			limit = n
 		}
+	}
+	if inc := s.getIncidents(); inc != nil {
+		items := inc.List(limit)
+		if items == nil {
+			items = []protocol.AgentIncident{}
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"incidents": items})
+		return
 	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
@@ -96,6 +120,9 @@ func (s *LocalAPIServer) handleIncidents(w http.ResponseWriter, r *http.Request)
 	}
 	stateDir := filepath.Join(cfg.DataDir, "state")
 	items := ReadIncidentRing(filepath.Join(stateDir, incidentFallbackFileName), limit)
+	if items == nil {
+		items = []protocol.AgentIncident{}
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"incidents": items})
 }
 
@@ -810,11 +837,32 @@ func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	tok, _ := LoadToken(cfg.TokenFile)
+	extraSecrets := []string{tok}
+	if s.gitStore != nil {
+		extraSecrets = append(extraSecrets, s.gitStore.SecretsForRedaction()...)
+	}
 	tier := DetectDefaultSandboxTier(cfg.AllowUnsandboxed, s.hasBwrap)
 	var warnings []string
 	var nc *NetcheckReport
+	deps := make(map[string]any)
+	var liveRunner *Runner
 	if dc := s.getDaemon(); dc != nil {
 		warnings = dc.Snapshot().HealthWarnings
+		liveRunner = dc.Runner()
+	} else if tm := s.getTunnel(); tm != nil {
+		tm.mu.Lock()
+		liveRunner = tm.runner
+		tm.mu.Unlock()
+	}
+	if liveRunner != nil {
+		if liveTok := liveRunner.getToken(); liveTok != "" && liveTok != tok {
+			extraSecrets = append(extraSecrets, liveTok)
+		}
+		if dt := liveRunner.Dependencies(); dt != nil {
+			for k, v := range dt.Snapshot() {
+				deps[k] = v
+			}
+		}
 	}
 	if r.URL.Query().Get("netcheck") != "0" && strings.TrimSpace(cfg.ConsoleURL) != "" {
 		rep := RunNetcheck(r.Context(), NetcheckOptions{
@@ -825,6 +873,20 @@ func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request)
 		})
 		nc = &rep
 		warnings = protocol.SanitizeHealthCodes(append(warnings, rep.Warnings...))
+		if _, exists := deps[toolspec.DomainConsoleHTTP]; !exists {
+			status := "ok"
+			if !rep.Healthz.OK {
+				status = "down"
+			} else if !rep.Meta.OK || !rep.SSE.OK {
+				status = "degraded"
+			}
+			deps[toolspec.DomainConsoleHTTP] = map[string]any{
+				"status":     status,
+				"healthz_ok": rep.Healthz.OK,
+				"meta_ok":    rep.Meta.OK,
+				"sse_ok":     rep.SSE.OK,
+			}
+		}
 	}
 	var recent []OperationRecord
 	logsDir := DefaultLogsDir(cfg)
@@ -834,6 +896,10 @@ func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request)
 		}
 		logsDir = act.Dir()
 	}
+	var incidentsPath string
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		incidentsPath = filepath.Join(cfg.DataDir, "state", incidentFallbackFileName)
+	}
 	res, err := GenerateBugreport(BugreportInput{
 		Config:        cfg,
 		ClientVersion: s.version,
@@ -842,7 +908,9 @@ func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request)
 		Warnings:      warnings,
 		RecentCalls:   recent,
 		LogPath:       filepath.Join(logsDir, "agent.log"),
-		ExtraSecrets:  []string{tok},
+		IncidentsPath: incidentsPath,
+		Dependencies:  deps,
+		ExtraSecrets:  extraSecrets,
 	})
 	if err != nil {
 		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "bugreport_failed", err.Error())

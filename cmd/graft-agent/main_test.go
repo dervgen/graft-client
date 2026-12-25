@@ -120,12 +120,69 @@ func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
 		t.Fatalf("unexpected status json: %+v", parsed)
 	}
 
-	// doctor outputs core diagnostics and standalone Electron fallback.
+	// doctor outputs core diagnostics, 8/8 bridges incl. gitlab, and standalone Electron fallback.
 	docOut, err := captureStdout(t, func() error {
 		return cmdDoctor([]string{"--config", cfgPath})
 	})
-	if err != nil || !strings.Contains(docOut, "sandbox_tier=") || !strings.Contains(docOut, "electron_ui=") {
+	if err != nil || !strings.Contains(docOut, "sandbox_tier=") || !strings.Contains(docOut, "electron_ui=") ||
+		!strings.Contains(docOut, "/8 (") || !strings.Contains(docOut, "gitlab=") {
 		t.Fatalf("cmdDoctor = (%q, %v)", docOut, err)
+	}
+
+	// Corrupt git-hosts.enc degrades both github and gitlab in doctor output.
+	stateDir := filepath.Join(cfg.DataDir, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "git-hosts.enc"), []byte("corrupted-vault"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	docCorrupt, err := captureStdout(t, func() error {
+		return cmdDoctor([]string{"--config", cfgPath})
+	})
+	if err != nil || !strings.Contains(docCorrupt, "github=false gitlab=false") {
+		t.Fatalf("expected corrupt vault to degrade github & gitlab in doctor, got (%q, %v)", docCorrupt, err)
+	}
+	_ = os.Remove(filepath.Join(stateDir, "git-hosts.enc"))
+
+	// D-05: cmdBugreport redacts active GitHostStore secrets and includes incidents & dependencies.
+	gs, err := agent.NewGitHostStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customGitSecret := "custom_opaque_git_secret_987654321"
+	if _, err := gs.Add(agent.AddGitAccountInput{
+		Provider: agent.ProviderGitLab,
+		Host:     "https://gitlab.example.com",
+		Label:    "Corp GL",
+		Token:    customGitSecret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logsDir := agent.DefaultLogsDir(cfg)
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "agent.log"), []byte("leaked="+customGitSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "incidents.jsonl"), []byte(`{"id":"inc_bug1","kind":"crash","summary_code":"worker_crashed"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bugOut, err := captureStdout(t, func() error {
+		return cmdBugreport([]string{"--config", cfgPath, "--no-netcheck"})
+	})
+	if err != nil {
+		t.Fatalf("cmdBugreport: %v", err)
+	}
+	if strings.Contains(bugOut, customGitSecret) {
+		t.Fatalf("cmdBugreport leaked active GitHostStore secret:\n%s", bugOut)
+	}
+	if !strings.Contains(bugOut, "[incidents_tail_redacted]") || !strings.Contains(bugOut, "worker_crashed") {
+		t.Fatalf("cmdBugreport missing incidents section:\n%s", bugOut)
+	}
+	if !strings.Contains(bugOut, "[dependencies_summary]") || !strings.Contains(bugOut, "git_hosts") {
+		t.Fatalf("cmdBugreport missing dependencies summary:\n%s", bugOut)
 	}
 }
 

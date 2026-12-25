@@ -24,6 +24,35 @@ const (
 	maxBusyTaskWait      = 5 * time.Second
 )
 
+type callMetaKey struct{}
+
+type callMeta struct {
+	CallID string
+	Tool   string
+}
+
+// WithCallMeta attaches the originating call_id and tool name to ctx for background task tracking.
+func WithCallMeta(ctx context.Context, callID, tool string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, callMetaKey{}, callMeta{
+		CallID: strings.TrimSpace(callID),
+		Tool:   strings.TrimSpace(tool),
+	})
+}
+
+// CallMetaFromContext extracts the originating call_id and tool name from ctx, if present.
+func CallMetaFromContext(ctx context.Context) (callID, tool string) {
+	if ctx == nil {
+		return "", ""
+	}
+	if m, ok := ctx.Value(callMetaKey{}).(callMeta); ok {
+		return m.CallID, m.Tool
+	}
+	return "", ""
+}
+
 type commandTask struct {
 	id            string
 	wsID          string
@@ -41,6 +70,9 @@ type commandTask struct {
 	outBuf        *taskOutputBuffer
 	wgPending     atomic.Bool
 	mu            sync.Mutex
+	callID        string
+	tool          string
+	tracked       bool
 	status        string
 	exitCode      int
 	timedOut      bool
@@ -148,13 +180,42 @@ func (t *commandTask) snapshot() taskSnapshot {
 }
 
 type taskManager struct {
-	mu         sync.Mutex
-	closed     bool
-	wg         sync.WaitGroup
-	tasks      map[string]*commandTask
-	activeByWS map[string]string
-	retention  time.Duration
-	maxStored  int
+	mu          sync.Mutex
+	closed      bool
+	wg          sync.WaitGroup
+	tasks       map[string]*commandTask
+	activeByWS  map[string]string
+	retention   time.Duration
+	maxStored   int
+	onTaskState func(taskID, callID, tool, status, detail string)
+}
+
+func (m *taskManager) SetTaskLifecycleHook(fn func(taskID, callID, tool, status, detail string)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onTaskState = fn
+	m.mu.Unlock()
+}
+
+func (m *taskManager) trackRunning(task *commandTask, callID, tool string) {
+	if m == nil || task == nil {
+		return
+	}
+	task.mu.Lock()
+	task.callID = strings.TrimSpace(callID)
+	task.tool = strings.TrimSpace(tool)
+	task.tracked = true
+	detail := strings.Join(task.argv, " ")
+	task.mu.Unlock()
+
+	m.mu.Lock()
+	fn := m.onTaskState
+	m.mu.Unlock()
+	if fn != nil {
+		fn(task.id, strings.TrimSpace(callID), strings.TrimSpace(tool), taskStatusRunning, detail)
+	}
 }
 
 func newTaskManager(retention time.Duration, maxStored int) *taskManager {
@@ -378,12 +439,22 @@ func (m *taskManager) Abort(task *commandTask) {
 	if task.cancel != nil {
 		task.cancel()
 	}
+	task.mu.Lock()
+	tracked := task.tracked
+	callID := task.callID
+	tool := task.tool
+	task.mu.Unlock()
+
 	m.mu.Lock()
 	if m.activeByWS[task.wsID] == task.id {
 		delete(m.activeByWS, task.wsID)
 	}
 	delete(m.tasks, task.id)
+	fn := m.onTaskState
 	m.mu.Unlock()
+	if tracked && fn != nil {
+		fn(task.id, callID, tool, taskStatusFailed, "aborted")
+	}
 	m.finishWG(task)
 	task.closeDone()
 }
@@ -414,6 +485,12 @@ func (m *taskManager) Complete(task *commandTask, res commandExecResult, execErr
 		}
 	}
 	task.finishedAt = now
+	tracked := task.tracked
+	callID := task.callID
+	tool := task.tool
+	rawStatus := task.status
+	exitCode := task.exitCode
+	execErrStr := task.execErr
 	task.mu.Unlock()
 
 	m.mu.Lock()
@@ -421,7 +498,22 @@ func (m *taskManager) Complete(task *commandTask, res commandExecResult, execErr
 		delete(m.activeByWS, task.wsID)
 	}
 	m.pruneLocked(now)
+	fn := m.onTaskState
 	m.mu.Unlock()
+
+	if tracked && fn != nil {
+		reportStatus := rawStatus
+		if reportStatus == taskStatusTimedOut {
+			reportStatus = taskStatusFailed
+		}
+		detail := fmt.Sprintf("exit_code=%d", exitCode)
+		if execErrStr != "" {
+			detail = execErrStr
+		} else if rawStatus == taskStatusTimedOut {
+			detail = "timed_out"
+		}
+		fn(task.id, callID, tool, reportStatus, detail)
+	}
 
 	for _, fn := range onBeforeDone {
 		if fn != nil {

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/dervgen/graft-client/internal/tools"
 )
 
 func TestTieredGC_DiskWatermarkLRUAndHardThreshold(t *testing.T) {
@@ -203,5 +205,135 @@ func TestTieredGC_DryRunTier4SkipsDirtyWorkdir(t *testing.T) {
 	}
 	if len(res.LRUEvicted) != 1 || res.LRUEvicted[0] != wdClean.ID {
 		t.Fatalf("expected dry-run Tier 4 to skip dirty %q and only select clean %q, got %v", wdDirty.ID, wdClean.ID, res.LRUEvicted)
+	}
+}
+
+func TestPruneWorkdirsCrossSessionIsolationAndCleanScopePreservesDirty(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	layout, err := EnsureSandboxLayout(tmp)
+	if err != nil {
+		t.Fatalf("EnsureSandboxLayout: %v", err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatalf("NewHeadSnapshotStore: %v", err)
+	}
+	mgr, err := NewWorkdirManager(layout, snaps, StorageCapabilities{
+		DefaultBackend: StorageBackendGitWorktree,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkdirManager: %v", err)
+	}
+	baseTime := time.Now().UTC()
+	mgr.now = func() time.Time { return baseTime }
+	mgr.diskFreeFn = func(string) (uint64, error) { return uint64(50) << 30, nil }
+
+	ctxA := tools.WithSessionOwner(ctx, tools.SessionOwner{SessionID: "sess-a"})
+	ctxB := tools.WithSessionOwner(ctx, tools.SessionOwner{SessionID: "sess-b"})
+
+	wdA, err := mgr.CreateWorkdir(ctxA, CreateWorkdirRequest{Purpose: "session-a-expired", TTL: time.Minute})
+	if err != nil {
+		t.Fatalf("CreateWorkdir A: %v", err)
+	}
+	wdBDirty, err := mgr.CreateWorkdir(ctxB, CreateWorkdirRequest{Purpose: "session-b-dirty", TTL: time.Minute})
+	if err != nil {
+		t.Fatalf("CreateWorkdir B dirty: %v", err)
+	}
+	wdBClean, err := mgr.CreateWorkdir(ctxB, CreateWorkdirRequest{Purpose: "session-b-clean", TTL: time.Minute})
+	if err != nil {
+		t.Fatalf("CreateWorkdir B clean: %v", err)
+	}
+
+	// Place an old global trash patch that must NOT be purged by an MCP session call.
+	oldTrash := filepath.Join(layout.TrashDir, "wd_foreign_app_1.patch.gz")
+	if err := os.WriteFile(oldTrash, []byte("old-patch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := baseTime.Add(-72 * time.Hour)
+	if err := os.Chtimes(oldTrash, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark all three expired and attach dirty worktrees to wdA and wdBDirty, clean worktree to wdBClean.
+	dirtyRootA := filepath.Join(wdA.Root, "repos", "app")
+	dirtyRootB := filepath.Join(wdBDirty.Root, "repos", "app")
+	cleanRootB := filepath.Join(wdBClean.Root, "repos", "app")
+	expired := baseTime.Add(-10 * time.Minute)
+	mgr.mu.Lock()
+	for id, root := range map[string]string{wdA.ID: dirtyRootA, wdBDirty.ID: dirtyRootB, wdBClean.ID: cleanRootB} {
+		wd := mgr.workdirs[id]
+		wd.ExpiresAt = expired
+		wd.Worktrees["app"] = ManagedWorktree{ID: "wt_" + id, Alias: "app", Backend: StorageBackendGitWorktree, Root: root}
+		mgr.workdirs[id] = wd
+	}
+	mgr.backends[StorageBackendGitWorktree] = fakeDirtyBackend{
+		dirtyByRoot: map[string]bool{dirtyRootA: true, dirtyRootB: true},
+	}
+	mgr.mu.Unlock()
+
+	adapter := &workdirToolsAdapter{mgr: mgr}
+
+	// 1. Session B scope="clean" dry_run must ONLY report wdBClean (never leak wdA, never select dirty wdBDirty, never touch global trash).
+	cleanDryAny, err := adapter.PruneWorkdirs(ctxB, tools.PruneWorkdirsInput{Scope: "clean", DryRun: true})
+	if err != nil {
+		t.Fatalf("PruneWorkdirs clean dry_run: %v", err)
+	}
+	cleanDry := cleanDryAny.(TieredGCResult)
+	if len(cleanDry.RemovedWorkdirs) != 1 || cleanDry.RemovedWorkdirs[0] != wdBClean.ID {
+		t.Fatalf("scope=clean dry_run got %v, want [%s]", cleanDry.RemovedWorkdirs, wdBClean.ID)
+	}
+	if len(cleanDry.PurgedTrashFiles) != 0 {
+		t.Fatalf("MCP session scope=clean dry_run must not purge global trash, got %v", cleanDry.PurgedTrashFiles)
+	}
+
+	// 2. Session B scope="clean" live execution removes wdBClean, preserves dirty wdBDirty, preserves foreign wdA, and leaves global trash intact.
+	cleanLiveAny, err := adapter.PruneWorkdirs(ctxB, tools.PruneWorkdirsInput{Scope: "clean", DryRun: false})
+	if err != nil {
+		t.Fatalf("PruneWorkdirs clean live: %v", err)
+	}
+	cleanLive := cleanLiveAny.(TieredGCResult)
+	if len(cleanLive.RemovedWorkdirs) != 1 || cleanLive.RemovedWorkdirs[0] != wdBClean.ID {
+		t.Fatalf("scope=clean live got %v, want [%s]", cleanLive.RemovedWorkdirs, wdBClean.ID)
+	}
+	mgr.mu.RLock()
+	_, hasA := mgr.workdirs[wdA.ID]
+	_, hasBDirty := mgr.workdirs[wdBDirty.ID]
+	_, hasBClean := mgr.workdirs[wdBClean.ID]
+	mgr.mu.RUnlock()
+	if !hasA || !hasBDirty || hasBClean {
+		t.Fatalf("unexpected state after scope=clean: hasA=%v hasBDirty=%v hasBClean=%v", hasA, hasBDirty, hasBClean)
+	}
+	if _, err := os.Stat(oldTrash); err != nil {
+		t.Fatalf("global trash must remain intact after MCP session prune: %v", err)
+	}
+
+	// 3. Session B scope="all" dry_run and live execution force-deletes caller-owned dirty wdBDirty but NEVER leaks or deletes foreign wdA.
+	allDryAny, err := adapter.PruneWorkdirs(ctxB, tools.PruneWorkdirsInput{Scope: "all", DryRun: true})
+	if err != nil {
+		t.Fatalf("PruneWorkdirs all dry_run: %v", err)
+	}
+	allDry := allDryAny.(TieredGCResult)
+	if len(allDry.RemovedWorkdirs) != 1 || allDry.RemovedWorkdirs[0] != wdBDirty.ID {
+		t.Fatalf("scope=all dry_run leaked or mismatched: got %v, want [%s]", allDry.RemovedWorkdirs, wdBDirty.ID)
+	}
+
+	allLiveAny, err := adapter.PruneWorkdirs(ctxB, tools.PruneWorkdirsInput{Scope: "all", DryRun: false})
+	if err != nil {
+		t.Fatalf("PruneWorkdirs all live: %v", err)
+	}
+	allLive := allLiveAny.(TieredGCResult)
+	if len(allLive.RemovedWorkdirs) != 1 || allLive.RemovedWorkdirs[0] != wdBDirty.ID {
+		t.Fatalf("scope=all live mismatch: got %v, want [%s]", allLive.RemovedWorkdirs, wdBDirty.ID)
+	}
+	mgr.mu.RLock()
+	_, hasAAfterAll := mgr.workdirs[wdA.ID]
+	_, hasBDirtyAfterAll := mgr.workdirs[wdBDirty.ID]
+	mgr.mu.RUnlock()
+	if !hasAAfterAll {
+		t.Fatalf("Session A workdir %q must survive Session B scope=all", wdA.ID)
+	}
+	if hasBDirtyAfterAll {
+		t.Fatalf("Session B dirty workdir %q should have been removed by scope=all", wdBDirty.ID)
 	}
 }

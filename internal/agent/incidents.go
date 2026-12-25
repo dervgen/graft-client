@@ -19,6 +19,7 @@ import (
 
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/diskfree"
+	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
 )
 
@@ -30,21 +31,24 @@ const (
 	incidentRetentionDays    = 30
 	bgTaskMaxTerminalRows    = 1000
 	bgTaskRetentionDays      = 30
+	bgTaskDetailMaxBytes     = 512
 	incidentDiskLowBytes     = 100 * 1024 * 1024
 )
 
 // IncidentStore persists redacted AgentIncident records into SQLite (primary) and a bounded
 // JSONL ring buffer (`state/incidents.jsonl`, 256 KiB + `.1` rotation) for fallback / supervisor writes.
 type IncidentStore struct {
-	mu           sync.Mutex
-	db           *sql.DB
-	dbPath       string
-	stateDir     string
-	fallbackPath string
-	now          func() time.Time
-	degraded     bool
-	memAcked     map[string]bool
-	diskCheckFn  func(dir string) (uint64, error)
+	mu              sync.Mutex
+	db              *sql.DB
+	dbPath          string
+	stateDir        string
+	fallbackPath    string
+	now             func() time.Time
+	degraded        bool
+	memAcked        map[string]bool
+	ingestedRingIDs map[string]bool
+	redactor        *telemetry.Redactor
+	diskCheckFn     func(dir string) (uint64, error)
 }
 
 // OpenIncidentStore opens the SQLite-backed incident store under logsDir/agent.db (quarantining
@@ -57,11 +61,13 @@ func OpenIncidentStore(stateDir, logsDir string, now func() time.Time) (*Inciden
 		return nil, false, err
 	}
 	st := &IncidentStore{
-		stateDir:     stateDir,
-		fallbackPath: filepath.Join(stateDir, incidentFallbackFileName),
-		now:          now,
-		memAcked:     make(map[string]bool),
-		diskCheckFn:  diskfree.AvailableBytes,
+		stateDir:        stateDir,
+		fallbackPath:    filepath.Join(stateDir, incidentFallbackFileName),
+		now:             now,
+		memAcked:        make(map[string]bool),
+		ingestedRingIDs: make(map[string]bool),
+		redactor:        telemetry.NewRedactor(),
+		diskCheckFn:     diskfree.AvailableBytes,
 	}
 	if strings.TrimSpace(logsDir) == "" {
 		return st, false, nil
@@ -85,6 +91,7 @@ func OpenIncidentStore(stateDir, logsDir string, now func() time.Time) (*Inciden
 		return st, true, nil
 	}
 	st.db = db
+	st.IngestFallbackRing()
 	return st, false, nil
 }
 
@@ -93,14 +100,28 @@ func NewIncidentStoreWithDB(db *sql.DB, stateDir string, now func() time.Time) *
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &IncidentStore{
-		db:           db,
-		stateDir:     stateDir,
-		fallbackPath: filepath.Join(stateDir, incidentFallbackFileName),
-		now:          now,
-		memAcked:     make(map[string]bool),
-		diskCheckFn:  diskfree.AvailableBytes,
+	st := &IncidentStore{
+		db:              db,
+		stateDir:        stateDir,
+		fallbackPath:    filepath.Join(stateDir, incidentFallbackFileName),
+		now:             now,
+		memAcked:        make(map[string]bool),
+		ingestedRingIDs: make(map[string]bool),
+		redactor:        telemetry.NewRedactor(),
+		diskCheckFn:     diskfree.AvailableBytes,
 	}
+	st.IngestFallbackRing()
+	return st
+}
+
+// SetRedactor attaches a shared telemetry.Redactor used to scrub background task details.
+func (s *IncidentStore) SetRedactor(r *telemetry.Redactor) {
+	if s == nil || r == nil {
+		return
+	}
+	s.mu.Lock()
+	s.redactor = r
+	s.mu.Unlock()
 }
 
 // IsDegraded reports whether SQLite is unavailable and fallback JSONL ring mode is active.
@@ -266,10 +287,9 @@ func AppendIncidentRing(path string, inc protocol.AgentIncident) error {
 	return cErr
 }
 
-// ReadIncidentRing reads redacted incidents from `.1` and active ring JSONL files (newest first).
-func ReadIncidentRing(path string, limit int) []protocol.AgentIncident {
-	if limit <= 0 {
-		limit = 50
+func readIncidentRingChronological(path string) []protocol.AgentIncident {
+	if strings.TrimSpace(path) == "" {
+		return nil
 	}
 	var all []protocol.AgentIncident
 	for _, p := range []string{path + ".1", path} {
@@ -287,11 +307,111 @@ func ReadIncidentRing(path string, limit int) []protocol.AgentIncident {
 		}
 		_ = f.Close()
 	}
+	return all
+}
+
+// ReadIncidentRing reads redacted incidents from `.1` and active ring JSONL files (newest first).
+func ReadIncidentRing(path string, limit int) []protocol.AgentIncident {
+	if limit <= 0 {
+		limit = 50
+	}
+	all := readIncidentRingChronological(path)
 	slices.Reverse(all)
 	if len(all) > limit {
 		all = all[:limit]
 	}
 	return all
+}
+
+// IngestFallbackRing idempotently absorbs incidents written to state/incidents.jsonl
+// (for example by the supervisor or prior degraded runs) into SQLite agent_incidents.
+func (s *IncidentStore) IngestFallbackRing() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ingestFallbackRingLocked()
+}
+
+func (s *IncidentStore) ingestFallbackRingLocked() int {
+	if s.db == nil || s.degraded || strings.TrimSpace(s.fallbackPath) == "" {
+		return 0
+	}
+	ring := readIncidentRingChronological(s.fallbackPath)
+	if len(ring) == 0 {
+		return 0
+	}
+	if s.ingestedRingIDs == nil {
+		s.ingestedRingIDs = make(map[string]bool)
+	}
+	now := s.now().UTC()
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
+	defer cancel()
+
+	ingested := 0
+	for _, raw := range ring {
+		if raw.ID == "" || s.ingestedRingIDs[raw.ID] {
+			continue
+		}
+		inc := raw
+		if inc.OccurredAt.IsZero() {
+			inc.OccurredAt = now
+		}
+		if inc.LastOccurredAt.IsZero() {
+			inc.LastOccurredAt = inc.OccurredAt
+		}
+		if inc.RepeatCount <= 0 {
+			inc.RepeatCount = 1
+		}
+		if inc.Source == "" {
+			inc.Source = "supervisor"
+		}
+		if inc.DedupKey == "" {
+			bucket := inc.OccurredAt.Unix() / int64(incidentCoalesceWindow/time.Second)
+			inc.DedupKey = fmt.Sprintf("%s:%s:%s:%s:%d", inc.Source, inc.Kind, inc.Domain, inc.SummaryCode, bucket)
+		}
+		san := protocol.SanitizeAgentIncidents([]protocol.AgentIncident{inc}, inc.Source, now)
+		if len(san) == 0 {
+			s.ingestedRingIDs[raw.ID] = true
+			continue
+		}
+		inc = san[0]
+		detailRaw, err := json.Marshal(inc.Detail)
+		if err != nil || string(detailRaw) == "null" {
+			detailRaw = []byte("{}")
+		}
+		res, execErr := s.db.ExecContext(ctx, `
+INSERT OR IGNORE INTO agent_incidents (
+    id, occurred_at, last_occurred_at, repeat_count, source, kind, severity,
+    domain, error_class, summary_code, detail_json, dedup_key, synced, synced_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)`,
+			inc.ID,
+			formatSQLiteTime(inc.OccurredAt),
+			formatSQLiteTime(inc.LastOccurredAt),
+			inc.RepeatCount,
+			inc.Source,
+			inc.Kind,
+			inc.Severity,
+			inc.Domain,
+			inc.ErrorClass,
+			inc.SummaryCode,
+			string(detailRaw),
+			inc.DedupKey,
+		)
+		if execErr != nil {
+			slog.Warn("agent: ingest fallback incident failed", "id", inc.ID, "error", execErr)
+			continue
+		}
+		s.ingestedRingIDs[raw.ID] = true
+		if n, rErr := res.RowsAffected(); rErr == nil && n > 0 {
+			ingested++
+		}
+	}
+	if ingested > 0 {
+		s.pruneSQLiteLocked(now)
+	}
+	return ingested
 }
 
 // DrainPending returns up to limit unsynced incidents oldest-first for heartbeat batch upload.
@@ -302,6 +422,7 @@ func (s *IncidentStore) DrainPending(limit int) []protocol.AgentIncident {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil && !s.degraded {
+		s.ingestFallbackRingLocked()
 		ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 		defer cancel()
 		rows, err := s.db.QueryContext(ctx, `
@@ -374,6 +495,7 @@ func (s *IncidentStore) PendingCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil && !s.degraded {
+		s.ingestFallbackRingLocked()
 		ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 		defer cancel()
 		var n int
@@ -399,6 +521,7 @@ func (s *IncidentStore) List(limit int) []protocol.AgentIncident {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil && !s.degraded {
+		s.ingestFallbackRingLocked()
 		ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 		defer cancel()
 		rows, err := s.db.QueryContext(ctx, `
@@ -436,18 +559,27 @@ LIMIT ?`, limit)
 	return ReadIncidentRing(s.fallbackPath, limit)
 }
 
-// TrackBackgroundTask upserts a running/completed background task row for crash reconciliation.
+// TrackBackgroundTask upserts a running/completed background task row for crash reconciliation,
+// redacting and truncating detail before writing to SQLite.
 func (s *IncidentStore) TrackBackgroundTask(taskID, callID, tool, status, detail string) {
-	if strings.TrimSpace(taskID) == "" {
+	if s == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
 	nowStr := formatSQLiteTime(s.now().UTC())
 	s.mu.Lock()
 	db := s.db
 	deg := s.degraded
+	red := s.redactor
 	s.mu.Unlock()
 	if db == nil || deg {
 		return
+	}
+	if detail != "" {
+		if red == nil {
+			red = telemetry.NewRedactor()
+		}
+		detail = red.RedactString(detail)
+		detail = truncateHeadWithSuffixUTF8(detail, bgTaskDetailMaxBytes, "...")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
 	defer cancel()

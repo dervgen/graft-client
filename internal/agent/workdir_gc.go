@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/gitx"
 )
@@ -32,6 +33,8 @@ var ErrSandboxDiskLow = errors.New("workdir: sandbox disk free space below hard 
 // TieredGCOptions configures RFC-0026 tiered auto-GC and disk/quota watermark eviction.
 type TieredGCOptions struct {
 	DryRun            bool
+	CleanOnly         bool
+	CallerOwner       tools.SessionOwner
 	SoftDiskFreeBytes uint64
 	HardDiskFreeBytes uint64
 	TrashRetention    time.Duration
@@ -101,10 +104,19 @@ func (m *WorkdirManager) RunTieredGC(
 		return all[i].ID < all[j].ID
 	})
 
+	callerOwner := opts.CallerOwner.Normalize()
+	if callerOwner.IsEmpty() {
+		callerOwner = tools.SessionOwnerFromContext(ctx)
+	}
+
 	removed := make(map[string]bool)
 
-	// Tier 1: Expired workdirs (archive dirty diffs to trash/ before force removal) and merged clean workdirs.
+	// Tier 1: Expired workdirs (exporting dirty diffs to trash/ before force removal unless CleanOnly)
+	// and merged clean workdirs. When callerOwner is non-empty, strictly skip foreign workdirs.
 	for _, wd := range all {
+		if !isWorkdirVisibleToCaller(wd, callerOwner) {
+			continue
+		}
 		if wd.Pinned {
 			continue
 		}
@@ -122,14 +134,18 @@ func (m *WorkdirManager) RunTieredGC(
 		if !expired && !allMerged {
 			continue
 		}
+		forceDelete := expired && !opts.CleanOnly
 		bytesUsed := measureDirBytes(wd.Root)
 		if opts.DryRun {
+			if !forceDelete && !m.isWorkdirCleanForEviction(ctx, wd) {
+				continue
+			}
 			res.RemovedWorkdirs = append(res.RemovedWorkdirs, wd.ID)
 			res.ReclaimedBytes += bytesUsed
 			removed[wd.ID] = true
 			continue
 		}
-		if expired {
+		if forceDelete {
 			for _, wt := range wd.Worktrees {
 				if patchPath, ok := m.archiveWorktreePatchIfDirty(ctx, wd.ID, wt, now); ok {
 					res.ArchivedPatches = append(res.ArchivedPatches, patchPath)
@@ -149,9 +165,12 @@ func (m *WorkdirManager) RunTieredGC(
 	}
 
 	// Tier 2: Purge old trash/*.patch.gz files past TrashRetention (48h).
-	purgedTrash, trashBytes := m.purgeOldTrashPatches(now, trashRet, opts.DryRun)
-	res.PurgedTrashFiles = purgedTrash
-	res.ReclaimedBytes += trashBytes
+	// Skip global trash sweeping when invoked on behalf of a specific MCP session.
+	if callerOwner.IsEmpty() {
+		purgedTrash, trashBytes := m.purgeOldTrashPatches(now, trashRet, opts.DryRun)
+		res.PurgedTrashFiles = purgedTrash
+		res.ReclaimedBytes += trashBytes
+	}
 
 	// Tier 3: Prune unreferenced old SHA HEAD snapshots.
 	prunedSnaps, snapBytes, err := m.snapshots.PruneSnapshots(now, snapTTL, opts.DryRun)
@@ -177,6 +196,9 @@ func (m *WorkdirManager) RunTieredGC(
 	if needsLRU {
 		candidates := make([]ManagedWorkdir, 0, len(remaining))
 		for _, wd := range remaining {
+			if !isWorkdirVisibleToCaller(wd, callerOwner) {
+				continue
+			}
 			if wd.Pinned {
 				continue
 			}
@@ -273,7 +295,8 @@ func (m *WorkdirManager) CheckDiskAndQuotaPreflight(ctx context.Context, hasRunn
 	diskFree, diskErr := diskFn(m.layout.Root)
 	quotaLimit := (maxActiveWorkdirs * quotaWatermarkNumerator) / quotaWatermarkDenominator
 	if activeCount >= quotaLimit || (diskErr == nil && diskFree < softDisk) {
-		_, _ = m.RunTieredGC(ctx, now, TieredGCOptions{
+		hostCtx := tools.WithSessionOwner(ctx, tools.SessionOwner{})
+		_, _ = m.RunTieredGC(hostCtx, now, TieredGCOptions{
 			SoftDiskFreeBytes: softDisk,
 			HardDiskFreeBytes: hardDisk,
 			DiskFreeFn:        diskFn,

@@ -557,10 +557,11 @@ type TunnelSnapshot struct {
 // TunnelManager supervises an in-process Runner inside `graft-agent ui-api` so Electron
 // can Connect/Disconnect cleanly without spawning a competing child process.
 type TunnelManager struct {
-	configPath string
-	version    string
-	hasBwrap   bool
-	activity   func() *ActivityStore
+	configPath     string
+	version        string
+	hasBwrap       bool
+	activity       func() *ActivityStore
+	buildRuntimeFn func(context.Context, RuntimeOptions) (*Runtime, error)
 
 	mu             sync.Mutex
 	running        bool
@@ -642,6 +643,12 @@ func (tm *TunnelManager) Status() TunnelSnapshot {
 // Start launches the managed outbound SSE tunnel if not already starting or running.
 func (tm *TunnelManager) Start() error {
 	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var closeDoneOnce sync.Once
+	closeDone := func() {
+		closeDoneOnce.Do(func() { close(done) })
+	}
+
 	tm.mu.Lock()
 	if tm.running || tm.starting {
 		tm.mu.Unlock()
@@ -654,8 +661,12 @@ func (tm *TunnelManager) Start() error {
 	tm.state = "starting"
 	tm.lastError = ""
 	tm.cancel = cancel
-	tm.done = nil
+	tm.done = done
+	buildFn := tm.buildRuntimeFn
 	tm.mu.Unlock()
+	if buildFn == nil {
+		buildFn = BuildRuntime
+	}
 
 	resetStopped := func(errMsg, state string) {
 		tm.mu.Lock()
@@ -677,6 +688,7 @@ func (tm *TunnelManager) Start() error {
 	failStart := func(err error, state string) error {
 		cancel()
 		resetStopped(err.Error(), state)
+		closeDone()
 		return err
 	}
 
@@ -694,6 +706,7 @@ func (tm *TunnelManager) Start() error {
 	if err != nil {
 		cancel()
 		resetStopped(ErrNotPaired.Error(), "stopped")
+		closeDone()
 		return fmt.Errorf("%w: %w", ErrNotPaired, err)
 	}
 	if runCtx.Err() != nil {
@@ -707,6 +720,7 @@ func (tm *TunnelManager) Start() error {
 	if err != nil {
 		cancel()
 		resetStopped(ErrAlreadyRunning.Error(), "stopped")
+		closeDone()
 		return fmt.Errorf("%w: %w", ErrAlreadyRunning, err)
 	}
 
@@ -729,7 +743,7 @@ func (tm *TunnelManager) Start() error {
 		logger = slog.Default()
 	}
 
-	rt, err := BuildRuntime(runCtx, RuntimeOptions{
+	rt, err := buildFn(runCtx, RuntimeOptions{
 		Config:   cfg,
 		Token:    tok,
 		Version:  tm.version,
@@ -749,7 +763,6 @@ func (tm *TunnelManager) Start() error {
 		return failStart(runCtx.Err(), "stopped")
 	}
 
-	done := make(chan struct{})
 	rt.Runner.SetOnStateChange(func() {
 		st := rt.Runner.StreamState()
 		tm.mu.Lock()
@@ -771,6 +784,7 @@ func (tm *TunnelManager) Start() error {
 		_ = lock.Close()
 		cancel()
 		resetStopped("", "stopped")
+		closeDone()
 		return runCtx.Err()
 	}
 	tm.starting = false
@@ -811,7 +825,7 @@ func (tm *TunnelManager) Start() error {
 				})
 			}
 			resetStopped(errMsg, nextState)
-			close(done)
+			closeDone()
 		}()
 		runErr := rt.Runner.Run(runCtx)
 		if runErr != nil && !errors.Is(runErr, context.Canceled) {
