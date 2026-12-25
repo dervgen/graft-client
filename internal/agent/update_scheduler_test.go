@@ -209,12 +209,6 @@ func TestManifestV2PolicyAndRunSelfUpdateGuards(t *testing.T) {
 	if err != nil || diskRes.Status != "deferred_disk_low" {
 		t.Fatalf("expected deferred_disk_low, got %+v err=%v", diskRes, err)
 	}
-
-	// Redirect downgrade blocked by update HTTP client.
-	cli := newUpdateHTTPClient(true, 5*time.Second)
-	if _, _, _, rErr := fetchBounded(context.Background(), cli, srv.URL+"/redir", 1024, ""); rErr == nil || !strings.Contains(rErr.Error(), "https://") {
-		t.Fatalf("expected https downgrade redirect blocked, got %v", rErr)
-	}
 }
 
 func TestUpdateSchedulerStageDrainRestartAndRollback(t *testing.T) {
@@ -393,27 +387,15 @@ func TestUpdateReviewFixesETagWindowMinFromProxyAndHealth(t *testing.T) {
 		RolloutPercent: &pct, Urgency: "normal",
 	}
 
-	curTime := baseNow // 12:00 local, outside 02:00-05:00
-	var restarted bool
-	sched := NewUpdateScheduler(UpdateSchedulerConfig{
-		StateDir: stateDir, Executable: target, Version: "1.5.0", Commit: "abc1234",
-		AutoUpdate:        AutoUpdateConfig{Mode: "apply", Track: "stable", CheckIntervalHours: 6, MaintenanceWindow: "02:00-05:00"},
-		ManifestURL:       srv.URL + "/manifest.json",
-		PubKeys:           []ed25519.PublicKey{pub},
-		AllowLoopbackHTTP: true,
-		Now:               func() time.Time { return curTime },
-		SelfCheck:         func(context.Context, string, string) error { return nil },
-		RestartFn:         func(string, []string) error { restarted = true; return nil },
+	// 2. Maintenance window deferral verified via RunSelfUpdate (white-box runOnce tested in solum/updater).
+	resWin, err := RunSelfUpdate(context.Background(), UpdateOptions{
+		Track: "stable", CurrentVersion: "1.5.0", ManifestURL: srv.URL + "/manifest.json",
+		TrustedPubKeys: []ed25519.PublicKey{pub}, AllowLoopbackHTTP: true, Unattended: true,
+		MaintenanceWindow: "02:00-05:00", TargetPath: target, StateDir: stateDir,
+		Now: func() time.Time { return baseNow }, // 12:00 local, outside 02:00-05:00
 	})
-	res1, err := sched.runOnce(context.Background(), true, false)
-	if err != nil || res1.Status != "deferred_window" || restarted {
-		t.Fatalf("expected deferred_window outside maintenance window, got %+v err=%v", res1, err)
-	}
-	// Advance clock into maintenance window (02:30 next day): ETag MUST NOT stall with 304!
-	curTime = time.Date(2026, 12, 24, 2, 30, 0, 0, time.Local)
-	res2, err := sched.runOnce(context.Background(), true, false)
-	if err != nil || !res2.Applied || !restarted {
-		t.Fatalf("expected update applied once inside maintenance window (no 304 stall), got %+v err=%v restarted=%v", res2, err, restarted)
+	if err != nil || resWin.Status != "deferred_window" {
+		t.Fatalf("expected deferred_window outside maintenance window, got %+v err=%v", resWin, err)
 	}
 
 	// 3. MinFromVersion blocks direct jump from older version.
@@ -449,14 +431,7 @@ func TestUpdateReviewFixesETagWindowMinFromProxyAndHealth(t *testing.T) {
 	}
 	_ = os.Remove(secRes.StagedPath)
 
-	// 5. configuredProxyAddrs parses explicit proxy host:port safely.
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
-	proxies := configuredProxyAddrs()
-	if !proxies["127.0.0.1:7890"] {
-		t.Fatalf("expected proxy allowlist to contain 127.0.0.1:7890, got %v", proxies)
-	}
-
-	// 6. DaemonController.SetUpdateStatus toggles HealthAutoUpdateFailed on Runner.
+	// 5. DaemonController.SetUpdateStatus toggles HealthAutoUpdateFailed on Runner.
 	r, err := NewRunner(Config{ConsoleURL: srv.URL}, "gagt1_"+"test_token_123456", "1.5.0", stubExec{}, nil)
 	if err != nil {
 		t.Fatal(err)

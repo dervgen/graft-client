@@ -9,8 +9,8 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 // ToolsExecutorAdapter bridges internal/tools.Executor into agent.LocalExecutor,
@@ -18,7 +18,7 @@ import (
 type ToolsExecutorAdapter struct {
 	Executor        *tools.Executor
 	Registry        *workspace.Registry
-	Redactor        *telemetry.Redactor
+	Redactor        *redact.Redactor
 	PluginHost      *PluginHost
 	Incidents       *IncidentStore
 	Permissions     []PermissionRule

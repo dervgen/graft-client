@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/gitx"
 )
 
 const maxListFilesOffset = 10000

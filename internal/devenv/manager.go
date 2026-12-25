@@ -21,8 +21,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-common/envelope"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/envelope"
 )
 
 const (

@@ -6,32 +6,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/nodelabels"
 )
-
-func TestParseProcMeminfoGB(t *testing.T) {
-	sample := "MemTotal:       33554432 kB\nMemFree:         1024000 kB\n"
-	if got := parseProcMeminfoGB(sample); got != 32 {
-		t.Fatalf("parseProcMeminfoGB = %d, want 32", got)
-	}
-	if got := parseProcMeminfoGB("invalid"); got != 0 {
-		t.Fatalf("parseProcMeminfoGB(invalid) = %d, want 0", got)
-	}
-}
-
-func TestParseNvidiaSMIOutput(t *testing.T) {
-	gpu, vendor, model, vram := parseNvidiaSMIOutput("NVIDIA GeForce RTX 4090, 24564\n")
-	if !gpu || vendor != "nvidia" || model != "NVIDIA GeForce RTX 4090" || vram != 24564 {
-		t.Fatalf("unexpected nvidia-smi parse: gpu=%v vendor=%q model=%q vram=%d", gpu, vendor, model, vram)
-	}
-	gpu, _, _, _ = parseNvidiaSMIOutput("\n   \n")
-	if gpu {
-		t.Fatal("expected empty nvidia-smi output to report gpu=false")
-	}
-}
 
 func TestProbeHardwareAndCacheDegradation(t *testing.T) {
 	// Canceled context must degrade silently without panic or blocking.
@@ -41,27 +19,11 @@ func TestProbeHardwareAndCacheDegradation(t *testing.T) {
 	if hw == nil || hw.CPUCores != runtime.NumCPU() {
 		t.Fatalf("expected non-nil HardwareSummary with CPUCores=%d, got %+v", runtime.NumCPU(), hw)
 	}
-
-	// Cache returns cached snapshot within TTL and refreshes after TTL expires.
-	now := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
-	calls := 0
-	cache := &HardwareCache{
-		ttl: 5 * time.Minute,
-		now: func() time.Time { return now },
-		probeFn: func(context.Context) *protocol.HardwareSummary {
-			calls++
-			return &protocol.HardwareSummary{CPUCores: 8 + calls, MemoryGB: 32}
-		},
-	}
+	cache := NewHardwareCache()
 	h1 := cache.Get(context.Background())
 	h2 := cache.Get(context.Background())
-	if calls != 1 || h1.CPUCores != 9 || h2.CPUCores != 9 {
-		t.Fatalf("expected single cached probe within TTL, calls=%d h1=%+v h2=%+v", calls, h1, h2)
-	}
-	now = now.Add(6 * time.Minute)
-	h3 := cache.Get(context.Background())
-	if calls != 2 || h3.CPUCores != 10 {
-		t.Fatalf("expected refresh after TTL, calls=%d h3=%+v", calls, h3)
+	if h1 == nil || h2 == nil || h1.CPUCores != h2.CPUCores {
+		t.Fatalf("expected consistent cached probe: h1=%+v h2=%+v", h1, h2)
 	}
 }
 

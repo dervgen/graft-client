@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/deviceauth"
+	"github.com/dervgen/solum/core/deviceauth"
 )
 
 func main() {

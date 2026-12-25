@@ -3,13 +3,19 @@ module github.com/dervgen/graft-client
 go 1.27.4
 
 require (
-	github.com/dervgen/graft-common v0.9.2
+	github.com/dervgen/graft-common v0.10.0
+	github.com/dervgen/solum/core v0.1.0
+	github.com/dervgen/solum/mcp v0.1.1
+	github.com/dervgen/solum/pal v0.1.0
+	github.com/dervgen/solum/sandbox v0.1.0
+	github.com/dervgen/solum/updater v0.1.0
 	github.com/pion/webrtc/v4 v4.2.29
 	modernc.org/sqlite v1.64.0
 )
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect

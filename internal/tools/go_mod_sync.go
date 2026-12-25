@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-common/gitx"
-	"github.com/dervgen/graft-common/httpx"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/gitx"
+	"github.com/dervgen/solum/core/httpx"
 )
 
 const defaultControlledGoProxy = "https://proxy.golang.org"

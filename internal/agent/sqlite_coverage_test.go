@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestLocalAPISQLiteAuditEndpointsAndClear(t *testing.T) {
@@ -78,7 +78,7 @@ func TestLocalAPISQLiteAuditEndpointsAndClear(t *testing.T) {
 	}
 
 	// 3. Attach ActivityStore and verify filters + db_path.
-	st, err := NewActivityStore(DefaultLogsDir(cfg), LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, telemetry.NewRedactor())
+	st, err := NewActivityStore(DefaultLogsDir(cfg), LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestLocalAPISQLiteAuditEndpointsAndClear(t *testing.T) {
 func TestSQLitePruneCascadeAndSetNull(t *testing.T) {
 	dir := t.TempDir()
 	baseNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 7, PayloadMode: "preview"}, telemetry.NewRedactor())
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 7, PayloadMode: "preview"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestSQLiteParsersRunnersAndAccessKinds(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +451,7 @@ func TestSQLiteBackfillRotatedCorruptAndIdempotentReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st1, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	st1, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestSQLiteBackfillRotatedCorruptAndIdempotentReopen(t *testing.T) {
 	}
 
 	// Reopening must not re-import JSONL or double-count session totals.
-	st2, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	st2, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,12 +486,12 @@ func TestSQLiteBackfillRotatedCorruptAndIdempotentReopen(t *testing.T) {
 func TestSQLiteDualHandleWALAndFilePermissions(t *testing.T) {
 	dir := t.TempDir()
 	cfg := LoggingConfig{RetentionDays: 30, PayloadMode: "preview"}
-	st1, err := NewActivityStore(dir, cfg, telemetry.NewRedactor())
+	st1, err := NewActivityStore(dir, cfg, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st1.Close() }()
-	st2, err := NewActivityStore(dir, cfg, telemetry.NewRedactor())
+	st2, err := NewActivityStore(dir, cfg, redact.NewRedactor())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,7 +576,7 @@ func TestSQLiteAuditQualityRegressions(t *testing.T) {
 		specialName = "dir#1 %20x"
 	}
 	specialDir := filepath.Join(t.TempDir(), specialName)
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	red.RegisterSecret("legacy_leak_secret_value")
 	stSpec, err := NewActivityStore(specialDir, LoggingConfig{RetentionDays: 30, PayloadMode: "metadata"}, red)
 	if err != nil {

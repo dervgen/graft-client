@@ -20,8 +20,8 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestDetectDefaultSandboxTierHonest(t *testing.T) {
@@ -514,7 +514,7 @@ func TestPluginHostNormalizeMaxTierAndValidation(t *testing.T) {
 	if _, err := normalizeMaxTier("INVALID"); err == nil {
 		t.Fatal("expected invalid max_tier rejected")
 	}
-	host := NewPluginHost(telemetry.NewRedactor())
+	host := NewPluginHost(redact.NewRedactor())
 	defer host.Close()
 	if _, err := host.startWithExtraEnv(context.Background(), "bad", PluginConfig{
 		Enabled: true, Command: os.Args[0], MaxTier: "NOPE",
@@ -540,7 +540,7 @@ func TestPluginHostNormalizeMaxTierAndValidation(t *testing.T) {
 
 func TestActivityMirrorSanitizesGroupsAndFollowLogsIncompleteLine(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	red.RegisterSecret("secret_xyz_123456")
 	st, err := NewActivityStore(dir, LoggingConfig{Level: "info"}, red)
 	if err != nil {

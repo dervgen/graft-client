@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	fakeTok := "gagt1_" + "super_secret_token_999"
 	red.RegisterSecret(fakeTok)
 
@@ -252,7 +252,7 @@ func TestLocalAPIOperationsLogsAndRunnerRecording(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	act, err := NewActivityStore(filepath.Join(dir, "logs"), LoggingConfig{Level: "info", PayloadMode: "preview"}, red)
 	if err != nil {
 		t.Fatal(err)

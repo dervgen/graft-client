@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/clock"
+	"github.com/dervgen/solum/core/clock"
 )
 
 type killingStubExec struct {

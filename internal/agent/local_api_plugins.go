@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-common/httpx"
+	"github.com/dervgen/solum/core/httpx"
 )
 
 // LocalPluginSummary exposes non-secret metadata and OAuth status for a configured local MCP plugin.

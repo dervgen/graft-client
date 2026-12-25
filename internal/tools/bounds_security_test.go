@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -53,7 +53,7 @@ func TestReadLinesWindowNearMaxIntNoOverflow(t *testing.T) {
 	if err := reg.Register(ws); err != nil {
 		t.Fatal(err)
 	}
-	exec, err := NewExecutor(ExecutorConfig{Registry: reg, Metrics: telemetry.NewMetrics()})
+	exec, err := NewExecutor(ExecutorConfig{Registry: reg, Metrics: metrics.NewMetrics()})
 	if err != nil {
 		t.Fatal(err)
 	}

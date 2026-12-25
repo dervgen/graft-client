@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestPluginCatalogSyncAndPresets(t *testing.T) {
@@ -94,14 +94,14 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	if p := seen["obsidian"]; p.Category != "knowledge" || p.Transport != TransportAppBridge || p.DefaultMaxTier != "A" || p.Bridge == nil || p.Bridge.Protocol != "tcp" || p.Bridge.Host != "127.0.0.1" || p.Bridge.Port != 27124 || p.SecretEnv["OBSIDIAN_API_KEY"] != "OBSIDIAN_API_KEY" || p.ToolTierOverrides["*delete*"] != "C" {
 		t.Fatalf("obsidian preset mismatch: %+v", p)
 	}
-	if p := seen["forgekit"]; p.Category != "dcc-3d" || p.Transport != TransportStdio || p.DefaultMaxTier != "B" || p.MaxTools != 24 || p.ToolTierOverrides["forge_run_python"] != "C" || p.ToolTierOverrides["asset_generate_3d"] != "C" || p.ToolTierOverrides["addon_exec"] != "C" || p.ToolTierOverrides["addon_install"] != "C" {
+	if p := seen["forgekit"]; p.Category != "dcc-3d" || p.Transport != TransportStdio || p.DefaultMaxTier != "B" || p.MaxTools != 64 || p.ToolTierOverrides["forge_run_python"] != "C" || p.ToolTierOverrides["asset_generate_3d"] != "C" || p.ToolTierOverrides["addon_exec"] != "C" || p.ToolTierOverrides["addon_install"] != "C" {
 		t.Fatalf("forgekit preset mismatch: %+v", p)
 	}
 }
 
 func TestBuildPluginEnvAndSecretRedaction(t *testing.T) {
 	t.Setenv("TEST_PLUGIN_SECRET_TOKEN", "super_secret_token_987654")
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	cfg := PluginConfig{
 		Env: map[string]string{
 			"BLENDER_HOST": "127.0.0.1",
@@ -259,7 +259,7 @@ func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	host := NewPluginHost(red)
 	defer host.Close()
 

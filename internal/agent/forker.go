@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-common/gitx"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/gitx"
 )
 
 const (

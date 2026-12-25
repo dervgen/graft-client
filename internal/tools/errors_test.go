@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -46,7 +46,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	metrics := telemetry.NewMetrics()
+	metrics := metrics.NewMetrics()
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:           reg,
 		Metrics:            metrics,

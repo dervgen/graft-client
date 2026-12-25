@@ -22,8 +22,8 @@ import (
 
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -265,7 +265,7 @@ type pluginProcess struct {
 	stdin    io.WriteCloser
 	stdout   *bufio.Reader
 	stderr   *boundedTailBuffer
-	redactor *telemetry.Redactor
+	redactor *redact.Redactor
 	rpcMu    sync.Mutex
 	closed   atomic.Bool
 	waitDone chan struct{}
@@ -284,7 +284,7 @@ type pluginSession struct {
 // endpoints under strict naming, environment scrubbing, risk-tier ceilings, output redaction,
 // tool filtering, and image bounds.
 type PluginHost struct {
-	redactor   *telemetry.Redactor
+	redactor   *redact.Redactor
 	mu         sync.RWMutex
 	oauthStore *PluginOAuthStore
 	deps       *DependencyTracker
@@ -295,7 +295,7 @@ type PluginHost struct {
 }
 
 // NewPluginHost creates an empty PluginHost.
-func NewPluginHost(redactor *telemetry.Redactor) *PluginHost {
+func NewPluginHost(redactor *redact.Redactor) *PluginHost {
 	return &PluginHost{
 		redactor: redactor,
 		plugins:  make(map[string]*pluginSession),
@@ -415,7 +415,7 @@ func validatePluginEnvOverride(key, val string) error {
 // BuildPluginEnv constructs the child environment block from ScrubbedPluginEnv plus validated
 // non-secret cfg.Env overrides and opt-in host-referenced cfg.SecretEnv values.
 // Secret values >= 8 bytes are automatically registered with redactor.
-func BuildPluginEnv(base []string, pluginID string, cfg PluginConfig, redactor *telemetry.Redactor) ([]string, error) {
+func BuildPluginEnv(base []string, pluginID string, cfg PluginConfig, redactor *redact.Redactor) ([]string, error) {
 	out := ScrubbedPluginEnv(base, pluginID, cfg.Config)
 	keys := make([]string, 0, len(cfg.Env))
 	for k := range cfg.Env {

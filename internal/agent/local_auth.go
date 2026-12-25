@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/deviceauth"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/deviceauth"
+	"github.com/dervgen/solum/core/redact"
 )
 
 var (
@@ -725,7 +725,7 @@ func (tm *TunnelManager) Start() error {
 	}
 
 	var act *ActivityStore
-	var redactor *telemetry.Redactor
+	var redactor *redact.Redactor
 	if tm.activity != nil {
 		act = tm.activity()
 	}
@@ -733,7 +733,7 @@ func (tm *TunnelManager) Start() error {
 		redactor = act.redactor
 		redactor.RegisterSecret(tok)
 	} else {
-		redactor = telemetry.NewRedactor()
+		redactor = redact.NewRedactor()
 		redactor.RegisterSecret(tok)
 	}
 	var logger *slog.Logger

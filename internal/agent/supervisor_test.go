@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestIPCConnRoundTripAndSizeLimit(t *testing.T) {
@@ -38,7 +38,7 @@ func TestIPCConnRoundTripAndSizeLimit(t *testing.T) {
 }
 
 func TestRedactedStderrRing(t *testing.T) {
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	sec := "super_secret_" + "value_999999"
 	red.RegisterSecret(sec)
 	ring := NewRedactedStderrRing(128, red)

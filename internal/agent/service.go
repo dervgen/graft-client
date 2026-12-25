@@ -17,7 +17,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/solum/core/atomicfile"
 )
 
 const defaultServiceName = "graft-agent"

@@ -13,7 +13,7 @@ import (
 
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
-	"github.com/dervgen/graft-common/httpx"
+	"github.com/dervgen/solum/core/httpx"
 )
 
 var proposalIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}$`)

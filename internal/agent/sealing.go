@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/envelope"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/envelope"
 )
 
 const sealingKeyFileName = "sealing.key"

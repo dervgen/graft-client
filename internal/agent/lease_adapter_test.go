@@ -11,8 +11,8 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 type adapterTestForker struct {
@@ -71,7 +71,7 @@ func TestToolsExecutorAdapterSessionForwardingAndHandleChunkMasking(t *testing.T
 	adapter := &ToolsExecutorAdapter{
 		Executor: execSvc,
 		Registry: reg,
-		Redactor: telemetry.NewRedactor(),
+		Redactor: redact.NewRedactor(),
 	}
 
 	var streamed []string

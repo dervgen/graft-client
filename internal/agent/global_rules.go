@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/dervgen/graft-common/atomicfile"
+	"github.com/dervgen/solum/core/atomicfile"
 )
 
 // MaxGlobalRulesBytes bounds the user-level ~/.graft-agent/AGENTS.md excerpt

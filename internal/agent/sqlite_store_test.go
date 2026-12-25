@@ -13,12 +13,12 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func TestActivitySQLiteSessionsCommandsFilesPRs(t *testing.T) {
 	dir := t.TempDir()
-	red := telemetry.NewRedactor()
+	red := redact.NewRedactor()
 	red.RegisterSecret("super_secret_sqlite_token")
 
 	st, err := NewActivityStore(dir, LoggingConfig{
@@ -239,7 +239,7 @@ func TestActivitySQLiteBackfillLegacyJSONL(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, operationsFileName), append(raw, '\n'), 0o600); err != nil {
 		t.Fatalf("write legacy operations.jsonl: %v", err)
 	}
-	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore backfill: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestActivitySQLiteBackfillLegacyJSONL(t *testing.T) {
 
 func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	dir := t.TempDir()
-	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
@@ -423,7 +423,7 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 
 func TestSQLiteBackgroundTasksRetentionAndFKIndexContract(t *testing.T) {
 	dir := t.TempDir()
-	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, telemetry.NewRedactor())
+	st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 30}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}

@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
+	"github.com/dervgen/graft-common/trace"
+	"github.com/dervgen/solum/core/redact"
 	"github.com/pion/webrtc/v4"
 )
 
 func TestActivityStoreAttributionSQLiteAndSanitization(t *testing.T) {
 	dir := t.TempDir()
-	store, err := NewActivityStore(dir, LoggingConfig{PayloadMode: "metadata"}, telemetry.NewRedactor())
+	store, err := NewActivityStore(dir, LoggingConfig{PayloadMode: "metadata"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
@@ -165,7 +166,7 @@ VALUES ('op_legacy', 'mcp_legacy', 'call_legacy', 'ag_1', 'ws_1', 'demo', 'tool_
 		t.Fatalf("close v1 db: %v", err)
 	}
 
-	store, err := NewActivityStore(dir, LoggingConfig{PayloadMode: "metadata"}, telemetry.NewRedactor())
+	store, err := NewActivityStore(dir, LoggingConfig{PayloadMode: "metadata"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore upgrade: %v", err)
 	}
@@ -314,7 +315,7 @@ func TestActivityStoreJSONLFallbackAttributionFilter(t *testing.T) {
 }
 
 func TestLocalAPIAttributionFilters(t *testing.T) {
-	store, err := NewActivityStore(t.TempDir(), LoggingConfig{PayloadMode: "metadata"}, telemetry.NewRedactor())
+	store, err := NewActivityStore(t.TempDir(), LoggingConfig{PayloadMode: "metadata"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
@@ -407,7 +408,7 @@ func TestRTCViewerAttributionFilters(t *testing.T) {
 		RetentionDays: 3,
 		PayloadMode:   "metadata",
 		Level:         "info",
-	}, telemetry.NewRedactor())
+	}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
@@ -626,7 +627,7 @@ func TestRTCViewerAttributionFilters(t *testing.T) {
 }
 
 func TestActivityLogHandlerContextAttribution(t *testing.T) {
-	store, err := NewActivityStore(t.TempDir(), LoggingConfig{Level: "info", PayloadMode: "metadata"}, telemetry.NewRedactor())
+	store, err := NewActivityStore(t.TempDir(), LoggingConfig{Level: "info", PayloadMode: "metadata"}, redact.NewRedactor())
 	if err != nil {
 		t.Fatalf("NewActivityStore: %v", err)
 	}
@@ -635,21 +636,21 @@ func TestActivityLogHandlerContextAttribution(t *testing.T) {
 	var mirror bytes.Buffer
 	logger := slog.New(store.NewLogHandler(&mirror))
 
-	ctx := telemetry.ContextWithSession(context.Background(), "mcp_log_1")
-	ctx = telemetry.ContextWithAttribution(ctx, telemetry.Attribution{
+	ctx := trace.ContextWithSession(context.Background(), "mcp_log_1")
+	ctx = trace.ContextWithAttribution(ctx, trace.Attribution{
 		ClientSessionID: "conv_log_1",
 		ParentSessionID: "conv_log_root",
 		SubAgentID:      "sa_log_1",
 		SubAgentRole:    "Reviewer",
-		Source:          telemetry.AttributionMeta,
+		Source:          trace.AttributionMeta,
 	})
 	logger.InfoContext(ctx, "tool call finished", "tool", "read_file", "sub_agent_role", "explicit_role")
 
 	// Token-like attribution and invalid source are dropped/coerced before logging.
-	badCtx := telemetry.ContextWithAttribution(context.Background(), telemetry.Attribution{
+	badCtx := trace.ContextWithAttribution(context.Background(), trace.Attribution{
 		ClientSessionID: "ghp_should_not_log",
 		SubAgentID:      "sa_safe_log",
-		Source:          telemetry.AttributionSource("ghp_bad_src"),
+		Source:          trace.AttributionSource("ghp_bad_src"),
 	})
 	logger.InfoContext(badCtx, "sanitized call")
 

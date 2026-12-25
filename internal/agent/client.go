@@ -22,13 +22,13 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
-	"github.com/dervgen/graft-common/backoff"
-	"github.com/dervgen/graft-common/clock"
-	"github.com/dervgen/graft-common/deviceauth"
-	"github.com/dervgen/graft-common/diskfree"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/graft-common/trace"
+	"github.com/dervgen/solum/core/atomicfile"
+	"github.com/dervgen/solum/core/backoff"
+	"github.com/dervgen/solum/core/clock"
+	"github.com/dervgen/solum/core/deviceauth"
+	"github.com/dervgen/solum/core/diskfree"
 )
 
 // LocalExecutor runs an inbound MCP tool call locally on the agent machine.
@@ -2056,14 +2056,14 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 func (r *Runner) handleToolCall(parentCtx context.Context, call protocol.CallRequest) {
 	started := time.Now()
 	if call.SessionID != "" {
-		parentCtx = telemetry.ContextWithSession(parentCtx, call.SessionID)
+		parentCtx = trace.ContextWithSession(parentCtx, call.SessionID)
 	}
-	parentCtx = telemetry.ContextWithAttribution(parentCtx, telemetry.Attribution{
+	parentCtx = trace.ContextWithAttribution(parentCtx, trace.Attribution{
 		ClientSessionID: call.ClientSessionID,
 		ParentSessionID: call.ParentSessionID,
 		SubAgentID:      call.SubAgentID,
 		SubAgentRole:    call.SubAgentRole,
-		Source:          telemetry.AttributionSource(call.AttributionSource),
+		Source:          trace.AttributionSource(call.AttributionSource),
 	})
 	var callCtx context.Context
 	var cancel context.CancelFunc

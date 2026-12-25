@@ -16,9 +16,9 @@ import (
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/toolspec"
+	"github.com/dervgen/solum/core/atomicfile"
 )
 
 const (

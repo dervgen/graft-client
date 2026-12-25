@@ -10,8 +10,8 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 // RuntimeOptions configures shared agent runtime construction for CLI run, daemon,
@@ -22,7 +22,7 @@ type RuntimeOptions struct {
 	Version         string
 	HasBwrap        bool
 	Activity        *ActivityStore
-	Redactor        *telemetry.Redactor
+	Redactor        *redact.Redactor
 	Logger          *slog.Logger
 	ApprovalHandler func(context.Context, protocol.CallRequest, *PermissionRule) bool
 	OnPolicySync    func(protocol.PolicyDocument)
@@ -82,7 +82,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	redactor := opts.Redactor
 	if redactor == nil {
-		redactor = telemetry.NewRedactor()
+		redactor = redact.NewRedactor()
 		if opts.Token != "" {
 			redactor.RegisterSecret(opts.Token)
 		}
