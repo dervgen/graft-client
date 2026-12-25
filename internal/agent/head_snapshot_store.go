@@ -318,9 +318,9 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 		}()
 
 		if _, err := gitx.Run(ctx, gitx.Options{
-			ConfigArgs:  []string{"-c", "protocol.file.allow=always"},
-			StdoutLimit: gitOutputLimitBytes,
-			StderrLimit: gitOutputLimitBytes,
+			AllowLocalFileProtocol: true,
+			StdoutLimit:            gitOutputLimitBytes,
+			StderrLimit:            gitOutputLimitBytes,
 		}, "clone", "--shared", "--no-checkout", "--quiet", "--", absSrc, tmpDir); err != nil {
 			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: clone head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
 		}

@@ -29,6 +29,8 @@ func initTempGitRepo(t *testing.T) string {
 		}
 	}
 	run("init", "-b", "main")
+	run("config", "user.name", "tester")
+	run("config", "user.email", "tester@example.com")
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -152,16 +154,24 @@ func TestPackagePublishGuardrailsAndPreflight(t *testing.T) {
 		t.Fatalf("unexpected bcr dry_run: %+v", r)
 	}
 	// Commit manifests so dirty check passes, then verify npm publish without NPM_TOKEN fails closed.
-	_ = ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "stage", "paths": []any{"go.mod", "MODULE.bazel"}}, workspace.ModeExec)
-	_ = ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "commit", "message": "manifests"}, workspace.ModeExec)
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "stage", "paths": []any{"go.mod", "MODULE.bazel"}}, workspace.ModeExec); r.IsError {
+		t.Fatalf("stage manifests failed: %s", r.Text)
+	}
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "commit", "message": "manifests"}, workspace.ModeExec); r.IsError {
+		t.Fatalf("commit manifests failed: %s", r.Text)
+	}
 	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "bcr", "action": "publish", "version": "0.1.0", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodePublishDenied {
 		t.Fatalf("expected E_PUBLISH_DENIED for bcr publish, got %+v", r)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"demo","version":"1.0.0"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "stage", "paths": []any{"package.json"}}, workspace.ModeExec)
-	_ = ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "commit", "message": "pkg"}, workspace.ModeExec)
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "stage", "paths": []any{"package.json"}}, workspace.ModeExec); r.IsError {
+		t.Fatalf("stage package.json failed: %s", r.Text)
+	}
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "commit", "message": "pkg"}, workspace.ModeExec); r.IsError {
+		t.Fatalf("commit package.json failed: %s", r.Text)
+	}
 	t.Setenv("NPM_TOKEN", "")
 	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "npm", "action": "publish", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodePublishDenied {
 		t.Fatalf("expected E_PUBLISH_DENIED when NPM_TOKEN empty, got %+v", r)

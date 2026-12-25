@@ -35,6 +35,7 @@ import (
 	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/atomicfile"
 	"github.com/dervgen/graft-common/deviceauth"
+	"github.com/dervgen/graft-common/nodelabels"
 	"github.com/dervgen/graft-common/telemetry"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
@@ -1969,10 +1970,10 @@ func cmdConfig(args []string) error {
 			}
 			for _, rawRole := range roleFlags {
 				role := strings.ToLower(strings.TrimSpace(rawRole))
-				if !agent.IsStandardNodeRole(role) {
-					return fmt.Errorf("agent: invalid --role %q (expected one of: %s)", rawRole, strings.Join(agent.StandardNodeRoles(), ", "))
+				if !nodelabels.IsStandardRole(role) {
+					return fmt.Errorf("agent: invalid --role %q (expected one of: %s)", rawRole, strings.Join(nodelabels.StandardRoles(), ", "))
 				}
-				cfg.NodeLabels[agent.NodeLabelRolePrefix+role] = "true"
+				cfg.NodeLabels[nodelabels.RolePrefix+role] = "true"
 			}
 			for _, rawKV := range labelFlags {
 				k, v, ok := strings.Cut(rawKV, "=")
@@ -1981,13 +1982,13 @@ func cmdConfig(args []string) error {
 				}
 				k = strings.TrimSpace(k)
 				v = strings.TrimSpace(v)
-				if err := agent.ValidateNodeLabelKey(k); err != nil {
+				if err := nodelabels.ValidateKey(k); err != nil {
 					return fmt.Errorf("agent: --label %q: %w", rawKV, err)
 				}
-				if agent.IsSystemNodeLabelKey(k) {
+				if nodelabels.IsSystemKey(k) {
 					return fmt.Errorf("agent: --label %q cannot override read-only system probe key", rawKV)
 				}
-				if err := agent.ValidateNodeLabelValue(v); err != nil {
+				if err := nodelabels.ValidateValue(v); err != nil {
 					return fmt.Errorf("agent: --label %q: %w", rawKV, err)
 				}
 				cfg.NodeLabels[k] = v
@@ -1995,8 +1996,8 @@ func cmdConfig(args []string) error {
 			for _, rawUnset := range unsetLabelFlags {
 				k := strings.TrimSpace(rawUnset)
 				delete(cfg.NodeLabels, k)
-				if agent.IsStandardNodeRole(k) {
-					delete(cfg.NodeLabels, agent.NodeLabelRolePrefix+strings.ToLower(k))
+				if nodelabels.IsStandardRole(k) {
+					delete(cfg.NodeLabels, nodelabels.RolePrefix+strings.ToLower(k))
 				}
 			}
 			if len(cfg.NodeLabels) == 0 {

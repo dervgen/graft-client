@@ -143,6 +143,7 @@ type SandboxOptions struct {
 	ManagedPathDirs      []string
 	AllowedCommands      []string
 	TmpfsMaxBytes        int64
+	OmitTmpfsSize        bool
 	Argv                 []string
 }
 
@@ -186,8 +187,8 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--new-session",
 		"--proc", "/proc",
 		"--dev", "/dev",
-		"--size", tmpfsSize, "--tmpfs", "/tmp",
 	}
+	args = appendBwrapTmpfsArgs(args, tmpfsSize, "/tmp", opts.OmitTmpfsSize)
 	args = append(args,
 		"--ro-bind", "/usr", "/usr",
 		"--ro-bind-try", "/bin", "/bin",
@@ -279,7 +280,7 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 			if strings.TrimSpace(m.HostRoot) == "" {
 				return nil, fmt.Errorf("workdir mount %q host root directory is empty", alias)
 			}
-			mountArgs, mErr := buildWorkdirRepoMountArgs(m, "/workspace/"+alias, gitProj)
+			mountArgs, mErr := buildWorkdirRepoMountArgs(m, "/workspace/"+alias, gitProj, opts.OmitTmpfsSize)
 			if mErr != nil {
 				return nil, mErr
 			}
@@ -316,7 +317,7 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 			primaryTarget = "/workspace/" + primaryName
 		}
 
-		wsBindArgs, bindErr := buildSandboxWorkspaceBindArgs(wsRoot, primaryTarget, false)
+		wsBindArgs, bindErr := buildSandboxWorkspaceBindArgsWithOpts(wsRoot, primaryTarget, false, opts.OmitTmpfsSize)
 		if bindErr != nil {
 			return nil, bindErr
 		}
@@ -339,7 +340,7 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 				if strings.TrimSpace(dep.HostRoot) == "" {
 					return nil, fmt.Errorf("ro_dep %q host root directory is empty", dep.WorkspaceID)
 				}
-				depArgs, depErr := buildSandboxWorkspaceBindArgs(dep.HostRoot, "/workspace/"+depName, true)
+				depArgs, depErr := buildSandboxWorkspaceBindArgsWithOpts(dep.HostRoot, "/workspace/"+depName, true, opts.OmitTmpfsSize)
 				if depErr != nil {
 					return nil, depErr
 				}
@@ -739,7 +740,18 @@ const maxSandboxSensitiveMasks = workspace.MaxSandboxSensitiveMasks
 // .git metadata (case-insensitively) and sensitive files via os.OpenRoot overlays.
 // Per RFC-0026, top-level .git is always masked (/dev/null for files/symlinks, empty 4 KiB
 // tmpfs for directories) so .git/config and host worktree/mirror paths are never exposed.
+func appendBwrapTmpfsArgs(args []string, sizeBytes, target string, omitSize bool) []string {
+	if omitSize || sizeBytes == "" {
+		return append(args, "--tmpfs", target)
+	}
+	return append(args, "--size", sizeBytes, "--tmpfs", target)
+}
+
 func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) ([]string, error) {
+	return buildSandboxWorkspaceBindArgsWithOpts(hostRoot, mountTarget, readOnly, false)
+}
+
+func buildSandboxWorkspaceBindArgsWithOpts(hostRoot, mountTarget string, readOnly, omitTmpfsSize bool) ([]string, error) {
 	bindFlag := "--bind"
 	if readOnly {
 		bindFlag = "--ro-bind"
@@ -763,12 +775,12 @@ func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) 
 				continue
 			}
 			// Mask .git directory with an empty isolated tmpfs per RFC-0026.
-			args = append(args, "--size", "4096", "--tmpfs", entryTarget)
+			args = appendBwrapTmpfsArgs(args, "4096", entryTarget, omitTmpfsSize)
 		}
 		if !foundTopGit && !readOnly {
-			args = append(args, "--size", "4096", "--tmpfs", mountTarget+"/.git")
+			args = appendBwrapTmpfsArgs(args, "4096", mountTarget+"/.git", omitTmpfsSize)
 		}
-		maskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(hostRoot, mountTarget, readOnly)
+		maskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(hostRoot, mountTarget, readOnly, omitTmpfsSize)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -784,15 +796,17 @@ func buildSandboxWorkspaceBindArgs(hostRoot, mountTarget string, readOnly bool) 
 // directories (with an isolated empty tmpfs), and nested .git metadata (always masked per
 // RFC-0026) so sandboxed commands cannot read or exfiltrate workspace secrets.
 // It fails closed on unreadable paths or when the mask cap is exceeded.
-func collectSensitiveSandboxMaskArgsAt(wsRoot, mountTarget string, readOnly bool) ([]string, error) {
-	return workspace.CollectSensitiveBwrapMaskArgs(wsRoot, mountTarget, readOnly)
+func collectSensitiveSandboxMaskArgsAt(wsRoot, mountTarget string, readOnly, omitTmpfsSize bool) ([]string, error) {
+	return workspace.CollectSensitiveBwrapMaskArgsWithOptions(wsRoot, mountTarget, readOnly, workspace.BwrapMaskOptions{
+		OmitTmpfsSize: omitTmpfsSize,
+	})
 }
 
 // buildWorkdirRepoMountArgs builds bwrap mount arguments for a single repository inside an
 // RFC-0026 multi-repo Workdir (supporting standard bind, read-only bind, and Linux native
 // kernel OverlayFS via --overlay-src / --overlay), plus .git isolation and sensitive masks
 // across both lowerdir and OverlayFS upperdir.
-func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj GitProjectionMode) ([]string, error) {
+func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj GitProjectionMode, omitTmpfsSize bool) ([]string, error) {
 	hostRoot := filepath.Clean(strings.TrimSpace(m.HostRoot))
 	upper := strings.TrimSpace(m.OverlayUpperDir)
 	work := strings.TrimSpace(m.OverlayWorkDir)
@@ -812,14 +826,14 @@ func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj G
 		args = append(args, "--bind", hostRoot, mountTarget)
 	}
 
-	gitArgs, err := buildWorkdirGitIsolationArgs(hostRoot, mountTarget, m.ReadOnly, gitProj)
+	gitArgs, err := buildWorkdirGitIsolationArgs(hostRoot, mountTarget, m.ReadOnly, gitProj, omitTmpfsSize)
 	if err != nil {
 		return nil, err
 	}
 	args = append(args, gitArgs...)
 
 	if _, statErr := os.Stat(hostRoot); statErr == nil {
-		maskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(hostRoot, mountTarget, m.ReadOnly)
+		maskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(hostRoot, mountTarget, m.ReadOnly, omitTmpfsSize)
 		if maskErr != nil {
 			return nil, maskErr
 		}
@@ -830,7 +844,7 @@ func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj G
 	if upper != "" {
 		cleanUpper := filepath.Clean(upper)
 		if _, statErr := os.Stat(cleanUpper); statErr == nil {
-			upperMaskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(cleanUpper, mountTarget, false)
+			upperMaskArgs, maskErr := collectSensitiveSandboxMaskArgsAt(cleanUpper, mountTarget, false, omitTmpfsSize)
 			if maskErr != nil {
 				return nil, maskErr
 			}
@@ -844,7 +858,7 @@ func buildWorkdirRepoMountArgs(m WorkdirRepoMount, mountTarget string, gitProj G
 // By default (GitProjectionOff), top-level .git is masked completely (/dev/null for files/symlinks,
 // empty 4 KiB tmpfs for dirs). When GitProjectionReadOnly is enabled on a regular .git directory,
 // only HEAD and objects/ are projected read-only (never config, hooks, or worktree pointer files).
-func buildWorkdirGitIsolationArgs(hostRoot, mountTarget string, readOnly bool, gitProj GitProjectionMode) ([]string, error) {
+func buildWorkdirGitIsolationArgs(hostRoot, mountTarget string, readOnly bool, gitProj GitProjectionMode, omitTmpfsSize bool) ([]string, error) {
 	var args []string
 	if _, wsStatErr := os.Stat(hostRoot); wsStatErr != nil {
 		if !readOnly {
@@ -871,7 +885,7 @@ func buildWorkdirGitIsolationArgs(hostRoot, mountTarget string, readOnly bool, g
 			continue
 		}
 		// Directory .git: mount an empty tmpfs over it, then optionally project HEAD + objects RO.
-		args = append(args, "--size", "4096", "--tmpfs", entryTarget)
+		args = appendBwrapTmpfsArgs(args, "4096", entryTarget, omitTmpfsSize)
 		if gitProj == GitProjectionReadOnly {
 			for _, sub := range []string{"HEAD", "objects"} {
 				subHost := filepath.Join(entryHostPath, sub)
@@ -884,7 +898,7 @@ func buildWorkdirGitIsolationArgs(hostRoot, mountTarget string, readOnly bool, g
 		}
 	}
 	if !foundTopGit && !readOnly {
-		args = append(args, "--size", "4096", "--tmpfs", mountTarget+"/.git")
+		args = appendBwrapTmpfsArgs(args, "4096", mountTarget+"/.git", omitTmpfsSize)
 	}
 	return args, nil
 }

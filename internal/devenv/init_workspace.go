@@ -670,6 +670,10 @@ func (m *Manager) lookupBwrap() string {
 // Network access is intentionally preserved so package/module downloads reach configured mirrors, while
 // host secrets (DataDir/state, /root, /home, /etc/shadow, and sibling workspaces) are never mounted.
 func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []string) ([]string, error) {
+	return m.buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin, binArgs, false)
+}
+
+func (m *Manager) buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin string, binArgs []string, omitTmpfsSize bool) ([]string, error) {
 	cleanWS := filepath.Clean(strings.TrimSpace(wsRoot))
 	cleanDir := filepath.Clean(strings.TrimSpace(workDir))
 	if cleanWS == "" || !filepath.IsAbs(cleanWS) {
@@ -689,8 +693,11 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 		"--new-session",
 		"--proc", "/proc",
 		"--dev", "/dev",
-		"--size", "2147483648",
-		"--tmpfs", "/tmp",
+	}
+	if omitTmpfsSize {
+		args = append(args, "--tmpfs", "/tmp")
+	} else {
+		args = append(args, "--size", "2147483648", "--tmpfs", "/tmp")
 	}
 
 	for _, sysDir := range []string{"/usr", "/lib", "/lib64", "/bin", "/sbin", "/opt"} {
@@ -763,16 +770,24 @@ func (m *Manager) buildPrewarmBwrapArgs(wsRoot, workDir, bin string, binArgs []s
 			foundTopGit = true
 			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 				args = append(args, "--ro-bind", "/dev/null", full)
+			} else if omitTmpfsSize {
+				args = append(args, "--tmpfs", full)
 			} else {
 				args = append(args, "--size", "4096", "--tmpfs", full)
 			}
 		}
 	}
 	if !foundTopGit {
-		args = append(args, "--size", "4096", "--tmpfs", filepath.Join(cleanWS, ".git"))
+		if omitTmpfsSize {
+			args = append(args, "--tmpfs", filepath.Join(cleanWS, ".git"))
+		} else {
+			args = append(args, "--size", "4096", "--tmpfs", filepath.Join(cleanWS, ".git"))
+		}
 	}
 	// Recursively mask nested .git metadata and sensitive paths using the shared sandbox walker.
-	maskArgs, err := workspace.CollectSensitiveBwrapMaskArgs(cleanWS, cleanWS, false)
+	maskArgs, err := workspace.CollectSensitiveBwrapMaskArgsWithOptions(cleanWS, cleanWS, false, workspace.BwrapMaskOptions{
+		OmitTmpfsSize: omitTmpfsSize,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +842,7 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 				Message:    "refused unsandboxed host prewarm: bwrap binary not found (install bubblewrap or run with --unsafe-no-sandbox on loopback)",
 			}
 		}
-		bwrapArgs, err := m.buildPrewarmBwrapArgs(wsRoot, dir, bin, args)
+		bwrapArgs, err := m.buildPrewarmBwrapArgsWithOpts(wsRoot, dir, bin, args, !workspace.BwrapSupportsTmpfsSize(bwrapBin))
 		if err != nil {
 			return InitStepResult{
 				Profile:    profile,

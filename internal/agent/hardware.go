@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/nodelabels"
 )
 
 const (
@@ -154,4 +156,30 @@ func parseProcMeminfoGB(raw string) int {
 		return int(kb / (1024 * 1024))
 	}
 	return 0
+}
+
+// EffectiveNodeLabels computes the combined effective labels for doctor/status output.
+func EffectiveNodeLabels(cfg Config, tier protocol.SandboxTier, hw *protocol.HardwareSummary) map[string]string {
+	var cpuCores, memGB int
+	var gpu bool
+	var gpuVendor, gpuModel string
+	if hw != nil {
+		cpuCores = hw.CPUCores
+		memGB = hw.MemoryGB
+		gpu = hw.GPU
+		gpuVendor = hw.GPUVendor
+		gpuModel = hw.GPUModel
+	}
+	sys := nodelabels.BuildHardwareLabels(runtime.GOOS, runtime.GOARCH, string(tier), cpuCores, memGB, gpu, gpuVendor, gpuModel)
+	if hw == nil {
+		delete(sys, nodelabels.KeyGPU)
+	}
+	return nodelabels.MergeEffectiveLabels(cfg.Labels, cfg.NodeLabels, sys)
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	return maps.Clone(in)
 }

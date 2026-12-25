@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/nodelabels"
 )
 
 func TestParseProcMeminfoGB(t *testing.T) {
@@ -68,8 +69,8 @@ func TestValidateConfigNodeLabelsAndLegacyCompat(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Labels = []string{"light-dev", "hosted"}
 	cfg.NodeLabels = map[string]string{
-		NodeLabelRolePrefix + "light-dev": "true",
-		"team":                            "rendering",
+		nodelabels.RolePrefix + "light-dev": "true",
+		"team":                              "rendering",
 	}
 	if err := ValidateConfig(cfg); err != nil {
 		t.Fatalf("valid node_labels rejected: %v", err)
@@ -77,7 +78,7 @@ func TestValidateConfigNodeLabelsAndLegacyCompat(t *testing.T) {
 
 	// Reject read-only system probe key.
 	badSys := DefaultConfig()
-	badSys.NodeLabels = map[string]string{NodeLabelKeyOS: "darwin"}
+	badSys.NodeLabels = map[string]string{nodelabels.KeyOS: "darwin"}
 	if err := ValidateConfig(badSys); err == nil {
 		t.Fatal("expected ValidateConfig to reject read-only system probe key")
 	}
@@ -99,7 +100,7 @@ func TestValidateConfigNodeLabelsAndLegacyCompat(t *testing.T) {
 		t.Fatalf("legacy config failed ValidateConfig: %v", err)
 	}
 	eff := EffectiveNodeLabels(legacyCfg, protocol.SandboxLinuxBwrap, &protocol.HardwareSummary{CPUCores: 4, MemoryGB: 16})
-	if eff[NodeLabelRolePrefix+"gpu"] != "true" || eff[NodeLabelKeyTopologyEnv] != "home" || eff[NodeLabelKeyCPUCores] != "4" {
+	if eff[nodelabels.RolePrefix+"gpu"] != "true" || eff[nodelabels.KeyTopologyEnv] != "home" || eff[nodelabels.KeyCPUCores] != "4" {
 		t.Fatalf("unexpected effective labels from legacy config: %#v", eff)
 	}
 	for k := range eff {
