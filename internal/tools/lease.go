@@ -162,14 +162,14 @@ func SessionOwnerFromContext(ctx context.Context) SessionOwner {
 
 // WorkspaceLease persists which session created and owns a session-scoped worktree.
 type WorkspaceLease struct {
-	WorkspaceID       string       `json:"workspace_id"`
+	BoundAt           time.Time    `json:"bound_at"`
 	Owner             SessionOwner `json:"owner"`
+	WorkspaceID       string       `json:"workspace_id"`
 	LeaseHandleHash   string       `json:"lease_handle_hash,omitempty"`
 	SourceWorkspaceID string       `json:"source_workspace_id,omitempty"`
 	Repo              string       `json:"repo,omitempty"`
 	Ref               string       `json:"ref,omitempty"`
 	Mode              string       `json:"mode,omitempty"`
-	BoundAt           time.Time    `json:"bound_at"`
 }
 
 func generateLeaseHandle() (plain, hashHex string, err error) {
@@ -205,17 +205,17 @@ type ownerLockEntry struct {
 }
 
 type persistedLeaseState struct {
-	Version int                       `json:"version"`
 	Leases  map[string]WorkspaceLease `json:"leases"`
+	Version int                       `json:"version"`
 }
 
 // LeaseStore maintains a concurrency-safe, optionally persisted map of session worktree leases.
 type LeaseStore struct {
-	mu         sync.RWMutex
-	path       string
 	leases     map[string]WorkspaceLease
-	ownerMu    sync.Mutex
 	ownerLocks map[string]*ownerLockEntry
+	path       string
+	mu         sync.RWMutex
+	ownerMu    sync.Mutex
 }
 
 // NewLeaseStore loads existing workspace leases from path (or creates an in-memory store when empty).
@@ -486,7 +486,7 @@ func (s *LeaseStore) FindReusableFork(
 	}
 	ws, err := reg.Get(best.WorkspaceID)
 	if err != nil || ws.Kind != workspace.KindSession || ws.Immutable || ws.IsExpired(now) {
-		return workspace.Workspace{}, false, nil
+		return workspace.Workspace{}, false, nil //nolint:nilerr // stale lease workspace simply falls back to creating a fresh fork
 	}
 
 	if srcID != "" && best.SourceWorkspaceID != "" && best.SourceWorkspaceID != srcID {

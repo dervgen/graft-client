@@ -20,18 +20,18 @@ type GitHubWorkflowBridge interface {
 
 // GitHubActionsRequest configures RFC-0027 github_actions operations.
 type GitHubActionsRequest struct {
+	Inputs      map[string]any
 	Action      string
 	WorkspaceID string
 	RepoURL     string
-	RunID       int64
-	JobID       int64
 	Workflow    string
 	Ref         string
-	Inputs      map[string]any
+	KeyID       string
+	RunID       int64
+	JobID       int64
 	Limit       int
 	Offset      int
 	Confirm     bool
-	KeyID       string
 }
 
 // GitHubSearchRequest configures RFC-0027 github_search operations.
@@ -40,8 +40,8 @@ type GitHubSearchRequest struct {
 	Query string
 	Org   string
 	Repo  string
-	Limit int
 	KeyID string
+	Limit int
 }
 
 // GitHubIssueManageRequest configures RFC-0027 github_issue_manage operations.
@@ -49,15 +49,15 @@ type GitHubIssueManageRequest struct {
 	Action      string
 	WorkspaceID string
 	RepoURL     string
-	IssueNumber int
 	Title       string
 	Body        string
+	StateReason string
+	KeyID       string
 	Labels      []string
 	Assignees   []string
+	IssueNumber int
 	Milestone   int
-	StateReason string
 	Confirm     bool
-	KeyID       string
 }
 
 // GitHubPRManageRequest configures RFC-0027 github_pr_manage operations.
@@ -65,58 +65,58 @@ type GitHubPRManageRequest struct {
 	Action      string
 	WorkspaceID string
 	RepoURL     string
-	PullNumber  int
 	Title       string
 	Body        string
 	Base        string
+	KeyID       string
 	Labels      []string
 	Reviewers   []string
+	PullNumber  int
 	Confirm     bool
-	KeyID       string
 }
 
 // GitHubPRReviewCommentInput describes one line-anchored inline diff comment in submit_review.
 type GitHubPRReviewCommentInput struct {
 	Path string `json:"path"`
-	Line int    `json:"line"`
 	Side string `json:"side,omitempty"`
 	Body string `json:"body"`
+	Line int    `json:"line"`
 }
 
 // GitHubPRReviewRequest configures RFC-0027 github_pr_review operations.
 type GitHubPRReviewRequest struct {
-	Action      string
+	ThreadID    string
 	WorkspaceID string
 	RepoURL     string
-	PullNumber  int
+	Action      string
 	Event       string
 	Body        string
 	CommitID    string
-	Comments    []GitHubPRReviewCommentInput
 	Path        string
-	Line        int
-	Side        string
-	InReplyTo   int64
-	ThreadID    string
-	Confirm     bool
 	KeyID       string
+	Side        string
+	Comments    []GitHubPRReviewCommentInput
+	PullNumber  int
+	InReplyTo   int64
+	Line        int
+	Confirm     bool
 }
 
 // GitHubReleaseRequest configures RFC-0027 github_release operations.
 type GitHubReleaseRequest struct {
-	Action          string
+	Body            string
 	WorkspaceID     string
 	RepoURL         string
 	TagName         string
 	TargetCommitish string
 	Name            string
-	Body            string
-	Prerelease      bool
+	Action          string
 	AssetPath       string
+	KeyID           string
 	AssetID         int64
 	ReleaseID       int64
+	Prerelease      bool
 	Confirm         bool
-	KeyID           string
 }
 
 func (e *Executor) workflowBridge() (GitHubWorkflowBridge, bool) {

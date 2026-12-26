@@ -23,16 +23,16 @@ import (
 )
 
 type searchContextLine struct {
-	Line int    `json:"line"`
 	Text string `json:"text"`
+	Line int    `json:"line"`
 }
 
 type searchMatch struct {
 	Path   string              `json:"path"`
-	Line   int                 `json:"line"`
 	Text   string              `json:"text"`
 	Before []searchContextLine `json:"before,omitempty"`
 	After  []searchContextLine `json:"after,omitempty"`
+	Line   int                 `json:"line"`
 }
 
 type searchFileCount struct {
@@ -340,10 +340,10 @@ func searchWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, 
 				Path struct {
 					Text string `json:"text"`
 				} `json:"path"`
-				LineNumber int `json:"line_number"`
-				Lines      struct {
+				Lines struct {
 					Text string `json:"text"`
 				} `json:"lines"`
+				LineNumber int `json:"line_number"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(raw, &evt); err != nil || evt.Type != "match" {

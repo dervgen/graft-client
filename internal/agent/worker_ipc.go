@@ -33,25 +33,25 @@ const (
 
 // WorkerFrame is one newline-delimited JSON message exchanged over worker stdin/stdout.
 type WorkerFrame struct {
-	Type                    string                `json:"type"` // hello | ping | pong | status | incident | token_rotate_req | token_rotate_ack | drain_req | drain_ack | drain_abort | update_hint | update_check_req | update_apply_req | update_config | update_status | restart_req | shutdown
-	ProtocolVersion         int                   `json:"protocol_version,omitempty"`
+	UpdateStatus            *UpdateStatusSnapshot `json:"update_status,omitempty"`
+	UpdateConfig            *AutoUpdateConfig     `json:"update_config,omitempty"`
+	Type                    string                `json:"type"`
 	BinarySHA256            string                `json:"binary_sha256,omitempty"`
 	WorkerVersion           string                `json:"worker_version,omitempty"`
-	PID                     int                   `json:"pid,omitempty"`
-	Seq                     int64                 `json:"seq,omitempty"`
 	RunState                string                `json:"run_state,omitempty"`
 	Token                   string                `json:"token,omitempty"`
-	OK                      bool                  `json:"ok,omitempty"`
+	RecommendedAgentVersion string                `json:"recommended_agent_version,omitempty"`
 	Error                   string                `json:"error,omitempty"`
 	ToVersion               string                `json:"to_version,omitempty"`
-	DeadlineMS              int64                 `json:"deadline_ms,omitempty"`
+	MinAgentVersion         string                `json:"min_agent_version,omitempty"`
+	Payload                 []byte                `json:"payload,omitempty"`
 	ActiveCalls             int                   `json:"active_calls,omitempty"`
 	RunningTasks            int                   `json:"running_tasks,omitempty"`
-	MinAgentVersion         string                `json:"min_agent_version,omitempty"`
-	RecommendedAgentVersion string                `json:"recommended_agent_version,omitempty"`
-	UpdateConfig            *AutoUpdateConfig     `json:"update_config,omitempty"`
-	UpdateStatus            *UpdateStatusSnapshot `json:"update_status,omitempty"`
-	Payload                 []byte                `json:"payload,omitempty"`
+	DeadlineMS              int64                 `json:"deadline_ms,omitempty"`
+	Seq                     int64                 `json:"seq,omitempty"`
+	PID                     int                   `json:"pid,omitempty"`
+	ProtocolVersion         int                   `json:"protocol_version,omitempty"`
+	OK                      bool                  `json:"ok,omitempty"`
 }
 
 // IPCConn wraps stdin/stdout NDJSON framing with mutex-serialized writes and strict line bounds.
@@ -117,10 +117,10 @@ func readBoundedIPCFrame(r *bufio.Reader, limit int) ([]byte, error) {
 
 // RedactedStderrRing retains the trailing 64 KiB of redacted worker stderr output.
 type RedactedStderrRing struct {
-	mu       sync.Mutex
+	redactor *redact.Redactor
 	buf      []byte
 	max      int
-	redactor *redact.Redactor
+	mu       sync.Mutex
 }
 
 // NewRedactedStderrRing creates a bounded stderr ring buffer.

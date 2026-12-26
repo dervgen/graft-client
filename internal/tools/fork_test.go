@@ -59,7 +59,7 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{AllowMCPFork: true, AllowLegacyRunCommand: true},
+		Capabilities:     CapabilityPolicy{AllowMCPFork: true},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 		Forker: stubForker{fn: func(_ context.Context, req ForkRequest) (workspace.Workspace, error) {
@@ -128,12 +128,13 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 	if !editRes.IsError || editRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
 		t.Fatalf("expected E_BASELINE_IMMUTABLE on edit_file, got isErr=%v code=%s text=%s", editRes.IsError, editRes.Telemetry.ErrorCode, editRes.Text)
 	}
-	runRes := execSvc.Execute(ctx, "run_command", map[string]any{
+	runRes := execSvc.Execute(ctx, "run_check", map[string]any{
 		"workspace_id": "wt_base",
-		"argv":         []string{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 	}, workspace.ModeExec)
 	if !runRes.IsError || runRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
-		t.Fatalf("expected E_BASELINE_IMMUTABLE on run_command, got isErr=%v code=%s text=%s", runRes.IsError, runRes.Telemetry.ErrorCode, runRes.Text)
+		t.Fatalf("expected E_BASELINE_IMMUTABLE on run_check, got isErr=%v code=%s text=%s", runRes.IsError, runRes.Telemetry.ErrorCode, runRes.Text)
 	}
 
 	// 3. fork_workspace validates args and translates error codes cleanly.

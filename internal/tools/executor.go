@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -66,8 +65,8 @@ type ForkRequest struct {
 	Ref               string
 	Mode              workspace.PermissionMode
 	Purpose           string
-	RoDeps            []string
 	CallerMaxMode     workspace.PermissionMode
+	RoDeps            []string
 	Fetch             bool
 }
 
@@ -91,44 +90,44 @@ var (
 
 // ExecutorConfig configures the real tool executor backing MCP tools/call.
 type ExecutorConfig struct {
-	Registry                  *workspace.Registry
-	Notes                     *workspace.NotesStore
-	Fleets                    *workspace.FleetStore
-	Reviews                   *workspace.ReviewStore
+	InitEnv                   InitEnvBridge
+	GitHub                    GitHubBridge
+	RemoteRunner              RemoteRunnerBridge
+	DevEnv                    DevEnvBridge
 	Fleet                     FleetBridge
 	Forker                    WorkspaceForker
 	Workdirs                  WorkdirBridge
-	SandboxGitProjection      GitProjectionMode
+	Notes                     *workspace.NotesStore
+	OnTaskStateChange         func(taskID, callID, tool, status, detail string)
 	LeaseStore                *LeaseStore
-	GitHub                    GitHubBridge
-	InitEnv                   InitEnvBridge
-	DevEnv                    DevEnvBridge
 	MirrorLister              func(ctx context.Context) []string
-	Capabilities              CapabilityPolicy
-	RemoteRunner              RemoteRunnerBridge
-	Logger                    *slog.Logger
-	Metrics                   *metrics.Metrics
-	MaxMode                   workspace.PermissionMode
-	DataDir                   string
-	GomodCacheDir             string
-	ReadOnlyCaches            []CacheMount
+	Reviews                   *workspace.ReviewStore
 	ManagedToolchainProvider  func() (bindDirs []string, pathDirs []string)
+	Fleets                    *workspace.FleetStore
+	Logger                    *slog.Logger
+	Metrics                   *ExecutorMetrics
+	GlobalRulesProvider       func() *GlobalRulesSummary
+	Registry                  *workspace.Registry
 	AcquireCacheReadLock      func() func()
-	SandboxTmpfsBytes         int64
-	MaxMemoryBytes            int64
+	Capabilities              CapabilityPolicy
+	DataDir                   string
+	ConsoleBaseURL            string
+	GomodCacheDir             string
+	SandboxGitProjection      GitProjectionMode
+	MaxMode                   workspace.PermissionMode
+	ReadOnlyCaches            []CacheMount
+	CustomCommands            []CustomCommandSpec
+	CommandProfiles           []string
+	AllowedCommands           []string
 	MaxExecConcurrency        int
-	DefaultCommandWaitSeconds int
-	TaskRetention             time.Duration
-	BaselineStaleAfter        time.Duration
 	MaxWorkspaceBytes         int64
+	BaselineStaleAfter        time.Duration
+	TaskRetention             time.Duration
+	DefaultCommandWaitSeconds int
+	MaxMemoryBytes            int64
+	SandboxTmpfsBytes         int64
 	UnsafeNoSandbox           bool
 	IsLoopbackListen          bool
-	ConsoleBaseURL            string
-	AllowedCommands           []string
-	CommandProfiles           []string
-	CustomCommands            []CustomCommandSpec
-	GlobalRulesProvider       func() *GlobalRulesSummary
-	OnTaskStateChange         func(taskID, callID, tool, status, detail string)
 }
 
 // ImageContent carries a base64-encoded image returned by multimodal MCP tools (e.g. read_file mode='image').
@@ -142,24 +141,24 @@ type ImageContent struct {
 type CallResult struct {
 	Text      string
 	Images    []ImageContent
-	IsError   bool
 	Telemetry CallTelemetry
+	IsError   bool
 }
 
 // Executor runs the 29 graft tools (11 core, 8 GitHub, init_workspace_env, 2 SSH, 4 Colab, and 3 Fleet/Review) against isolated workspaces.
 type Executor struct {
-	cfgMu              sync.RWMutex
-	cfg                ExecutorConfig
-	catalog            []ToolSpec
+	bgCtx              context.Context
 	execSem            chan struct{}
 	remoteExecSem      chan struct{}
-	bgCtx              context.Context
 	bgCancel           context.CancelFunc
 	tasks              *taskManager
 	leases             *LeaseStore
 	ruleTracker        *ruleDeliveryTracker
-	closeOnce          sync.Once
+	catalog            []ToolSpec
+	cfg                ExecutorConfig
 	safeGitOutputLimit int
+	cfgMu              sync.RWMutex
+	closeOnce          sync.Once
 }
 
 // NewExecutor constructs an Executor with validated bounds, concurrency semaphore,

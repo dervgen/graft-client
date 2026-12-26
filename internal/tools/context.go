@@ -32,17 +32,17 @@ const (
 type RuleHint struct {
 	Path      string `json:"path"`
 	Trigger   string `json:"trigger,omitempty"`
+	Content   string `json:"content"`
 	Bytes     int    `json:"bytes"`
 	Truncated bool   `json:"truncated,omitempty"`
-	Content   string `json:"content"`
 }
 
 // DirGuidanceHint points at an unread subdirectory governance, template, or index file
 // without inlining its full body into the scoped rule budget.
 type DirGuidanceHint struct {
 	Path   string `json:"path"`
-	Bytes  int    `json:"bytes"`
 	Reason string `json:"reason"`
+	Bytes  int    `json:"bytes"`
 }
 
 var rootInstructionBasenames = []string{
@@ -64,10 +64,10 @@ const maxDirGuidanceHints = 8
 
 type ruleContextEntry struct {
 	Path        string `json:"path"`
+	Content     string `json:"content,omitempty"`
 	Bytes       int    `json:"bytes"`
 	Truncated   bool   `json:"truncated,omitempty"`
 	PointerOnly bool   `json:"pointer_only,omitempty"`
-	Content     string `json:"content,omitempty"`
 }
 
 type skillIndexEntry struct {
@@ -77,17 +77,17 @@ type skillIndexEntry struct {
 }
 
 type toolchainProbe struct {
-	DetectedFiles     []string          `json:"detected_files,omitempty"`
+	PackageScripts    map[string]string `json:"package_scripts,omitempty"`
 	GoModule          string            `json:"go_module,omitempty"`
 	GoVersion         string            `json:"go_version,omitempty"`
+	PackageManager    string            `json:"package_manager,omitempty"`
+	DetectedFiles     []string          `json:"detected_files,omitempty"`
 	JustRecipes       []string          `json:"just_recipes,omitempty"`
 	MakeTargets       []string          `json:"make_targets,omitempty"`
-	PackageManager    string            `json:"package_manager,omitempty"`
-	PackageScripts    map[string]string `json:"package_scripts,omitempty"`
 	PythonTools       []string          `json:"python_tools,omitempty"`
+	SuggestedCommands []string          `json:"suggested_commands,omitempty"`
 	HasCargo          bool              `json:"has_cargo,omitempty"`
 	HasBazel          bool              `json:"has_bazel,omitempty"`
-	SuggestedCommands []string          `json:"suggested_commands,omitempty"`
 }
 
 func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
@@ -664,8 +664,8 @@ func probeWorkspaceToolchain(wsRoot string, root *os.Root) toolchainProbe {
 	if data, ok := readText("package.json"); ok {
 		probe.DetectedFiles = append(probe.DetectedFiles, "package.json")
 		var pkg struct {
-			PackageManager string            `json:"packageManager"`
 			Scripts        map[string]string `json:"scripts"`
+			PackageManager string            `json:"packageManager"`
 		}
 		if json.Unmarshal([]byte(data), &pkg) == nil {
 			probe.PackageManager = pkg.PackageManager
@@ -1005,6 +1005,7 @@ func collectScopedRuleHintsWithBudget(wsRoot string, accessedPaths []string, alr
 	return hints, newly
 }
 
+//nolint:unparam // symmetric (ruleContextEntry, bool) return signature with loadRuleEntry
 func ruleEntryFromBytes(rel string, raw []byte, remainingBudget int) (ruleContextEntry, bool) {
 	fileBytes := len(raw)
 	if remainingBudget <= 0 || (remainingBudget < 512 && len(raw) > remainingBudget) {

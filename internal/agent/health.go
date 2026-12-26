@@ -10,17 +10,17 @@ import (
 
 // HealthWarning describes an active structured diagnostic warning on graft-agent.
 type HealthWarning struct {
-	Code     string    `json:"code"`
-	Severity string    `json:"severity"` // "info" | "warn" | "error"
-	Message  string    `json:"message,omitempty"`
 	Since    time.Time `json:"since"`
+	Code     string    `json:"code"`
+	Severity string    `json:"severity"`
+	Message  string    `json:"message,omitempty"`
 }
 
 // HealthTracker maintains the active set of structured health warnings (thread-safe).
 type HealthTracker struct {
-	mu       sync.RWMutex
 	warnings map[string]HealthWarning
 	now      func() time.Time
+	mu       sync.RWMutex
 }
 
 // NewHealthTracker constructs a HealthTracker using now (defaults to UTC wall clock).

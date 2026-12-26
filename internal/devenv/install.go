@@ -24,7 +24,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -202,7 +202,7 @@ func (m *Manager) InstallToolchain(ctx context.Context, req InstallToolchainRequ
 	}
 
 	stageDir := filepath.Join(tmpDir, "stage")
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+	if err := os.MkdirAll(stageDir, 0o750); err != nil {
 		return InstallToolchainResult{}, err
 	}
 
@@ -213,7 +213,7 @@ func (m *Manager) InstallToolchain(ctx context.Context, req InstallToolchainRequ
 		return InstallToolchainResult{}, fmt.Errorf("installed %s %s missing expected binary %s: %w", name, ver, binRel, err)
 	}
 
-	if err := os.MkdirAll(toolBase, 0o755); err != nil {
+	if err := os.MkdirAll(toolBase, 0o750); err != nil {
 		return InstallToolchainResult{}, err
 	}
 	if err := ensureWorldReadableTree(stageDir); err != nil {
@@ -307,7 +307,7 @@ func (m *Manager) activateManagedToolchain(name, versionDir string) error {
 	}
 
 	binDir := filepath.Join(m.ToolchainsDir(), "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
+	if err := os.MkdirAll(binDir, 0o750); err != nil {
 		return err
 	}
 	for _, binName := range exposedBinaries(name) {
@@ -407,7 +407,7 @@ func (m *Manager) downloadFile(ctx context.Context, rawURL, destPath, expectedSH
 		if m.cfg.AllowLoopbackURL {
 			client = &http.Client{Timeout: 10 * time.Minute}
 		} else {
-			client = envelope.NewSafeHTTPClient(10 * time.Minute)
+			client = netguard.NewSafeHTTPClient(10 * time.Minute)
 		}
 	}
 	// Clone client with redirect validation so redirects cannot escape the host allowlist.
@@ -433,7 +433,7 @@ func (m *Manager) downloadFile(ctx context.Context, rawURL, destPath, expectedSH
 		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
 
-	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -463,7 +463,7 @@ func unpackToolchainArtifact(ctx context.Context, name, sourceURL, pkgPath, stag
 	switch {
 	case name == "bazel" || name == "pnpm":
 		binDir := filepath.Join(stageDir, "bin")
-		if err := os.MkdirAll(binDir, 0o755); err != nil {
+		if err := os.MkdirAll(binDir, 0o750); err != nil {
 			return err
 		}
 		dst := filepath.Join(binDir, primaryBinName(name))
@@ -487,7 +487,7 @@ func unpackToolchainArtifact(ctx context.Context, name, sourceURL, pkgPath, stag
 			return validateExtractedTree(stageDir)
 		}
 		binDir := filepath.Join(stageDir, "bin")
-		if err := os.MkdirAll(binDir, 0o755); err != nil {
+		if err := os.MkdirAll(binDir, 0o750); err != nil {
 			return err
 		}
 		return copyFileMode(pkgPath, filepath.Join(binDir, primaryBinName(name)), 0o755)
@@ -569,7 +569,7 @@ func extractTarGzStripTopContext(ctx context.Context, archivePath, destDir strin
 					return err
 				}
 			}
-			mode := os.FileMode(hdr.Mode) & 0o777
+			mode := os.FileMode(hdr.Mode & 0o777)
 			if mode == 0 {
 				mode = 0o644
 			}
@@ -868,10 +868,10 @@ func inspectTarXzVerboseManifest(rawList string) error {
 }
 
 type cancelOnOverflowBuffer struct {
+	onOverflow func()
 	buf        strings.Builder
 	maxBytes   int
 	truncated  bool
-	onOverflow func()
 }
 
 func (b *cancelOnOverflowBuffer) Write(p []byte) (int, error) {
@@ -1178,7 +1178,7 @@ func ensureWorldReadableTree(root string) error {
 		perm := info.Mode().Perm()
 		if d.IsDir() {
 			if perm&0o555 != 0o555 {
-				if chErr := os.Chmod(p, perm|0o555); chErr != nil && !errors.Is(chErr, os.ErrNotExist) {
+				if chErr := os.Chmod(p, perm|0o555); chErr != nil && !errors.Is(chErr, os.ErrNotExist) { //nolint:gosec // symlinks skipped inside managed toolchain dir
 					return chErr
 				}
 			}
@@ -1186,12 +1186,12 @@ func ensureWorldReadableTree(root string) error {
 		}
 		if perm&0o100 != 0 {
 			if perm&0o555 != 0o555 {
-				if chErr := os.Chmod(p, perm|0o555); chErr != nil && !errors.Is(chErr, os.ErrNotExist) {
+				if chErr := os.Chmod(p, perm|0o555); chErr != nil && !errors.Is(chErr, os.ErrNotExist) { //nolint:gosec // symlinks skipped inside managed toolchain dir
 					return chErr
 				}
 			}
 		} else if perm&0o444 != 0o444 {
-			if chErr := os.Chmod(p, perm|0o444); chErr != nil && !errors.Is(chErr, os.ErrNotExist) {
+			if chErr := os.Chmod(p, perm|0o444); chErr != nil && !errors.Is(chErr, os.ErrNotExist) { //nolint:gosec // symlinks skipped inside managed toolchain dir
 				return chErr
 			}
 		}

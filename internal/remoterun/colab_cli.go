@@ -349,6 +349,7 @@ func (s *Store) prepareColabCLI(rec colabAccountRecord) ([]string, []string, fun
 	return env, prefixArgs, cleanup, nil
 }
 
+//nolint:unparam // explicit timeout parameter preserves per-caller deadline control
 func (s *Store) runColabWithTimeout(ctx context.Context, timeout time.Duration, env []string, colabBin string, args ...string) ([]byte, []byte, int, error) {
 	cCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -389,14 +390,14 @@ func buildColabWrapperScript(runID string, hasArchive bool, remoteTarPath, prima
 func buildColabWrapperScriptWithArtifacts(runID string, hasArchive bool, remoteTarPath string, hasArtifacts bool, remoteArtPath, primaryMount, subdir, pythonEnv string, argv []string) (string, error) {
 	cfg := struct {
 		RunID               string   `json:"run_id"`
-		HasArchive          bool     `json:"has_archive"`
 		RemoteTarPath       string   `json:"remote_tar_path"`
-		HasArtifacts        bool     `json:"has_artifacts"`
 		RemoteArtifactsPath string   `json:"remote_artifacts_path"`
 		PrimaryMount        string   `json:"primary_mount"`
 		Subdir              string   `json:"subdir"`
 		PythonEnv           string   `json:"python_env"`
 		Argv                []string `json:"argv"`
+		HasArchive          bool     `json:"has_archive"`
+		HasArtifacts        bool     `json:"has_artifacts"`
 	}{
 		RunID:               runID,
 		HasArchive:          hasArchive,

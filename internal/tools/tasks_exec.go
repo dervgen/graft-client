@@ -128,14 +128,14 @@ func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspa
 }
 
 type reservedRunCommand struct {
-	task         *commandTask
 	taskCtx      context.Context
+	task         *commandTask
 	taskCancel   context.CancelFunc
-	wsRoot       string
-	roDeps       []ReadOnlyDepMount
-	primaryMount string
 	workdirSpec  *WorkdirSandboxSpec
 	releaseSlot  func()
+	wsRoot       string
+	primaryMount string
+	roDeps       []ReadOnlyDepMount
 }
 
 // isReadOnlyBaseline reports whether ws is an immutable read-only HEAD baseline
@@ -181,7 +181,7 @@ func (e *Executor) reserveRunCommandTask(
 		case <-busyTask.done:
 			return CallResult{}, true
 		case <-ctx.Done():
-			return errorResultWithCode(ErrCodeInternal, "run_command cancelled while waiting for running task %q: %v", busyID, ctx.Err()), false
+			return errorResultWithCode(ErrCodeInternal, "run_command canceled while waiting for running task %q: %v", busyID, ctx.Err()), false
 		case <-timer.C:
 			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
 		}
@@ -374,7 +374,7 @@ func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem chan struct{},
 		case <-slotCtx.Done():
 			slotCancel()
 			if ctx.Err() != nil {
-				return nil, 0, errorResultWithCode(ErrCodeInternal, "%s cancelled while waiting for execution slot: %v", toolLabel, ctx.Err()), false
+				return nil, 0, errorResultWithCode(ErrCodeInternal, "%s canceled while waiting for execution slot: %v", toolLabel, ctx.Err()), false
 			}
 			return nil, 0, errorResultWithCode(ErrCodeExecSlotsFull, "%s timed out waiting for execution slot", toolLabel), false
 		}
@@ -422,7 +422,7 @@ func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID st
 		case <-ctx.Done():
 			taskCancel()
 			waitTaskDoneBounded(task.done, cancelWaitTimeout)
-			r := errorResultWithCode(ErrCodeInternal, "%s cancelled: %v", pollTool, ctx.Err())
+			r := errorResultWithCode(ErrCodeInternal, "%s canceled: %v", pollTool, ctx.Err())
 			r.Telemetry.QueueWaitMS = queueWaitMS
 			r.Telemetry.Engine = engine
 			return r
@@ -446,7 +446,7 @@ func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID st
 	case <-ctx.Done():
 		taskCancel()
 		waitTaskDoneBounded(task.done, cancelWaitTimeout)
-		r := errorResultWithCode(ErrCodeInternal, "%s cancelled: %v", pollTool, ctx.Err())
+		r := errorResultWithCode(ErrCodeInternal, "%s canceled: %v", pollTool, ctx.Err())
 		r.Telemetry.QueueWaitMS = queueWaitMS
 		r.Telemetry.Engine = engine
 		return r

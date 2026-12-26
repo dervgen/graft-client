@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/envelope"

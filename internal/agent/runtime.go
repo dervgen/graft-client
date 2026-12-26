@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -17,31 +17,31 @@ import (
 // RuntimeOptions configures shared agent runtime construction for CLI run, daemon,
 // and in-process Electron TunnelManager execution.
 type RuntimeOptions struct {
-	Config          Config
-	ConfigPath      string
-	Token           string
-	Version         string
-	HasBwrap        bool
 	Activity        *ActivityStore
 	Redactor        *redact.Redactor
 	Logger          *slog.Logger
 	ApprovalHandler func(context.Context, protocol.CallRequest, *PermissionRule) bool
 	OnPolicySync    func(protocol.PolicyDocument)
+	ConfigPath      string
+	Token           string
+	Version         string
+	Config          Config
+	HasBwrap        bool
 }
 
 // Runtime holds all initialized stores, bridges, plugins, and the outbound Runner.
 type Runtime struct {
-	StateDir        string
-	Tier            protocol.SandboxTier
 	Registry        *workspace.Registry
-	Bridges         RuntimeBridges
 	Executor        *tools.Executor
 	PluginHost      *PluginHost
 	PluginLifecycle *PluginLifecycleManager
 	Adapter         *ToolsExecutorAdapter
 	Runner          *Runner
 	SealingPriv     *ecdh.PrivateKey
+	StateDir        string
+	Tier            protocol.SandboxTier
 	SealingPubkey   string
+	Bridges         RuntimeBridges
 }
 
 // Close shuts down plugins, executor resources, and runtime bridges in reverse order.
@@ -168,15 +168,14 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 			}
 		},
 		Capabilities: tools.CapabilityPolicy{
-			AllowMCPFork:          bridges.EffectiveCaps.AllowFork,
-			AllowMCPGitHub:        allowAnyGit,
-			AllowMCPGitHubRead:    ghRead,
-			AllowMCPGitHubWrite:   ghWrite,
-			AllowMCPInitEnv:       bridges.EffectiveCaps.AllowInitEnv,
-			AllowMCPSSH:           bridges.EffectiveCaps.AllowSSH,
-			AllowMCPColab:         bridges.EffectiveCaps.AllowColab,
-			AllowMCPFleet:         bridges.EffectiveCaps.AllowFleet,
-			AllowLegacyRunCommand: bridges.EffectiveCaps.AllowLegacyRunCommand,
+			AllowMCPFork:        bridges.EffectiveCaps.AllowFork,
+			AllowMCPGitHub:      allowAnyGit,
+			AllowMCPGitHubRead:  ghRead,
+			AllowMCPGitHubWrite: ghWrite,
+			AllowMCPInitEnv:     bridges.EffectiveCaps.AllowInitEnv,
+			AllowMCPSSH:         bridges.EffectiveCaps.AllowSSH,
+			AllowMCPColab:       bridges.EffectiveCaps.AllowColab,
+			AllowMCPFleet:       bridges.EffectiveCaps.AllowFleet,
 		},
 		Logger: logger,
 	})

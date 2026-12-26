@@ -26,11 +26,11 @@ const (
 
 // InitWorkspaceRequest configures host-side dev environment setup for an isolated workspace.
 type InitWorkspaceRequest struct {
+	ConfigureBazelRC         *bool    `json:"configure_bazelrc,omitempty"`
 	WorkspaceID              string   `json:"workspace_id"`
 	WorkspaceRoot            string   `json:"-"`
-	Profiles                 []string `json:"profiles,omitempty"` // empty or ["auto"] detects from manifests; or subset of bazel,go,npm,python,llvm
 	BazelVersion             string   `json:"bazel_version,omitempty"`
-	ConfigureBazelRC         *bool    `json:"configure_bazelrc,omitempty"`
+	Profiles                 []string `json:"profiles,omitempty"`
 	Prewarm                  bool     `json:"prewarm,omitempty"`
 	InstallMissingToolchains bool     `json:"install_missing_toolchains,omitempty"`
 }
@@ -40,24 +40,24 @@ type InitStepResult struct {
 	Profile    string `json:"profile"`
 	Action     string `json:"action"`
 	Command    string `json:"command,omitempty"`
-	Status     string `json:"status"` // "ok" | "skipped" | "warn" | "failed"
-	DurationMS int64  `json:"duration_ms"`
+	Status     string `json:"status"`
 	Message    string `json:"message,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
 }
 
 // InitWorkspaceResult summarizes detected manifests, generated configs, toolchain availability,
 // cache bindings, and optional dependency prewarm steps.
 type InitWorkspaceResult struct {
+	CacheMounts       map[string]string `json:"cache_mounts"`
 	WorkspaceID       string            `json:"workspace_id"`
-	Profiles          []string          `json:"profiles"`
-	DetectedManifests []string          `json:"detected_manifests,omitempty"`
 	BazelVersion      string            `json:"bazel_version,omitempty"`
 	BazelRCPath       string            `json:"bazelrc_path,omitempty"`
-	BazelRCConfigured bool              `json:"bazelrc_configured"`
+	Profiles          []string          `json:"profiles"`
+	DetectedManifests []string          `json:"detected_manifests,omitempty"`
 	Toolchains        []ToolchainInfo   `json:"toolchains"`
-	CacheMounts       map[string]string `json:"cache_mounts"`
 	Steps             []InitStepResult  `json:"steps"`
 	Warnings          []string          `json:"warnings,omitempty"`
+	BazelRCConfigured bool              `json:"bazelrc_configured"`
 	Ready             bool              `json:"ready"`
 }
 
@@ -491,11 +491,11 @@ func ensureGitInfoExclude(ctx context.Context, wsRoot, pattern string) error {
 		gitPath := filepath.Join(wsRoot, ".git")
 		info, err := os.Stat(gitPath)
 		if err != nil || !info.IsDir() {
-			return nil
+			return nil //nolint:nilerr // non-git workspace does not require .git/info/exclude
 		}
 		excludeFile = filepath.Join(gitPath, "info", "exclude")
 	}
-	if err := os.MkdirAll(filepath.Dir(excludeFile), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(excludeFile), 0o750); err != nil {
 		return err
 	}
 	existing, rErr := os.ReadFile(excludeFile)
@@ -543,7 +543,7 @@ func (m *Manager) prewarmBazel(ctx context.Context, wsRoot string, cachePaths ma
 		return InitStepResult{Profile: "bazel", Action: "prewarm", Status: "skipped", DurationMS: time.Since(st).Milliseconds(), Message: "bazel/bazelisk binary not found"}
 	}
 	outBase := filepath.Join(cachePaths["bazel_outputs"], "prewarm")
-	_ = os.MkdirAll(outBase, 0o755)
+	_ = os.MkdirAll(outBase, 0o750)
 	env := m.basePrewarmEnv(cachePaths)
 	if strings.TrimSpace(m.cfg.Mirrors.BazelMirrorURL) != "" {
 		env = append(env, "BAZELISK_BASE_URL="+strings.TrimSpace(m.cfg.Mirrors.BazelMirrorURL))
@@ -668,11 +668,11 @@ func (m *Manager) lookupBwrap() string {
 }
 
 type prewarmBwrapOpts struct {
-	OmitTmpfsSize    bool
 	SanitizedTempDir string
 	ProxySocketPath  string
 	BridgeBin        string
 	BridgePrefixArgs []string
+	OmitTmpfsSize    bool
 }
 
 // buildPrewarmBwrapArgs builds a filesystem-isolated bubblewrap invocation for dependency prewarming.
@@ -731,14 +731,14 @@ func (m *Manager) buildPrewarmBwrapArgsWithOpts(wsRoot, workDir, bin string, bin
 	}
 
 	cacheDir := filepath.Clean(m.CacheDir())
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(cacheDir, 0o750); err != nil {
 		return nil, fmt.Errorf("prepare cache dir: %w", err)
 	}
 	args = append(args, "--bind", cacheDir, cacheDir)
 
 	gomodDir := filepath.Clean(m.GomodCacheDir())
 	if gomodDir != "" && !isPathWithin(gomodDir, cacheDir) {
-		if err := os.MkdirAll(gomodDir, 0o755); err != nil {
+		if err := os.MkdirAll(gomodDir, 0o750); err != nil {
 			return nil, fmt.Errorf("prepare gomod cache dir: %w", err)
 		}
 		args = append(args, "--bind", gomodDir, gomodDir)
@@ -841,7 +841,7 @@ func (m *Manager) runPrewarmCommand(ctx context.Context, profile, wsRoot, dir st
 			if stBridge, stErr := os.Stat(m.cfg.NetBridgeBinary); stErr == nil && stBridge.Mode().IsRegular() {
 				proxyDir, pDirErr := os.MkdirTemp("", "graft-prewarm-proxy-*")
 				if pDirErr == nil {
-					_ = os.Chmod(proxyDir, 0o700)
+					_ = os.Chmod(proxyDir, 0o700) //nolint:gosec // directory requires rwx (0700)
 					defer func() { _ = os.RemoveAll(proxyDir) }()
 					proxySock := filepath.Join(proxyDir, "proxy.sock")
 					proxy, pErr := sandbox.StartSSRFProxy(pctx, proxySock, sandbox.SSRFProxyOptions{})

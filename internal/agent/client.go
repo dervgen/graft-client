@@ -21,14 +21,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
-	"github.com/dervgen/graft-common/trace"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/backoff"
 	"github.com/dervgen/solum/core/clock"
 	"github.com/dervgen/solum/core/deviceauth"
 	"github.com/dervgen/solum/core/diskfree"
+	"github.com/dervgen/solum/core/trace"
 )
 
 // LocalExecutor runs an inbound MCP tool call locally on the agent machine.
@@ -57,73 +57,71 @@ const (
 
 // Runner maintains an outbound SSE tunnel and heartbeat loop against graft-console.
 type Runner struct {
-	cfg       Config
-	token     string
-	version   string
-	exec      LocalExecutor
-	httpCli   *http.Client
-	sseCli    *http.Client
-	logger    *slog.Logger
-	activity  *ActivityStore
-	plugins   *PluginHost
-	rtc       *RTCViewerManager
-	startedAt time.Time
-
-	clk                clock.Clock
-	bo                 *backoff.Backoff
-	watchdogTimeout    time.Duration
-	healthyResetWindow time.Duration
-	netmonInterval     time.Duration
-	reconnectKick      chan struct{}
-	heartbeatKick      chan struct{}
-	lastFrameAt        atomic.Int64
-	rttMS              atomic.Int64
-	clockSkewMS        atomic.Int64
-	pullInFlight       atomic.Bool
-	cfgPullInFlight    atomic.Bool
-	rotateRecommended  atomic.Bool
-	rotateInFlight     atomic.Bool
-	lastRotateAttempt  atomic.Int64
-	paused             atomic.Bool
-	streamState        atomic.Value
-
-	mu                   sync.Mutex
+	startedAt            time.Time
+	tokenExpiresAt       time.Time
+	runCtx               context.Context
+	exec                 LocalExecutor
+	streamState          atomic.Value
+	clk                  clock.Clock
+	rejectSem            chan struct{}
+	onUpdateHint         func(minVer, recVer string)
+	plugins              *PluginHost
+	rtc                  *RTCViewerManager
+	logger               *slog.Logger
+	sseCli               *http.Client
+	bo                   *backoff.Backoff
+	hwCache              *HardwareCache
+	workerStatusFn       func() *protocol.WorkerStatus
+	incStore             *IncidentStore
+	reconnectKick        chan struct{}
+	heartbeatKick        chan struct{}
+	incidentPendingFn    func() int
+	incidentAckFn        func(ids []string)
+	incidentDrainFn      func(limit int) []protocol.AgentIncident
+	onPanic              CrashHandler
+	deps                 *DependencyTracker
+	healthTracker        *HealthTracker
+	onSecretPush         func(context.Context, protocol.SecretSealedPushEvent)
+	onConfigSync         func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest
+	ticketReplay         *TicketReplayGuard
+	httpCli              *http.Client
+	onPolicySync         func(protocol.PolicyDocument)
 	onStateChange        func()
 	inFlight             map[string]context.CancelFunc
 	callSem              chan struct{}
-	rejectSem            chan struct{}
-	callWG               sync.WaitGroup
-	lastID               string
-	bootEpoch            string
-	policyPath           string
 	lastPolicy           *protocol.PolicyDocument
-	policyRevision       int64
-	onPolicySync         func(protocol.PolicyDocument)
-	appliedConfigRev     int64
-	pendingRestartFields []string
-	remoteStateDir       string
-	ticketReplay         *TicketReplayGuard
-	sealingPubkey        string
-	hasBwrap             bool
-	gitStore             *GitHostStore
-	onConfigSync         func(context.Context, protocol.ConfigSyncEvent) protocol.ConfigAckRequest
-	onSecretPush         func(context.Context, protocol.SecretSealedPushEvent)
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
-	onUpdateHint         func(minVer, recVer string)
-	draining             atomic.Bool
+	activity             *ActivityStore
+	gitStore             *GitHostStore
+	sealingPubkey        string
+	lastID               string
+	version              string
+	policyPath           string
+	bootEpoch            string
+	remoteStateDir       string
+	token                string
+	pendingRestartFields []string
+	cfg                  Config
+	callWG               sync.WaitGroup
+	clockSkewMS          atomic.Int64
+	lastRotateAttempt    atomic.Int64
+	healthyResetWindow   time.Duration
+	rttMS                atomic.Int64
+	appliedConfigRev     int64
+	watchdogTimeout      time.Duration
 	drainGen             atomic.Uint64
-	tokenExpiresAt       time.Time
-	healthTracker        *HealthTracker
-	deps                 *DependencyTracker
-	onPanic              CrashHandler
-	incidentDrainFn      func(limit int) []protocol.AgentIncident
-	incidentAckFn        func(ids []string)
-	incidentPendingFn    func() int
-	incStore             *IncidentStore
+	policyRevision       int64
+	netmonInterval       time.Duration
+	lastFrameAt          atomic.Int64
+	mu                   sync.Mutex
 	cfgSyncMu            sync.Mutex
-	workerStatusFn       func() *protocol.WorkerStatus
-	hwCache              *HardwareCache
-	runCtx               context.Context
+	cfgPullInFlight      atomic.Bool
+	draining             atomic.Bool
+	pullInFlight         atomic.Bool
+	rotateRecommended    atomic.Bool
+	rotateInFlight       atomic.Bool
+	paused               atomic.Bool
+	hasBwrap             bool
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -1033,7 +1031,7 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 		}
 		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, url, rdr) //nolint:gosec // target URL is the configured authenticated control-plane endpoint
 	if err != nil {
 		return err
 	}
@@ -1045,7 +1043,7 @@ func doJSON(ctx context.Context, cli *http.Client, method, url, bearer string, b
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := cli.Do(req)
+	resp, err := cli.Do(req) //nolint:gosec // target URL is the configured authenticated control-plane endpoint
 	if err != nil {
 		return err
 	}

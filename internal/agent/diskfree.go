@@ -1,5 +1,3 @@
-//go:build unix
-
 package agent
 
 import "github.com/dervgen/solum/core/diskfree"

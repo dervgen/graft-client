@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/redact"
@@ -38,73 +38,72 @@ var supervisorBackoffSteps = []time.Duration{
 
 // SupervisorConfig configures the lightweight multi-process worker supervisor.
 type SupervisorConfig struct {
-	Executable             string
-	WorkerSubcommand       []string
-	WorkerArgs             []string
-	ConfigPath             string
-	TokenFile              string
-	ConsoleURL             string
-	StateDir               string
-	Version                string
-	Commit                 string
-	AgentID                string
 	AutoUpdate             *AutoUpdateConfig
-	UpdatePubKeys          []ed25519.PublicKey
-	UpdateManifestURL      string
-	AllowUpdateLoopback    bool
-	DisableAutoUpdate      bool
-	ProcessArgs            []string
-	UpdateRestartFn        func(targetPath string, args []string) error
-	UpdateHTTPClient       *http.Client
-	UpdateSelfCheck        func(ctx context.Context, binaryPath, expectedVersion string) error
+	Now                    func() time.Time
+	Logger                 *slog.Logger
+	Redactor               *redact.Redactor
+	HTTPClient             *http.Client
 	UpdateDiskFreeFn       func(path string) (uint64, error)
-	UpdateStartupJitterMin time.Duration
-	UpdateStartupJitterMax time.Duration
+	UpdateSelfCheck        func(ctx context.Context, binaryPath, expectedVersion string) error
+	UpdateHTTPClient       *http.Client
+	UpdateRestartFn        func(targetPath string, args []string) error
+	AgentID                string
+	ConsoleURL             string
+	Executable             string
+	UpdateManifestURL      string
+	TokenFile              string
+	ConfigPath             string
+	BinarySHA              string
+	Commit                 string
+	Version                string
+	StateDir               string
+	ProcessArgs            []string
+	WorkerArgs             []string
+	WorkerSubcommand       []string
+	UpdatePubKeys          []ed25519.PublicKey
 	UpdateDrainTimeout     time.Duration
-	UpdateBusyRetryDelay   time.Duration
 	UpdateVerifyStability  time.Duration
 	UpdateVerifyWindow     time.Duration
-	BinarySHA              string
+	UpdateBusyRetryDelay   time.Duration
 	MaxRestarts            int
 	RestartWindow          time.Duration
 	HangPingInterval       time.Duration
 	HangTimeout            time.Duration
 	BeaconInterval         time.Duration
-	HTTPClient             *http.Client
-	Redactor               *redact.Redactor
-	Logger                 *slog.Logger
-	Now                    func() time.Time
+	UpdateStartupJitterMax time.Duration
+	UpdateStartupJitterMin time.Duration
+	DisableAutoUpdate      bool
+	AllowUpdateLoopback    bool
 }
 
 // Supervisor owns agent.lock/token rotation/incidents.jsonl and supervises the `_worker core`
 // subprocess over Framed NDJSON stdin/stdout with crash-loop breaker and degraded beacon mode.
 type Supervisor struct {
-	cfg         SupervisorConfig
-	now         func() time.Time
-	httpCli     *http.Client
-	stderr      *RedactedStderrRing
-	restartC    chan struct{}
-	beaconOn    atomic.Bool
-	restarting  atomic.Bool
-	updater     *UpdateScheduler
-	drainSeqGen atomic.Int64
-
-	mu                sync.Mutex
-	status            protocol.WorkerStatus
-	crashTimes        []time.Time
-	restartTimes      []time.Time
-	beaconAcked       map[string]bool
-	versionSkew       bool
-	workerState       string
-	lastErr           string
+	now               func() time.Time
+	updater           *UpdateScheduler
+	verifyCancel      func()
+	stderr            *RedactedStderrRing
 	activeCmd         *exec.Cmd
+	beaconAcked       map[string]bool
+	swapDoneCh        chan struct{}
+	httpCli           *http.Client
 	activeIPC         *IPCConn
+	restartC          chan struct{}
 	workerExitCh      chan struct{}
 	drainWaiters      map[int64]chan WorkerFrame
-	verifyCancel      func()
-	swapDoneCh        chan struct{}
-	updateHandedOf    bool
+	lastErr           string
 	pinnedManifestURL string
+	workerState       string
+	restartTimes      []time.Time
+	crashTimes        []time.Time
+	status            protocol.WorkerStatus
+	cfg               SupervisorConfig
+	drainSeqGen       atomic.Int64
+	mu                sync.Mutex
+	restarting        atomic.Bool
+	beaconOn          atomic.Bool
+	versionSkew       bool
+	updateHandedOf    bool
 }
 
 // NewSupervisor creates a Supervisor initialized with safe RFC-0019 defaults.

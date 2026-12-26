@@ -32,16 +32,16 @@ type toolchainPlan struct {
 }
 
 type toolchainProbeEnv struct {
+	LookPath        func(string) (string, error)
 	WSRoot          string
 	DataDir         string
 	GomodCacheDir   string
-	Caches          []CacheMount
-	AllowedCommands []string
-	Argv            []string
-	LookPath        func(string) (string, error)
 	HomeDir         string
 	TempDir         string
 	GorootEnv       string
+	Caches          []CacheMount
+	AllowedCommands []string
+	Argv            []string
 }
 
 var defaultSandboxPATHSet = map[string]bool{
@@ -751,11 +751,11 @@ func findInaccessibleHostBinary(name string) (candidate, target, errMsg string) 
 		}
 		seen[dir] = true
 		cand := filepath.Join(dir, name)
-		linfo, lerr := os.Lstat(cand)
+		linfo, lerr := os.Lstat(cand) //nolint:gosec // probing allowlisted toolchain binary in PATH
 		if lerr != nil || linfo.IsDir() {
 			continue
 		}
-		sinfo, serr := os.Stat(cand)
+		sinfo, serr := os.Stat(cand) //nolint:gosec // probing allowlisted toolchain binary in PATH
 		if serr != nil {
 			var linkTarget string
 			if linfo.Mode()&os.ModeSymlink != 0 {

@@ -23,8 +23,8 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/envelope"
 	"github.com/dervgen/solum/core/gitx"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -37,15 +37,15 @@ var _ tools.GitHubBridge = (*localGitLabBridge)(nil)
 // localGitLabBridge implements repository discovery, cloning, Merge Requests, Issues,
 // notes, and host-side rebases against GitLab REST API v4 using GitHostStore credentials.
 type localGitLabBridge struct {
-	dataDir       string
 	registry      *workspace.Registry
 	store         *GitHostStore
 	deps          *DependencyTracker
 	safeClient    *http.Client
 	loopClient    *http.Client
+	now           func() time.Time
+	dataDir       string
 	maxWorkspaces int
 	cloneMu       sync.Mutex
-	now           func() time.Time
 }
 
 func newLocalGitLabBridge(dataDir string, reg *workspace.Registry, store *GitHostStore) *localGitLabBridge {
@@ -53,7 +53,7 @@ func newLocalGitLabBridge(dataDir string, reg *workspace.Registry, store *GitHos
 		dataDir:       strings.TrimSpace(dataDir),
 		registry:      reg,
 		store:         store,
-		safeClient:    envelope.NewSafeHTTPClient(20 * time.Second),
+		safeClient:    netguard.NewSafeHTTPClient(20 * time.Second),
 		loopClient:    newLoopbackOnlyHTTPClient(20 * time.Second),
 		maxWorkspaces: maxGitHubWorkspaces,
 		now:           func() time.Time { return time.Now().UTC() },
@@ -260,6 +260,7 @@ func (b *localGitLabBridge) recordDepSuccess(acc gitAccountRecord) {
 	}
 }
 
+//nolint:unparam // keeps symmetric (status, error) signature with localGitHubBridge.doAPI
 func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, method, apiPath string, body, out any) (int, error) {
 	if b.deps != nil && acc.Summary.ID != "" {
 		if limited, rem := b.deps.IsRateLimited(toolspec.DomainGitLab + ":" + acc.Summary.ID); limited {
@@ -558,7 +559,6 @@ func (b *localGitLabBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 		mrIID = list[0].IID
 	}
 	var mr struct {
-		IID          int    `json:"iid"`
 		Title        string `json:"title"`
 		Description  string `json:"description"`
 		State        string `json:"state"`
@@ -566,8 +566,9 @@ func (b *localGitLabBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 		SourceBranch string `json:"source_branch"`
 		TargetBranch string `json:"target_branch"`
 		SHA          string `json:"sha"`
-		Draft        bool   `json:"draft"`
 		MergeStatus  string `json:"merge_status"`
+		IID          int    `json:"iid"`
+		Draft        bool   `json:"draft"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/projects/%s/merge_requests/%d", encProj, mrIID), nil, &mr); err != nil {
 		return nil, ws, err
@@ -589,13 +590,13 @@ func (b *localGitLabBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 	}
 	if req.IncludeComments {
 		var notes []struct {
-			ID     int64  `json:"id"`
 			Body   string `json:"body"`
-			System bool   `json:"system"`
 			Author struct {
 				Username string `json:"username"`
 			} `json:"author"`
 			CreatedAt string `json:"created_at"`
+			ID        int64  `json:"id"`
+			System    bool   `json:"system"`
 		}
 		if _, nErr := b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/projects/%s/merge_requests/%d/notes?per_page=50", encProj, mrIID), nil, &notes); nErr == nil {
 			for _, n := range notes {
@@ -663,7 +664,6 @@ func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 	// Reuse existing open MR for the same source/target branch when present.
 	q := url.Values{"source_branch": {branch}, "target_branch": {base}, "state": {"opened"}, "per_page": {"1"}}
 	var existing []struct {
-		IID          int    `json:"iid"`
 		Title        string `json:"title"`
 		Description  string `json:"description"`
 		State        string `json:"state"`
@@ -671,6 +671,7 @@ func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 		SourceBranch string `json:"source_branch"`
 		TargetBranch string `json:"target_branch"`
 		SHA          string `json:"sha"`
+		IID          int    `json:"iid"`
 		Draft        bool   `json:"draft"`
 	}
 	if _, eErr := b.doAPI(ctx, acc, http.MethodGet, "/projects/"+encProj+"/merge_requests?"+q.Encode(), nil, &existing); eErr == nil && len(existing) > 0 {
@@ -693,7 +694,6 @@ func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 		title = "Draft: " + title
 	}
 	var created struct {
-		IID          int    `json:"iid"`
 		Title        string `json:"title"`
 		Description  string `json:"description"`
 		State        string `json:"state"`
@@ -701,6 +701,7 @@ func (b *localGitLabBridge) SubmitPR(ctx context.Context, req tools.GitHubSubmit
 		SourceBranch string `json:"source_branch"`
 		TargetBranch string `json:"target_branch"`
 		SHA          string `json:"sha"`
+		IID          int    `json:"iid"`
 		Draft        bool   `json:"draft"`
 	}
 	_, err = b.doAPI(ctx, acc, http.MethodPost, "/projects/"+encProj+"/merge_requests", map[string]any{
@@ -849,17 +850,17 @@ func (b *localGitLabBridge) Issues(ctx context.Context, req tools.GitHubIssuesRe
 	}
 	if req.IssueNumber > 0 {
 		var item struct {
-			IID         int      `json:"iid"`
-			Title       string   `json:"title"`
-			State       string   `json:"state"`
-			Description string   `json:"description"`
-			Labels      []string `json:"labels"`
-			WebURL      string   `json:"web_url"`
-			CreatedAt   string   `json:"created_at"`
-			UpdatedAt   string   `json:"updated_at"`
+			Title       string `json:"title"`
+			State       string `json:"state"`
+			Description string `json:"description"`
+			WebURL      string `json:"web_url"`
+			CreatedAt   string `json:"created_at"`
+			UpdatedAt   string `json:"updated_at"`
 			Author      struct {
 				Username string `json:"username"`
 			} `json:"author"`
+			Labels []string `json:"labels"`
+			IID    int      `json:"iid"`
 		}
 		if _, err := b.doAPI(ctx, acc, http.MethodGet, fmt.Sprintf("/projects/%s/issues/%d", encProj, req.IssueNumber), nil, &item); err != nil {
 			return tools.GitHubIssuesResult{}, err
@@ -891,16 +892,16 @@ func (b *localGitLabBridge) Issues(ctx context.Context, req tools.GitHubIssuesRe
 		q.Set("labels", lbl)
 	}
 	var items []struct {
-		IID       int      `json:"iid"`
-		Title     string   `json:"title"`
-		State     string   `json:"state"`
-		Labels    []string `json:"labels"`
-		WebURL    string   `json:"web_url"`
-		CreatedAt string   `json:"created_at"`
-		UpdatedAt string   `json:"updated_at"`
+		Title     string `json:"title"`
+		State     string `json:"state"`
+		WebURL    string `json:"web_url"`
+		CreatedAt string `json:"created_at"`
+		UpdatedAt string `json:"updated_at"`
 		Author    struct {
 			Username string `json:"username"`
 		} `json:"author"`
+		Labels []string `json:"labels"`
+		IID    int      `json:"iid"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodGet, "/projects/"+encProj+"/issues?"+q.Encode(), nil, &items); err != nil {
 		return tools.GitHubIssuesResult{}, err
@@ -931,8 +932,8 @@ func (b *localGitLabBridge) PostPRComment(ctx context.Context, req tools.GitHubP
 	}
 	encProj := url.PathEscape(nsPath)
 	var created struct {
-		ID   int64  `json:"id"`
 		Body string `json:"body"`
+		ID   int64  `json:"id"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodPost, fmt.Sprintf("/projects/%s/merge_requests/%d/notes", encProj, req.PullNumber), map[string]any{
 		"body": body,

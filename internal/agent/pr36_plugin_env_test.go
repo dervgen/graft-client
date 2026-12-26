@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 func TestPluginHostUsesConfigspecProtectedEnvKeys(t *testing.T) {

@@ -42,12 +42,12 @@ type CacheMount struct {
 }
 
 type commandExecResult struct {
+	Output     string `json:"output"`
 	ExitCode   int    `json:"exit_code"`
 	DurationMS int64  `json:"duration_ms"`
 	TimedOut   bool   `json:"timed_out"`
 	Killed     bool   `json:"killed"`
 	Truncated  bool   `json:"truncated"`
-	Output     string `json:"output"`
 }
 
 // DefaultAllowedCommands lists build, test, and lint binaries permitted by run_command.
@@ -130,23 +130,23 @@ func sandboxMountsPayload(ws workspace.Workspace) map[string]any {
 
 // SandboxOptions extends bwrap configuration with managed toolchain mounts, sibling ro_deps, and tmpfs sizing.
 type SandboxOptions struct {
-	WSRoot               string
+	GomodCacheDir        string
 	DataDir              string
 	PrimaryMountName     string
-	ReadOnlyDeps         []ReadOnlyDepMount
-	WorkdirMounts        []WorkdirRepoMount
+	SanitizedTempDir     string
+	WSRoot               string
 	WorkdirTmpDir        string
 	PrimaryWorkdirAlias  string
 	GitProjection        GitProjectionMode
-	GomodCacheDir        string
+	WorkdirMounts        []WorkdirRepoMount
 	Caches               []CacheMount
 	ManagedToolchainDirs []string
 	ManagedPathDirs      []string
 	AllowedCommands      []string
+	ReadOnlyDeps         []ReadOnlyDepMount
+	Argv                 []string
 	TmpfsMaxBytes        int64
 	OmitTmpfsSize        bool
-	SanitizedTempDir     string
-	Argv                 []string
 }
 
 // EffectiveSandboxTmpfsBytes returns the /tmp tmpfs cap for bwrap. When configuredBytes > 0 it is
@@ -400,6 +400,7 @@ func usrLocalGoRoBindArgs(hostPath, goos string) []string {
 	return nil
 }
 
+//nolint:unparam // allowedCommands kept for sandbox binary mount allowlisting
 func buildBwrapArgsWithCommands(wsRoot, gomodCacheDir string, caches []CacheMount, allowedCommands, argv []string) ([]string, error) {
 	return BuildBwrapArgsWithOptions(SandboxOptions{
 		WSRoot:          wsRoot,
@@ -555,9 +556,9 @@ func runCapturedCommand(ctx context.Context, cmd *exec.Cmd, cmdLabel string, out
 
 type taskOutputBuffer struct {
 	headTail *headTailBuffer
-	mu       sync.Mutex
 	paged    bytes.Buffer
 	pagedCap int
+	mu       sync.Mutex
 	pagedOv  bool
 }
 
@@ -616,18 +617,17 @@ func (b *taskOutputBuffer) PagedSnapshot() ([]byte, int64, bool) {
 // headTailBuffer streams unlimited command output into constant memory, keeping the
 // exact leading headMax bytes and trailing tailMax bytes so failure stack traces are never lost.
 type headTailBuffer struct {
-	mu         sync.Mutex
+	head       []byte
+	tailRing   []byte
+	raw        bytes.Buffer
 	limitBytes int
 	headMax    int
 	tailMax    int
-
-	raw        bytes.Buffer
-	head       []byte
-	tailRing   []byte
 	tailPos    int
+	totalBytes int64
+	mu         sync.Mutex
 	tailFull   bool
 	overflowed bool
-	totalBytes int64
 }
 
 func newHeadTailBuffer(limitBytes, headMax, tailMax int) *headTailBuffer {

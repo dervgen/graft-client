@@ -13,7 +13,7 @@ import (
 	"github.com/dervgen/graft-client/internal/devenv"
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -135,33 +135,33 @@ func (a *devenvInitEnvAdapter) InitWorkspaceEnv(ctx context.Context, req tools.I
 
 // RuntimeBridges holds persistent local stores and adapters wired into tools.Executor.
 type RuntimeBridges struct {
-	Sandbox                  *SandboxLayout
-	HeadSnapshots            *HeadSnapshotStore
-	StorageCaps              StorageCapabilities
-	Workdirs                 *WorkdirManager
-	WorkdirsBridge           tools.WorkdirBridge
-	Notes                    *workspace.NotesStore
-	Fleets                   *workspace.FleetStore
-	Fleet                    tools.FleetBridge
-	Reviews                  *workspace.ReviewStore
 	Forker                   tools.WorkspaceForker
-	MirrorLister             func(ctx context.Context) []string
-	GitHub                   tools.GitHubBridge
-	GitLab                   tools.GitHubBridge
-	GitHosts                 *GitHostStore
-	InitEnv                  tools.InitEnvBridge
-	DevEnv                   tools.DevEnvBridge
-	GomodCacheDir            string
-	ReadOnlyCaches           []tools.CacheMount
-	ManagedToolchainProvider func() (bindDirs []string, pathDirs []string)
-	AcquireCacheReadLock     func() func()
 	RemoteRunner             tools.RemoteRunnerBridge
-	Wired                    WiredBridges
-	EffectiveCaps            protocol.AgentCapabilities
-	UnwiredCaps              []string
-	ghLocal                  *localGitHubBridge
+	DevEnv                   tools.DevEnvBridge
+	InitEnv                  tools.InitEnvBridge
+	WorkdirsBridge           tools.WorkdirBridge
+	GitLab                   tools.GitHubBridge
+	GitHub                   tools.GitHubBridge
+	Fleet                    tools.FleetBridge
+	Notes                    *workspace.NotesStore
+	Reviews                  *workspace.ReviewStore
+	MirrorLister             func(ctx context.Context) []string
+	Sandbox                  *SandboxLayout
+	Fleets                   *workspace.FleetStore
+	GitHosts                 *GitHostStore
+	Workdirs                 *WorkdirManager
 	glLocal                  *localGitLabBridge
 	closeFn                  func()
+	ManagedToolchainProvider func() (bindDirs []string, pathDirs []string)
+	ghLocal                  *localGitHubBridge
+	AcquireCacheReadLock     func() func()
+	HeadSnapshots            *HeadSnapshotStore
+	GomodCacheDir            string
+	ReadOnlyCaches           []tools.CacheMount
+	UnwiredCaps              []string
+	StorageCaps              StorageCapabilities
+	EffectiveCaps            protocol.AgentCapabilities
+	Wired                    WiredBridges
 }
 
 // SetDependencyTracker attaches a shared DependencyTracker to local GitHub and GitLab bridges.
@@ -178,9 +178,9 @@ func (rb *RuntimeBridges) SetDependencyTracker(dt *DependencyTracker) {
 }
 
 // Close stops background workers owned by runtime bridges.
-func (b *RuntimeBridges) Close() {
-	if b != nil && b.closeFn != nil {
-		b.closeFn()
+func (rb *RuntimeBridges) Close() {
+	if rb != nil && rb.closeFn != nil {
+		rb.closeFn()
 	}
 }
 

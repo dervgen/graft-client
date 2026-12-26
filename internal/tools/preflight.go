@@ -74,37 +74,37 @@ var diffHunkRe = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9
 
 // PreflightInput captures session-scoped read/search/verification evidence evaluated before github_submit_pr.
 type PreflightInput struct {
-	LastEditSeq      int
-	LastVerifySeq    int
-	SearchCount      int
-	VerifiedTreeHash string
-	VerifiedCommands []string
 	ReadPaths        map[string]bool
 	ReadGuidance     map[string]bool
 	SearchHitPaths   map[string]bool
+	VerifiedTreeHash string
+	VerifiedCommands []string
 	UnreadGuidance   []string
 	PartialReads     []string
 	RequiredChecks   []string
+	LastEditSeq      int
+	LastVerifySeq    int
+	SearchCount      int
 }
 
 // PreflightReport summarizes read-only pre-submit grounding and verification checks.
 type PreflightReport struct {
 	TreeHash                     string   `json:"tree_hash,omitempty"`
-	HasDirtyChanges              bool     `json:"has_dirty_changes,omitempty"`
-	VerifyFresh                  bool     `json:"verify_fresh"`
-	VerifyStale                  bool     `json:"verify_stale,omitempty"`
+	Hint                         string   `json:"hint,omitempty"`
+	CitationScope                string   `json:"citation_scope,omitempty"`
 	VerifiedCommands             []string `json:"verified_commands,omitempty"`
 	MissingRequiredChecks        []string `json:"missing_required_checks,omitempty"`
 	UnreadDirGuidance            []string `json:"unread_dir_guidance,omitempty"`
 	PartialReadsRemaining        []string `json:"partial_reads_remaining,omitempty"`
-	CitationScope                string   `json:"citation_scope,omitempty"`
 	UnverifiedCitations          []string `json:"unverified_citations,omitempty"`
+	Warnings                     []string `json:"warnings,omitempty"`
 	UnverifiedCitationsTotal     int      `json:"unverified_citations_total,omitempty"`
+	VerifyStale                  bool     `json:"verify_stale,omitempty"`
+	VerifyFresh                  bool     `json:"verify_fresh"`
 	UnverifiedCitationsTruncated bool     `json:"unverified_citations_truncated,omitempty"`
 	ZeroSearchBeforeSub          bool     `json:"zero_search_before_submit,omitempty"`
 	Passed                       bool     `json:"passed"`
-	Warnings                     []string `json:"warnings,omitempty"`
-	Hint                         string   `json:"hint,omitempty"`
+	HasDirtyChanges              bool     `json:"has_dirty_changes,omitempty"`
 }
 
 var (
@@ -690,8 +690,8 @@ func parseDiffAddedLines(diffOutput string) map[int]bool {
 }
 
 type fmRefEntry struct {
-	lineNo int
 	value  string
+	lineNo int
 }
 
 func extractLocalCitationsForLines(mdPath, content string, addedLines map[int]bool) []string {

@@ -27,9 +27,9 @@ const (
 // (for example ~/.graft-agent/AGENTS.md or %APPDATA%\graft-agent\AGENTS.md).
 type GlobalRulesSummary struct {
 	Path      string `json:"path"`
+	Content   string `json:"content"`
 	Bytes     int    `json:"bytes"`
 	Truncated bool   `json:"truncated,omitempty"`
-	Content   string `json:"content"`
 }
 
 func (g *GlobalRulesSummary) digest() string {
@@ -46,27 +46,27 @@ type ruleDeliveryKey struct {
 }
 
 type ruleDeliveryState struct {
+	lastAccess        time.Time
+	deliveredRules    map[string]bool
+	deliveredGuidance map[string]bool
 	bootstrapped      bool
 	skillsDelivered   bool
 	contractDelivered bool
-	deliveredRules    map[string]bool
-	deliveredGuidance map[string]bool
-	lastAccess        time.Time
 }
 
 type globalDeliveryState struct {
-	digest     string
 	lastAccess time.Time
+	digest     string
 }
 
 // ruleDeliveryTracker deduplicates auto-injected rules, dir guidance, and user global rules
 // per (session, workspace) within bounded memory so Gemini Web receives project conventions
 // automatically without repeating the same excerpts on every tool call.
 type ruleDeliveryTracker struct {
-	mu      sync.Mutex
 	entries map[ruleDeliveryKey]*ruleDeliveryState
 	globals map[string]*globalDeliveryState
 	nowFunc func() time.Time
+	mu      sync.Mutex
 }
 
 func newRuleDeliveryTracker() *ruleDeliveryTracker {

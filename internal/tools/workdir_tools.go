@@ -10,8 +10,8 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
+// Workdir-specific RFC-0026 error codes.
 const (
-	// Additional RFC-0026 workdir error codes not yet in graft-common/toolspec v0.7.3.
 	ErrCodeWorktreeNotFound     ErrorCode = "E_WORKTREE_NOT_FOUND"
 	ErrCodeWorkdirQuotaExceeded ErrorCode = "E_WORKDIR_QUOTA_EXCEEDED"
 )

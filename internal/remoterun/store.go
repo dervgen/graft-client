@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 var (
@@ -55,51 +57,51 @@ var (
 )
 
 type sshTargetRecord struct {
-	Summary       SSHTargetSummary `json:"summary"`
 	PrivateKeyPEM string           `json:"private_key_pem,omitempty"`
 	Passphrase    string           `json:"passphrase,omitempty"`
 	HostKey       string           `json:"host_key,omitempty"`
+	Summary       SSHTargetSummary `json:"summary"`
 }
 
 type colabAccountRecord struct {
-	Summary         ColabAccountSummary `json:"summary"`
 	CredentialsJSON string              `json:"credentials_json,omitempty"`
+	Summary         ColabAccountSummary `json:"summary"`
 }
 
 type remoteVaultPayload struct {
-	Version       int                  `json:"version"`
 	SSHTargets    []sshTargetRecord    `json:"ssh_targets"`
 	ColabAccounts []colabAccountRecord `json:"colab_accounts"`
+	Version       int                  `json:"version"`
 }
 
 type colabLeasesPayload struct {
-	Version int          `json:"version"`
 	Leases  []ColabLease `json:"leases"`
+	Version int          `json:"version"`
 }
 
 // StoreConfig configures encrypted SSH target + Colab account persistence and runner execution.
 type StoreConfig struct {
-	DataDir             string
+	LookupIP            func(ctx context.Context, host string) ([]net.IPAddr, error)
+	OnLeaseCountChanged func(active int)
+	OnSecret            func(secret string)
+	Now                 func() time.Time
+	Logger              *slog.Logger
+	CommandRunner       CommandRunnerFunc
+	LockSources         func(ids []string) func()
+	PrevMasterKey       string
+	MasterKey           string
+	SSHBinary           string
+	ColabBinary         string
 	VaultPath           string
 	LeasesPath          string
 	KnownHostsPath      string
-	MasterKey           string
-	PrevMasterKey       string
-	DeferRotationCommit bool
 	MasterKeyFilePath   string
-	AllowAutoKeyFile    bool
-	SSHBinary           string
-	ColabBinary         string
-	MaxColabTTL         time.Duration
+	DataDir             string
 	DefaultColabIdleTTL time.Duration
+	MaxColabTTL         time.Duration
+	DeferRotationCommit bool
+	AllowAutoKeyFile    bool
 	AllowLoopbackSSH    bool
-	LookupIP            func(ctx context.Context, host string) ([]net.IPAddr, error)
-	LockSources         func(ids []string) func()
-	CommandRunner       CommandRunnerFunc
-	Logger              *slog.Logger
-	Now                 func() time.Time
-	OnSecret            func(secret string)
-	OnLeaseCountChanged func(active int)
 }
 
 // CommandRunnerFunc executes an external CLI command for testing or host operations.
@@ -112,46 +114,45 @@ type refCountedMutex struct {
 
 // Store manages encrypted SSH targets, Colab accounts, active Colab leases, and host-mediated execution.
 type Store struct {
-	mu                  sync.Mutex
-	dataDir             string
-	tmpDir              string
-	vaultPath           string
-	leasesPath          string
-	knownHostsPath      string
-	masterKeyFilePath   string
-	allowAutoKeyFile    bool
-	sshBinary           string
-	colabBinary         string
-	maxColabTTL         time.Duration
-	defaultColabIdleTTL time.Duration
-	allowLoopbackSSH    bool
-	lookupIP            func(ctx context.Context, host string) ([]net.IPAddr, error)
-	lockSources         func(ids []string) func()
-	runner              CommandRunnerFunc
-	customRunner        bool
-	logger              *slog.Logger
-	now                 func() time.Time
-	onSecret            func(secret string)
-	onLeaseCountChanged func(active int)
-
-	masterKey                []byte
-	prevMasterKey            []byte
-	deferRotationCommit      bool
-	rotationPending          bool
-	prevKeyID                string
-	keySource                string
 	sshTargets               map[string]sshTargetRecord
-	sshBusyTargetWS          map[string]bool
-	sshTargetInFlight        map[string]int
+	onLeaseCountChanged      func(active int)
 	colabAccounts            map[string]colabAccountRecord
-	colabLeases              map[string]ColabLease
+	sshTargetInFlight        map[string]int
+	sshBusyTargetWS          map[string]bool
 	colabInFlightByAcc       map[string]int
 	colabExecInFlightByAcc   map[string]int
-	colabExecInFlightByLease map[string]int
-	colabReleasing           map[string]bool
-	leaseRetryAfter          map[string]time.Time
-	leaseRetryCount          map[string]int
 	colabAccLocks            map[string]*refCountedMutex
+	colabLeases              map[string]ColabLease
+	colabReleasing           map[string]bool
+	now                      func() time.Time
+	leaseRetryCount          map[string]int
+	leaseRetryAfter          map[string]time.Time
+	lookupIP                 func(ctx context.Context, host string) ([]net.IPAddr, error)
+	lockSources              func(ids []string) func()
+	runner                   CommandRunnerFunc
+	onSecret                 func(secret string)
+	logger                   *slog.Logger
+	colabExecInFlightByLease map[string]int
+	sshBinary                string
+	dataDir                  string
+	colabBinary              string
+	masterKeyFilePath        string
+	prevKeyID                string
+	keySource                string
+	knownHostsPath           string
+	leasesPath               string
+	vaultPath                string
+	tmpDir                   string
+	masterKey                []byte
+	prevMasterKey            []byte
+	maxColabTTL              time.Duration
+	defaultColabIdleTTL      time.Duration
+	mu                       sync.Mutex
+	rotationPending          bool
+	deferRotationCommit      bool
+	customRunner             bool
+	allowLoopbackSSH         bool
+	allowAutoKeyFile         bool
 }
 
 // NewStore opens or initializes encrypted remote SSH & Colab runner state.
@@ -492,7 +493,7 @@ func (s *Store) saveVaultLocked() error {
 	if err != nil {
 		return err
 	}
-	return envelope.WriteAtomic0600(s.vaultPath, envBytes)
+	return atomicfile.WriteFile0600(s.vaultPath, envBytes)
 }
 
 func (s *Store) loadLeasesIfExists() error {
@@ -533,7 +534,7 @@ func (s *Store) saveLeasesLocked() error {
 		return fmt.Errorf("marshal colab leases: %w", err)
 	}
 	raw = append(raw, '\n')
-	return envelope.WriteAtomic0600(s.leasesPath, raw)
+	return atomicfile.WriteFile0600(s.leasesPath, raw)
 }
 
 func (s *Store) registerAllSecrets() {
@@ -859,7 +860,8 @@ func validateTargetIP(ip net.IP, allowLoopback bool) error {
 	if ip == nil {
 		return fmt.Errorf("%w: nil IP", ErrInvalidInput)
 	}
-	if envelope.IsMetadataOrSpecialIP(ip) {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok || netguard.IsMetadataOrSpecialAddr(addr) {
 		return fmt.Errorf("%w: target IP %s is restricted (metadata/multicast/unspecified)", ErrForbidden, ip.String())
 	}
 	if ip.IsLoopback() && !allowLoopback {

@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/deviceauth"
 	"github.com/dervgen/solum/core/httpx"
@@ -30,32 +30,31 @@ import (
 // Electron desktop configuration UI (memory limits, directory access, GitHub/GitLab,
 // pairing/auth controls, and local operation history / logs).
 type LocalAPIServer struct {
-	configPath string
-	token      string
-	version    string
-	hasBwrap   bool
-	gitStore   *GitHostStore
-
-	cfgMu           sync.Mutex
-	autoStartMu     sync.Mutex // lock order: autoStartMu -> cfgMu (never hold cfgMu during OS subprocesses)
-	oauthLoginMu    sync.Mutex
+	serviceMgr      *ServiceManager
+	daemon          *DaemonController
+	workdirLayout   *SandboxLayout
+	hwCache         *HardwareCache
+	gitStore        *GitHostStore
+	saveConfig      func(string, Config) error
 	oauthLoginBusy  map[string]bool
-	actMu           sync.RWMutex
+	tunnel          *TunnelManager
+	workdirMgr      *WorkdirManager
+	onShutdown      func()
 	activity        *ActivityStore
 	incidents       *IncidentStore
-	daemon          *DaemonController
-	pairing         *PairingManager
-	tunnel          *TunnelManager
-	onShutdown      func()
 	onWorkerRestart func() error
-	serviceMgr      *ServiceManager
+	pairing         *PairingManager
 	serviceCfg      ServiceConfig
-	saveConfig      func(string, Config) error
-	hwOnce          sync.Once
-	hwCache         *HardwareCache
-	workdirLayout   *SandboxLayout
-	workdirMgr      *WorkdirManager
+	configPath      string
+	version         string
+	token           string
 	storageCaps     StorageCapabilities
+	actMu           sync.RWMutex
+	hwOnce          sync.Once
+	oauthLoginMu    sync.Mutex
+	autoStartMu     sync.Mutex
+	cfgMu           sync.Mutex
+	hasBwrap        bool
 }
 
 // SetWorkdirRuntime attaches the live daemon/runtime WorkdirManager so /local/v1/workdirs*
@@ -115,7 +114,7 @@ func (s *LocalAPIServer) handleIncidents(w http.ResponseWriter, r *http.Request)
 	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_error", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
 	}
 	stateDir := filepath.Join(cfg.DataDir, "state")
@@ -131,11 +130,11 @@ func (s *LocalAPIServer) handleWorkerRestart(w http.ResponseWriter, _ *http.Requ
 	fn := s.onWorkerRestart
 	s.actMu.RUnlock()
 	if fn == nil {
-		httpx.WriteErrorJSON(w, http.StatusConflict, "not_supervised", "worker restart is only supported in supervised daemon mode")
+		writeLocalAPIError(w, http.StatusConflict, "not_supervised", "worker restart is only supported in supervised daemon mode")
 		return
 	}
 	if err := fn(); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "restart_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "restart_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "core"})
@@ -144,11 +143,11 @@ func (s *LocalAPIServer) handleWorkerRestart(w http.ResponseWriter, _ *http.Requ
 func (s *LocalAPIServer) handleUpdateCheck(w http.ResponseWriter, _ *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "update check requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "update check requires `graft-agent daemon`")
 		return
 	}
 	if err := dc.RequestUpdateCheck(); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusConflict, "update_unavailable", err.Error())
+		writeLocalAPIError(w, http.StatusConflict, "update_unavailable", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requested": "check"})
@@ -157,11 +156,11 @@ func (s *LocalAPIServer) handleUpdateCheck(w http.ResponseWriter, _ *http.Reques
 func (s *LocalAPIServer) handleUpdateApply(w http.ResponseWriter, _ *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "update apply requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "update apply requires `graft-agent daemon`")
 		return
 	}
 	if err := dc.RequestUpdateApply(); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusConflict, "update_unavailable", err.Error())
+		writeLocalAPIError(w, http.StatusConflict, "update_unavailable", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, map[string]any{"ok": true, "requested": "apply"})
@@ -372,7 +371,7 @@ func (s *LocalAPIServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		hdr := strings.TrimSpace(r.Header.Get("Authorization"))
 		scheme, got, ok := strings.Cut(hdr, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(got)), []byte(s.token)) != 1 {
-			httpx.WriteErrorJSON(w, http.StatusUnauthorized, "unauthorized", "valid local API bearer token required")
+			writeLocalAPIError(w, http.StatusUnauthorized, "unauthorized", "valid local API bearer token required")
 			return
 		}
 		next(w, r)
@@ -384,12 +383,12 @@ func decodeLocalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 256*1024)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(dst); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
 		return false
 	}
 	var extra struct{}
 	if err := dec.Decode(&extra); err != io.EOF {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
 		return false
 	}
 	return true
@@ -403,7 +402,7 @@ func decodeOptionalLocalJSON(w http.ResponseWriter, r *http.Request, dst any) bo
 	r.Body = http.MaxBytesReader(w, r.Body, 256*1024)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
 		return false
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
@@ -411,12 +410,12 @@ func decodeOptionalLocalJSON(w http.ResponseWriter, r *http.Request, dst any) bo
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(dst); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
 		return false
 	}
 	var extra struct{}
 	if err := dec.Decode(&extra); err != io.EOF {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
 		return false
 	}
 	return true
@@ -445,7 +444,7 @@ func pairErrorStatus(err error) int {
 func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	_, tokErr := LoadToken(cfg.TokenFile)
@@ -545,7 +544,7 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *LocalAPIServer) handlePairStart(w http.ResponseWriter, r *http.Request) {
 	pm := s.getPairing()
 	if pm == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "pairing_unavailable", "pairing manager is not initialized")
+		writeLocalAPIError(w, http.StatusNotImplemented, "pairing_unavailable", "pairing manager is not initialized")
 		return
 	}
 	var in StartPairingInput
@@ -554,7 +553,7 @@ func (s *LocalAPIServer) handlePairStart(w http.ResponseWriter, r *http.Request)
 	}
 	snap, err := pm.Start(r.Context(), in)
 	if err != nil {
-		httpx.WriteErrorJSON(w, pairErrorStatus(err), "pair_start_failed", err.Error())
+		writeLocalAPIError(w, pairErrorStatus(err), "pair_start_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
@@ -563,7 +562,7 @@ func (s *LocalAPIServer) handlePairStart(w http.ResponseWriter, r *http.Request)
 func (s *LocalAPIServer) handlePairAuthKey(w http.ResponseWriter, r *http.Request) {
 	pm := s.getPairing()
 	if pm == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "pairing_unavailable", "pairing manager is not initialized")
+		writeLocalAPIError(w, http.StatusNotImplemented, "pairing_unavailable", "pairing manager is not initialized")
 		return
 	}
 	var in AuthKeyPairingInput
@@ -572,7 +571,7 @@ func (s *LocalAPIServer) handlePairAuthKey(w http.ResponseWriter, r *http.Reques
 	}
 	snap, err := pm.PairWithAuthKey(r.Context(), in)
 	if err != nil {
-		httpx.WriteErrorJSON(w, pairErrorStatus(err), "pair_auth_key_failed", err.Error())
+		writeLocalAPIError(w, pairErrorStatus(err), "pair_auth_key_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, snap)
@@ -599,12 +598,12 @@ func (s *LocalAPIServer) handlePairCancel(w http.ResponseWriter, _ *http.Request
 func (s *LocalAPIServer) handleAuthRotate(w http.ResponseWriter, r *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	tok, err := LoadToken(cfg.TokenFile)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "not_paired", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "not_paired", err.Error())
 		return
 	}
 	rot, err := RotateTokenWithVerify(r.Context(), cfg.ConsoleURL, cfg.TokenFile, tok, nil)
@@ -613,7 +612,7 @@ func (s *LocalAPIServer) handleAuthRotate(w http.ResponseWriter, r *http.Request
 		if deviceauth.IsFatalAuthError(err) {
 			status = http.StatusUnauthorized
 		}
-		httpx.WriteErrorJSON(w, status, "rotate_failed", err.Error())
+		writeLocalAPIError(w, status, "rotate_failed", err.Error())
 		return
 	}
 	if dc := s.getDaemon(); dc != nil {
@@ -666,7 +665,7 @@ func (s *LocalAPIServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	res, err := LogoutAgent(r.Context(), s.configPath, s.getActivity())
 	s.cfgMu.Unlock()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logout_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "logout_failed", err.Error())
 		return
 	}
 	resp := map[string]any{
@@ -686,7 +685,7 @@ func (s *LocalAPIServer) handleTunnelStart(w http.ResponseWriter, _ *http.Reques
 			snap := dc.Snapshot()
 			if snap.State == "auth_required" || snap.State == "quota_exceeded" || snap.State == "stopped" || snap.State == "error" {
 				if err := dc.RestartTunnel(); err != nil {
-					httpx.WriteErrorJSON(w, http.StatusBadRequest, "tunnel_start_failed", err.Error())
+					writeLocalAPIError(w, http.StatusBadRequest, "tunnel_start_failed", err.Error())
 					return
 				}
 			} else {
@@ -695,17 +694,17 @@ func (s *LocalAPIServer) handleTunnelStart(w http.ResponseWriter, _ *http.Reques
 			httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
 			return
 		}
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "tunnel_unavailable", "managed tunnel unavailable in this mode")
+		writeLocalAPIError(w, http.StatusNotImplemented, "tunnel_unavailable", "managed tunnel unavailable in this mode")
 		return
 	}
 	if err := tm.Start(); err != nil {
 		switch {
 		case errors.Is(err, ErrNotPaired):
-			httpx.WriteErrorJSON(w, http.StatusBadRequest, "not_paired", err.Error())
+			writeLocalAPIError(w, http.StatusBadRequest, "not_paired", err.Error())
 		case errors.Is(err, ErrAlreadyRunning):
-			httpx.WriteErrorJSON(w, http.StatusConflict, "already_running", err.Error())
+			writeLocalAPIError(w, http.StatusConflict, "already_running", err.Error())
 		default:
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "tunnel_start_failed", err.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "tunnel_start_failed", err.Error())
 		}
 		return
 	}
@@ -720,7 +719,7 @@ func (s *LocalAPIServer) handleTunnelStop(w http.ResponseWriter, _ *http.Request
 			httpx.WriteJSON(w, http.StatusOK, dc.Snapshot())
 			return
 		}
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "tunnel_unavailable", "managed tunnel unavailable in this mode")
+		writeLocalAPIError(w, http.StatusNotImplemented, "tunnel_unavailable", "managed tunnel unavailable in this mode")
 		return
 	}
 	tm.Stop()
@@ -730,7 +729,7 @@ func (s *LocalAPIServer) handleTunnelStop(w http.ResponseWriter, _ *http.Request
 func (s *LocalAPIServer) handleWatch(w http.ResponseWriter, r *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "live /watch requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "live /watch requires `graft-agent daemon`")
 		return
 	}
 	dc.HandleWatchSSE(w, r)
@@ -739,7 +738,7 @@ func (s *LocalAPIServer) handleWatch(w http.ResponseWriter, r *http.Request) {
 func (s *LocalAPIServer) handleUp(w http.ResponseWriter, _ *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "/up requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "/up requires `graft-agent daemon`")
 		return
 	}
 	dc.Resume()
@@ -749,7 +748,7 @@ func (s *LocalAPIServer) handleUp(w http.ResponseWriter, _ *http.Request) {
 func (s *LocalAPIServer) handleDown(w http.ResponseWriter, _ *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "/down requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "/down requires `graft-agent daemon`")
 		return
 	}
 	dc.Pause()
@@ -759,16 +758,16 @@ func (s *LocalAPIServer) handleDown(w http.ResponseWriter, _ *http.Request) {
 func (s *LocalAPIServer) handleReload(w http.ResponseWriter, _ *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "/reload requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "/reload requires `graft-agent daemon`")
 		return
 	}
 	next, err := dc.Reload()
 	if err != nil {
 		if errors.Is(err, errForbiddenConfigField) {
-			httpx.WriteErrorJSON(w, http.StatusForbidden, "forbidden_field", err.Error())
+			writeLocalAPIError(w, http.StatusForbidden, "forbidden_field", err.Error())
 			return
 		}
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "reload_failed", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "reload_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "config": next})
@@ -790,7 +789,7 @@ func (s *LocalAPIServer) handleListApprovals(w http.ResponseWriter, _ *http.Requ
 func (s *LocalAPIServer) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 	dc := s.getDaemon()
 	if dc == nil {
-		httpx.WriteErrorJSON(w, http.StatusNotImplemented, "daemon_required", "approval handling requires `graft-agent daemon`")
+		writeLocalAPIError(w, http.StatusNotImplemented, "daemon_required", "approval handling requires `graft-agent daemon`")
 		return
 	}
 	var body struct {
@@ -800,7 +799,7 @@ func (s *LocalAPIServer) handleDecideApproval(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err := dc.DecideApproval(r.PathValue("id"), body.Decision); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "approval_error", err.Error())
+		writeLocalAPIError(w, http.StatusNotFound, "approval_error", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -809,7 +808,7 @@ func (s *LocalAPIServer) handleDecideApproval(w http.ResponseWriter, r *http.Req
 func (s *LocalAPIServer) handleNetcheck(w http.ResponseWriter, r *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	tok, _ := LoadToken(cfg.TokenFile)
@@ -833,7 +832,7 @@ func (s *LocalAPIServer) handleNetcheck(w http.ResponseWriter, r *http.Request) 
 func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	tok, _ := LoadToken(cfg.TokenFile)
@@ -913,7 +912,7 @@ func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request)
 		ExtraSecrets:  extraSecrets,
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "bugreport_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "bugreport_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{
@@ -925,7 +924,7 @@ func (s *LocalAPIServer) handleBugreport(w http.ResponseWriter, r *http.Request)
 func (s *LocalAPIServer) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, cfg)
@@ -1073,7 +1072,7 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if patch == nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", "config payload must be a JSON object")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_config", "config payload must be a JSON object")
 		return
 	}
 	saveFn := s.saveConfig
@@ -1084,22 +1083,22 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 	cur, err := LoadConfig(s.configPath)
 	if err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	cfg, err := mergeConfigPatch(cur, patch)
 	if err != nil {
 		s.cfgMu.Unlock()
 		if errors.Is(err, errForbiddenConfigField) {
-			httpx.WriteErrorJSON(w, http.StatusForbidden, "forbidden_field", err.Error())
+			writeLocalAPIError(w, http.StatusForbidden, "forbidden_field", err.Error())
 			return
 		}
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
 	}
 	if err := ValidateConfig(cfg); err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
 	}
 	if cfg.AutoStart != cur.AutoStart {
@@ -1112,7 +1111,7 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		s.cfgMu.Unlock()
 
 		if svcMgr == nil {
-			httpx.WriteErrorJSON(w, http.StatusNotImplemented, "auto_start_unavailable", "auto_start management requires `graft-agent daemon` or `graft-agent ui-api`")
+			writeLocalAPIError(w, http.StatusNotImplemented, "auto_start_unavailable", "auto_start management requires `graft-agent daemon` or `graft-agent ui-api`")
 			return
 		}
 		if strings.TrimSpace(svcCfg.ConfigPath) == "" {
@@ -1130,7 +1129,7 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		_, svcErr := ReconcileAutoStart(svcCtx, svcMgr, svcCfg, wantAutoStart)
 		svcCancel()
 		if svcErr != nil {
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "auto_start_failed", svcErr.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "auto_start_failed", svcErr.Error())
 			return
 		}
 		rollbackAutoStart := func(target bool) {
@@ -1146,7 +1145,7 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		if lErr != nil {
 			s.cfgMu.Unlock()
 			rollbackAutoStart(prevAutoStart)
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", lErr.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", lErr.Error())
 			return
 		}
 		cfg, err = mergeConfigPatch(latest, patch)
@@ -1154,28 +1153,28 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 			s.cfgMu.Unlock()
 			rollbackAutoStart(latest.AutoStart)
 			if errors.Is(err, errForbiddenConfigField) {
-				httpx.WriteErrorJSON(w, http.StatusForbidden, "forbidden_field", err.Error())
+				writeLocalAPIError(w, http.StatusForbidden, "forbidden_field", err.Error())
 				return
 			}
-			httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+			writeLocalAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
 			return
 		}
 		if err := ValidateConfig(cfg); err != nil {
 			s.cfgMu.Unlock()
 			rollbackAutoStart(latest.AutoStart)
-			httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+			writeLocalAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
 			return
 		}
 		if err := saveFn(s.configPath, cfg); err != nil {
 			s.cfgMu.Unlock()
 			rollbackAutoStart(latest.AutoStart)
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 			return
 		}
 	} else {
 		if err := saveFn(s.configPath, cfg); err != nil {
 			s.cfgMu.Unlock()
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 			return
 		}
 	}
@@ -1207,26 +1206,26 @@ func (s *LocalAPIServer) handleCheckProject(w http.ResponseWriter, r *http.Reque
 	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	if err := ValidatePathWithinAllowedRoots(body.Path, cfg.AllowedRoots); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusForbidden, "outside_allowed_roots", err.Error())
+		writeLocalAPIError(w, http.StatusForbidden, "outside_allowed_roots", err.Error())
 		return
 	}
 	clean := filepath.Clean(strings.TrimSpace(body.Path))
 	resolved, err := filepath.EvalSymlinks(clean)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_directory", "path must be an existing directory")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_directory", "path must be an existing directory")
 		return
 	}
 	if err := ValidatePathWithinAllowedRoots(resolved, cfg.AllowedRoots); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusForbidden, "outside_allowed_roots", err.Error())
+		writeLocalAPIError(w, http.StatusForbidden, "outside_allowed_roots", err.Error())
 		return
 	}
 	info, err := os.Stat(resolved)
 	if err != nil || !info.IsDir() {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_directory", "path must be an existing directory")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_directory", "path must be an existing directory")
 		return
 	}
 	_, gitErr := os.Stat(filepath.Join(resolved, ".git"))
@@ -1249,7 +1248,7 @@ func (s *LocalAPIServer) handleAddGit(w http.ResponseWriter, r *http.Request) {
 	}
 	sum, err := s.gitStore.Add(in)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_git_account", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_git_account", err.Error())
 		return
 	}
 	if act := s.getActivity(); act != nil {
@@ -1268,10 +1267,10 @@ func (s *LocalAPIServer) handleVerifyGit(w http.ResponseWriter, r *http.Request)
 	sum, err := s.gitStore.Verify(r.Context(), r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, ErrGitAccountNotFound) {
-			httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+			writeLocalAPIError(w, http.StatusNotFound, "not_found", err.Error())
 			return
 		}
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "verify_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "verify_failed", err.Error())
 		return
 	}
 	if act := s.getActivity(); act != nil {
@@ -1294,10 +1293,10 @@ func (s *LocalAPIServer) handleVerifyGit(w http.ResponseWriter, r *http.Request)
 func (s *LocalAPIServer) handleDeleteGit(w http.ResponseWriter, r *http.Request) {
 	if err := s.gitStore.Delete(r.PathValue("id")); err != nil {
 		if errors.Is(err, ErrGitAccountNotFound) {
-			httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+			writeLocalAPIError(w, http.StatusNotFound, "not_found", err.Error())
 			return
 		}
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "delete_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "delete_failed", err.Error())
 		return
 	}
 	if act := s.getActivity(); act != nil {
@@ -1338,7 +1337,7 @@ func (s *LocalAPIServer) handleListOperations(w http.ResponseWriter, r *http.Req
 		Query:             q.Get("q"),
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "operations_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "operations_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -1368,7 +1367,7 @@ func (s *LocalAPIServer) handleListSessions(w http.ResponseWriter, r *http.Reque
 		AttributionSource: q.Get("attribution_source"),
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "sessions_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "sessions_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sessions": items, "total": total, "db_path": act.DBPath()})
@@ -1389,7 +1388,7 @@ func (s *LocalAPIServer) handleListCommands(w http.ResponseWriter, r *http.Reque
 		Query:       q.Get("q"),
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "commands_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "commands_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"commands": items, "total": total, "db_path": act.DBPath()})
@@ -1410,7 +1409,7 @@ func (s *LocalAPIServer) handleListFileAccesses(w http.ResponseWriter, r *http.R
 		AccessKind:  q.Get("kind"),
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "files_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "files_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"files": items, "total": total, "db_path": act.DBPath()})
@@ -1431,7 +1430,7 @@ func (s *LocalAPIServer) handleListPullRequests(w http.ResponseWriter, r *http.R
 		Status:      q.Get("status"),
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "prs_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "prs_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pull_requests": items, "total": total, "db_path": act.DBPath()})
@@ -1440,7 +1439,7 @@ func (s *LocalAPIServer) handleListPullRequests(w http.ResponseWriter, r *http.R
 func (s *LocalAPIServer) handleClearOperations(w http.ResponseWriter, _ *http.Request) {
 	if act := s.getActivity(); act != nil {
 		if err := act.ClearOperations(); err != nil {
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "operations_clear_failed", err.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "operations_clear_failed", err.Error())
 			return
 		}
 	}
@@ -1460,7 +1459,7 @@ func (s *LocalAPIServer) handleListLogs(w http.ResponseWriter, r *http.Request) 
 		Query: q.Get("q"),
 	})
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logs_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "logs_read_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -1473,7 +1472,7 @@ func (s *LocalAPIServer) handleListLogs(w http.ResponseWriter, r *http.Request) 
 func (s *LocalAPIServer) handleClearLogs(w http.ResponseWriter, _ *http.Request) {
 	if act := s.getActivity(); act != nil {
 		if err := act.ClearLogs(); err != nil {
-			httpx.WriteErrorJSON(w, http.StatusInternalServerError, "logs_clear_failed", err.Error())
+			writeLocalAPIError(w, http.StatusInternalServerError, "logs_clear_failed", err.Error())
 			return
 		}
 	}

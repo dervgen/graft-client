@@ -29,21 +29,21 @@ const (
 // CheckpointRecord summarizes a lightweight Git tree snapshot taken before a
 // mutating tool invocation (OpenCode/Daytona-style checkpoint & undo primitive).
 type CheckpointRecord struct {
+	CreatedAt time.Time `json:"created_at"`
 	ID        string    `json:"id"`
 	Workspace string    `json:"workspace_id"`
 	Label     string    `json:"label"`
 	TreeSHA   string    `json:"tree_sha"`
 	CommitSHA string    `json:"commit_sha"`
 	Ref       string    `json:"ref"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // CheckpointStore records and restores lightweight Git snapshots (tracked + untracked
 // files respecting .gitignore) inside an isolated workspace without modifying HEAD or
 // the user's real .git/index.
 type CheckpointStore struct {
-	mu      sync.Mutex
 	records map[string][]CheckpointRecord
+	mu      sync.Mutex
 }
 
 // NewCheckpointStore creates an empty CheckpointStore.
@@ -174,12 +174,11 @@ func (s *CheckpointStore) Create(ctx context.Context, wsID, wsRoot, label string
 
 	var evictRef string
 	s.mu.Lock()
-	list := append(s.records[wsID], rec)
-	if len(list) > maxCheckpointsPerWorkspace {
-		evictRef = list[0].Ref
-		list = list[1:]
+	s.records[wsID] = append(s.records[wsID], rec)
+	if len(s.records[wsID]) > maxCheckpointsPerWorkspace {
+		evictRef = s.records[wsID][0].Ref
+		s.records[wsID] = s.records[wsID][1:]
 	}
-	s.records[wsID] = list
 	s.mu.Unlock()
 	if evictRef != "" {
 		_, _ = runGitSafe(ctx, wsRoot, nil, "update-ref", "-d", evictRef)

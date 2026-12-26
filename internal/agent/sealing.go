@@ -11,7 +11,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/envelope"
 )
@@ -76,10 +76,10 @@ func LoadOrCreateSealingKey(stateDir string) (priv *ecdh.PrivateKey, pubB64 stri
 // SealedSecretEnvelope binds ticket identity and non-secret routing metadata inside the
 // AEAD ciphertext so an untrusted relay cannot swap target_meta (e.g. host URL) or replay across tickets.
 type SealedSecretEnvelope struct {
-	TargetKind string         `json:"_target_kind"`
-	TicketID   string         `json:"_ticket_id"`
 	TargetMeta map[string]any `json:"_target_meta"`
 	Payload    map[string]any `json:"payload"`
+	TargetKind string         `json:"_target_kind"`
+	TicketID   string         `json:"_ticket_id"`
 }
 
 func normalizeJSONMap(in map[string]any) (map[string]any, error) {

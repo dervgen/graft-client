@@ -20,6 +20,7 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
+// Remote job kinds and lifecycle statuses.
 const (
 	JobKindTest  = "test"
 	JobKindBuild = "build"
@@ -46,111 +47,109 @@ type SourceResolverFunc func(wsID string, roDeps []string) (sources []SyncSource
 
 // JobRequest configures an asynchronous remote test or build/publish/deploy job.
 type JobRequest struct {
-	Kind             string       `json:"kind"`
+	Deploy           *DeploySpec  `json:"deploy,omitempty"`
+	Publish          *PublishSpec `json:"publish,omitempty"`
+	TTL              string       `json:"ttl,omitempty"`
 	WorkspaceID      string       `json:"workspace_id"`
-	RoDeps           []string     `json:"ro_deps,omitempty"`
+	Purpose          string       `json:"purpose,omitempty"`
 	Subdir           string       `json:"subdir,omitempty"`
 	TargetID         string       `json:"target_id,omitempty"`
-	Argv             []string     `json:"argv,omitempty"`
-	BuildArgv        []string     `json:"build_argv,omitempty"`
-	RunTestsFirst    bool         `json:"run_tests_first,omitempty"`
-	TestArgv         []string     `json:"test_argv,omitempty"`
+	Kind             string       `json:"kind"`
+	PythonEnv        string       `json:"python_env,omitempty"`
 	GPU              string       `json:"gpu,omitempty"`
 	AccountID        string       `json:"account_id,omitempty"`
-	FallbackGPUs     []string     `json:"fallback_gpus,omitempty"`
-	Confirm          bool         `json:"confirm,omitempty"`
-	KeepLease        bool         `json:"keep_lease,omitempty"`
-	TTL              string       `json:"ttl,omitempty"`
 	IdleTTL          string       `json:"idle_ttl,omitempty"`
-	PythonEnv        string       `json:"python_env,omitempty"`
-	Prebuild         bool         `json:"prebuild,omitempty"`
 	Artifacts        []string     `json:"artifacts,omitempty"`
-	CollectArtifacts bool         `json:"collect_artifacts,omitempty"`
-	Publish          *PublishSpec `json:"publish,omitempty"`
-	Deploy           *DeploySpec  `json:"deploy,omitempty"`
+	FallbackGPUs     []string     `json:"fallback_gpus,omitempty"`
+	TestArgv         []string     `json:"test_argv,omitempty"`
+	BuildArgv        []string     `json:"build_argv,omitempty"`
+	Argv             []string     `json:"argv,omitempty"`
+	RoDeps           []string     `json:"ro_deps,omitempty"`
 	TimeoutSeconds   int          `json:"timeout_seconds,omitempty"`
-	Purpose          string       `json:"purpose,omitempty"`
+	KeepLease        bool         `json:"keep_lease,omitempty"`
+	Confirm          bool         `json:"confirm,omitempty"`
+	Prebuild         bool         `json:"prebuild,omitempty"`
+	RunTestsFirst    bool         `json:"run_tests_first,omitempty"`
+	CollectArtifacts bool         `json:"collect_artifacts,omitempty"`
 }
 
 // JobView represents a snapshot of a remote test/build job plus optional paginated log output.
 type JobView struct {
-	ID                string          `json:"id"`
-	Kind              string          `json:"kind"`
-	Status            string          `json:"status"`
-	Stage             string          `json:"stage"`
+	StartedAt         time.Time       `json:"started_at"`
+	FinishedAt        time.Time       `json:"finished_at,omitzero"`
+	Error             string          `json:"error,omitempty"`
+	DeployedTo        string          `json:"deployed_to,omitempty"`
 	WorkspaceID       string          `json:"workspace_id"`
 	TargetID          string          `json:"target_id,omitempty"`
-	GPUBackend        string          `json:"gpu_backend,omitempty"`
+	ArtifactTarName   string          `json:"artifact_tar_name,omitempty"`
 	GPUAccelerator    string          `json:"gpu_accelerator,omitempty"`
 	LeaseID           string          `json:"lease_id,omitempty"`
 	LeaseSession      string          `json:"lease_session,omitempty"`
-	LeaseKept         bool            `json:"lease_kept,omitempty"`
-	ExecutedArgv      []string        `json:"executed_argv,omitempty"`
-	DetectedReason    string          `json:"detected_reason,omitempty"`
-	ExitCode          int             `json:"exit_code"`
-	Error             string          `json:"error,omitempty"`
-	Artifacts         []ArtifactEntry `json:"artifacts,omitempty"`
-	ArtifactTarName   string          `json:"artifact_tar_name,omitempty"`
-	ArtifactTarSHA256 string          `json:"artifact_tar_sha256,omitempty"`
-	ArtifactTarSize   int64           `json:"artifact_tar_size,omitempty"`
-	ArtifactReady     bool            `json:"artifact_ready,omitempty"`
-	PublishedTo       string          `json:"published_to,omitempty"`
-	DeployedTo        string          `json:"deployed_to,omitempty"`
-	StartedAt         time.Time       `json:"started_at"`
-	FinishedAt        time.Time       `json:"finished_at,omitzero"`
 	Output            string          `json:"output,omitempty"`
+	Kind              string          `json:"kind"`
+	DetectedReason    string          `json:"detected_reason,omitempty"`
+	Status            string          `json:"status"`
+	Stage             string          `json:"stage"`
+	ID                string          `json:"id"`
+	GPUBackend        string          `json:"gpu_backend,omitempty"`
+	ArtifactTarSHA256 string          `json:"artifact_tar_sha256,omitempty"`
+	PublishedTo       string          `json:"published_to,omitempty"`
+	ExecutedArgv      []string        `json:"executed_argv,omitempty"`
+	Artifacts         []ArtifactEntry `json:"artifacts,omitempty"`
+	ArtifactTarSize   int64           `json:"artifact_tar_size,omitempty"`
 	OffsetBytes       int64           `json:"offset_bytes,omitempty"`
+	ExitCode          int             `json:"exit_code"`
 	NextOffset        int64           `json:"next_offset,omitempty"`
 	TotalBytes        int64           `json:"total_bytes"`
 	DroppedBytes      int64           `json:"dropped_bytes,omitempty"`
+	ArtifactReady     bool            `json:"artifact_ready,omitempty"`
+	LeaseKept         bool            `json:"lease_kept,omitempty"`
 	EOF               bool            `json:"eof"`
 }
 
 // JobManager orchestrates remote SSH build/test/publish/deploy and pluggable GPU test jobs.
 type JobManager struct {
-	store          *Store
+	baseCtx        context.Context
 	resolveSources SourceResolverFunc
 	logger         *slog.Logger
+	store          *Store
+	baseCancel     context.CancelFunc
+	gpuRunners     map[string]GPURunner
+	jobs           map[string]*managedJob
+	jobOrder       []string
+	wg             sync.WaitGroup
 	artifactTTL    time.Duration
+	activeCount    int
 	maxConcurrent  int
-
-	mu          sync.Mutex
-	gpuRunners  map[string]GPURunner
-	jobs        map[string]*managedJob
-	jobOrder    []string
-	activeCount int
-	closed      bool
-
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	wg         sync.WaitGroup
+	mu             sync.Mutex
+	closed         bool
 }
 
 type managedJob struct {
-	mu              sync.Mutex
-	view            JobView
-	artifactTarPath string
 	logBuf          *jobLogBuffer
 	logOut          *redactingLogWriter
 	cancel          context.CancelFunc
-	releasedByUser  bool
+	artifactTarPath string
 	releaseErr      string
+	view            JobView
+	mu              sync.Mutex
+	releasedByUser  bool
 }
 
 type preparedJobPlan struct {
-	req            JobRequest
-	gpuBackend     string
+	detectedReason string
+	primaryMount   string
 	gpuTarget      string
 	canonicalSSH   string
-	sources        []SyncSource
-	multiRepo      bool
-	primaryMount   string
+	gpuBackend     string
 	resolvedWSID   string
+	sources        []SyncSource
 	argv           []string
-	detectedReason string
 	buildArgv      []string
 	testFirstArgv  []string
 	secrets        []string
+	req            JobRequest
+	multiRepo      bool
 }
 
 // NewJobManager constructs a JobManager wired to store with built-in Colab and SSH GPU runners.
@@ -1190,10 +1189,10 @@ func randomJobID() (string, error) {
 
 // redactingLogWriter scrubs known secrets (including values split across writes) before appending to jobLogBuffer.
 type redactingLogWriter struct {
-	mu       sync.Mutex
 	dst      *jobLogBuffer
-	variants []string
 	carry    string
+	variants []string
+	mu       sync.Mutex
 }
 
 func newRedactingLogWriter(dst *jobLogBuffer, secrets []string) *redactingLogWriter {
@@ -1273,10 +1272,10 @@ func (w *redactingLogWriter) maxPrefixOverlap(s string) int {
 
 // jobLogBuffer is a concurrency-safe bounded sliding buffer supporting incremental byte paging.
 type jobLogBuffer struct {
-	mu      sync.Mutex
 	data    []byte
 	maxSize int
 	dropped int64
+	mu      sync.Mutex
 }
 
 func newJobLogBuffer(maxSize int) *jobLogBuffer {

@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -22,10 +22,10 @@ type ToolsExecutorAdapter struct {
 	PluginHost      *PluginHost
 	PluginLifecycle *PluginLifecycleManager
 	Incidents       *IncidentStore
-	Permissions     []PermissionRule
-	permMu          sync.RWMutex
 	ApprovalHandler func(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool
 	SandboxKind     protocol.SandboxTier
+	Permissions     []PermissionRule
+	permMu          sync.RWMutex
 }
 
 // SetIncidentStore attaches an IncidentStore to track background task lifecycles

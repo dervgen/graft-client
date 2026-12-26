@@ -25,20 +25,21 @@ const (
 	headSnapshotStateVer  = 1
 )
 
+// ErrHeadSnapshotNotFound indicates the requested SHA-keyed HEAD snapshot does not exist.
 var ErrHeadSnapshotNotFound = errors.New("sandbox: head snapshot not found")
 
 // HeadSnapshotRecord tracks one immutable SHA-keyed read-only HEAD checkout inside
 // <DataDir>/sandbox/heads/<alias>/<sha>/.
 type HeadSnapshotRecord struct {
+	CreatedAt  time.Time `json:"created_at"`
+	LastUsedAt time.Time `json:"last_used_at,omitzero"`
 	Alias      string    `json:"alias"`
 	Repo       string    `json:"repo"`
 	SHA        string    `json:"sha"`
 	Root       string    `json:"root"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastUsedAt time.Time `json:"last_used_at,omitzero"`
 	RefCount   int       `json:"ref_count"`
-	Pinned     bool      `json:"pinned,omitempty"`
 	SizeBytes  int64     `json:"size_bytes,omitempty"`
+	Pinned     bool      `json:"pinned,omitempty"`
 }
 
 func (r HeadSnapshotRecord) activityTime() time.Time {
@@ -49,9 +50,9 @@ func (r HeadSnapshotRecord) activityTime() time.Time {
 }
 
 type persistedHeadSnapshotState struct {
-	Version int                  `json:"version"`
 	Current map[string]string    `json:"current"`
 	Records []HeadSnapshotRecord `json:"records"`
+	Version int                  `json:"version"`
 }
 
 type repoLockEntry struct {
@@ -65,13 +66,12 @@ type repoLockEntry struct {
 // SHA directory that active readers or worktrees may still reference.
 type HeadSnapshotStore struct {
 	layout    *SandboxLayout
-	statePath string
 	now       func() time.Time
-
-	mu        sync.RWMutex
-	current   map[string]string                        // alias -> current SHA
-	snapshots map[string]map[string]HeadSnapshotRecord // alias -> sha -> record
+	current   map[string]string
+	snapshots map[string]map[string]HeadSnapshotRecord
 	repoLocks map[string]*repoLockEntry
+	statePath string
+	mu        sync.RWMutex
 }
 
 // NewHeadSnapshotStore opens or initializes the HeadSnapshotStore backed by layout.
@@ -597,14 +597,14 @@ func makeTreeReadOnly(root string) error {
 		if mode == 0 {
 			mode = 0o400
 		}
-		return os.Chmod(path, mode)
+		return os.Chmod(path, mode) //nolint:gosec // symlinks skipped above inside agent-owned snapshot tree
 	})
 	if err != nil {
 		return err
 	}
 	// Apply read-only directory permissions bottom-up so child chmods succeed first.
 	for i := len(dirs) - 1; i >= 0; i-- {
-		if err := os.Chmod(dirs[i], 0o500); err != nil {
+		if err := os.Chmod(dirs[i], 0o500); err != nil { //nolint:gosec // directory requires execute bit (0500)
 			return err
 		}
 	}
@@ -618,19 +618,19 @@ func makeTreeWritable(root string) error {
 		}
 		return err
 	}
-	_ = os.Chmod(root, 0o700)
+	_ = os.Chmod(root, 0o700) //nolint:gosec // directory requires rwx (0700)
 	return filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			_ = os.Chmod(path, 0o700)
-			return nil
+			_ = os.Chmod(path, 0o700) //nolint:gosec // directory requires rwx (0700)
+			return nil                //nolint:nilerr // best-effort chmod to allow removal of read-only tree
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
-			return os.Chmod(path, 0o700)
+			return os.Chmod(path, 0o700) //nolint:gosec // directory requires rwx (0700)
 		}
-		return os.Chmod(path, 0o600)
+		return os.Chmod(path, 0o600) //nolint:gosec // symlinks skipped above inside agent-owned snapshot tree
 	})
 }
 
@@ -638,7 +638,7 @@ func measureDirBytes(root string) int64 {
 	var total int64
 	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
+			return nil //nolint:nilerr // best-effort size measurement skips unreadable entries
 		}
 		if info, iErr := d.Info(); iErr == nil {
 			total += info.Size()

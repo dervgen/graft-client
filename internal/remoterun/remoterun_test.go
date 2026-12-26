@@ -51,9 +51,9 @@ func TestVaultPersistenceRedactsAndRejectsMetadataIP(t *testing.T) {
 
 	// Headscale CGNAT IP + valid target should persist encrypted and redact secrets.
 	tgt, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
-		ID:            "ubuntu-dev2",
+		ID:            "build-host-2",
 		Name:          "Ubuntu Dev 2",
-		Host:          "100.64.0.4",
+		Host:          "198.51.100.4",
 		User:          "root",
 		WorkRoot:      "/root/work/workspaces/graft",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nSUPERPRIVATEKEYDATA\n-----END OPENSSH PRIVATE KEY-----\n",
@@ -99,7 +99,7 @@ func TestVaultPersistenceRedactsAndRejectsMetadataIP(t *testing.T) {
 		t.Fatalf("reload store failed: %v", err)
 	}
 	list, _ := reloaded.ListSSHTargets()
-	if len(list) != 1 || list[0].ID != "ubuntu-dev2" {
+	if len(list) != 1 || list[0].ID != "build-host-2" {
 		t.Fatalf("unexpected reloaded targets: %+v", list)
 	}
 	if !slices.Contains(reloadedSecrets, "1//0e-refresh-token-xyz") || !slices.Contains(reloadedSecrets, "passphrase-123") {
@@ -208,7 +208,7 @@ func TestSSHVerifySyncAndCommandBuilding(t *testing.T) {
 						khPath = args[idx+1]
 					}
 					if strings.Contains(args[len(args)-1], "__GRAFT_SSH_OK__") {
-						_ = os.WriteFile(khPath, []byte("100.64.0.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\n"), 0o600)
+						_ = os.WriteFile(khPath, []byte("198.51.100.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\n"), 0o600)
 					}
 				}
 			}
@@ -223,9 +223,9 @@ func TestSSHVerifySyncAndCommandBuilding(t *testing.T) {
 	}
 
 	tgt, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
-		ID:            "ubuntu-dev2",
+		ID:            "build-host-2",
 		Name:          "Dev2",
-		Host:          "100.64.0.4",
+		Host:          "198.51.100.4",
 		User:          "root",
 		WorkRoot:      "/root/work/workspaces/graft",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEY\n-----END OPENSSH PRIVATE KEY-----\n",
@@ -590,7 +590,7 @@ func TestSSHSanitizeVariantsSubdirAndEndpointChangeRace(t *testing.T) {
 		CommandRunner: func(ctx context.Context, env []string, stdin []byte, name string, args ...string) ([]byte, []byte, int, error) {
 			if !changed {
 				changed = true
-				newHost := "100.64.0.99"
+				newHost := "198.51.100.99"
 				_, _ = store.UpdateSSHTarget(ctx, "ssh_race", UpdateSSHTargetInput{Host: &newHost})
 			}
 			return []byte("__GRAFT_SSH_OK__\nLinux x86_64\n8\n"), nil, 0, nil
@@ -602,9 +602,9 @@ func TestSSHSanitizeVariantsSubdirAndEndpointChangeRace(t *testing.T) {
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "ssh_race",
 		Name:          "Race",
-		Host:          "100.64.0.10",
+		Host:          "198.51.100.10",
 		User:          "root",
-		HostKey:       "100.64.0.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+		HostKey:       "198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
 		PrivateKeyPEM: pem,
 	}); err != nil {
 		t.Fatalf("AddSSHTarget: %v", err)

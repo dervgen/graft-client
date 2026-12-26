@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
@@ -150,6 +150,12 @@ func TestTrackBackgroundTaskRedactionRestartReconcileAndProductionHook(t *testin
 	// 2. Production ToolsExecutorAdapter + tools.Executor lifecycle hook tracks running -> completed cleanly.
 	reg := workspace.NewRegistry()
 	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "go.mod"), []byte("module example.com/demo\n\ngo 1.27\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "demo.go"), []byte("package demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := reg.Register(workspace.Workspace{
 		ID: "ws_bg", Repo: "demo", Branch: "main", Root: wsDir,
 		Mode: workspace.ModeExec, Kind: workspace.KindSession,
@@ -162,7 +168,7 @@ func TestTrackBackgroundTaskRedactionRestartReconcileAndProductionHook(t *testin
 		MaxMode:          workspace.ModeExec,
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
-		Capabilities:     tools.CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:     tools.CapabilityPolicy{},
 		AllowedCommands:  []string{"go"},
 	})
 	if err != nil {
@@ -179,16 +185,17 @@ func TestTrackBackgroundTaskRedactionRestartReconcileAndProductionHook(t *testin
 
 	callRes := adapter.Execute(context.Background(), protocol.CallRequest{
 		CallID:        "call_ok_1",
-		Tool:          "run_command",
+		Tool:          "run_check",
 		CallerMaxMode: "exec",
 		Arguments: map[string]any{
 			"workspace_id": "ws_bg",
-			"argv":         []any{"go", "version"},
+			"tool":         "go",
+			"targets":      []any{"version"},
 			"wait_seconds": 10,
 		},
 	}, nil)
 	if callRes.IsError || callRes.Telemetry.TaskID == "" {
-		t.Fatalf("expected tracked run_command to succeed with task_id, got %+v", callRes)
+		t.Fatalf("expected tracked run_check to succeed with task_id, got %+v", callRes)
 	}
 	var finishedStatus string
 	if err := st.db.QueryRow("SELECT status FROM background_tasks WHERE task_id = ?", callRes.Telemetry.TaskID).Scan(&finishedStatus); err != nil {

@@ -57,21 +57,21 @@ func (s *LocalAPIServer) openWorkdirManager() (*SandboxLayout, *WorkdirManager, 
 func writeWorkdirAPIError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrWorkdirNotFound), errors.Is(err, ErrWorktreeNotFound):
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "not_found", err.Error())
+		writeLocalAPIError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrWorkdirBusy):
-		httpx.WriteErrorJSON(w, http.StatusConflict, "workdir_busy", err.Error())
+		writeLocalAPIError(w, http.StatusConflict, "workdir_busy", err.Error())
 	case errors.Is(err, ErrWorktreeDirty):
-		httpx.WriteErrorJSON(w, http.StatusConflict, "worktree_dirty", err.Error())
+		writeLocalAPIError(w, http.StatusConflict, "worktree_dirty", err.Error())
 	case errors.Is(err, ErrWorkdirQuotaExceeded):
-		httpx.WriteErrorJSON(w, http.StatusTooManyRequests, "workdir_quota_exceeded", err.Error())
+		writeLocalAPIError(w, http.StatusTooManyRequests, "workdir_quota_exceeded", err.Error())
 	case errors.Is(err, ErrWorkdirInvalid), errors.Is(err, ErrSandboxInvalid):
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, ErrStorageBackendUnavailable):
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "storage_backend_unavailable", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "storage_backend_unavailable", err.Error())
 	case errors.Is(err, ErrSandboxDiskLow):
-		httpx.WriteErrorJSON(w, http.StatusInsufficientStorage, "sandbox_disk_low", err.Error())
+		writeLocalAPIError(w, http.StatusInsufficientStorage, "sandbox_disk_low", err.Error())
 	default:
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "workdir_error", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "workdir_error", err.Error())
 	}
 }
 
@@ -96,10 +96,10 @@ func decodeOptionalWorkdirJSON(w http.ResponseWriter, r *http.Request, dst any) 
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			httpx.WriteErrorJSON(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds maximum allowed size")
+			writeLocalAPIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds maximum allowed size")
 			return false
 		}
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "failed to read JSON request body")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "failed to read JSON request body")
 		return false
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
@@ -108,12 +108,12 @@ func decodeOptionalWorkdirJSON(w http.ResponseWriter, r *http.Request, dst any) 
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "malformed JSON request")
 		return false
 	}
 	var extra struct{}
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "unexpected trailing JSON data")
 		return false
 	}
 	return true
@@ -122,12 +122,12 @@ func decodeOptionalWorkdirJSON(w http.ResponseWriter, r *http.Request, dst any) 
 func (s *LocalAPIServer) handleListWorkdirs(w http.ResponseWriter, r *http.Request) {
 	includeStatus, err := parseOptionalBoolQuery(r, "include_status", true)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	_, mgr, _, err := s.openWorkdirManager()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
 		return
 	}
 	items := mgr.ListWorkdirs(r.Context(), includeStatus)
@@ -140,23 +140,23 @@ func (s *LocalAPIServer) handleListWorkdirs(w http.ResponseWriter, r *http.Reque
 func (s *LocalAPIServer) handleDeleteWorkdir(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", "workdir id is required")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", "workdir id is required")
 		return
 	}
 	force, err := parseOptionalBoolQuery(r, "force", false)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	keepBranches, err := parseOptionalBoolQuery(r, "keep_branches", false)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	deleteBranches := !keepBranches
 	_, mgr, _, err := s.openWorkdirManager()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
 		return
 	}
 	deleted, err := mgr.DeleteWorkdir(r.Context(), id, force, deleteBranches, nil)
@@ -174,23 +174,23 @@ func (s *LocalAPIServer) handleDeleteWorktree(w http.ResponseWriter, r *http.Req
 	id := strings.TrimSpace(r.PathValue("id"))
 	alias := strings.TrimSpace(r.PathValue("alias"))
 	if id == "" || alias == "" {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", "workdir id and worktree alias are required")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", "workdir id and worktree alias are required")
 		return
 	}
 	force, err := parseOptionalBoolQuery(r, "force", false)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	keepBranch, err := parseOptionalBoolQuery(r, "keep_branch", false)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	deleteBranch := !keepBranch
 	_, mgr, _, err := s.openWorkdirManager()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
 		return
 	}
 	removed, updated, err := mgr.RemoveWorktree(r.Context(), id, alias, force, deleteBranch, nil)
@@ -225,12 +225,12 @@ func (s *LocalAPIServer) handlePruneWorkdirs(w http.ResponseWriter, r *http.Requ
 	switch scope {
 	case "expired", "merged", "clean", "all":
 	default:
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_request", "unsupported prune scope (expected expired, merged, clean, or all)")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_request", "unsupported prune scope (expected expired, merged, clean, or all)")
 		return
 	}
 	_, mgr, _, err := s.openWorkdirManager()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "workdir_init_failed", err.Error())
 		return
 	}
 	now := time.Now().UTC()
@@ -262,7 +262,7 @@ func (s *LocalAPIServer) handlePruneWorkdirs(w http.ResponseWriter, r *http.Requ
 func (s *LocalAPIServer) handleStorageCapabilities(w http.ResponseWriter, _ *http.Request) {
 	layout, _, caps, err := s.openWorkdirManager()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "storage_probe_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "storage_probe_failed", err.Error())
 		return
 	}
 	var diskFree uint64

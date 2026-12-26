@@ -12,7 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
+	solumrtc "github.com/dervgen/solum/rtc"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -36,19 +37,19 @@ const (
 
 // RTCAgentResources captures zero-CGO process/sandbox resource metrics sent only over WebRTC.
 type RTCAgentResources struct {
-	CPUCount       int    `json:"cpu_count"`
-	Goroutines     int    `json:"goroutines"`
-	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
+	SandboxTier    string `json:"sandbox_tier,omitempty"`
+	MaxMode        string `json:"max_mode,omitempty"`
+	ActiveCalls    int    `json:"active_calls"`
 	HeapSysBytes   uint64 `json:"heap_sys_bytes"`
 	FreeDiskBytes  uint64 `json:"free_disk_bytes,omitempty"`
 	UptimeSeconds  int64  `json:"uptime_seconds"`
-	ActiveCalls    int    `json:"active_calls"`
+	CPUCount       int    `json:"cpu_count"`
 	RunningTasks   int    `json:"running_tasks"`
 	MaxMemoryMB    int    `json:"max_memory_mb,omitempty"`
 	MaxDiskGB      int    `json:"max_disk_gb,omitempty"`
 	MaxConcurrency int    `json:"max_concurrency,omitempty"`
-	SandboxTier    string `json:"sandbox_tier,omitempty"`
-	MaxMode        string `json:"max_mode,omitempty"`
+	HeapAllocBytes uint64 `json:"heap_alloc_bytes"`
+	Goroutines     int    `json:"goroutines"`
 }
 
 // RTCAgentMeta carries non-sensitive device identity and runtime resources displayed in the WebRTC task viewer summary.
@@ -75,25 +76,24 @@ type RTCViewerOptions struct {
 }
 
 type rtcViewerSession struct {
-	id        string
-	manager   *RTCViewerManager
-	pc        *webrtc.PeerConnection
-	startedAt time.Time
-	live      atomic.Bool
-	eventSeq  atomic.Uint64
-
-	mu            sync.Mutex
-	dc            *webrtc.DataChannel
-	remoteDescSet bool
-	pendingICE    []webrtc.ICECandidateInit
-	closed        bool
-	auditedOpen   bool
-	unsubActivity func()
+	rateLast      time.Time
+	startedAt     time.Time
+	manager       *RTCViewerManager
+	pc            *webrtc.PeerConnection
 	ttlTimer      *time.Timer
+	unsubActivity func()
+	dc            *webrtc.DataChannel
+	id            string
+	pendingICE    []webrtc.ICECandidateInit
+	rateTokens    float64
+	eventSeq      atomic.Uint64
 	sendMu        sync.Mutex
 	rateMu        sync.Mutex
-	rateTokens    float64
-	rateLast      time.Time
+	mu            sync.Mutex
+	live          atomic.Bool
+	auditedOpen   bool
+	closed        bool
+	remoteDescSet bool
 }
 
 // RTCViewerManager accepts blind WebRTC signaling from graft-console and serves
@@ -101,16 +101,15 @@ type rtcViewerSession struct {
 // directly over DTLS/SCTP DataChannels.
 // Zero task content ever leaves over the control-plane SSE/HTTP tunnel.
 type RTCViewerManager struct {
-	opts RTCViewerOptions
-	api  *webrtc.API
-
-	mu       sync.Mutex
-	closed   bool
+	ctx      context.Context
+	api      *webrtc.API
 	sessions map[string]*rtcViewerSession
 	inCh     chan protocol.RTCSignalMessage
-	wg       sync.WaitGroup
-	ctx      context.Context
 	cancel   context.CancelFunc
+	opts     RTCViewerOptions
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	closed   bool
 }
 
 // NewRTCViewerManager creates a read-only WebRTC DataChannel viewer manager.
@@ -443,8 +442,14 @@ func (m *RTCViewerManager) handleOffer(ctx context.Context, msg protocol.RTCSign
 	}
 	m.mu.Unlock()
 
+	iceServers := convertICEServers(msg.ICEServers, m.opts.IncludeLoopback)
+	if len(iceServers) == 0 && !m.opts.IncludeLoopback {
+		for _, rawURL := range solumrtc.DefaultConfig().ICEServers {
+			iceServers = append(iceServers, webrtc.ICEServer{URLs: []string{rawURL}})
+		}
+	}
 	pc, err := m.api.NewPeerConnection(webrtc.Configuration{
-		ICEServers: convertICEServers(msg.ICEServers, m.opts.IncludeLoopback),
+		ICEServers: iceServers,
 	})
 	if err != nil {
 		m.emitSignal(ctx, msg.SessionID, protocol.RTCSignalMessage{

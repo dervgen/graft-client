@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 )
 
@@ -56,16 +56,15 @@ func depStatusFromFailure(f toolspec.FailureInfo) string {
 
 // DependencyTracker tracks redacted external-dependency health states with debounced delta notification.
 type DependencyTracker struct {
-	mu      sync.RWMutex
-	items   map[string]protocol.DependencyHealth
-	now     func() time.Time
-	onDelta func()
-
-	debounceMu    sync.Mutex
+	items         map[string]protocol.DependencyHealth
+	now           func() time.Time
+	onDelta       func()
 	debounceTimer *time.Timer
-	stopped       bool
-	deltaWG       sync.WaitGroup
 	healthTracker *HealthTracker
+	deltaWG       sync.WaitGroup
+	mu            sync.RWMutex
+	debounceMu    sync.Mutex
+	stopped       bool
 }
 
 // NewDependencyTracker creates a DependencyTracker using now (defaults to UTC wall clock).

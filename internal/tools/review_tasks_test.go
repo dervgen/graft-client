@@ -555,7 +555,7 @@ func TestAsyncSlow(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:     CapabilityPolicy{},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 	})
@@ -567,14 +567,16 @@ func TestAsyncSlow(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Start slow test with wait_seconds=0 -> returns running + task_id immediately.
-	startRes := execSvc.Execute(ctx, "run_command", map[string]any{
+	startRes := execSvc.Execute(ctx, "run_tests", map[string]any{
 		"workspace_id":    "wt_async",
-		"argv":            []any{"go", "test", "-v", "-run", "TestAsyncSlow", "./..."},
+		"runner":          "go",
+		"verbose":         true,
+		"filter":          "TestAsyncSlow",
 		"wait_seconds":    0,
 		"timeout_seconds": 30,
 	}, workspace.ModeExec)
 	if startRes.IsError {
-		t.Fatalf("async run_command failed to launch: %s", startRes.Text)
+		t.Fatalf("async run_tests failed to launch: %s", startRes.Text)
 	}
 	var started struct {
 		TaskID string `json:"task_id"`
@@ -600,9 +602,8 @@ func TestAsyncSlow(t *testing.T) {
 		t.Fatalf("expected edit_file to fail while background task runs, got %+v", editBusy)
 	}
 
-	crossTenant := execSvc.Execute(ctx, "run_command", map[string]any{
+	crossTenant := execSvc.Execute(ctx, "task_status", map[string]any{
 		"workspace_id": "wt_other",
-		"action":       "status",
 		"task_id":      started.TaskID,
 	}, workspace.ModeExec)
 	if !crossTenant.IsError || !strings.Contains(crossTenant.Text, "not found") {
@@ -610,9 +611,8 @@ func TestAsyncSlow(t *testing.T) {
 	}
 
 	// 3. Kill running task, verify status and that edit_file now succeeds.
-	killRes := execSvc.Execute(ctx, "run_command", map[string]any{
+	killRes := execSvc.Execute(ctx, "task_cancel", map[string]any{
 		"workspace_id": "wt_async",
-		"action":       "kill",
 		"task_id":      started.TaskID,
 	}, workspace.ModeExec)
 	if killRes.IsError || !strings.Contains(killRes.Text, `"status": "killed"`) {
@@ -637,14 +637,16 @@ func TestAsyncSlow(t *testing.T) {
 	}
 
 	// 4. Launch fast async command with wait_seconds=0, poll status until completed, and test offset_bytes paging.
-	fastRes := execSvc.Execute(ctx, "run_command", map[string]any{
+	fastRes := execSvc.Execute(ctx, "run_tests", map[string]any{
 		"workspace_id":    "wt_async",
-		"argv":            []any{"go", "test", "-v", "-run", "TestGreet", "./..."},
+		"runner":          "go",
+		"verbose":         true,
+		"filter":          "TestGreet",
 		"wait_seconds":    0,
 		"timeout_seconds": 30,
 	}, workspace.ModeExec)
 	if fastRes.IsError {
-		t.Fatalf("fast async run_command failed: %s", fastRes.Text)
+		t.Fatalf("fast async run_tests failed: %s", fastRes.Text)
 	}
 	var fastStarted struct {
 		TaskID string `json:"task_id"`
@@ -657,9 +659,8 @@ func TestAsyncSlow(t *testing.T) {
 	}
 	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
-		stRes := execSvc.Execute(ctx, "run_command", map[string]any{
+		stRes := execSvc.Execute(ctx, "task_status", map[string]any{
 			"workspace_id": "wt_async",
-			"action":       "status",
 			"task_id":      fastStarted.TaskID,
 			"offset_bytes": 0,
 			"max_bytes":    512,
@@ -678,9 +679,10 @@ func TestAsyncSlow(t *testing.T) {
 	}
 
 	// 5. Launch another async task and verify Registry.Delete triggers CancelWorkspace cleanly.
-	startRes2 := execSvc.Execute(ctx, "run_command", map[string]any{
+	startRes2 := execSvc.Execute(ctx, "run_tests", map[string]any{
 		"workspace_id":    "wt_async",
-		"argv":            []any{"go", "test", "-run", "TestAsyncSlow", "./..."},
+		"runner":          "go",
+		"filter":          "TestAsyncSlow",
 		"wait_seconds":    0,
 		"timeout_seconds": 30,
 	}, workspace.ModeExec)
@@ -761,7 +763,7 @@ func TestRunCommandSlotNotLeakedOnEarlyError(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:       CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -774,9 +776,10 @@ func TestRunCommandSlotNotLeakedOnEarlyError(t *testing.T) {
 	unlock := reg.Lock("wt_slot")
 	done := make(chan CallResult, 1)
 	go func() {
-		done <- execSvc.Execute(context.Background(), "run_command", map[string]any{
+		done <- execSvc.Execute(context.Background(), "run_check", map[string]any{
 			"workspace_id": "wt_slot",
-			"argv":         []any{"go", "version"},
+			"tool":         "go",
+			"targets":      []any{"version"},
 			"wait_seconds": 0,
 		}, workspace.ModeExec)
 	}()
@@ -794,9 +797,10 @@ func TestRunCommandSlotNotLeakedOnEarlyError(t *testing.T) {
 	}
 
 	// Verify the sole concurrency slot was released and wt_slot_ok can run immediately.
-	resOK := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	resOK := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_slot_ok",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 	}, workspace.ModeExec)
 	if resOK.IsError {
 		t.Fatalf("exec slot leaked after early error: %s", resOK.Text)
@@ -814,7 +818,7 @@ func TestRunCommandPrechecksPermissionBeforeSemaphoreWait(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:       CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -828,9 +832,10 @@ func TestRunCommandPrechecksPermissionBeforeSemaphoreWait(t *testing.T) {
 	defer func() { <-execSvc.execSem }()
 
 	start := time.Now()
-	res := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	res := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_ro_fast",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 		"wait_seconds": 5,
 	}, workspace.ModeExec)
 	elapsed := time.Since(start)
@@ -864,7 +869,7 @@ func TestRunCommandQuotaExceededDoesNotLeakTaskOrDeadlockClose(t *testing.T) {
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
 		MaxWorkspaceBytes:  512,
-		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:       CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -872,9 +877,10 @@ func TestRunCommandQuotaExceededDoesNotLeakTaskOrDeadlockClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	res := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_quota_task",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 	}, workspace.ModeExec)
 	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeQuotaExceeded {
 		t.Fatalf("expected ErrCodeQuotaExceeded, got %+v", res)
@@ -1286,7 +1292,7 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:       CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -1303,9 +1309,10 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 	}
 
 	// Explicit wait_seconds=0 must STILL fail fast immediately with E_BUSY_TASK.
-	fastFail := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	fastFail := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_busywait",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 	if !fastFail.IsError || fastFail.Telemetry.ErrorCode != ErrCodeBusyTask {
@@ -1314,19 +1321,20 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 		t.Fatalf("expected immediate E_BUSY_TASK with wait_seconds=0, got %+v", fastFail)
 	}
 
-	// Complete the in-flight task after 150ms; concurrent default-wait run_command should wait cleanly and succeed.
+	// Complete the in-flight task after 150ms; concurrent default-wait run_check should wait cleanly and succeed.
 	time.AfterFunc(150*time.Millisecond, func() {
 		cancel()
 		execSvc.tasks.Complete(fakeTask, commandExecResult{ExitCode: 0}, nil)
 	})
 	_ = taskCtx
 
-	queuedRes := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	queuedRes := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_busywait",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 	}, workspace.ModeExec)
 	if queuedRes.IsError {
-		t.Fatalf("expected default-wait run_command to wait for 150ms task and succeed, got: %s", queuedRes.Text)
+		t.Fatalf("expected default-wait run_check to wait for 150ms task and succeed, got: %s", queuedRes.Text)
 	}
 	if queuedRes.Telemetry.QueueWaitMS < 80 {
 		t.Fatalf("expected QueueWaitMS >= 80ms after waiting for busy task, got %d", queuedRes.Telemetry.QueueWaitMS)
@@ -1338,9 +1346,10 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 	if rErr2 != nil || busyID2 != "" {
 		t.Fatalf("Reserve long task: busy=%q err=%v", busyID2, rErr2)
 	}
-	timeoutFail := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	timeoutFail := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_busywait",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 		"wait_seconds": 1,
 	}, workspace.ModeExec)
 	if !timeoutFail.IsError || timeoutFail.Telemetry.ErrorCode != ErrCodeBusyTask {
@@ -1349,9 +1358,10 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 	cancelLong()
 	execSvc.tasks.Complete(longTask, commandExecResult{ExitCode: 0}, nil)
 
-	afterOK := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	afterOK := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_busywait",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 	}, workspace.ModeExec)
 	if afterOK.IsError {
 		t.Fatalf("expected post-busy run_command to succeed with no slot leak, got: %s", afterOK.Text)
@@ -1387,7 +1397,7 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:       CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -1417,9 +1427,10 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 	})
 
 	start := time.Now()
-	slotFail := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	slotFail := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_unified_wait",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 		"wait_seconds": 1,
 	}, workspace.ModeExec)
 	elapsed := time.Since(start)
@@ -1446,9 +1457,10 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 		}
 	})
 
-	okRes := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	okRes := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_unified_wait",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 		"wait_seconds": 3,
 	}, workspace.ModeExec)
 	if okRes.IsError {

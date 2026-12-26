@@ -24,10 +24,10 @@ var (
 
 // InitEnvRequest configures host-side dev environment setup for an isolated workspace via MCP.
 type InitEnvRequest struct {
-	WorkspaceID              string
-	Profiles                 []string
-	BazelVersion             string
 	ConfigureBazelRC         *bool
+	WorkspaceID              string
+	BazelVersion             string
+	Profiles                 []string
 	Prewarm                  bool
 	InstallMissingToolchains bool
 }

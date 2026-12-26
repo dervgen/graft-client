@@ -8,8 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/nodelabels"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/pal/browser"
 	"github.com/dervgen/solum/pal/cow"
 	"github.com/dervgen/solum/pal/ipc"

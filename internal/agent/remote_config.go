@@ -15,8 +15,8 @@ import (
 
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/atomicfile"
 )
@@ -33,9 +33,9 @@ var (
 
 // RemoteConfigState persists the last applied remote config revision and any consumed secret tickets.
 type RemoteConfigState struct {
-	AppliedConfigRev      int64    `json:"applied_config_rev"`
 	PendingRestartFields  []string `json:"pending_restart_fields,omitempty"`
 	ConsumedSecretTickets []string `json:"consumed_secret_tickets,omitempty"`
+	AppliedConfigRev      int64    `json:"applied_config_rev"`
 }
 
 // LoadRemoteConfigState reads persisted remote config revision state (missing file yields zero state).
@@ -75,9 +75,9 @@ func SaveRemoteConfigState(stateDir string, st RemoteConfigState) error {
 
 // TicketReplayGuard rejects replayed secret_sealed_push ticket IDs.
 type TicketReplayGuard struct {
-	mu    sync.Mutex
 	seen  map[string]struct{}
 	order []string
+	mu    sync.Mutex
 }
 
 // NewTicketReplayGuard creates a replay guard optionally initialized with previously consumed IDs.

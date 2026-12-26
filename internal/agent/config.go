@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/nodelabels"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 )
 
@@ -42,10 +42,10 @@ const (
 
 // LoggingConfig controls local-only operation history and structured log persistence.
 type LoggingConfig struct {
-	RetentionDays int    `json:"retention_days,omitempty"` // default 3 (1..3)
-	MaxFileMB     int    `json:"max_file_mb,omitempty"`    // default 10 (1..100)
-	PayloadMode   string `json:"payload_mode,omitempty"`   // "metadata" | "preview" (default) | "full"
-	Level         string `json:"level,omitempty"`          // "debug" | "info" (default) | "warn" | "error"
+	PayloadMode   string `json:"payload_mode,omitempty"`
+	Level         string `json:"level,omitempty"`
+	RetentionDays int    `json:"retention_days,omitempty"`
+	MaxFileMB     int    `json:"max_file_mb,omitempty"`
 }
 
 // AutoUpdateConfig is aliased to github.com/dervgen/solum/updater.AutoUpdateConfig in updater_solum.go.
@@ -53,32 +53,32 @@ type LoggingConfig struct {
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.
 type Config struct {
-	ConsoleURL              string                     `json:"console_url"`
-	AgentID                 string                     `json:"agent_id,omitempty"`
-	AgentName               string                     `json:"agent_name"`
-	DataDir                 string                     `json:"data_dir,omitempty"`
-	MaxMode                 string                     `json:"max_mode"`
-	AllowUnsandboxed        bool                       `json:"allow_unsandboxed_exec,omitempty"`
-	AllowSystemPkgInstall   bool                       `json:"allow_system_pkg_install,omitempty"`
-	AllowRemoteView         *bool                      `json:"allow_remote_view,omitempty"`
-	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
-	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`
+	NodeLabels              map[string]string          `json:"node_labels,omitempty"`
 	AutoUpdate              *AutoUpdateConfig          `json:"auto_update,omitempty"`
-	AutoStart               bool                       `json:"auto_start,omitempty"`
-	Resources               ResourceConfig             `json:"resources"`
-	Logging                 LoggingConfig              `json:"logging"`
-	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`
-	Capabilities            protocol.AgentCapabilities `json:"capabilities"`
+	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`
+	AllowRemoteView         *bool                      `json:"allow_remote_view,omitempty"`
+	Plugins                 map[string]PluginConfig    `json:"plugins,omitempty"`
+	ConsoleURL              string                     `json:"console_url"`
+	TokenFile               string                     `json:"token_file,omitempty"`
+	AgentID                 string                     `json:"agent_id,omitempty"`
+	GlobalRulesPath         string                     `json:"global_rules_path,omitempty"`
+	DataDir                 string                     `json:"data_dir,omitempty"`
+	AgentName               string                     `json:"agent_name"`
+	MaxMode                 string                     `json:"max_mode"`
 	AllowedCommands         []string                   `json:"allowed_commands,omitempty"`
+	Permissions             []PermissionRule           `json:"permissions,omitempty"`
+	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`
+	Labels                  []string                   `json:"labels,omitempty"`
+	Projects                []ProjectConfig            `json:"projects,omitempty"`
 	CommandProfiles         []string                   `json:"command_profiles,omitempty"`
 	CustomCommands          []tools.CustomCommandSpec  `json:"custom_commands,omitempty"`
-	Permissions             []PermissionRule           `json:"permissions,omitempty"`
-	Plugins                 map[string]PluginConfig    `json:"plugins,omitempty"`
-	GlobalRulesPath         string                     `json:"global_rules_path,omitempty"`
-	Projects                []ProjectConfig            `json:"projects,omitempty"`
-	Labels                  []string                   `json:"labels,omitempty"`
-	NodeLabels              map[string]string          `json:"node_labels,omitempty"`
-	TokenFile               string                     `json:"token_file,omitempty"`
+	Logging                 LoggingConfig              `json:"logging"`
+	Resources               ResourceConfig             `json:"resources"`
+	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
+	Capabilities            protocol.AgentCapabilities `json:"capabilities"`
+	AutoStart               bool                       `json:"auto_start,omitempty"`
+	AllowSystemPkgInstall   bool                       `json:"allow_system_pkg_install,omitempty"`
+	AllowUnsandboxed        bool                       `json:"allow_unsandboxed_exec,omitempty"`
 }
 
 // DefaultConfigDir returns the OS-appropriate config directory for graft-agent.

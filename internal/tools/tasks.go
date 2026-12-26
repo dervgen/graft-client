@@ -54,33 +54,33 @@ func CallMetaFromContext(ctx context.Context) (callID, tool string) {
 }
 
 type commandTask struct {
-	id            string
-	wsID          string
-	sourceWSID    string
-	wsBranch      string
-	wsPurpose     string
+	startedAt     time.Time
+	finishedAt    time.Time
+	outBuf        *taskOutputBuffer
+	cancel        context.CancelFunc
+	done          chan struct{}
 	owner         SessionOwner
+	wsPurpose     string
+	execErr       string
+	startTreeHash string
+	id            string
+	callID        string
+	wsBranch      string
+	sourceWSID    string
+	wsID          string
+	status        string
+	tool          string
 	roDeps        []string
 	argv          []string
-	startTreeHash string
-	startedAt     time.Time
-	done          chan struct{}
-	doneOnce      sync.Once
-	cancel        context.CancelFunc
-	outBuf        *taskOutputBuffer
-	wgPending     atomic.Bool
-	mu            sync.Mutex
-	callID        string
-	tool          string
-	tracked       bool
-	status        string
 	exitCode      int
+	durationMS    int64
+	doneOnce      sync.Once
+	mu            sync.Mutex
+	wgPending     atomic.Bool
+	tracked       bool
 	timedOut      bool
 	truncated     bool
 	detached      bool
-	durationMS    int64
-	finishedAt    time.Time
-	execErr       string
 }
 
 func (t *commandTask) markDetachedIfRunning() {
@@ -147,14 +147,14 @@ func (t *commandTask) workspaceMeta() (branch, purpose string) {
 type taskSnapshot struct {
 	ID            string
 	Workspace     string
-	Argv          []string
 	StartTreeHash string
 	Status        string
+	ExecErr       string
+	Argv          []string
 	ExitCode      int
+	DurationMS    int64
 	TimedOut      bool
 	Truncated     bool
-	DurationMS    int64
-	ExecErr       string
 }
 
 func (t *commandTask) snapshot() taskSnapshot {
@@ -180,14 +180,14 @@ func (t *commandTask) snapshot() taskSnapshot {
 }
 
 type taskManager struct {
-	mu          sync.Mutex
-	closed      bool
-	wg          sync.WaitGroup
 	tasks       map[string]*commandTask
 	activeByWS  map[string]string
+	onTaskState func(taskID, callID, tool, status, detail string)
+	wg          sync.WaitGroup
 	retention   time.Duration
 	maxStored   int
-	onTaskState func(taskID, callID, tool, status, detail string)
+	mu          sync.Mutex
+	closed      bool
 }
 
 func (m *taskManager) SetTaskLifecycleHook(fn func(taskID, callID, tool, status, detail string)) {

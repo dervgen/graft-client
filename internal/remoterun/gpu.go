@@ -10,33 +10,33 @@ import (
 
 // GPUResource identifies one acquired GPU execution slot returned by a GPURunner.
 type GPUResource struct {
+	ExpiresAt    time.Time
 	Backend      string
 	LeaseID      string
 	SessionName  string
 	Accelerator  string
 	TargetID     string
 	AccountAlias string
-	ExpiresAt    time.Time
 }
 
 // GPURunRequest describes a GPU test invocation against a workspace and optional prebuilt artifacts.
 type GPURunRequest struct {
-	AccountID       string
-	Accelerator     string
-	FallbackGPUs    []string
+	TargetID        string
+	Subdir          string
+	ArtifactTarPath string
 	Purpose         string
 	WorkspaceID     string
 	TTL             string
+	Accelerator     string
 	IdleTTL         string
-	Confirm         bool
-	TargetID        string
-	Sources         []SyncSource
-	MultiRepoLayout bool
-	Subdir          string
+	AccountID       string
 	PythonEnv       string
-	ArtifactTarPath string
+	Sources         []SyncSource
+	FallbackGPUs    []string
 	Argv            []string
 	Timeout         time.Duration
+	MultiRepoLayout bool
+	Confirm         bool
 }
 
 // GPURunner abstracts allocating, preparing, and releasing GPU test backends

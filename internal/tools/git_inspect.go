@@ -27,23 +27,23 @@ const (
 )
 
 type blameLineEntry struct {
-	Line       int    `json:"line"`
 	Commit     string `json:"commit"`
 	Author     string `json:"author,omitempty"`
 	AuthorTime string `json:"author_time,omitempty"`
 	Summary    string `json:"summary,omitempty"`
 	Text       string `json:"text"`
+	Line       int    `json:"line"`
 }
 
 type conflictFileEntry struct {
 	Path           string                   `json:"path"`
 	Status         string                   `json:"status"`
+	Hunks          []workspace.ConflictHunk `json:"hunks,omitempty"`
+	MarkerCount    int                      `json:"marker_count"`
 	FileExists     bool                     `json:"file_exists"`
 	Binary         bool                     `json:"binary,omitempty"`
 	Unreadable     bool                     `json:"unreadable,omitempty"`
 	ScanTruncated  bool                     `json:"scan_truncated,omitempty"`
-	MarkerCount    int                      `json:"marker_count"`
-	Hunks          []workspace.ConflictHunk `json:"hunks,omitempty"`
 	HunksTruncated bool                     `json:"hunks_truncated,omitempty"`
 }
 

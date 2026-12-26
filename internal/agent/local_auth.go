@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/deviceauth"
 	"github.com/dervgen/solum/core/redact"
@@ -29,16 +29,16 @@ var (
 // PairingSnapshot exposes non-sensitive Device Code pairing state to LocalAPI and UI clients.
 // It intentionally omits device_code, gkey1_* auth keys, and gagt1_* device tokens.
 type PairingSnapshot struct {
-	State           string    `json:"state"` // idle | pending | approved | denied | expired | error
+	ExpiresAt       time.Time `json:"expires_at,omitzero"`
+	State           string    `json:"state"`
 	UserCode        string    `json:"user_code,omitempty"`
 	VerificationURI string    `json:"verification_uri,omitempty"`
 	ConsoleURL      string    `json:"console_url,omitempty"`
 	AgentName       string    `json:"agent_name,omitempty"`
 	AgentID         string    `json:"agent_id,omitempty"`
-	Ephemeral       bool      `json:"ephemeral,omitempty"`
 	ApprovalStatus  string    `json:"approval_status,omitempty"`
-	ExpiresAt       time.Time `json:"expires_at,omitzero"`
 	Error           string    `json:"error,omitempty"`
+	Ephemeral       bool      `json:"ephemeral,omitempty"`
 }
 
 // StartPairingInput carries optional overrides passed to POST /local/v1/pair/start.
@@ -66,7 +66,7 @@ func SavePairedCredentials(cfgPath string, cfg Config, token string) error {
 	}
 	if err := SaveToken(cfg.TokenFile, token); err != nil {
 		if prevCfgErr == nil {
-			_ = os.WriteFile(cfgPath, prevCfgRaw, 0o600)
+			_ = os.WriteFile(cfgPath, prevCfgRaw, 0o600) //nolint:gosec // rollback of local agent config file
 		} else if errors.Is(prevCfgErr, os.ErrNotExist) {
 			_ = os.Remove(cfgPath)
 		}
@@ -133,11 +133,11 @@ func LogoutAgent(ctx context.Context, cfgPath string, act *ActivityStore) (Logou
 
 // TokenVerifyResult describes the result of checking local credentials against graft-console.
 type TokenVerifyResult struct {
-	Reachable  bool   `json:"reachable"`
-	Valid      bool   `json:"valid"`
-	StatusCode int    `json:"status_code,omitempty"`
 	ErrorCode  string `json:"error_code,omitempty"`
 	Message    string `json:"message,omitempty"`
+	StatusCode int    `json:"status_code,omitempty"`
+	Reachable  bool   `json:"reachable"`
+	Valid      bool   `json:"valid"`
 }
 
 // VerifyAgentToken performs a lightweight read-only authenticated check against /api/v1/agent/policy.
@@ -170,17 +170,16 @@ func VerifyAgentToken(ctx context.Context, cfg Config) TokenVerifyResult {
 
 // PairingManager owns an in-process RFC 8628 Device Code polling flow for LocalAPIServer.
 type PairingManager struct {
-	configPath string
-	version    string
-	hasBwrap   bool
 	activity   func() *ActivityStore
 	cfgMu      *sync.Mutex
 	onPaired   func()
-
-	mu         sync.Mutex
-	snap       PairingSnapshot
 	pollCancel context.CancelFunc
+	configPath string
+	version    string
+	snap       PairingSnapshot
 	pollGen    uint64
+	mu         sync.Mutex
+	hasBwrap   bool
 }
 
 // NewPairingManager creates a PairingManager targeting configPath.
@@ -544,38 +543,37 @@ func (pm *PairingManager) PairWithAuthKey(ctx context.Context, in AuthKeyPairing
 
 // TunnelSnapshot describes the state of the in-process TunnelManager used in standalone ui-api mode.
 type TunnelSnapshot struct {
-	State          string    `json:"tunnel_state"` // stopped | starting | connecting | online | auth_required | quota_exceeded | error
-	Running        bool      `json:"tunnel_running"`
-	Error          string    `json:"tunnel_error,omitempty"`
 	ConnectedSince time.Time `json:"connected_since,omitzero"`
-	ExternalActive bool      `json:"external_tunnel_active,omitempty"`
-	ActiveCalls    int       `json:"active_calls,omitempty"`
-	HealthWarnings []string  `json:"health_warnings,omitempty"`
 	TokenExpiresAt time.Time `json:"token_expires_at,omitzero"`
+	State          string    `json:"tunnel_state"`
+	Error          string    `json:"tunnel_error,omitempty"`
+	HealthWarnings []string  `json:"health_warnings,omitempty"`
+	ActiveCalls    int       `json:"active_calls,omitempty"`
+	Running        bool      `json:"tunnel_running"`
+	ExternalActive bool      `json:"external_tunnel_active,omitempty"`
 }
 
 // TunnelManager supervises an in-process Runner inside `graft-agent ui-api` so Electron
 // can Connect/Disconnect cleanly without spawning a competing child process.
 type TunnelManager struct {
-	configPath     string
-	version        string
-	hasBwrap       bool
-	activity       func() *ActivityStore
-	buildRuntimeFn func(context.Context, RuntimeOptions) (*Runtime, error)
-
-	mu             sync.Mutex
-	running        bool
-	starting       bool
-	runGen         uint64
-	state          string
-	lastError      string
 	connectedSince time.Time
 	cancel         context.CancelFunc
 	done           chan struct{}
-	runner         *Runner
-	workdirLayout  *SandboxLayout
+	activity       func() *ActivityStore
+	buildRuntimeFn func(context.Context, RuntimeOptions) (*Runtime, error)
 	workdirMgr     *WorkdirManager
+	workdirLayout  *SandboxLayout
+	runner         *Runner
+	lastError      string
+	version        string
+	state          string
+	configPath     string
 	storageCaps    StorageCapabilities
+	runGen         uint64
+	mu             sync.Mutex
+	hasBwrap       bool
+	starting       bool
+	running        bool
 }
 
 // WorkdirRuntime returns the live WorkdirManager owned by the active in-process tunnel, if running.

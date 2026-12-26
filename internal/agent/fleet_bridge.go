@@ -26,30 +26,28 @@ const (
 var _ tools.FleetBridge = (*localFleetSyncBridge)(nil)
 
 type fleetSyncJob struct {
-	result tools.FleetSyncResult
 	done   chan struct{}
+	result tools.FleetSyncResult
 }
 
 type localFleetSyncBridge struct {
-	dataDir  string
-	fleets   *workspace.FleetStore
-	registry *workspace.Registry
-	github   tools.GitHubBridge
-	ghLocal  *localGitHubBridge
-	now      func() time.Time
-
-	baseCtx   context.Context
-	cancelAll context.CancelFunc
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-
+	github         tools.GitHubBridge
+	baseCtx        context.Context
+	jobs           map[string]*fleetSyncJob
+	registry       *workspace.Registry
+	ghLocal        *localGitHubBridge
+	now            func() time.Time
+	fleets         *workspace.FleetStore
+	cancelAll      context.CancelFunc
+	lastSyncAt     map[string]time.Time
+	runningByFleet map[string]bool
+	latestByFleet  map[string]string
+	dataDir        string
+	jobOrder       []string
+	wg             sync.WaitGroup
+	closeOnce      sync.Once
 	mu             sync.Mutex
 	closed         bool
-	jobs           map[string]*fleetSyncJob
-	jobOrder       []string
-	latestByFleet  map[string]string
-	runningByFleet map[string]bool
-	lastSyncAt     map[string]time.Time
 }
 
 func newLocalFleetSyncBridge(

@@ -34,9 +34,9 @@ func NormalizeGitProjectionMode(raw string) GitProjectionMode {
 type WorkdirRepoMount struct {
 	Alias           string
 	HostRoot        string
-	ReadOnly        bool
 	OverlayUpperDir string
 	OverlayWorkDir  string
+	ReadOnly        bool
 }
 
 // WorkdirSandboxSpec carries the complete multi-repo mount specification for executing a command
@@ -45,8 +45,8 @@ type WorkdirSandboxSpec struct {
 	WorkdirID     string
 	PrimaryAlias  string
 	TmpDir        string
-	Mounts        []WorkdirRepoMount
 	GitProjection GitProjectionMode
+	Mounts        []WorkdirRepoMount
 }
 
 // WorkdirToolError carries an RFC-0026 ErrorCode across the agent->tools bridge boundary.
@@ -82,14 +82,14 @@ type WorkdirWorktreeInput struct {
 
 // CreateWorkdirInput configures creating a new multi-repo Workdir via MCP.
 type CreateWorkdirInput struct {
+	Owner     SessionOwner
 	Purpose   string
 	Mode      workspace.PermissionMode
-	TTL       time.Duration
 	SessionID string
-	Owner     SessionOwner
-	Pinned    bool
 	RoMounts  []WorkdirRoMountInput
 	Worktrees []WorkdirWorktreeInput
+	TTL       time.Duration
+	Pinned    bool
 }
 
 // AddWorktreeInput configures attaching a writable worktree to an existing Workdir.

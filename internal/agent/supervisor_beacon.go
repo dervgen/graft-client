@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/deviceauth"
 )
@@ -217,7 +217,7 @@ func (s *Supervisor) handleVerifyCrashOrDeadline(exitCode int) (rolledBack bool,
 	}
 	st, lErr := LoadUpdateState(s.cfg.StateDir)
 	if lErr != nil || st.Phase != "pending_verify" {
-		return false, nil
+		return false, nil //nolint:nilerr // absent/unreadable update state means no pending rollback
 	}
 	s.cancelPendingVerifyTimer()
 	st.CrashCount++

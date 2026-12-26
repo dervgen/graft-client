@@ -251,8 +251,8 @@ func (b *localGitHubBridge) Search(ctx context.Context, req tools.GitHubSearchRe
 	q.Set("q", strings.Join(qualifiers, " "))
 	q.Set("per_page", strconv.Itoa(req.Limit))
 	var raw struct {
-		TotalCount int              `json:"total_count"`
 		Items      []map[string]any `json:"items"`
+		TotalCount int              `json:"total_count"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodGet, endpoint+"?"+q.Encode(), nil, &raw); err != nil {
 		return nil, err

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 type killableStubExec struct {
@@ -30,6 +30,7 @@ func (k *killableStubExec) Execute(ctx context.Context, req protocol.CallRequest
 	}
 	return protocol.CallResult{Text: "ok"}
 }
+
 func (k *killableStubExec) SandboxTier() protocol.SandboxTier {
 	return protocol.SandboxUnsandboxedTrusted
 }

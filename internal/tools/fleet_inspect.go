@@ -34,9 +34,9 @@ var bazelDepNameRE = regexp.MustCompile(`bazel_dep\s*\([^)]*name\s*=\s*"([^"]+)"
 type fleetTarget struct {
 	Repo        string
 	WorkspaceID string
+	Tags        []string
 	WS          workspace.Workspace
 	Synced      bool
-	Tags        []string
 }
 
 func (e *Executor) execFleetInspect(ctx context.Context, args map[string]any) CallResult {
@@ -208,24 +208,24 @@ func (e *Executor) loadReviewLookup(reviewID string) (map[string]workspace.Revie
 }
 
 type fleetOverviewCard struct {
-	Repo         string         `json:"repo"`
-	WorkspaceID  string         `json:"workspace_id,omitempty"`
-	Synced       bool           `json:"synced"`
-	Branch       string         `json:"branch,omitempty"`
-	BaseSHA      string         `json:"base_sha,omitempty"`
 	SyncedAt     time.Time      `json:"synced_at,omitzero"`
-	AgeHours     float64        `json:"age_hours,omitempty"`
-	Stale        bool           `json:"stale,omitempty"`
 	Languages    map[string]int `json:"languages,omitempty"`
+	BaseSHA      string         `json:"base_sha,omitempty"`
+	Repo         string         `json:"repo"`
+	ReviewedSHA  string         `json:"reviewed_sha,omitempty"`
+	Branch       string         `json:"branch,omitempty"`
+	WorkspaceID  string         `json:"workspace_id,omitempty"`
+	ReviewStatus string         `json:"review_status,omitempty"`
+	Entrypoints  []string       `json:"entrypoints,omitempty"`
 	Manifests    []string       `json:"manifests,omitempty"`
 	Deps         []string       `json:"deps,omitempty"`
-	HasAgentsMD  bool           `json:"has_agents_md,omitempty"`
-	HasRules     bool           `json:"has_rules,omitempty"`
-	SkillsCount  int            `json:"skills_count,omitempty"`
-	Entrypoints  []string       `json:"entrypoints,omitempty"`
 	Tags         []string       `json:"tags,omitempty"`
-	ReviewStatus string         `json:"review_status,omitempty"`
-	ReviewedSHA  string         `json:"reviewed_sha,omitempty"`
+	AgeHours     float64        `json:"age_hours,omitempty"`
+	SkillsCount  int            `json:"skills_count,omitempty"`
+	Stale        bool           `json:"stale,omitempty"`
+	HasRules     bool           `json:"has_rules,omitempty"`
+	HasAgentsMD  bool           `json:"has_agents_md,omitempty"`
+	Synced       bool           `json:"synced"`
 	Drifted      bool           `json:"drifted,omitempty"`
 }
 
@@ -462,10 +462,10 @@ type fleetSearchMatch struct {
 	Repo        string              `json:"repo"`
 	WorkspaceID string              `json:"workspace_id"`
 	Path        string              `json:"path"`
-	Line        int                 `json:"line"`
 	Text        string              `json:"text"`
 	Before      []searchContextLine `json:"before,omitempty"`
 	After       []searchContextLine `json:"after,omitempty"`
+	Line        int                 `json:"line"`
 }
 
 type fleetSearchFile struct {
@@ -713,22 +713,22 @@ doneSearch:
 }
 
 type fleetReadEntry struct {
-	WorkspaceID   string          `json:"workspace_id"`
+	HasMore       *bool           `json:"has_more,omitempty"`
+	Content       string          `json:"content,omitempty"`
 	Repo          string          `json:"repo,omitempty"`
 	Path          string          `json:"path"`
 	Mode          string          `json:"mode,omitempty"`
-	StartLine     int             `json:"start_line,omitempty"`
-	EndLine       int             `json:"end_line,omitempty"`
-	TotalLines    int             `json:"total_lines,omitempty"`
-	Truncated     bool            `json:"truncated,omitempty"`
-	HasMore       *bool           `json:"has_more,omitempty"`
-	NextStartLine int             `json:"next_start_line,omitempty"`
-	Content       string          `json:"content,omitempty"`
-	Parser        string          `json:"parser,omitempty"`
-	Count         int             `json:"count,omitempty"`
-	Symbols       []outlineSymbol `json:"symbols,omitempty"`
-	Error         string          `json:"error,omitempty"`
+	WorkspaceID   string          `json:"workspace_id"`
 	ErrorCode     string          `json:"error_code,omitempty"`
+	Error         string          `json:"error,omitempty"`
+	Parser        string          `json:"parser,omitempty"`
+	Symbols       []outlineSymbol `json:"symbols,omitempty"`
+	StartLine     int             `json:"start_line,omitempty"`
+	NextStartLine int             `json:"next_start_line,omitempty"`
+	Count         int             `json:"count,omitempty"`
+	TotalLines    int             `json:"total_lines,omitempty"`
+	EndLine       int             `json:"end_line,omitempty"`
+	Truncated     bool            `json:"truncated,omitempty"`
 }
 
 func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
@@ -741,15 +741,15 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 	}
 
 	type reqItem struct {
+		errEnt      *fleetReadEntry
 		wsID        string
 		repo        string
 		path        string
 		mode        string
+		wsRoot      string
 		startLine   int
 		endLine     int
 		explicitEnd bool
-		wsRoot      string
-		errEnt      *fleetReadEntry
 	}
 	reqs := make([]reqItem, 0, len(rawFiles))
 	needsLines := make([]int, len(rawFiles))
@@ -953,12 +953,12 @@ type fleetDiffEntry struct {
 	WorkspaceID  string   `json:"workspace_id,omitempty"`
 	SinceSHA     string   `json:"since_sha,omitempty"`
 	LatestSHA    string   `json:"latest_sha,omitempty"`
-	Status       string   `json:"status"` // unchanged|changed|unreviewed|unsynced|error
-	CommitsAhead int      `json:"commits_ahead,omitempty"`
+	Status       string   `json:"status"`
 	Stat         string   `json:"stat,omitempty"`
-	ChangedFiles []string `json:"changed_files,omitempty"`
-	Truncated    bool     `json:"truncated,omitempty"`
 	Error        string   `json:"error,omitempty"`
+	ChangedFiles []string `json:"changed_files,omitempty"`
+	CommitsAhead int      `json:"commits_ahead,omitempty"`
+	Truncated    bool     `json:"truncated,omitempty"`
 }
 
 func (e *Executor) execFleetDiffSince(ctx context.Context, args map[string]any) CallResult {
@@ -1080,15 +1080,15 @@ func fillRepoDiffSince(ctx context.Context, wsRoot, since string, ent *fleetDiff
 		return
 	}
 	rangeSpec := since + "..HEAD"
-	if cntOut, _, cErr := runSafeGitWithLimit(rCtx, wsRoot, 4096, "rev-list", "--count", rangeSpec); cErr != nil {
+	cntOut, _, cErr := runSafeGitWithLimit(rCtx, wsRoot, 4096, "rev-list", "--count", rangeSpec)
+	if cErr != nil {
 		ent.Status = "error"
 		ent.Error = fmt.Sprintf("rev-list %s: %v", rangeSpec, cErr)
 		return
-	} else {
-		var cnt int
-		_, _ = fmt.Sscanf(strings.TrimSpace(cntOut), "%d", &cnt)
-		ent.CommitsAhead = cnt
 	}
+	var cnt int
+	_, _ = fmt.Sscanf(strings.TrimSpace(cntOut), "%d", &cnt)
+	ent.CommitsAhead = cnt
 	statArgs := append([]string{"diff", "--no-ext-diff", "--no-textconv", "--stat", rangeSpec, "--", "."}, workspace.SensitiveGitPathspecs()...)
 	statOut, statTrunc, sErr := runSafeGitWithLimit(rCtx, wsRoot, 4096, statArgs...)
 	if sErr == nil {

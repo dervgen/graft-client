@@ -76,7 +76,7 @@ func TestSearchWithGoRootRespectsContextCancel(t *testing.T) {
 	cancel()
 	_, _, err := searchWithGoRootScoped(ctx, wsDir, ".", "needle", "", nil, false, 10)
 	if err == nil {
-		t.Fatal("expected cancelled context error from searchWithGoRootScoped")
+		t.Fatal("expected canceled context error from searchWithGoRootScoped")
 	}
 }
 

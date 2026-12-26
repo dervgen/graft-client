@@ -47,10 +47,10 @@ func TestPrepareSSHInvocation_PassphraseBatchModeAndEnvSanitization(t *testing.T
 	}
 
 	recWithPass := sshTargetRecord{
-		Summary:       SSHTargetSummary{ID: "t1", Host: "100.64.0.4", Port: 22, User: "root"},
+		Summary:       SSHTargetSummary{ID: "t1", Host: "198.51.100.4", Port: 22, User: "root"},
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nDUMMY\n-----END OPENSSH PRIVATE KEY-----\n",
 		Passphrase:    "my-passphrase",
-		HostKey:       "100.64.0.4 ssh-ed25519 AAAA",
+		HostKey:       "198.51.100.4 ssh-ed25519 AAAA",
 	}
 	args, env, cleanup, err := store.prepareSSHInvocation(recWithPass, false, "", "")
 	if err != nil {
@@ -70,7 +70,7 @@ func TestPrepareSSHInvocation_PassphraseBatchModeAndEnvSanitization(t *testing.T
 	tgt, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "unpinned",
 		Name:          "Unpinned",
-		Host:          "100.64.0.5",
+		Host:          "198.51.100.5",
 		User:          "root",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nDUMMY\n-----END OPENSSH PRIVATE KEY-----\n",
 	})
@@ -85,7 +85,7 @@ func TestPrepareSSHInvocation_PassphraseBatchModeAndEnvSanitization(t *testing.T
 func TestUpdateSSHTarget_EndpointChangeInvalidatesHostKey(t *testing.T) {
 	t.Parallel()
 
-	const validHostKey = "100.64.0.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	const validHostKey = "198.51.100.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 	store, err := NewStore(StoreConfig{
 		DataDir:   t.TempDir(),
 		MasterKey: testMasterKeyHex(),
@@ -98,7 +98,7 @@ func TestUpdateSSHTarget_EndpointChangeInvalidatesHostKey(t *testing.T) {
 	tgt, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "pinned-host",
 		Name:          "Pinned Host",
-		Host:          "100.64.0.4",
+		Host:          "198.51.100.4",
 		Port:          22,
 		User:          "root",
 		HostKey:       validHostKey,
@@ -112,7 +112,7 @@ func TestUpdateSSHTarget_EndpointChangeInvalidatesHostKey(t *testing.T) {
 	}
 
 	// Changing Host without supplying a new HostKey must invalidate the old host key and require re-verification.
-	newHost := "100.64.0.9"
+	newHost := "198.51.100.9"
 	updated, err := store.UpdateSSHTarget(context.Background(), tgt.ID, UpdateSSHTargetInput{
 		Host: &newHost,
 	})
@@ -162,7 +162,7 @@ func TestVerifySSHTarget_MissingHostKeyFailsClosed(t *testing.T) {
 	tgt, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "no-kh-target",
 		Name:          "No KH Target",
-		Host:          "100.64.0.10",
+		Host:          "198.51.100.10",
 		User:          "root",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nDUMMY\n-----END OPENSSH PRIVATE KEY-----\n",
 	})

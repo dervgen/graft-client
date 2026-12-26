@@ -171,21 +171,21 @@ func validateGCPInstance(raw string, required bool) (string, error) {
 }
 
 type gcpInstanceRaw struct {
-	Name              string            `json:"name"`
-	Zone              string            `json:"zone"`
-	Status            string            `json:"status"`
-	MachineType       string            `json:"machineType"`
-	Labels            map[string]string `json:"labels,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	Scheduling struct {
+		ProvisioningModel string `json:"provisioningModel"`
+		Preemptible       bool   `json:"preemptible"`
+	} `json:"scheduling"`
+	Name              string `json:"name"`
+	Zone              string `json:"zone"`
+	Status            string `json:"status"`
+	MachineType       string `json:"machineType"`
 	NetworkInterfaces []struct {
 		NetworkIP     string `json:"networkIP"`
 		AccessConfigs []struct {
 			NatIP string `json:"natIP"`
 		} `json:"accessConfigs"`
 	} `json:"networkInterfaces"`
-	Scheduling struct {
-		Preemptible       bool   `json:"preemptible"`
-		ProvisioningModel string `json:"provisioningModel"`
-	} `json:"scheduling"`
 }
 
 func summarizeGCPInstance(raw gcpInstanceRaw) map[string]any {

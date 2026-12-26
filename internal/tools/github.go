@@ -58,10 +58,10 @@ type GitHubRepoSummary struct {
 	Name            string `json:"name"`
 	DefaultBranch   string `json:"default_branch,omitempty"`
 	Description     string `json:"description,omitempty"`
+	BaselineID      string `json:"baseline_id,omitempty"`
 	Private         bool   `json:"private"`
 	Archived        bool   `json:"archived,omitempty"`
 	AlreadyMirrored bool   `json:"already_mirrored,omitempty"`
-	BaselineID      string `json:"baseline_id,omitempty"`
 }
 
 // GitHubCloneRequest configures cloning a GitHub repository via MCP.
@@ -71,75 +71,75 @@ type GitHubCloneRequest struct {
 	Mode          string
 	Kind          string
 	Purpose       string
-	Immutable     bool
 	KeyID         string
 	TTL           string
 	CallerMaxMode workspace.PermissionMode
+	Immutable     bool
 }
 
 // GitHubPRStatusRequest configures inspecting a Pull Request associated with a workspace.
 type GitHubPRStatusRequest struct {
 	WorkspaceID     string
+	RepoURL         string
+	KeyID           string
 	PullNumber      int
 	IncludeReviews  bool
 	IncludeComments bool
 	IncludeFiles    bool
-	RepoURL         string
-	KeyID           string
 }
 
 // GitHubIssuesRequest configures listing or inspecting GitHub issues.
 type GitHubIssuesRequest struct {
 	WorkspaceID string
 	RepoURL     string
-	IssueNumber int
 	State       string
 	Labels      string
-	Limit       int
 	KeyID       string
+	IssueNumber int
+	Limit       int
 }
 
 // GitHubIssueSummary describes one GitHub issue returned by GitHubBridge.
 type GitHubIssueSummary struct {
-	Number        int             `json:"number"`
 	Title         string          `json:"title"`
 	State         string          `json:"state"`
 	User          string          `json:"user,omitempty"`
-	Labels        []string        `json:"labels,omitempty"`
 	Body          string          `json:"body,omitempty"`
 	HTMLURL       string          `json:"html_url,omitempty"`
 	CreatedAt     string          `json:"created_at,omitempty"`
 	UpdatedAt     string          `json:"updated_at,omitempty"`
-	IsPullRequest bool            `json:"is_pull_request,omitempty"`
+	Labels        []string        `json:"labels,omitempty"`
 	Comments      []GitHubComment `json:"comments,omitempty"`
+	Number        int             `json:"number"`
+	IsPullRequest bool            `json:"is_pull_request,omitempty"`
 }
 
 // GitHubIssuesResult summarizes listed or single-issue results.
 type GitHubIssuesResult struct {
+	Issue   *GitHubIssueSummary  `json:"issue,omitempty"`
 	RepoURL string               `json:"repo_url"`
 	Issues  []GitHubIssueSummary `json:"issues,omitempty"`
-	Issue   *GitHubIssueSummary  `json:"issue,omitempty"`
 	Count   int                  `json:"count,omitempty"`
 }
 
 // GitHubPostPRCommentRequest configures posting a general PR comment or inline reply.
 type GitHubPostPRCommentRequest struct {
 	WorkspaceID string
-	PullNumber  int
 	Body        string
-	InReplyTo   int64
 	RepoURL     string
 	KeyID       string
+	PullNumber  int
+	InReplyTo   int64
 }
 
 // GitHubPostPRCommentResult summarizes a newly created PR comment.
 type GitHubPostPRCommentResult struct {
 	WorkspaceID string `json:"workspace_id"`
+	HTMLURL     string `json:"html_url,omitempty"`
+	Body        string `json:"body"`
 	PullNumber  int    `json:"pull_number"`
 	CommentID   int64  `json:"comment_id"`
 	InReplyTo   int64  `json:"in_reply_to,omitempty"`
-	HTMLURL     string `json:"html_url,omitempty"`
-	Body        string `json:"body"`
 }
 
 // GitHubSubmitPRRequest configures pushing a branch and creating/reusing a Pull Request.
@@ -150,23 +150,23 @@ type GitHubSubmitPRRequest struct {
 	CommitMessage string
 	Branch        string
 	Base          string
-	Draft         bool
-	Force         bool
 	RepoURL       string
 	KeyID         string
+	Draft         bool
+	Force         bool
 }
 
 // GitHubMergePRRequest configures merging a Pull Request with optimistic head SHA locking.
 type GitHubMergePRRequest struct {
 	WorkspaceID   string
-	PullNumber    int
 	MergeMethod   string
 	SHA           string
 	CommitTitle   string
 	CommitMessage string
-	DeleteBranch  bool
 	RepoURL       string
 	KeyID         string
+	PullNumber    int
+	DeleteBranch  bool
 }
 
 // GitHubRebaseRequest configures a host-side git rebase lifecycle action.
@@ -180,33 +180,33 @@ type GitHubRebaseRequest struct {
 
 // GitHubPRReview describes a Pull Request review summary.
 type GitHubPRReview struct {
-	ID          int64  `json:"id"`
 	User        string `json:"user,omitempty"`
 	State       string `json:"state,omitempty"`
 	Body        string `json:"body,omitempty"`
 	SubmittedAt string `json:"submitted_at,omitempty"`
 	CommitID    string `json:"commit_id,omitempty"`
+	ID          int64  `json:"id"`
 }
 
 // GitHubPRReviewComment describes an inline Pull Request diff review comment.
 type GitHubPRReviewComment struct {
-	ID          int64  `json:"id"`
 	User        string `json:"user,omitempty"`
 	Path        string `json:"path,omitempty"`
-	Line        int    `json:"line,omitempty"`
 	Side        string `json:"side,omitempty"`
 	Body        string `json:"body,omitempty"`
 	DiffHunk    string `json:"diff_hunk,omitempty"`
-	InReplyToID int64  `json:"in_reply_to_id,omitempty"`
 	CreatedAt   string `json:"created_at,omitempty"`
+	ID          int64  `json:"id"`
+	Line        int    `json:"line,omitempty"`
+	InReplyToID int64  `json:"in_reply_to_id,omitempty"`
 }
 
 // GitHubComment describes a conversation comment on an Issue or Pull Request.
 type GitHubComment struct {
-	ID        int64  `json:"id"`
 	User      string `json:"user,omitempty"`
 	Body      string `json:"body,omitempty"`
 	CreatedAt string `json:"created_at,omitempty"`
+	ID        int64  `json:"id"`
 }
 
 // GitHubPRFile summarizes a changed file in a Pull Request.
@@ -220,43 +220,43 @@ type GitHubPRFile struct {
 
 // GitHubPRInfo describes a GitHub Pull Request returned by host-side bridge calls.
 type GitHubPRInfo struct {
-	Number         int                     `json:"number"`
+	Mergeable      *bool                   `json:"mergeable,omitempty"`
+	ChecksSummary  string                  `json:"checks_summary,omitempty"`
 	Title          string                  `json:"title"`
-	Body           string                  `json:"body,omitempty"`
 	State          string                  `json:"state"`
-	Merged         bool                    `json:"merged"`
+	MergeableState string                  `json:"mergeable_state,omitempty"`
 	HTMLURL        string                  `json:"html_url"`
 	HeadBranch     string                  `json:"head_branch"`
+	Body           string                  `json:"body,omitempty"`
 	BaseBranch     string                  `json:"base_branch"`
 	HeadSHA        string                  `json:"head_sha"`
-	Draft          bool                    `json:"draft"`
-	Mergeable      *bool                   `json:"mergeable,omitempty"`
-	MergeableState string                  `json:"mergeable_state,omitempty"`
-	ChecksSummary  string                  `json:"checks_summary,omitempty"`
 	Reviews        []GitHubPRReview        `json:"reviews,omitempty"`
 	ReviewComments []GitHubPRReviewComment `json:"review_comments,omitempty"`
 	IssueComments  []GitHubComment         `json:"issue_comments,omitempty"`
 	Files          []GitHubPRFile          `json:"files,omitempty"`
+	Number         int                     `json:"number"`
+	Draft          bool                    `json:"draft"`
+	Merged         bool                    `json:"merged"`
 }
 
 // GitHubSubmitPRResult summarizes an end-to-end branch push and PR submission.
 type GitHubSubmitPRResult struct {
-	Pushed     bool                `json:"pushed"`
 	Branch     string              `json:"branch"`
 	HeadSHA    string              `json:"head_sha"`
-	PRExisted  bool                `json:"pr_existed,omitempty"`
-	PR         GitHubPRInfo        `json:"pr"`
 	ConsoleURL string              `json:"console_url,omitempty"`
+	PR         GitHubPRInfo        `json:"pr"`
 	Workspace  workspace.Workspace `json:"workspace"`
+	Pushed     bool                `json:"pushed"`
+	PRExisted  bool                `json:"pr_existed,omitempty"`
 }
 
 // GitHubMergePRResult summarizes a Pull Request merge operation.
 type GitHubMergePRResult struct {
-	Merged        bool                `json:"merged"`
 	SHA           string              `json:"sha"`
 	Message       string              `json:"message"`
-	BranchDeleted bool                `json:"branch_deleted"`
 	Workspace     workspace.Workspace `json:"workspace"`
+	Merged        bool                `json:"merged"`
+	BranchDeleted bool                `json:"branch_deleted"`
 }
 
 // GitHubRebaseResult summarizes a host-side git rebase operation.

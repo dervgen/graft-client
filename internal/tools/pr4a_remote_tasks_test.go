@@ -65,7 +65,7 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 		Registry:        reg,
 		RemoteRunner:    fake,
 		MaxMode:         workspace.ModeExec,
-		Capabilities:    CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true, AllowLegacyRunCommand: true},
+		Capabilities:    CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
 		UnsafeNoSandbox: true,
 	})
 	if err != nil {
@@ -87,15 +87,16 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 		t.Fatalf("expected colab_apply read-only denial, got %+v", res)
 	}
 
-	// Detached ssh_exec task bound to ws_a cannot be queried/killed via ws_b or empty workspace_id.
-	start := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
+	// Detached ssh_run_task task bound to ws_a cannot be queried/killed via ws_b or empty workspace_id.
+	start := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"target_id":    "dev1",
 		"workspace_id": "ws_a",
+		"category":     "check",
 		"argv":         []any{"go", "version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 	if start.IsError {
-		t.Fatalf("unexpected ssh_exec start error: %s", start.Text)
+		t.Fatalf("unexpected ssh_run_task start error: %s", start.Text)
 	}
 	var started struct {
 		TaskID string `json:"task_id"`
@@ -105,28 +106,25 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 	}
 
 	for _, wrongWS := range []string{"ws_b", ""} {
-		if st := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
-			"target_id":    "dev1",
+		if st := execSvc.Execute(context.Background(), "task_status", map[string]any{
+			"runner":       "ssh",
 			"workspace_id": wrongWS,
-			"action":       "status",
 			"task_id":      started.TaskID,
 		}, workspace.ModeExec); !st.IsError || st.Telemetry.ErrorCode != ErrCodeNotFound {
 			t.Fatalf("expected status denial for wrong workspace %q, got %+v", wrongWS, st)
 		}
-		if kl := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
-			"target_id":    "dev1",
+		if kl := execSvc.Execute(context.Background(), "task_cancel", map[string]any{
+			"runner":       "ssh",
 			"workspace_id": wrongWS,
-			"action":       "kill",
 			"task_id":      started.TaskID,
 		}, workspace.ModeExec); !kl.IsError || kl.Telemetry.ErrorCode != ErrCodeNotFound {
 			t.Fatalf("expected kill denial for wrong workspace %q, got %+v", wrongWS, kl)
 		}
 	}
 
-	okStatus := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
-		"target_id":    "dev1",
+	okStatus := execSvc.Execute(context.Background(), "task_status", map[string]any{
+		"runner":       "ssh",
 		"workspace_id": "ws_a",
-		"action":       "status",
 		"task_id":      started.TaskID,
 	}, workspace.ModeExec)
 	if okStatus.IsError {

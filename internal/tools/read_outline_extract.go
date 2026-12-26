@@ -21,9 +21,9 @@ type outlineData struct {
 	NormPath   string
 	Parser     string
 	Engine     string
+	Symbols    []outlineSymbol
 	TotalLines int
 	Truncated  bool
-	Symbols    []outlineSymbol
 }
 
 func isValidWebPContainer(raw []byte) bool {
@@ -34,6 +34,7 @@ func isValidWebPContainer(raw []byte) bool {
 	return chunk == "VP8 " || chunk == "VP8L" || chunk == "VP8X"
 }
 
+//nolint:unparam // returns fitted byte budget alongside entry for caller diagnostics
 func fitBatchOutlineEntryBudget(entry readBatchEntry, remBytes int) (readBatchEntry, int) {
 	if remBytes <= 0 {
 		entry.Symbols = nil

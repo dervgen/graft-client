@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -46,13 +45,14 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	metrics := metrics.NewMetrics()
+	metrics := NewExecutorMetrics()
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:           reg,
 		Metrics:            metrics,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 2,
-		Capabilities:       CapabilityPolicy{AllowLegacyRunCommand: true},
+		AllowedCommands:    []string{"go"},
+		Capabilities:       CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -154,20 +154,22 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		},
 		{
 			name: "command allowlist denied",
-			tool: "run_command",
+			tool: "run_check",
 			args: map[string]any{
 				"workspace_id": "wt_exec",
-				"argv":         []any{"sh", "-c", "echo hi"},
+				"tool":         "ruff",
+				"targets":      []any{"check"},
 			},
 			wantErr:  true,
 			wantCode: ErrCodeCmdAllowlist,
 		},
 		{
 			name: "command nonzero exit",
-			tool: "run_command",
+			tool: "run_tests",
 			args: map[string]any{
 				"workspace_id": "wt_exec",
-				"argv":         []any{"go", "test", "./nonexistent-pkg"},
+				"runner":       "go",
+				"targets":      []any{"./nonexistent-pkg"},
 			},
 			wantErr:  true,
 			wantCode: ErrCodeCmdNonZeroExit,
@@ -208,9 +210,10 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 	// Verify slot saturation reports E_EXEC_SLOTS_FULL cleanly when wait_seconds=0.
 	execSvc.execSem <- struct{}{}
 	execSvc.execSem <- struct{}{}
-	fullRes := execSvc.Execute(ctx, "run_command", map[string]any{
+	fullRes := execSvc.Execute(ctx, "run_check", map[string]any{
 		"workspace_id": "wt_exec",
-		"argv":         []any{"go", "version"},
+		"tool":         "go",
+		"targets":      []any{"version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 	<-execSvc.execSem

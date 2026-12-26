@@ -32,8 +32,8 @@ import (
 	"github.com/dervgen/graft-client/internal/agent"
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/nodelabels"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/atomicfile"
@@ -215,9 +215,9 @@ func detectDesktopDir() (desktopDir string, built bool) {
 	}
 	for _, dir := range candidates {
 		pkg := filepath.Join(dir, "package.json")
-		if _, err := os.Stat(pkg); err == nil {
-			_, mainErr := os.Stat(filepath.Join(dir, "dist-electron", "main.js"))
-			_, htmlErr := os.Stat(filepath.Join(dir, "dist", "index.html"))
+		if _, err := os.Stat(pkg); err == nil { //nolint:gosec // probing local desktop bundle candidates
+			_, mainErr := os.Stat(filepath.Join(dir, "dist-electron", "main.js")) //nolint:gosec // probing local desktop bundle
+			_, htmlErr := os.Stat(filepath.Join(dir, "dist", "index.html"))       //nolint:gosec // probing local desktop bundle
 			return dir, mainErr == nil && htmlErr == nil
 		}
 	}
@@ -632,8 +632,10 @@ func cmdInternalWorker(args []string) error {
 	if err != nil {
 		switch {
 		case deviceauth.IsFatalAuthError(err):
-			os.Exit(agent.ExitCodeAuthFatal)
+			workerCancel()
+			os.Exit(agent.ExitCodeAuthFatal) //nolint:gocritic // workerCancel explicitly invoked before os.Exit
 		case errors.Is(err, agent.ErrNotPaired):
+			workerCancel()
 			os.Exit(agent.ExitCodeConfigInvalid)
 		}
 		return err
@@ -2647,7 +2649,7 @@ func syncAutoStartConfig(cfgPath, serviceName string, enabled bool) {
 	if sn := strings.TrimSpace(serviceName); sn != "" && sn != "graft-agent" {
 		return
 	}
-	if _, err := os.Stat(cfgPath); err != nil {
+	if _, err := os.Stat(cfgPath); err != nil { //nolint:gosec // user-specified agent config path
 		if !errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "warning: cannot stat %s to sync auto_start=%t: %v\n", cfgPath, enabled, err)
 		}

@@ -238,16 +238,17 @@ func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
 		UnsafeNoSandbox: false,
-		Capabilities:    CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:    CapabilityPolicy{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer execSvc.Close()
 
-	resGo := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	resGo := execSvc.Execute(context.Background(), "run_tests", map[string]any{
 		"workspace_id": "wt_bw_tools",
-		"argv":         []any{"go", "test", "-v", "./..."},
+		"runner":       "go",
+		"verbose":      true,
 	}, workspace.ModeExec)
 	if resGo.IsError {
 		t.Fatalf("go test inside bwrap failed: %s", resGo.Text)
@@ -257,16 +258,16 @@ func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
 		name string
 		arg  string
 	}{
-		{"golangci-lint", "--version"},
-		{"ruff", "--version"},
-		{"just", "--version"},
+		{"golangci-lint", "version"},
+		{"ruff", "version"},
 	} {
 		if _, lpErr := exec.LookPath(optTool.name); lpErr != nil {
 			continue
 		}
-		resTool := execSvc.Execute(context.Background(), "run_command", map[string]any{
+		resTool := execSvc.Execute(context.Background(), "run_check", map[string]any{
 			"workspace_id": "wt_bw_tools",
-			"argv":         []any{optTool.name, optTool.arg},
+			"tool":         optTool.name,
+			"targets":      []any{optTool.arg},
 		}, workspace.ModeExec)
 		if resTool.IsError {
 			t.Fatalf("%s %s inside bwrap failed: %s", optTool.name, optTool.arg, resTool.Text)
@@ -292,9 +293,10 @@ func TestHostHomeHidden(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(wsDir, "home_hidden_test.go"), []byte(probeTest), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		resHidden := execSvc.Execute(context.Background(), "run_command", map[string]any{
+		resHidden := execSvc.Execute(context.Background(), "run_tests", map[string]any{
 			"workspace_id": "wt_bw_tools",
-			"argv":         []any{"go", "test", "-run", "TestHostHomeHidden", "./..."},
+			"runner":       "go",
+			"filter":       "TestHostHomeHidden",
 		}, workspace.ModeExec)
 		if resHidden.IsError {
 			t.Fatalf("host home hiding verification failed: %s", resHidden.Text)

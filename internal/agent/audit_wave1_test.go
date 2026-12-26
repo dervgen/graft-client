@@ -19,7 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -375,6 +375,7 @@ func (badImageExec) Execute(_ context.Context, _ protocol.CallRequest, _ func(st
 		Images: []protocol.CallImage{{MIMEType: "image/svg+xml", Data: "YWJj"}},
 	}
 }
+
 func (badImageExec) SandboxTier() protocol.SandboxTier     { return protocol.SandboxUnsandboxedTrusted }
 func (badImageExec) Workspaces() []protocol.WorkspaceBrief { return nil }
 func (badImageExec) RunningTaskIDs() []string              { return nil }

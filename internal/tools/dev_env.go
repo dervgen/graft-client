@@ -30,16 +30,16 @@ func (e *DevEnvToolError) Error() string {
 
 // DevEnvRequest carries parameters for RFC-0027 dev_env actions.
 type DevEnvRequest struct {
-	Action       string
-	Toolchains   []string
-	Ecosystems   []string
-	MirrorPreset string
 	Mirrors      map[string]string
+	Versions     map[string]string
+	Action       string
+	MirrorPreset string
 	HTTPProxy    string
 	HTTPSProxy   string
 	NoProxy      string
-	Versions     map[string]string
 	WorkspaceID  string
+	Toolchains   []string
+	Ecosystems   []string
 	Confirm      bool
 }
 

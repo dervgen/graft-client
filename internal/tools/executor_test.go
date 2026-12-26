@@ -330,7 +330,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	strictExec, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:     CapabilityPolicy{},
 		UnsafeNoSandbox:  false,
 		IsLoopbackListen: true,
 	})
@@ -339,21 +339,23 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	}
 
 	// Disallowed shell binary must always fail.
-	res := strictExec.Execute(context.Background(), "run_command", map[string]any{
+	res := strictExec.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "wt_exec",
-		"argv":         []any{"bash", "-c", "echo pwn"},
+		"tool":         "bash",
+		"targets":      []any{"echo"},
 	}, workspace.ModeExec)
-	if !res.IsError || !strings.Contains(res.Text, "allowlist") {
-		t.Fatalf("expected allowlist error, got %+v", res)
+	if !res.IsError || (!strings.Contains(res.Text, "allowlist") && !strings.Contains(res.Text, "category")) {
+		t.Fatalf("expected allowlist/category error, got %+v", res)
 	}
 
 	if runtime.GOOS != "linux" {
-		resStrict := strictExec.Execute(context.Background(), "run_command", map[string]any{
+		resStrict := strictExec.Execute(context.Background(), "run_check", map[string]any{
 			"workspace_id": "wt_exec",
-			"argv":         []any{"go", "version"},
+			"tool":         "go",
+			"targets":      []any{"version"},
 		}, workspace.ModeExec)
 		if !resStrict.IsError || !strings.Contains(resStrict.Text, "bwrap") {
-			t.Fatalf("expected non-Linux strict mode to refuse run_command without --unsafe-no-sandbox, got %+v", resStrict)
+			t.Fatalf("expected non-Linux strict mode to refuse run_check without --unsafe-no-sandbox, got %+v", resStrict)
 		}
 	}
 
@@ -361,7 +363,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	localExec, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:     CapabilityPolicy{},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 	})
@@ -369,9 +371,9 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resOK := localExec.Execute(context.Background(), "run_command", map[string]any{
+	resOK := localExec.Execute(context.Background(), "run_tests", map[string]any{
 		"workspace_id": "wt_exec",
-		"argv":         []any{"go", "test", "./..."},
+		"runner":       "go",
 	}, workspace.ModeExec)
 	if resOK.IsError {
 		t.Fatalf("local go test failed: %s", resOK.Text)
@@ -381,9 +383,9 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsDir, "main.go"), []byte("package demo\n\nfunc Greet() string {\n\treturn \"broken\"\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	resFail := localExec.Execute(context.Background(), "run_command", map[string]any{
+	resFail := localExec.Execute(context.Background(), "run_tests", map[string]any{
 		"workspace_id": "wt_exec",
-		"argv":         []any{"go", "test", "./..."},
+		"runner":       "go",
 	}, workspace.ModeExec)
 	if !resFail.IsError || !strings.Contains(resFail.Text, `"exit_code": 1`) {
 		t.Fatalf("expected failing go test to set IsError=true and exit_code=1, got %+v", resFail)
@@ -405,9 +407,10 @@ func TestSlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	startTimeout := time.Now()
-	resTimeout := localExec.Execute(context.Background(), "run_command", map[string]any{
+	resTimeout := localExec.Execute(context.Background(), "run_tests", map[string]any{
 		"workspace_id":    "wt_exec",
-		"argv":            []any{"go", "test", "-run", "TestSlow", "./..."},
+		"runner":          "go",
+		"filter":          "TestSlow",
 		"timeout_seconds": 1,
 	}, workspace.ModeExec)
 	elapsed := time.Since(startTimeout)
@@ -618,15 +621,16 @@ func TestIsolation(t *testing.T) {
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
 		UnsafeNoSandbox: false,
-		Capabilities:    CapabilityPolicy{AllowLegacyRunCommand: true},
+		Capabilities:    CapabilityPolicy{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	res := execSvc.Execute(context.Background(), "run_command", map[string]any{
+	res := execSvc.Execute(context.Background(), "run_tests", map[string]any{
 		"workspace_id": "wt_bwrap",
-		"argv":         []any{"go", "test", "-run", "TestIsolation", "./..."},
+		"runner":       "go",
+		"filter":       "TestIsolation",
 	}, workspace.ModeExec)
 	if res.IsError {
 		t.Fatalf("bwrap isolation test failed: %s", res.Text)

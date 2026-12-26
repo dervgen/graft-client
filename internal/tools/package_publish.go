@@ -18,8 +18,8 @@ import (
 
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/envelope"
 	"github.com/dervgen/solum/core/gitx"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 var (
@@ -58,7 +58,7 @@ func validateSafeRegistryURL(raw string) error {
 		host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
 		return fmt.Errorf("registry_url host %q is disallowed (loopback/internal/metadata)", host)
 	}
-	if ip := net.ParseIP(host); ip != nil && envelope.IsDisallowedDialIP(ip) {
+	if ip := net.ParseIP(host); ip != nil && netguard.IsDisallowedIP(ip) {
 		return fmt.Errorf("registry_url IP %q is disallowed (non-public/private/loopback/metadata)", host)
 	}
 	return nil
@@ -329,7 +329,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		manifestCheckErr = requireWorkspaceFile(wsRoot, "MODULE.bazel")
 	case "pypi":
 		manifestCheckErr = requireWorkspaceFile(wsRoot, "pyproject.toml")
-		credEnvName = "UV_PUBLISH_TOKEN"
+		credEnvName = "UV_PUBLISH_TOKEN" //nolint:gosec // env var name, not a secret value
 	case "crates":
 		manifestCheckErr = requireWorkspaceFile(wsRoot, "Cargo.toml")
 		credEnvName = "CARGO_REGISTRY_TOKEN"

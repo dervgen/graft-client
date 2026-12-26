@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/diskfree"
 	"github.com/dervgen/solum/core/redact"
@@ -38,17 +38,17 @@ const (
 // IncidentStore persists redacted AgentIncident records into SQLite (primary) and a bounded
 // JSONL ring buffer (`state/incidents.jsonl`, 256 KiB + `.1` rotation) for fallback / supervisor writes.
 type IncidentStore struct {
-	mu              sync.Mutex
 	db              *sql.DB
-	dbPath          string
-	stateDir        string
-	fallbackPath    string
 	now             func() time.Time
-	degraded        bool
 	memAcked        map[string]bool
 	ingestedRingIDs map[string]bool
 	redactor        *redact.Redactor
 	diskCheckFn     func(dir string) (uint64, error)
+	dbPath          string
+	stateDir        string
+	fallbackPath    string
+	mu              sync.Mutex
+	degraded        bool
 }
 
 // OpenIncidentStore opens the SQLite-backed incident store under logsDir/agent.db (quarantining
@@ -451,11 +451,11 @@ LIMIT ?`, limit)
 				}
 				out = append(out, inc)
 			}
-			if rErr := rows.Err(); rErr == nil {
+			rErr := rows.Err()
+			if rErr == nil {
 				return out
-			} else {
-				slog.Warn("agent: iterate pending incidents failed", "error", rErr)
 			}
+			slog.Warn("agent: iterate pending incidents failed", "error", rErr)
 		}
 		s.degraded = true
 	}
@@ -549,11 +549,11 @@ LIMIT ?`, limit)
 				}
 				out = append(out, inc)
 			}
-			if rErr := rows.Err(); rErr == nil {
+			rErr := rows.Err()
+			if rErr == nil {
 				return out
-			} else {
-				slog.Warn("agent: iterate recent incidents failed", "error", rErr)
 			}
+			slog.Warn("agent: iterate recent incidents failed", "error", rErr)
 		}
 	}
 	return ReadIncidentRing(s.fallbackPath, limit)

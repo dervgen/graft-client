@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/redact"
 )
 

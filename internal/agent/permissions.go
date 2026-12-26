@@ -9,6 +9,7 @@ import (
 // PermissionEffect is the action outcome of an ordered permission rule.
 type PermissionEffect string
 
+// Permission rule evaluation outcomes.
 const (
 	EffectAllow PermissionEffect = "allow"
 	EffectAsk   PermissionEffect = "ask"

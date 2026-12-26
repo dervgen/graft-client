@@ -48,96 +48,95 @@ func looksLikeCorruptSQLiteErr(err error) bool {
 		strings.Contains(msg, "file is encrypted")
 }
 
-func quarantineCorruptSQLite(dbPath string, now time.Time) (string, error) {
+func quarantineCorruptSQLite(dbPath string, now time.Time) error {
 	ts := now.UTC().Format("20060102T150405Z")
 	dst := dbPath + ".corrupt." + ts
 	if err := os.Rename(dbPath, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return err
 	}
 	for _, suf := range []string{"-wal", "-shm"} {
 		_ = os.Rename(dbPath+suf, dst+suf)
 	}
-	return dst, nil
+	return nil
 }
 
 // SessionRecord summarizes one local MCP/agent session tracked in SQLite.
 type SessionRecord struct {
-	SessionID         string    `json:"session_id"`
-	ClientSessionID   string    `json:"client_session_id,omitempty"`
-	ParentSessionID   string    `json:"parent_session_id,omitempty"`
+	StartedAt         time.Time `json:"started_at"`
+	EndedAt           time.Time `json:"ended_at,omitzero"`
+	LastActiveAt      time.Time `json:"last_active_at"`
+	Mode              string    `json:"mode,omitempty"`
 	SubAgentID        string    `json:"sub_agent_id,omitempty"`
-	SubAgentRole      string    `json:"sub_agent_role,omitempty"`
 	AttributionSource string    `json:"attribution_source,omitempty"`
 	AgentID           string    `json:"agent_id,omitempty"`
 	WorkspaceID       string    `json:"workspace_id,omitempty"`
 	Repo              string    `json:"repo,omitempty"`
 	Branch            string    `json:"branch,omitempty"`
-	Mode              string    `json:"mode,omitempty"`
+	SessionID         string    `json:"session_id"`
 	Status            string    `json:"status"`
-	StartedAt         time.Time `json:"started_at"`
-	LastActiveAt      time.Time `json:"last_active_at"`
-	EndedAt           time.Time `json:"ended_at,omitzero"`
-	OpCount           int       `json:"op_count"`
+	SubAgentRole      string    `json:"sub_agent_role,omitempty"`
+	ParentSessionID   string    `json:"parent_session_id,omitempty"`
+	ClientSessionID   string    `json:"client_session_id,omitempty"`
+	LastError         string    `json:"last_error,omitempty"`
 	CmdCount          int       `json:"cmd_count"`
 	FileCount         int       `json:"file_count"`
 	PRCount           int       `json:"pr_count"`
-	LastError         string    `json:"last_error,omitempty"`
+	OpCount           int       `json:"op_count"`
 }
 
 // CommandRunRecord captures one executed command (local bwrap / SSH / Colab) indexed in SQLite.
 type CommandRunRecord struct {
-	ID            string    `json:"id"`
-	OperationID   string    `json:"operation_id"`
-	SessionID     string    `json:"session_id,omitempty"`
-	WorkspaceID   string    `json:"workspace_id,omitempty"`
+	StartedAt     time.Time `json:"started_at"`
+	FinishedAt    time.Time `json:"finished_at"`
+	Cwd           string    `json:"cwd,omitempty"`
+	SandboxTier   string    `json:"sandbox_tier,omitempty"`
 	Repo          string    `json:"repo,omitempty"`
 	Runner        string    `json:"runner,omitempty"`
 	ArgvJSON      string    `json:"argv_json,omitempty"`
 	ArgvPreview   string    `json:"argv_preview,omitempty"`
-	Cwd           string    `json:"cwd,omitempty"`
-	ExitCode      int       `json:"exit_code"`
-	DurationMS    int64     `json:"duration_ms,omitempty"`
+	ID            string    `json:"id"`
+	OperationID   string    `json:"operation_id"`
+	SessionID     string    `json:"session_id,omitempty"`
 	StdoutPreview string    `json:"stdout_preview,omitempty"`
-	SandboxTier   string    `json:"sandbox_tier,omitempty"`
+	WorkspaceID   string    `json:"workspace_id,omitempty"`
 	Status        string    `json:"status"`
-	StartedAt     time.Time `json:"started_at"`
-	FinishedAt    time.Time `json:"finished_at"`
+	DurationMS    int64     `json:"duration_ms,omitempty"`
+	ExitCode      int       `json:"exit_code"`
 }
 
 // FileAccessRecord captures one normalized file read/write/edit/search/git access event.
 type FileAccessRecord struct {
-	ID          int64     `json:"id"`
+	CreatedAt   time.Time `json:"created_at"`
 	OperationID string    `json:"operation_id"`
 	SessionID   string    `json:"session_id,omitempty"`
 	WorkspaceID string    `json:"workspace_id,omitempty"`
 	Repo        string    `json:"repo,omitempty"`
 	Path        string    `json:"path"`
 	AccessKind  string    `json:"access_kind"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          int64     `json:"id"`
 }
 
 // PullRequestRecord captures one PR submission, update, or merge performed via the local agent.
 type PullRequestRecord struct {
-	ID          string    `json:"id"`
-	OperationID string    `json:"operation_id,omitempty"`
-	SessionID   string    `json:"session_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Branch      string    `json:"branch,omitempty"`
 	WorkspaceID string    `json:"workspace_id,omitempty"`
 	Repo        string    `json:"repo,omitempty"`
 	Provider    string    `json:"provider"`
-	Branch      string    `json:"branch,omitempty"`
+	ID          string    `json:"id"`
 	BaseBranch  string    `json:"base_branch,omitempty"`
-	PRNumber    int       `json:"pr_number,omitempty"`
 	PRURL       string    `json:"pr_url,omitempty"`
 	Title       string    `json:"title,omitempty"`
 	HeadSHA     string    `json:"head_sha,omitempty"`
 	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	SessionID   string    `json:"session_id,omitempty"`
+	OperationID string    `json:"operation_id,omitempty"`
+	PRNumber    int       `json:"pr_number,omitempty"`
 }
 
 // SessionFilter filters persisted SessionRecord queries.
 type SessionFilter struct {
-	Limit             int
 	WorkspaceID       string
 	Repo              string
 	Status            string
@@ -146,33 +145,34 @@ type SessionFilter struct {
 	SubAgentID        string
 	SubAgentRole      string
 	AttributionSource string
+	Limit             int
 }
 
 // CommandFilter filters persisted CommandRunRecord queries.
 type CommandFilter struct {
-	Limit       int
 	SessionID   string
 	WorkspaceID string
 	Status      string
 	Query       string
+	Limit       int
 }
 
 // FileAccessFilter filters persisted FileAccessRecord queries.
 type FileAccessFilter struct {
-	Limit       int
 	SessionID   string
 	WorkspaceID string
 	Path        string
 	AccessKind  string
+	Limit       int
 }
 
 // PRFilter filters persisted PullRequestRecord queries.
 type PRFilter struct {
-	Limit       int
 	SessionID   string
 	WorkspaceID string
 	Repo        string
 	Status      string
+	Limit       int
 }
 
 // PullRequestMeta carries structured PR details parsed from tool output before preview truncation.
@@ -181,11 +181,11 @@ type PullRequestMeta struct {
 	Repo       string
 	Branch     string
 	BaseBranch string
-	PRNumber   int
 	PRURL      string
 	Title      string
 	HeadSHA    string
 	Status     string
+	PRNumber   int
 }
 
 func formatSQLiteTime(t time.Time) string {
@@ -235,7 +235,7 @@ func tightenSQLitePermissions(dbPath string) {
 		return
 	}
 	dir := filepath.Dir(dbPath)
-	if err := os.Chmod(dir, 0o700); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Chmod(dir, 0o700); err != nil && !errors.Is(err, os.ErrNotExist) { //nolint:gosec // directory requires rwx (0700)
 		slog.Warn("agent: failed to chmod sqlite dir", "dir", dir, "error", err)
 	}
 	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
@@ -263,7 +263,7 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
 		if looksLikeCorruptSQLiteErr(err) {
-			if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+			if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
 				slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
 			}
 			return nil, fmt.Errorf("%w: %w", ErrAuditDBCorrupted, err)
@@ -274,7 +274,7 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	if err := db.QueryRowContext(pingCtx, "PRAGMA quick_check(1)").Scan(&qc); err != nil {
 		_ = db.Close()
 		if looksLikeCorruptSQLiteErr(err) {
-			if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+			if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
 				slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
 			}
 			return nil, fmt.Errorf("%w: quick_check=%q: %w", ErrAuditDBCorrupted, qc, err)
@@ -282,7 +282,7 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("agent: quick_check sqlite %q: %w", dbPath, err)
 	} else if !strings.EqualFold(strings.TrimSpace(qc), "ok") {
 		_ = db.Close()
-		if _, qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+		if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
 			slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
 		}
 		return nil, fmt.Errorf("%w: quick_check=%q", ErrAuditDBCorrupted, qc)
@@ -298,10 +298,10 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 }
 
 type sqliteMigration struct {
-	version  int
 	name     string
 	sql      string
 	checksum string
+	version  int
 }
 
 func sqlMigrationChecksum(raw string) string {

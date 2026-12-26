@@ -18,23 +18,21 @@ import (
 
 const bugreportMaxLogLines = 200
 
-var (
-	bugTokenPattern = regexp.MustCompile(`(?i)\b(gagt1_|gplg1_|gkey1_|ghp_|gho_|ghu_|ghs_|ghr_|glpat-|sk-|bearer\s+)[a-zA-Z0-9._-]{6,}`)
-)
+var bugTokenPattern = regexp.MustCompile(`(?i)\b(gagt1_|gplg1_|gkey1_|ghp_|gho_|ghu_|ghs_|ghr_|glpat-|sk-|bearer\s+)[a-zA-Z0-9._-]{6,}`)
 
 // BugreportInput supplies local state used to build a redacted diagnostic report.
 type BugreportInput struct {
-	Config        Config
+	Netcheck      *NetcheckReport
+	Dependencies  map[string]any
 	ClientVersion string
 	SandboxTier   string
-	Netcheck      *NetcheckReport
-	Warnings      []string
-	RecentCalls   []OperationRecord
 	LogPath       string
 	IncidentsPath string
-	Dependencies  map[string]any
-	ExtraSecrets  []string
 	OutPath       string
+	Warnings      []string
+	RecentCalls   []OperationRecord
+	ExtraSecrets  []string
+	Config        Config
 }
 
 // BugreportResult contains the generated report identifier and sanitized report body.

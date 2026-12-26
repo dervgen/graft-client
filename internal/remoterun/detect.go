@@ -144,8 +144,8 @@ func DetectProjectCommandInSubdir(wsRoot, subdir, kind string) (argv []string, r
 	// 5. Node / pnpm / npm package.json.
 	if data, ok := readText("package.json"); ok {
 		var pkg struct {
-			PackageManager string            `json:"packageManager"`
 			Scripts        map[string]string `json:"scripts"`
+			PackageManager string            `json:"packageManager"`
 		}
 		if json.Unmarshal([]byte(data), &pkg) == nil {
 			runner := "npm"
