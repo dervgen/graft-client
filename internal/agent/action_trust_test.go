@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/tools"
@@ -305,4 +306,117 @@ func TestActionTrustStorePinRevokeAndConcurrentRace(t *testing.T) {
 	if err != nil || len(ops) != 1 || ops[0].Action != "repo:deploy-staging" {
 		t.Fatalf("expected recorded action audit op, got ops=%+v err=%v", ops, err)
 	}
+}
+
+func TestActionTrustStoreOnChangeCallbackLiveReloadAndRace(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := t.TempDir()
+	scriptPath := filepath.Join(wsDir, "scripts", "deploy.sh")
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
+		t.Fatalf("mkdir scripts: %v", err)
+	}
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho ok\n"), 0o700); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	daemonStore, err := NewActionTrustStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewActionTrustStore daemon: %v", err)
+	}
+
+	var changes atomic.Int32
+	daemonStore.SetOnChange(func() {
+		changes.Add(1)
+		// Re-entering the store from inside the callback must not deadlock
+		// (proves onChange is invoked outside s.mu) and must not re-trigger.
+		_ = daemonStore.ListPins()
+	})
+
+	// No file on disk yet -> no callback.
+	if _, ok := daemonStore.GetPin(wsDir, "github.com/example/demo", "deploy"); ok {
+		t.Fatal("expected no pin before CLI trust")
+	}
+	if got := changes.Load(); got != 0 {
+		t.Fatalf("expected 0 callbacks before change, got %d", got)
+	}
+
+	// External CLI process creates trusted-actions.json -> GetPin triggers onChange exactly once.
+	cliStore, err := NewActionTrustStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewActionTrustStore cli: %v", err)
+	}
+	if _, err := cliStore.TrustAction(TrustActionInput{
+		WorkspaceRoot: wsDir,
+		RepoKey:       "github.com/example/demo",
+		ActionID:      "deploy",
+		ScriptRelPath: "scripts/deploy.sh",
+		Interpreter:   "sh",
+		RiskTier:      "B",
+	}); err != nil {
+		t.Fatalf("cli TrustAction: %v", err)
+	}
+
+	if pin, ok := daemonStore.GetPin(wsDir, "github.com/example/demo", "deploy"); !ok || pin.ActionID != "deploy" {
+		t.Fatalf("expected live-reloaded pin, got ok=%v pin=%+v", ok, pin)
+	}
+	if got := changes.Load(); got != 1 {
+		t.Fatalf("expected 1 callback after GetPin reload, got %d", got)
+	}
+
+	// Repeated reads without disk changes must NOT re-trigger onChange.
+	_, _ = daemonStore.GetPin(wsDir, "github.com/example/demo", "deploy")
+	_ = daemonStore.ListPins()
+	if got := changes.Load(); got != 1 {
+		t.Fatalf("expected still 1 callback on unchanged disk, got %d", got)
+	}
+
+	// External CLI revokes pin -> ListPins triggers onChange once.
+	if removed, err := cliStore.RevokeAction(wsDir, "github.com/example/demo", "deploy"); err != nil || !removed {
+		t.Fatalf("cli RevokeAction: removed=%v err=%v", removed, err)
+	}
+	if pins := daemonStore.ListPins(); len(pins) != 0 {
+		t.Fatalf("expected 0 pins after revoke, got %d", len(pins))
+	}
+	if got := changes.Load(); got != 2 {
+		t.Fatalf("expected 2 callbacks after ListPins revoke reload, got %d", got)
+	}
+
+	// Removing trusted-actions.json on disk -> ListPins triggers onChange once.
+	if err := os.Remove(filepath.Join(dataDir, trustedActionsFileName)); err != nil {
+		t.Fatalf("remove trusted-actions.json: %v", err)
+	}
+	if pins := daemonStore.ListPins(); len(pins) != 0 {
+		t.Fatalf("expected 0 pins after file removal, got %d", len(pins))
+	}
+	if got := changes.Load(); got != 3 {
+		t.Fatalf("expected 3 callbacks after file removal reload, got %d", got)
+	}
+	_ = daemonStore.ListPins()
+	if got := changes.Load(); got != 3 {
+		t.Fatalf("expected still 3 callbacks after second read post-removal, got %d", got)
+	}
+
+	// Concurrent reads, callback swaps, and external disk updates under -race.
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			id := fmt.Sprintf("race-act-%d", idx)
+			for range 10 {
+				_, _ = cliStore.TrustAction(TrustActionInput{
+					WorkspaceRoot: wsDir,
+					RepoKey:       "github.com/example/demo",
+					ActionID:      id,
+					ScriptRelPath: "scripts/deploy.sh",
+					Interpreter:   "sh",
+					RiskTier:      "B",
+				})
+				_, _ = daemonStore.GetPin(wsDir, "github.com/example/demo", id)
+				_ = daemonStore.ListPins()
+				_, _ = cliStore.RevokeAction(wsDir, "github.com/example/demo", id)
+			}
+		}(g)
+	}
+	wg.Wait()
 }

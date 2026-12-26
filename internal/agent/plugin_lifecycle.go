@@ -307,9 +307,9 @@ func (m *PluginLifecycleManager) handleInstall(ctx context.Context, args map[str
 	enable := pmBoolArg(args, "enable", false)
 	pcfg.Enabled = enable
 
-	// For the bundled colab plugin, bind --config to the agent's active config path so
-	// plugin-serve colab opens the same remoterun encrypted vault.
-	if preset.ID == "colab" && preset.VerifiedLevel == "bundled" && strings.TrimSpace(m.ConfigPath) != "" && !strings.ContainsAny(m.ConfigPath, "\x00\r\n") {
+	// For bundled colab and gcp plugins, bind --config to the agent's active config path so
+	// plugin-serve opens the same DataDir (remoterun vault, cloud-templates.json, SQLite agent.db).
+	if (preset.ID == "colab" || preset.ID == "gcp") && preset.VerifiedLevel == "bundled" && strings.TrimSpace(m.ConfigPath) != "" && !strings.ContainsAny(m.ConfigPath, "\x00\r\n") {
 		pcfg.Args = append(slices.Clone(pcfg.Args), "--config", m.ConfigPath)
 	}
 
