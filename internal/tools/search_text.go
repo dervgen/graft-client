@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -43,16 +44,16 @@ type searchFileCount struct {
 func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	query, err := requiredString(args, "query")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	relSubpath := optionalString(args, "path", ".")
 	cleanedPath, err := workspace.ValidateRelPath(relSubpath, true)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	globFilter := strings.TrimSpace(optionalString(args, "glob", ""))
 	if err := validateSearchGlob(globFilter); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	isRegex := optionalBool(args, "is_regex", false)
 	caseInsensitive := optionalBool(args, "case_insensitive", false)
@@ -62,21 +63,21 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 		mode = "matches"
 	}
 	if mode != "matches" && mode != "files_only" && mode != "count" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported search_text mode %q: expected matches, files_only, or count", mode)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported search_text mode %q: expected matches, files_only, or count", mode)
 	}
 	maxMatches := clampInt(optionalInt(args, "max_matches", defaultSearchMax), 1, hardSearchMax)
 
 	root, err := os.OpenRoot(ws.Root)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "failed to open workspace root: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "failed to open workspace root: %v", err)
 	}
 	if symErr := workspace.CheckNoSymlinkPrefix(root, cleanedPath); symErr != nil {
 		_ = root.Close()
-		return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
 	}
 	if _, statErr := root.Stat(cleanedPath); statErr != nil {
 		_ = root.Close()
-		return errorResultWithCode(classifyWorkspaceOrPathError(statErr), "stat %q: %v", relSubpath, statErr)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(statErr), "stat %q: %v", relSubpath, statErr)
 	}
 	_ = root.Close()
 
@@ -88,7 +89,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 		}
 		matcher, err = regexp.Compile(pat)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid regex %q: %v", query, err)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid regex %q: %v", query, err)
 		}
 	}
 
@@ -109,7 +110,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 			matches, truncated, err = searchWithGoRootScoped(searchCtx, ws.Root, cleanedPath, query, globFilter, matcher, caseInsensitive, maxMatches)
 		}
 		if err != nil {
-			return errorResultWithCode(ErrCodeInternal, "search_text failed: %v", err)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "search_text failed: %v", err)
 		}
 		if contextLines > 0 && len(matches) > 0 {
 			matches = attachSearchContext(ws.Root, matches, contextLines)
@@ -125,7 +126,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 			"matches":      matches,
 			"count":        len(matches),
 			"truncated":    truncated,
-		}, CallTelemetry{
+		}, toolspec.CallTelemetry{
 			Action:         mode,
 			Engine:         engine,
 			Truncated:      truncated,
@@ -142,7 +143,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 			files, truncated, err = searchFilesWithGoRoot(searchCtx, ws.Root, cleanedPath, query, globFilter, matcher, caseInsensitive, maxMatches)
 		}
 		if err != nil {
-			return errorResultWithCode(ErrCodeInternal, "search_text failed: %v", err)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "search_text failed: %v", err)
 		}
 		if files == nil {
 			files = []string{}
@@ -155,7 +156,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 			"files":        files,
 			"count":        len(files),
 			"truncated":    truncated,
-		}, CallTelemetry{
+		}, toolspec.CallTelemetry{
 			Action:         mode,
 			Engine:         engine,
 			Truncated:      truncated,
@@ -172,7 +173,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 			counts, truncated, err = searchCountsWithGoRoot(searchCtx, ws.Root, cleanedPath, query, globFilter, matcher, caseInsensitive, maxMatches)
 		}
 		if err != nil {
-			return errorResultWithCode(ErrCodeInternal, "search_text failed: %v", err)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "search_text failed: %v", err)
 		}
 		if counts == nil {
 			counts = []searchFileCount{}
@@ -185,7 +186,7 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 			"files":        counts,
 			"count":        len(counts),
 			"truncated":    truncated,
-		}, CallTelemetry{
+		}, toolspec.CallTelemetry{
 			Action:         mode,
 			Engine:         engine,
 			Truncated:      truncated,

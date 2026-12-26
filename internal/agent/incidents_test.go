@@ -168,7 +168,7 @@ func TestTrackBackgroundTaskRedactionRestartReconcileAndProductionHook(t *testin
 		MaxMode:          workspace.ModeExec,
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
-		Capabilities:     tools.CapabilityPolicy{},
+		Capabilities:     toolspec.CapabilityPolicy{},
 		AllowedCommands:  []string{"go"},
 	})
 	if err != nil {

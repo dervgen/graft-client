@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -20,11 +21,11 @@ import (
 func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	rawActionID, err := requiredString(args, "action_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	ns, baseID := parseQualifiedActionID(rawActionID)
 	if !validActionIDRe.MatchString(baseID) {
-		return errorResultWithCode(ErrCodeActionParamInvalid, "invalid action_id %q", rawActionID)
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "invalid action_id %q", rawActionID)
 	}
 
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
@@ -32,16 +33,16 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 		ws      workspace.Workspace
 		hasWS   bool
 		repoPBs []RepoPlaybook
-		snap    WorkspaceSnapshot
+		snap    toolspec.WorkspaceSnapshot
 	)
 	if wsID != "" {
 		ws, err = e.cfg.Registry.Get(wsID)
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 		}
 		hasWS = true
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
-		snap = WorkspaceSnapshot{
+		snap = toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,
 			Repo:          ws.Repo,
 			Branch:        ws.Branch,
@@ -50,7 +51,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 			EffectiveMode: string(effectiveMode),
 		}
 		if !effectiveMode.Allows(workspace.ModeExec) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow run_action (exec)", ws.ID, ws.Mode)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow run_action (exec)", ws.ID, ws.Mode)
 		}
 		repoPBs, _ = LoadRepoPlaybooks(ws.Root)
 	}
@@ -78,7 +79,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 
 	// TC-EXT-17: Explicit namespace disambiguation when both host extension and repo playbook share an ID.
 	if ns == "" && matchedHost != nil && matchedRepo != nil {
-		return errorResultWithCode(ErrCodeActionParamInvalid,
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid,
 			"ambiguous action_id %q exists as both a host extension and a repo playbook; specify \"host:%s\" or \"repo:%s\" explicitly",
 			baseID, baseID, baseID)
 	}
@@ -87,7 +88,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 	if rawParams, ok := args["params"]; ok && rawParams != nil {
 		m, ok := rawParams.(map[string]any)
 		if !ok {
-			return errorResultWithCode(ErrCodeActionParamInvalid, "parameter \"params\" must be an object")
+			return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "parameter \"params\" must be an object")
 		}
 		paramsMap = m
 	} else {
@@ -105,7 +106,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 
 	if useHost {
 		if matchedHost == nil {
-			return errorResultWithCode(ErrCodeActionNotFound, "host action %q not found; call list_actions to inspect available actions", rawActionID)
+			return errorResultWithCode(toolspec.ErrCodeActionNotFound, "host action %q not found; call list_actions to inspect available actions", rawActionID)
 		}
 		if matchedHost.TimeoutSeconds > 0 && args["timeout_seconds"] == nil {
 			timeoutSec = clampInt(matchedHost.TimeoutSeconds, 1, hardActionMaxTimeoutSec)
@@ -121,17 +122,17 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 		if hasWS && cfgSnap.Actions != nil {
 			if pin, pinned := cfgSnap.Actions.LookupTrustPin(ws.Root, ws.Repo, baseID); pinned {
 				if _, _, shaErr := ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath); shaErr != nil {
-					return errorResultWithCode(ErrCodeActionHashMismatch,
+					return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 						"failed safe open/hash verification for trust-pinned repo action %q (%s): %v", baseID, pin.ScriptRelPath, shaErr)
 				}
 			}
 		}
-		return errorResultWithCode(ErrCodeActionNotFound, "repo action %q not found; call list_actions to inspect available actions", rawActionID)
+		return errorResultWithCode(toolspec.ErrCodeActionNotFound, "repo action %q not found; call list_actions to inspect available actions", rawActionID)
 	}
 
 	if useRepo {
 		if !hasWS {
-			return errorResultWithCode(ErrCodeInvalidParams, "workspace_id is required to execute repo playbook %q", rawActionID)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "workspace_id is required to execute repo playbook %q", rawActionID)
 		}
 		if matchedRepo.Execution.Kind == "orchestrated" {
 			return jsonResultWithTelemetry(map[string]any{
@@ -146,7 +147,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 				"uses":           matchedRepo.Execution.Uses,
 				"summary":        matchedRepo.Summary,
 				"instructions":   "This playbook is orchestrated; read its doc and invoke the listed MCP tools directly.",
-			}, CallTelemetry{Workspace: snap, Action: "run_action", Engine: "action_orchestrated"})
+			}, toolspec.CallTelemetry{Workspace: snap, Action: "run_action", Engine: "action_orchestrated"})
 		}
 		if matchedRepo.Execution.Kind == "host_extension" {
 			refID := matchedRepo.Execution.ExtensionID
@@ -158,7 +159,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 				}
 			}
 			if targetExt == nil {
-				return errorResultWithCode(ErrCodeActionNotFound, "referenced host extension %q for playbook %q is not installed", refID, matchedRepo.ID)
+				return errorResultWithCode(toolspec.ErrCodeActionNotFound, "referenced host extension %q for playbook %q is not installed", refID, matchedRepo.ID)
 			}
 			res := e.runHostExtensionAction(ctx, cfgSnap, ws, hasWS, *targetExt, "host_extension", paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
 			if res.Telemetry.Workspace.ID == "" {
@@ -176,13 +177,13 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 	if hasWS && cfgSnap.Actions != nil {
 		if pin, pinned := cfgSnap.Actions.LookupTrustPin(ws.Root, ws.Repo, baseID); pinned {
 			if _, _, shaErr := ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath); shaErr != nil {
-				return errorResultWithCode(ErrCodeActionHashMismatch,
+				return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 					"failed safe open/hash verification for trust-pinned repo action %q (%s): %v", baseID, pin.ScriptRelPath, shaErr)
 			}
 		}
 	}
 
-	return errorResultWithCode(ErrCodeActionNotFound, "action %q not found; call list_actions to discover available actions", rawActionID)
+	return errorResultWithCode(toolspec.ErrCodeActionNotFound, "action %q not found; call list_actions to discover available actions", rawActionID)
 }
 
 func (e *Executor) runHostExtensionAction(
@@ -197,7 +198,7 @@ func (e *Executor) runHostExtensionAction(
 	timeoutSec int,
 ) CallResult {
 	if err := ValidateActionCommandEntrypoint(ext.Command); err != nil {
-		return errorResultWithCode(ErrCodeActionParamInvalid, "extension %q rejected: %v", ext.ID, err)
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "extension %q rejected: %v", ext.ID, err)
 	}
 	desc := BuildExtensionDescriptor(ext, "host:"+ext.ID)
 	effectiveTier := desc.EffectiveTier(params)
@@ -208,7 +209,7 @@ func (e *Executor) runHostExtensionAction(
 	}
 
 	if effectiveTier == "C" && !confirm {
-		return errorResultWithCode(ErrCodeConfirmRequired,
+		return errorResultWithCode(toolspec.ErrCodeConfirmRequired,
 			"action %q escalated to Tier C (effective_tier=C); re-run with confirm=true after explicit user confirmation",
 			"host:"+ext.ID)
 	}
@@ -227,7 +228,7 @@ func (e *Executor) runHostExtensionAction(
 	suppressDefaultDryRun := dryRunExplicit && !effectiveDryRun
 	paramArgs, err := validateAndBuildActionArgv(paramOrder, paramSpecs, params, suppressDefaultDryRun)
 	if err != nil {
-		return errorResultWithCode(ErrCodeActionParamInvalid, "%v", err)
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
 	}
 
 	argv := make([]string, 0, 1+len(ext.FixedArgs)+len(paramArgs)+1)
@@ -251,7 +252,7 @@ func (e *Executor) runHostExtensionAction(
 			"dry_run":        true,
 			"executed":       false,
 			"preview_argv":   argv,
-		}, CallTelemetry{Action: "run_action", Engine: "action_preview"})
+		}, toolspec.CallTelemetry{Action: "run_action", Engine: "action_preview"})
 	}
 
 	workDir := ""
@@ -265,6 +266,7 @@ func (e *Executor) runHostExtensionAction(
 		Source:         source,
 		WorkspaceID:    wsID,
 		WorkDir:        workDir,
+		DataDir:        cfgSnap.DataDir,
 		Argv:           argv,
 		Network:        normalizedActionNetwork(ext.Network),
 		EffectiveTier:  effectiveTier,
@@ -287,43 +289,43 @@ func (e *Executor) runRepoScriptAction(
 ) CallResult {
 	// Step 1: Lookup host Trust Pin bound to (workspace_root / repo_key, action_id).
 	if cfgSnap.Actions == nil {
-		return errorResultWithCode(ErrCodeActionUntrusted,
+		return errorResultWithCode(toolspec.ErrCodeActionUntrusted,
 			"action %q is untrusted (no trust store configured); run locally: graft-agent action trust %s %s",
 			"repo:"+pb.ID, ws.ID, pb.ID)
 	}
 	pin, pinned := cfgSnap.Actions.LookupTrustPin(ws.Root, ws.Repo, pb.ID)
 	if !pinned {
-		return errorResultWithCode(ErrCodeActionUntrusted,
+		return errorResultWithCode(toolspec.ErrCodeActionUntrusted,
 			"repo script action %q has not been trust-pinned on this host; inspect and trust locally: graft-agent action trust %s %s",
 			"repo:"+pb.ID, ws.ID, pb.ID)
 	}
 	if pin.ScriptRelPath != pb.Execution.Script {
-		return errorResultWithCode(ErrCodeActionHashMismatch,
+		return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 			"repo script path for %q changed (pinned=%q, declared=%q); re-inspect and run: graft-agent action trust %s %s",
 			pb.ID, pin.ScriptRelPath, pb.Execution.Script, ws.ID, pb.ID)
 	}
 	if !strings.EqualFold(strings.TrimSpace(pin.Interpreter), strings.TrimSpace(pb.Execution.Interpreter)) {
-		return errorResultWithCode(ErrCodeActionHashMismatch,
+		return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 			"repo script interpreter for %q changed (pinned=%q, declared=%q); re-inspect and run: graft-agent action trust %s %s",
 			pb.ID, pin.Interpreter, pb.Execution.Interpreter, ws.ID, pb.ID)
 	}
 	// P1-4: Reject direct execution of Windows script shims when interpreter is omitted.
 	if strings.TrimSpace(pin.Interpreter) == "" && IsDisallowedWindowsShimCommand(pin.ScriptRelPath) {
-		return errorResultWithCode(ErrCodeActionParamInvalid,
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid,
 			"windows script shim %q cannot be executed directly without an explicit interpreter", pin.ScriptRelPath)
 	}
 	// P0-1: Verify playbook args_schema has not drifted from the host-trusted pin.
 	liveSchemaSHA := CanonicalArgsSchemaSHA256(pb.Execution.ArgsSchema)
 	if wantSchemaSHA := strings.ToLower(strings.TrimSpace(pin.ArgsSchemaSHA256)); wantSchemaSHA != "" {
 		if len(wantSchemaSHA) != 64 || subtle.ConstantTimeCompare([]byte(liveSchemaSHA), []byte(wantSchemaSHA)) != 1 {
-			return errorResultWithCode(ErrCodeActionHashMismatch,
+			return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 				"args_schema for repo script %q changed since trust pinning; re-inspect and run: graft-agent action trust %s %s",
 				pb.ID, ws.ID, pb.ID)
 		}
 	} else if len(pin.ArgsSchema) > 0 {
 		pinnedSchemaSHA := CanonicalArgsSchemaSHA256(pin.ArgsSchema)
 		if subtle.ConstantTimeCompare([]byte(liveSchemaSHA), []byte(pinnedSchemaSHA)) != 1 {
-			return errorResultWithCode(ErrCodeActionHashMismatch,
+			return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 				"args_schema for repo script %q changed since trust pinning; re-inspect and run: graft-agent action trust %s %s",
 				pb.ID, ws.ID, pb.ID)
 		}
@@ -332,7 +334,7 @@ func (e *Executor) runRepoScriptAction(
 	// Step 2: Safe open (os.OpenRoot + CheckNoSymlinkPrefix + O_NOFOLLOW) and live SHA-256 verification.
 	liveSHA, scriptBytes, err := ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath)
 	if err != nil {
-		return errorResultWithCode(ErrCodeActionHashMismatch,
+		return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 			"failed safe open/hash verification for %q (%s): %v", pb.ID, pin.ScriptRelPath, err)
 	}
 	wantSHA := strings.ToLower(strings.TrimSpace(pin.SHA256))
@@ -345,7 +347,7 @@ func (e *Executor) runRepoScriptAction(
 		if len(shortWant) > 12 {
 			shortWant = shortWant[:12]
 		}
-		return errorResultWithCode(ErrCodeActionHashMismatch,
+		return errorResultWithCode(toolspec.ErrCodeActionHashMismatch,
 			"SHA-256 mismatch for repo script %q (current=%s, pinned=%s); script was modified since trust pinning — inspect and re-run: graft-agent action trust %s %s",
 			pb.ID, shortGot, shortWant, ws.ID, pb.ID)
 	}
@@ -353,7 +355,7 @@ func (e *Executor) runRepoScriptAction(
 	// Step 3: Anti-TOCTOU immutable run-cache copy (<DataDir>/run-cache/<sha256>, 0500 read-only).
 	cachedScriptPath, runCacheDir, err := stageVerifiedScriptInRunCache(cfgSnap.DataDir, liveSHA, scriptBytes)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "failed to stage verified script into run-cache: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "failed to stage verified script into run-cache: %v", err)
 	}
 
 	// Step 4: Strict Schema argv validation against pinned/verified schema.
@@ -389,18 +391,18 @@ func (e *Executor) runRepoScriptAction(
 	suppressDefaultDryRun := dryRunExplicit && !effectiveDryRun
 	paramArgs, err := validateAndBuildActionArgv(paramOrder, playbookArgsToParamSpecs(activeSchema), params, suppressDefaultDryRun)
 	if err != nil {
-		return errorResultWithCode(ErrCodeActionParamInvalid, "%v", err)
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
 	}
 
 	if effectiveTier == "C" && !confirm {
-		return errorResultWithCode(ErrCodeConfirmRequired,
+		return errorResultWithCode(toolspec.ErrCodeConfirmRequired,
 			"repo action %q requires confirm=true (effective_tier=C)",
 			"repo:"+pb.ID)
 	}
 
 	argv, err := buildRepoScriptArgv(pin.Interpreter, cachedScriptPath, paramArgs, effectiveDryRun && pb.Execution.SupportsDryRun)
 	if err != nil {
-		return errorResultWithCode(ErrCodeActionParamInvalid, "%v", err)
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
 	}
 
 	if effectiveDryRun && !pb.Execution.SupportsDryRun {
@@ -414,7 +416,7 @@ func (e *Executor) runRepoScriptAction(
 			"dry_run":        true,
 			"executed":       false,
 			"preview_argv":   argv,
-		}, CallTelemetry{Action: "run_action", Engine: "action_preview"})
+		}, toolspec.CallTelemetry{Action: "run_action", Engine: "action_preview"})
 	}
 
 	return e.executeActionProcess(ctx, cfgSnap, actionExecSpec{
@@ -422,6 +424,7 @@ func (e *Executor) runRepoScriptAction(
 		Source:         "repo_playbook",
 		WorkspaceID:    ws.ID,
 		WorkDir:        ws.Root,
+		DataDir:        cfgSnap.DataDir,
 		RunCacheDir:    runCacheDir,
 		ScriptSHA256:   liveSHA,
 		Argv:           argv,
@@ -443,7 +446,7 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 
 	env, err := buildScrubbedActionEnv(os.Environ(), spec.AllowedEnvKeys, spec.SecretEnv, spec.DryRun, red)
 	if err != nil {
-		return errorResultWithCode(ErrCodeActionParamInvalid, "%s", red.RedactString(err.Error()))
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%s", red.RedactString(err.Error()))
 	}
 
 	taskKey := spec.WorkspaceID
@@ -462,18 +465,18 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 		if cmdErr != nil {
 			cancelFn()
 			release()
-			return errorResultWithCode(ErrCodeSandboxUnavailable, "%s", red.RedactString(cmdErr.Error()))
+			return errorResultWithCode(toolspec.ErrCodeSandboxUnavailable, "%s", red.RedactString(cmdErr.Error()))
 		}
 		task, busyID, _, resErr := e.tasks.reserveWithConflict(taskKey, spec.WorkspaceID, spec.Argv, cancelFn, true)
 		if resErr != nil {
 			cancelFn()
 			release()
-			return errorResultWithCode(ErrCodeInternal, "reserve async action task failed: %v", resErr)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "reserve async action task failed: %v", resErr)
 		}
 		if busyID != "" {
 			cancelFn()
 			release()
-			return errorResultWithCode(ErrCodeBusyTask, "workspace %q already has an active background task %q", taskKey, busyID)
+			return errorResultWithCode(toolspec.ErrCodeBusyTask, "workspace %q already has an active background task %q", taskKey, busyID)
 		}
 		task.setOwner(SessionOwnerFromContext(ctx))
 		task.markDetachedIfRunning()
@@ -544,7 +547,7 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 			"effective_tier": spec.EffectiveTier,
 			"dry_run":        spec.DryRun,
 			"sha256":         spec.ScriptSHA256,
-		}, CallTelemetry{
+		}, toolspec.CallTelemetry{
 			Action:     "run_action",
 			Engine:     "action_async",
 			TaskID:     task.id,
@@ -565,7 +568,7 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 
 	cmd, engine, cmdErr := buildActionExecCommand(runCtx, spec, env, cfgSnap.UnsafeNoSandbox)
 	if cmdErr != nil {
-		return errorResultWithCode(ErrCodeSandboxUnavailable, "%s", red.RedactString(cmdErr.Error()))
+		return errorResultWithCode(toolspec.ErrCodeSandboxUnavailable, "%s", red.RedactString(cmdErr.Error()))
 	}
 
 	start := time.Now()
@@ -588,7 +591,7 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 		} else {
 			errMsg := red.RedactString(runErr.Error())
 			recordActionAuditEvent(cfgSnap.Actions, red, spec, -1, dur, "error", errMsg)
-			return errorResultWithCode(ErrCodeInternal, "action %q execution failed: %s", spec.ActionID, errMsg)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "action %q execution failed: %s", spec.ActionID, errMsg)
 		}
 	}
 
@@ -627,18 +630,18 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 		payload["workspace_id"] = spec.WorkspaceID
 	}
 
-	errCode := ErrCodeOK
+	errCode := toolspec.ErrCodeOK
 	isErr := false
 	if timedOut {
-		errCode = ErrCodeCmdTimeout
+		errCode = toolspec.ErrCodeCmdTimeout
 		isErr = true
 	} else if exitCode != 0 {
-		errCode = ErrCodeCmdNonZeroExit
+		errCode = toolspec.ErrCodeCmdNonZeroExit
 		isErr = true
 	}
-	res := jsonResultWithTelemetry(payload, CallTelemetry{
+	res := jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		ErrorCode:  errCode,
-		Outcome:    outcomeForErrorCode(errCode),
+		Outcome:    toolspec.OutcomeForErrorCode(errCode),
 		Action:     "run_action",
 		Engine:     engine,
 		ExitCode:   exitCode,

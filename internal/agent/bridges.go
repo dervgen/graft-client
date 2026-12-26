@@ -14,6 +14,7 @@ import (
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -193,26 +194,26 @@ func wrapWorkdirToolError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var code tools.ErrorCode
+	var code toolspec.ErrorCode
 	switch {
 	case errors.Is(err, tools.ErrSessionMismatch):
-		code = tools.ErrCodeSessionMismatch
+		code = toolspec.ErrCodeSessionMismatch
 	case errors.Is(err, ErrWorkdirNotFound):
-		code = tools.ErrCodeWorkdirNotFound
+		code = toolspec.ErrCodeWorkdirNotFound
 	case errors.Is(err, ErrWorktreeNotFound):
 		code = tools.ErrCodeWorktreeNotFound
 	case errors.Is(err, ErrWorkdirBusy):
-		code = tools.ErrCodeWorkdirBusy
+		code = toolspec.ErrCodeWorkdirBusy
 	case errors.Is(err, ErrWorktreeDirty):
-		code = tools.ErrCodeWorktreeDirty
+		code = toolspec.ErrCodeWorktreeDirty
 	case errors.Is(err, ErrWorkdirQuotaExceeded):
 		code = tools.ErrCodeWorkdirQuotaExceeded
 	case errors.Is(err, ErrSandboxDiskLow):
-		code = tools.ErrCodeSandboxDiskLow
+		code = toolspec.ErrCodeSandboxDiskLow
 	case errors.Is(err, ErrStorageBackendUnavailable):
-		code = tools.ErrCodeStorageBackendUnavailable
+		code = toolspec.ErrCodeStorageBackendUnavail
 	case errors.Is(err, ErrWorkdirInvalid), errors.Is(err, ErrSandboxInvalid):
-		code = tools.ErrCodeInvalidParams
+		code = toolspec.ErrCodeInvalidParams
 	default:
 		return err
 	}

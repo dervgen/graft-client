@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -50,19 +51,19 @@ type conflictFileEntry struct {
 func (e *Executor) execGitInspect(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	action, err := requiredString(args, "action")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	baseRef := strings.TrimSpace(optionalString(args, "base_ref", ""))
 	if baseRef != "" && !workspace.IsSafeGitRef(baseRef) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid base_ref %q", baseRef)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid base_ref %q", baseRef)
 	}
 	headRef := strings.TrimSpace(optionalString(args, "head_ref", ""))
 	if headRef != "" && !workspace.IsSafeGitRef(headRef) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid head_ref %q", headRef)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid head_ref %q", headRef)
 	}
 	if headRef != "" && baseRef == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "head_ref requires base_ref")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "head_ref requires base_ref")
 	}
 
 	diffMode := strings.TrimSpace(optionalString(args, "diff_mode", "three_dot"))
@@ -70,11 +71,11 @@ func (e *Executor) execGitInspect(ctx context.Context, ws workspace.Workspace, a
 		diffMode = "three_dot"
 	}
 	if diffMode != "three_dot" && diffMode != "two_dot" {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid diff_mode %q: expected three_dot or two_dot", diffMode)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid diff_mode %q: expected three_dot or two_dot", diffMode)
 	}
 
 	if headRef != "" && action != "diff_stat" && action != "diff" && action != "log" {
-		return errorResultWithCode(ErrCodeInvalidParams, "head_ref is only supported for diff_stat, diff, and log")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "head_ref is only supported for diff_stat, diff, and log")
 	}
 
 	relFilter := strings.TrimSpace(optionalString(args, "path", ""))
@@ -83,7 +84,7 @@ func (e *Executor) execGitInspect(ctx context.Context, ws workspace.Workspace, a
 		allowDot := action != "blame"
 		cleanedPath, err = workspace.ValidateRelPath(relFilter, allowDot)
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 		}
 	}
 
@@ -106,11 +107,11 @@ func (e *Executor) execGitInspect(ctx context.Context, ws workspace.Workspace, a
 		res = e.execGitShow(gitCtx, ws, baseRef, cleanedPath, args)
 	case "blame":
 		if relFilter == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "path is required for git_inspect action='blame'")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "path is required for git_inspect action='blame'")
 		}
 		res = e.execGitBlame(gitCtx, ws, baseRef, cleanedPath, args)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported git_inspect action %q: expected status, conflicts, diff_stat, diff, log, show, or blame", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported git_inspect action %q: expected status, conflicts, diff_stat, diff, log, show, or blame", action)
 	}
 	res.Telemetry.Action = action
 	if res.Telemetry.Engine == "" {
@@ -123,7 +124,7 @@ func (e *Executor) execGitStatus(ctx context.Context, ws workspace.Workspace, cl
 	gitArgs := append([]string{"status", "--porcelain=v1", "-b"}, gitScopedPathspecs(cleanedPath)...)
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect status failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect status failed: %v", err)
 	}
 	untracked, untrackedTrunc := e.listUntrackedFiles(ctx, ws.Root, cleanedPath)
 	truncated := gitTrunc || untrackedTrunc
@@ -138,7 +139,7 @@ func (e *Executor) execGitStatus(ctx context.Context, ws workspace.Workspace, cl
 		resp["untracked_files"] = untracked
 		resp["untracked_truncated"] = untrackedTrunc
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    "status",
 		Engine:    "git",
 		Truncated: truncated,
@@ -149,7 +150,7 @@ func (e *Executor) execGitConflicts(ctx context.Context, ws workspace.Workspace,
 	gitArgs := append([]string{"status", "--porcelain=v1", "-z"}, gitScopedPathspecs(cleanedPath)...)
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect conflicts failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect conflicts failed: %v", err)
 	}
 
 	inRebase := workspace.GitSubpathExists(ctx, ws.Root, "rebase-merge") || workspace.GitSubpathExists(ctx, ws.Root, "rebase-apply")
@@ -205,7 +206,7 @@ func (e *Executor) execGitConflicts(ctx context.Context, ws workspace.Workspace,
 	if len(conflicts) > 0 {
 		resp["hint"] = "Inspect conflicted line ranges via read_file, resolve with edit_file (removing all <<<<<<<, =======, and >>>>>>> markers), verify tests with run_tests or run_check, then call github_rebase(action=\"continue\")."
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    "conflicts",
 		Engine:    "git",
 		Truncated: truncated,
@@ -222,7 +223,7 @@ func (e *Executor) execGitDiffStat(ctx context.Context, ws workspace.Workspace, 
 
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect diff_stat failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect diff_stat failed: %v", err)
 	}
 	untracked, untrackedTrunc := e.listUntrackedFiles(ctx, ws.Root, cleanedPath)
 	truncated := gitTrunc || untrackedTrunc
@@ -237,7 +238,7 @@ func (e *Executor) execGitDiffStat(ctx context.Context, ws workspace.Workspace, 
 		resp["untracked_files"] = untracked
 		resp["untracked_truncated"] = untrackedTrunc
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    "diff_stat",
 		Engine:    "git",
 		Truncated: truncated,
@@ -247,7 +248,7 @@ func (e *Executor) execGitDiffStat(ctx context.Context, ws workspace.Workspace, 
 func (e *Executor) execGitDiff(ctx context.Context, ws workspace.Workspace, baseRef, headRef, diffMode, cleanedPath string, args map[string]any) CallResult {
 	offset := optionalInt(args, "offset", 0)
 	if offset < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "offset must be >= 0")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "offset must be >= 0")
 	}
 	maxBytes := clampInt(optionalInt(args, "max_bytes", hardGitDiffBytes), minDiffPageBytes, hardGitDiffBytes)
 	contextLines := clampInt(optionalInt(args, "context_lines", 3), 0, 20)
@@ -261,7 +262,7 @@ func (e *Executor) execGitDiff(ctx context.Context, ws workspace.Workspace, base
 
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect diff failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect diff failed: %v", err)
 	}
 	out = filterSensitiveDiffHunks(out)
 	return pagedGitDiffResult(ws.ID, "diff", out, offset, maxBytes, gitTrunc)
@@ -279,14 +280,14 @@ func (e *Executor) execGitLog(ctx context.Context, ws workspace.Workspace, baseR
 
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect log failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect log failed: %v", err)
 	}
 	return jsonResultWithTelemetry(map[string]any{
 		"workspace_id": ws.ID,
 		"action":       "log",
 		"truncated":    gitTrunc,
 		"output":       strings.TrimRight(out, "\r\n"),
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:    "log",
 		Engine:    "git",
 		Truncated: gitTrunc,
@@ -296,7 +297,7 @@ func (e *Executor) execGitLog(ctx context.Context, ws workspace.Workspace, baseR
 func (e *Executor) execGitShow(ctx context.Context, ws workspace.Workspace, baseRef, cleanedPath string, args map[string]any) CallResult {
 	offset := optionalInt(args, "offset", 0)
 	if offset < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "offset must be >= 0")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "offset must be >= 0")
 	}
 	maxBytes := clampInt(optionalInt(args, "max_bytes", hardGitDiffBytes), minDiffPageBytes, hardGitDiffBytes)
 	contextLines := clampInt(optionalInt(args, "context_lines", 3), 0, 20)
@@ -310,7 +311,7 @@ func (e *Executor) execGitShow(ctx context.Context, ws workspace.Workspace, base
 
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect show failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect show failed: %v", err)
 	}
 	out = filterSensitiveDiffHunks(out)
 	return pagedGitDiffResult(ws.ID, "show", out, offset, maxBytes, gitTrunc)
@@ -319,7 +320,7 @@ func (e *Executor) execGitShow(ctx context.Context, ws workspace.Workspace, base
 func (e *Executor) execGitBlame(ctx context.Context, ws workspace.Workspace, baseRef, cleanedPath string, args map[string]any) CallResult {
 	startLine := optionalInt(args, "start_line", 1)
 	if startLine < 1 {
-		return errorResultWithCode(ErrCodeInvalidParams, "start_line must be >= 1")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "start_line must be >= 1")
 	}
 	defaultEnd := math.MaxInt
 	if startLine <= math.MaxInt-(defaultBlameLines-1) {
@@ -327,7 +328,7 @@ func (e *Executor) execGitBlame(ctx context.Context, ws workspace.Workspace, bas
 	}
 	endLine := optionalInt(args, "end_line", defaultEnd)
 	if endLine < startLine {
-		return errorResultWithCode(ErrCodeInvalidParams, "end_line (%d) must be >= start_line (%d)", endLine, startLine)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "end_line (%d) must be >= start_line (%d)", endLine, startLine)
 	}
 	truncated := false
 	if endLine-startLine >= maxBlameLines {
@@ -339,24 +340,24 @@ func (e *Executor) execGitBlame(ctx context.Context, ws workspace.Workspace, bas
 		// Validate live workspace file safely via os.OpenRoot before running blame.
 		f, err := workspace.OpenRead(ws.Root, cleanedPath)
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 		}
 		info, statErr := f.Stat()
 		if statErr != nil {
 			_ = f.Close()
-			return errorResultWithCode(classifyWorkspaceOrPathError(statErr), "stat %q: %v", cleanedPath, statErr)
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(statErr), "stat %q: %v", cleanedPath, statErr)
 		}
 		if info.IsDir() {
 			_ = f.Close()
-			return errorResultWithCode(ErrCodeInvalidParams, "%q is a directory", cleanedPath)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q is a directory", cleanedPath)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(f, maxInspectFileBytes+1))
 		_ = f.Close()
 		if readErr != nil {
-			return errorResultWithCode(ErrCodeInternal, "read %q: %v", cleanedPath, readErr)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "read %q: %v", cleanedPath, readErr)
 		}
 		if bytes.IndexByte(data[:minInt(8192, len(data))], 0) >= 0 {
-			return errorResultWithCode(ErrCodeInvalidParams, "%q appears to be a binary file", cleanedPath)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q appears to be a binary file", cleanedPath)
 		}
 		totalLines := countLines(data)
 		if totalLines == 0 {
@@ -367,13 +368,13 @@ func (e *Executor) execGitBlame(ctx context.Context, ws workspace.Workspace, bas
 				"total_lines":  0,
 				"truncated":    false,
 				"lines":        []blameLineEntry{},
-			}, CallTelemetry{
+			}, toolspec.CallTelemetry{
 				Action: "blame",
 				Engine: "git",
 			})
 		}
 		if startLine > totalLines {
-			return errorResultWithCode(ErrCodeInvalidParams, "start_line (%d) exceeds file total_lines (%d)", startLine, totalLines)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "start_line (%d) exceeds file total_lines (%d)", startLine, totalLines)
 		}
 		if endLine > totalLines {
 			endLine = totalLines
@@ -389,7 +390,7 @@ func (e *Executor) execGitBlame(ctx context.Context, ws workspace.Workspace, bas
 
 	out, gitTrunc, err := e.runSafeGit(ctx, ws.Root, gitArgs...)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "git_inspect blame failed: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "git_inspect blame failed: %v", err)
 	}
 
 	entries, blameTruncated := parseBlamePorcelain(out)
@@ -405,7 +406,7 @@ func (e *Executor) execGitBlame(ctx context.Context, ws workspace.Workspace, bas
 		"count":        len(entries),
 		"truncated":    truncated,
 		"lines":        entries,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:    "blame",
 		Engine:    "git",
 		Truncated: truncated,
@@ -429,7 +430,7 @@ func pagedGitDiffResult(wsID, action, rawOut string, offset, maxBytes int, sourc
 		if sourceTruncated {
 			resp["source_truncated"] = true
 		}
-		return jsonResultWithTelemetry(resp, CallTelemetry{
+		return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 			Action:     action,
 			Engine:     "git",
 			TotalBytes: int64(totalBytes),
@@ -464,7 +465,7 @@ func pagedGitDiffResult(wsID, action, rawOut string, offset, maxBytes int, sourc
 	if sourceTruncated {
 		resp["source_truncated"] = true
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:     action,
 		Engine:     "git",
 		TotalBytes: int64(totalBytes),

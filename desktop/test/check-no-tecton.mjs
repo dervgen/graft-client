@@ -25,11 +25,12 @@ for (const name of Object.keys(allDeps)) {
 
 // 2. Assert Electron hardening flags & renderer CSP isolation.
 const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+const bridgeTS = fs.readFileSync(path.join(desktopDir, "electron/daemon-bridge.ts"), "utf8");
 assert.ok(mainTS.includes("contextIsolation: true"), "contextIsolation must be true");
 assert.ok(mainTS.includes("nodeIntegration: false"), "nodeIntegration must be false");
 assert.ok(mainTS.includes("sandbox: true"), "sandbox must be true");
 assert.ok(mainTS.includes("127.0.0.1:0"), "ui-api must bind loopback only");
-assert.ok(!mainTS.includes("0.0.0.0"), "desktop must never bind 0.0.0.0");
+assert.ok(!mainTS.includes("0.0.0.0") && !bridgeTS.includes("0.0.0.0"), "desktop must never bind 0.0.0.0");
 
 const indexHTML = fs.readFileSync(path.join(desktopDir, "index.html"), "utf8");
 assert.ok(indexHTML.includes("connect-src 'none'"), "renderer CSP must forbid direct network calls");

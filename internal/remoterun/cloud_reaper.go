@@ -80,7 +80,7 @@ type CloudLeaseLedger interface {
 	ClaimCloudLeaseForReap(ctx context.Context, leaseID string, now time.Time) (bool, error)
 	MarkCloudLeaseStatus(ctx context.Context, leaseID, status, lastErr string, attempts int) error
 	ListDueCloudLeases(ctx context.Context, now time.Time) ([]CloudLease, error)
-	ListActiveCloudLeases(ctx context.Context) ([]CloudLease, error)
+	ListActiveCloudLeases(ctx context.Context, now time.Time) ([]CloudLease, error)
 }
 
 // CloudReapProvider executes an idempotent provider-specific teardown for one expired or released lease.
@@ -493,14 +493,17 @@ ORDER BY ttl_expires_at ASC, lease_id ASC`,
 	return out, rows.Err()
 }
 
-// ListActiveCloudLeases recovers stale reaping rows (>5m) and lists all non-released leases (active or reap_failed).
-func (s *SQLiteCloudLeaseStore) ListActiveCloudLeases(ctx context.Context) ([]CloudLease, error) {
+// ListActiveCloudLeases recovers stale reaping rows (>5m relative to now) and lists all non-released leases (active or reap_failed).
+func (s *SQLiteCloudLeaseStore) ListActiveCloudLeases(ctx context.Context, now time.Time) ([]CloudLease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return nil, errors.New("remoterun: cloud lease store closed")
 	}
-	_, _ = s.recoverStaleReapingLocked(ctx, time.Now().UTC(), staleReapingLeaseThreshold)
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	_, _ = s.recoverStaleReapingLocked(ctx, now, staleReapingLeaseThreshold)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT lease_id, provider, resource_ref, owner_session_id, workspace_id,
        accelerator_or_machine, created_at, last_used_at, ttl_expires_at,
@@ -534,6 +537,11 @@ type CloudLeaseReaperConfig struct {
 	ReapOnShutdown  bool
 }
 
+type refCountedLeaseLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // CloudLeaseReaper periodically sweeps expired/idle GCP and Colab leases with exponential backoff
 // (1m -> 5m -> 15m), concurrency-safe single-execution release locking, and shutdown teardown.
 type CloudLeaseReaper struct {
@@ -543,7 +551,7 @@ type CloudLeaseReaper struct {
 	logger          *slog.Logger
 	onHealthWarning func(code string, active bool)
 	nextRetryAt     map[string]time.Time
-	leaseLocks      map[string]*sync.Mutex
+	leaseLocks      map[string]*refCountedLeaseLock
 	sweepInterval   time.Duration
 	reapOnShutdown  bool
 	mu              sync.Mutex
@@ -572,7 +580,7 @@ func NewCloudLeaseReaper(cfg CloudLeaseReaperConfig) *CloudLeaseReaper {
 		logger:          cfg.Logger,
 		onHealthWarning: cfg.OnHealthWarning,
 		nextRetryAt:     make(map[string]time.Time),
-		leaseLocks:      make(map[string]*sync.Mutex),
+		leaseLocks:      make(map[string]*refCountedLeaseLock),
 		sweepInterval:   interval,
 		reapOnShutdown:  cfg.ReapOnShutdown,
 	}
@@ -580,14 +588,23 @@ func NewCloudLeaseReaper(cfg CloudLeaseReaperConfig) *CloudLeaseReaper {
 
 func (r *CloudLeaseReaper) lockLease(leaseID string) func() {
 	r.mu.Lock()
-	m, ok := r.leaseLocks[leaseID]
+	entry, ok := r.leaseLocks[leaseID]
 	if !ok {
-		m = &sync.Mutex{}
-		r.leaseLocks[leaseID] = m
+		entry = &refCountedLeaseLock{}
+		r.leaseLocks[leaseID] = entry
 	}
+	entry.refs++
 	r.mu.Unlock()
-	m.Lock()
-	return m.Unlock
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		r.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && r.leaseLocks[leaseID] == entry {
+			delete(r.leaseLocks, leaseID)
+		}
+		r.mu.Unlock()
+	}
 }
 
 // ReapBackoffDelay returns the exponential backoff duration (1m -> 5m -> 15m) for attempt >= 1.
@@ -670,7 +687,7 @@ func (r *CloudLeaseReaper) refreshHealthWarning(ctx context.Context) {
 	if r == nil || r.onHealthWarning == nil || r.ledger == nil {
 		return
 	}
-	active, err := r.ledger.ListActiveCloudLeases(ctx)
+	active, err := r.ledger.ListActiveCloudLeases(ctx, r.clk.Now().UTC())
 	if err != nil {
 		return
 	}
@@ -722,7 +739,7 @@ func (r *CloudLeaseReaper) ReapAllOnShutdown(ctx context.Context) int {
 	if r == nil || r.ledger == nil {
 		return 0
 	}
-	active, err := r.ledger.ListActiveCloudLeases(ctx)
+	active, err := r.ledger.ListActiveCloudLeases(ctx, r.clk.Now().UTC())
 	if err != nil {
 		return 0
 	}

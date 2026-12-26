@@ -15,7 +15,7 @@
 ```text
 请严格按照 graft-client/PLAYBOOK.md 完成以下安装、验证与本地端到端演示（使用隔离临时目录，不要修改我的个人 ~/.graft-agent 配置）：
 1. 检查 Go（>= 1.27.4）与可选 Node/pnpm 环境，构建 ./bin/graft-agent（Windows 为 .\bin\graft-agent.exe）。
-2. 运行 graft-agent version、graft-agent doctor 和基础测试（go test -count=1 ./protocol/... ./internal/agent/... && node desktop/test/check-no-tecton.mjs）。
+2. 运行 graft-agent version、graft-agent doctor 和基础测试（go test -count=1 ./internal/tools/... ./internal/agent/... && node desktop/test/check-no-tecton.mjs）。
 3. 使用临时目录作为 demo 配置与数据目录，通过 graft-agent config set 验证纯 CLI 配置能力（max_mode=read、log_level=info、payload_mode=preview）。
 4. 启动 scripts/demo_mock_console.go（127.0.0.1 回环端口、--auto-approve），执行 graft-agent login 配对并运行 graft-agent run 接收演示调用（list_workspaces 成功 + list_files 缺工作区错误演示），完成后停止后台进程。
 5. 运行 graft-agent status --json、graft-agent history --limit 20 和 graft-agent logs --lines 50 验证本地操作记录与日志已正确落盘且无明文 token 泄露。

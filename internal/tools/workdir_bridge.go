@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -51,7 +52,7 @@ type WorkdirSandboxSpec struct {
 
 // WorkdirToolError carries an RFC-0026 ErrorCode across the agent->tools bridge boundary.
 type WorkdirToolError struct {
-	Code ErrorCode
+	Code toolspec.ErrorCode
 	Msg  string
 }
 

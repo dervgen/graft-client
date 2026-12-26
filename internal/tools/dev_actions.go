@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -52,11 +53,11 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 	}
 	pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
 	if err := validatePackageFilter(pkgFilter); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	targets, err := parseOptionalStringSlice(args, "targets")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	filter := strings.TrimSpace(optionalString(args, "filter", ""))
 	race := optionalBool(args, "race", false)
@@ -66,12 +67,12 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 	if runner == "auto" {
 		runner = autoDetectTestRunner(ws.Root)
 		if runner == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "could not auto-detect test runner in workspace %q; specify runner explicitly or use run_recipe", ws.ID)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "could not auto-detect test runner in workspace %q; specify runner explicitly or use run_recipe", ws.ID)
 		}
 	}
 	argv, bErr := buildTestArgv(ws.Root, runner, targets, filter, race, verbose, failFast)
 	if bErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", bErr.Error())
 	}
 	argv = applyPackageFilter(argv, runner, pkgFilter)
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryTest, "run_tests", false)
@@ -81,14 +82,14 @@ func (e *Executor) execRunCheck(ctx context.Context, ws workspace.Workspace, arg
 	toolOverride := strings.TrimSpace(optionalString(args, "tool", ""))
 	targets, err := parseOptionalStringSlice(args, "targets")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if tErr := validateSemanticTargets(targets); tErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", tErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", tErr.Error())
 	}
 	for _, t := range targets {
 		if strings.Contains(t, "=") {
-			return errorResultWithCode(ErrCodeInvalidParams, "run_check rejects target %q containing '=' (variable overrides are blocked; use run_recipe for declared Makefile/justfile/Taskfile targets)", t)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "run_check rejects target %q containing '=' (variable overrides are blocked; use run_recipe for declared Makefile/justfile/Taskfile targets)", t)
 		}
 	}
 	if toolOverride != "" {
@@ -99,21 +100,21 @@ func (e *Executor) execRunCheck(ctx context.Context, ws workspace.Workspace, arg
 			if recRunner == "gmake" {
 				recRunner = "make"
 			}
-			return errorResultWithCode(ErrCodeInvalidParams, "run_check does not allow declarative recipe runner %q (variable overrides bypass recipe allowlists); use run_recipe(runner=%q, recipe=...) instead", toolOverride, recRunner)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "run_check does not allow declarative recipe runner %q (variable overrides bypass recipe allowlists); use run_recipe(runner=%q, recipe=...) instead", toolOverride, recRunner)
 		}
 		argv := append([]string{toolOverride}, targets...)
 		return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryCheck, "run_check", false)
 	}
 	checks, err := parseOptionalStringSlice(args, "checks")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if len(checks) == 0 {
 		checks = []string{"all"}
 	}
 	commands, cErr := buildCheckCommands(ws.Root, checks, targets)
 	if cErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", cErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", cErr.Error())
 	}
 	if len(commands) == 1 {
 		return e.execCategorizedArgv(ctx, ws, args, ceiling, commands[0], CategoryCheck, "run_check", false)
@@ -129,19 +130,19 @@ func (e *Executor) execFormatCode(ctx context.Context, ws workspace.Workspace, a
 	checkOnly := optionalBool(args, "check_only", false)
 	paths, err := parseOptionalStringSlice(args, "paths")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cleanedPaths := make([]string, 0, len(paths))
 	for _, p := range paths {
 		clean, pErr := workspace.ValidateRelPath(p, true)
 		if pErr != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(pErr), "%s", pErr.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(pErr), "%s", pErr.Error())
 		}
 		if workspace.IsSensitivePath(clean) && !AllowSensitivePathOrWarn(ctx, clean) {
-			return errorResultWithCode(ErrCodeSensitivePath, "access to sensitive path %q is blocked", clean)
+			return errorResultWithCode(toolspec.ErrCodeSensitivePath, "access to sensitive path %q is blocked", clean)
 		}
 		if strings.HasPrefix(clean, "-") {
-			return errorResultWithCode(ErrCodeInvalidParams, "path %q must not start with '-' (prefix with './' if literal filename)", clean)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "path %q must not start with '-' (prefix with './' if literal filename)", clean)
 		}
 		cleanedPaths = append(cleanedPaths, clean)
 	}
@@ -151,12 +152,12 @@ func (e *Executor) execFormatCode(ctx context.Context, ws workspace.Workspace, a
 	if tool == "auto" {
 		tool = autoDetectFormatter(ws.Root)
 		if tool == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "could not auto-detect formatter in workspace %q; specify tool explicitly", ws.ID)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "could not auto-detect formatter in workspace %q; specify tool explicitly", ws.ID)
 		}
 	}
 	argv, bErr := buildFormatArgv(tool, cleanedPaths, checkOnly)
 	if bErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", bErr.Error())
 	}
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryCheck, "format_code", false)
 }
@@ -168,25 +169,25 @@ func (e *Executor) execBuildProject(ctx context.Context, ws workspace.Workspace,
 	}
 	pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
 	if err := validatePackageFilter(pkgFilter); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	profile := strings.ToLower(strings.TrimSpace(optionalString(args, "profile", "")))
 	if profile != "" && profile != "debug" && profile != "release" {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid profile %q: expected debug or release", profile)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid profile %q: expected debug or release", profile)
 	}
 	targets, err := parseOptionalStringSlice(args, "targets")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if tool == "auto" {
 		tool = autoDetectBuildTool(ws.Root)
 		if tool == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "could not auto-detect build tool in workspace %q; specify tool explicitly or use run_recipe", ws.ID)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "could not auto-detect build tool in workspace %q; specify tool explicitly or use run_recipe", ws.ID)
 		}
 	}
 	argv, bErr := buildProjectArgv(ws.Root, tool, targets, profile)
 	if bErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", bErr.Error())
 	}
 	argv = applyPackageFilter(argv, tool, pkgFilter)
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryBuild, "build_project", false)
@@ -196,20 +197,20 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 	runner := strings.ToLower(strings.TrimSpace(optionalString(args, "runner", "")))
 	recipe, err := requiredString(args, "recipe")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	recipe = strings.TrimSpace(recipe)
 	if recipe == "" || strings.HasPrefix(recipe, "-") || strings.ContainsAny(recipe, "\x00\r\n") {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid recipe name %q", recipe)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid recipe name %q", recipe)
 	}
 	extraArgs, err := parseOptionalStringSlice(args, "args")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	root, rErr := os.OpenRoot(ws.Root)
 	if rErr != nil {
-		return errorResultWithCode(ErrCodeInternal, "open workspace root: %v", rErr)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", rErr)
 	}
 	probe := probeWorkspaceToolchain(ws.Root, root)
 	taskTargets := probeTaskfileTargets(ws.Root)
@@ -229,35 +230,35 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 	switch runner {
 	case "just":
 		if !slices.Contains(probe.JustRecipes, recipe) {
-			return errorResultWithCode(ErrCodeRecipeNotFound, "recipe %q is not declared in workspace justfile (available: %s)", recipe, strings.Join(probe.JustRecipes, ", "))
+			return errorResultWithCode(toolspec.ErrCodeRecipeNotFound, "recipe %q is not declared in workspace justfile (available: %s)", recipe, strings.Join(probe.JustRecipes, ", "))
 		}
 		if aErr := validateDeclarativeRecipeArgs("just", extraArgs); aErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", aErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", aErr.Error())
 		}
 		argv = append([]string{"just", recipe}, extraArgs...)
 	case "make":
 		if !slices.Contains(probe.MakeTargets, recipe) {
-			return errorResultWithCode(ErrCodeRecipeNotFound, "target %q is not declared in workspace Makefile (available: %s)", recipe, strings.Join(probe.MakeTargets, ", "))
+			return errorResultWithCode(toolspec.ErrCodeRecipeNotFound, "target %q is not declared in workspace Makefile (available: %s)", recipe, strings.Join(probe.MakeTargets, ", "))
 		}
 		if aErr := validateDeclarativeRecipeArgs("make", extraArgs); aErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", aErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", aErr.Error())
 		}
 		argv = append([]string{"make", recipe}, extraArgs...)
 	case "task":
 		if !slices.Contains(taskTargets, recipe) {
-			return errorResultWithCode(ErrCodeRecipeNotFound, "task %q is not declared in workspace Taskfile (available: %s)", recipe, strings.Join(taskTargets, ", "))
+			return errorResultWithCode(toolspec.ErrCodeRecipeNotFound, "task %q is not declared in workspace Taskfile (available: %s)", recipe, strings.Join(taskTargets, ", "))
 		}
 		if aErr := validateDeclarativeRecipeArgs("task", extraArgs); aErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", aErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", aErr.Error())
 		}
 		argv = append([]string{"task", recipe}, extraArgs...)
 	case "npm", "pnpm", "yarn", "bun":
 		if probe.PackageScripts == nil {
-			return errorResultWithCode(ErrCodeRecipeNotFound, "workspace has no package.json scripts for runner %q", runner)
+			return errorResultWithCode(toolspec.ErrCodeRecipeNotFound, "workspace has no package.json scripts for runner %q", runner)
 		}
 		if _, exists := probe.PackageScripts[recipe]; !exists {
 			keys := sortedMapKeys(probe.PackageScripts)
-			return errorResultWithCode(ErrCodeRecipeNotFound, "script %q is not declared in package.json (available: %s)", recipe, strings.Join(keys, ", "))
+			return errorResultWithCode(toolspec.ErrCodeRecipeNotFound, "script %q is not declared in package.json (available: %s)", recipe, strings.Join(keys, ", "))
 		}
 		argv = []string{runner, "run", recipe}
 		if len(extraArgs) > 0 {
@@ -266,12 +267,12 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 		}
 		if pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", "")); pkgFilter != "" {
 			if pfErr := validatePackageFilter(pkgFilter); pfErr != nil {
-				return errorResultWithCode(ErrCodeInvalidParams, "%s", pfErr.Error())
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", pfErr.Error())
 			}
 			argv = applyPackageFilter(argv, runner, pkgFilter)
 		}
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported recipe runner %q: expected just, make, task, npm, pnpm, yarn, or bun", runner)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported recipe runner %q: expected just, make, task, npm, pnpm, yarn, or bun", runner)
 	}
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryBuild, "run_recipe", false)
 }
@@ -279,7 +280,7 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "")))
 	if action == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"action\" is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"action\" is required")
 	}
 	ecosystem := strings.ToLower(strings.TrimSpace(optionalString(args, "ecosystem", "auto")))
 	if ecosystem == "" {
@@ -289,16 +290,16 @@ func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, a
 	if ecosystem == "auto" {
 		ecosystem = autoDetectDepsEcosystem(ws.Root)
 		if ecosystem == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "could not auto-detect dependency ecosystem in workspace %q; specify ecosystem explicitly", ws.ID)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "could not auto-detect dependency ecosystem in workspace %q; specify ecosystem explicitly", ws.ID)
 		}
 	}
 	argv, bErr := buildDepsArgv(ecosystem, action, offline)
 	if bErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", bErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", bErr.Error())
 	}
 	if pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", "")); pkgFilter != "" {
 		if pfErr := validatePackageFilter(pkgFilter); pfErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", pfErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", pfErr.Error())
 		}
 		argv = applyPackageFilter(argv, ecosystem, pkgFilter)
 	}
@@ -314,15 +315,15 @@ func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, a
 func (e *Executor) execRunCustom(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	alias, err := requiredString(args, "name")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	alias = strings.TrimSpace(alias)
 	if alias == "" || strings.ContainsAny(alias, `/\`) || strings.ContainsRune(alias, '\x00') {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid custom command name %q", alias)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid custom command name %q", alias)
 	}
 	extraArgs, err := parseOptionalStringSlice(args, "args")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cfgSnap := e.cfgSnapshot()
 	var matched *CustomCommandSpec
@@ -338,12 +339,12 @@ func (e *Executor) execRunCustom(ctx context.Context, ws workspace.Workspace, ar
 			names = append(names, c.Name)
 		}
 		if len(names) == 0 {
-			return errorResultWithCode(ErrCodeCustomCmdNotFound, "custom command %q is not registered in agent.json custom_commands[] (none configured)", alias)
+			return errorResultWithCode(toolspec.ErrCodeCustomCmdNotFound, "custom command %q is not registered in agent.json custom_commands[] (none configured)", alias)
 		}
-		return errorResultWithCode(ErrCodeCustomCmdNotFound, "custom command %q is not registered (available: %s)", alias, strings.Join(names, ", "))
+		return errorResultWithCode(toolspec.ErrCodeCustomCmdNotFound, "custom command %q is not registered (available: %s)", alias, strings.Join(names, ", "))
 	}
 	if vErr := ValidateCustomCommands([]CustomCommandSpec{*matched}); vErr != nil {
-		return errorResultWithCode(ErrCodeCmdAllowlist, "%s", vErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "%s", vErr.Error())
 	}
 	argv := append([]string{matched.Name}, extraArgs...)
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, "", "run_custom", true)
@@ -356,23 +357,23 @@ func (e *Executor) execTaskCancel(ctx context.Context, args map[string]any, ceil
 		runner = "auto"
 	}
 	if runner != "auto" && runner != "local" && runner != "ssh" && runner != "colab" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported runner %q: expected auto, local, ssh, or colab", runner)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported runner %q: expected auto, local, ssh, or colab", runner)
 	}
 	if runner == "local" && wsID == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"workspace_id\" is required when runner='local'")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"workspace_id\" is required when runner='local'")
 	}
 
-	var snap WorkspaceSnapshot
+	var snap toolspec.WorkspaceSnapshot
 	if wsID != "" {
 		ws, err := e.cfg.Registry.Get(wsID)
 		if err != nil {
-			res := errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
-			res.Telemetry.Workspace = WorkspaceSnapshot{ID: wsID}
+			res := errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+			res.Telemetry.Workspace = toolspec.WorkspaceSnapshot{ID: wsID}
 			res.Telemetry.Action = "task_cancel"
 			return res
 		}
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
-		snap = WorkspaceSnapshot{
+		snap = toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,
 			Repo:          ws.Repo,
 			Branch:        ws.Branch,
@@ -381,7 +382,7 @@ func (e *Executor) execTaskCancel(ctx context.Context, args map[string]any, ceil
 			EffectiveMode: string(effectiveMode),
 		}
 		if !effectiveMode.Allows(workspace.ModeExec) {
-			res := errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow task_cancel (exec)", ws.ID, ws.Mode)
+			res := errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow task_cancel (exec)", ws.ID, ws.Mode)
 			res.Telemetry.Workspace = snap
 			res.Telemetry.Action = "task_cancel"
 			return res
@@ -417,6 +418,10 @@ func (e *Executor) execTaskCancel(ctx context.Context, args map[string]any, ceil
 					matchedEngine = "sandbox"
 					return t, true
 				}
+			}
+			if t, ok := e.tasks.GetByPrefix("action:", taskID); ok && t.sourceWSID == wsID {
+				matchedEngine = "action_async"
+				return t, true
 			}
 			if t, ok := e.tasks.GetByPrefix("ssh:", taskID); ok && t.sourceWSID == wsID {
 				matchedEngine = "ssh"
@@ -464,7 +469,7 @@ func (e *Executor) execCategorizedArgv(
 	// package_publish) and relative wrapper scripts (./gradlew, ./mvnw) per RFC-0028.
 	if len(cfgSnap.AllowedCommands) > 0 {
 		if err := validateExplicitAllowedCommand(argv, cfgSnap.AllowedCommands); err != nil {
-			return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "%s", err.Error())
 		}
 	}
 
@@ -548,7 +553,7 @@ func (e *Executor) execCategorizedSequence(
 		}
 		if len(cfgSnap.AllowedCommands) > 0 {
 			if err := validateExplicitAllowedCommand(argv, cfgSnap.AllowedCommands); err != nil {
-				return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
+				return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "%s", err.Error())
 			}
 		}
 	}
@@ -624,15 +629,15 @@ func (e *Executor) execCategorizedSequence(
 	return out
 }
 
-func classifyCategoryValidationErr(err error) ErrorCode {
+func classifyCategoryValidationErr(err error) toolspec.ErrorCode {
 	if err == nil {
-		return ErrCodeOK
+		return toolspec.ErrCodeOK
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "not in allowlisted profiles for category") || strings.Contains(msg, "not allowlisted for category") {
-		return ErrCodeCategoryDenied
+		return toolspec.ErrCodeCategoryDenied
 	}
-	return ErrCodeCmdAllowlist
+	return toolspec.ErrCodeCmdAllowlist
 }
 
 func fileExistsInWS(wsRoot, rel string) bool {

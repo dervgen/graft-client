@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -59,7 +60,7 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{AllowMCPFork: true},
+		Capabilities:     toolspec.CapabilityPolicy{AllowMCPFork: true},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 		Forker: stubForker{fn: func(_ context.Context, req ForkRequest) (workspace.Workspace, error) {
@@ -125,7 +126,7 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 		"path":           "new.txt",
 		"create_content": "nope",
 	}, workspace.ModeExec)
-	if !editRes.IsError || editRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	if !editRes.IsError || editRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected E_BASELINE_IMMUTABLE on edit_file, got isErr=%v code=%s text=%s", editRes.IsError, editRes.Telemetry.ErrorCode, editRes.Text)
 	}
 	runRes := execSvc.Execute(ctx, "run_check", map[string]any{
@@ -133,13 +134,13 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 		"tool":         "go",
 		"targets":      []any{"version"},
 	}, workspace.ModeExec)
-	if !runRes.IsError || runRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	if !runRes.IsError || runRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected E_BASELINE_IMMUTABLE on run_check, got isErr=%v code=%s text=%s", runRes.IsError, runRes.Telemetry.ErrorCode, runRes.Text)
 	}
 
 	// 3. fork_workspace validates args and translates error codes cleanly.
 	missingPurpose := execSvc.Execute(ctx, "fork_workspace", map[string]any{"source_workspace_id": "wt_base"}, workspace.ModeExec)
-	if !missingPurpose.IsError || missingPurpose.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !missingPurpose.IsError || missingPurpose.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected E_INVALID_PARAMS for missing purpose, got %+v", missingPurpose)
 	}
 	deniedRes := execSvc.Execute(ctx, "fork_workspace", map[string]any{
@@ -147,21 +148,21 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 		"purpose":             "try escalate",
 		"mode":                "exec",
 	}, workspace.ModeExec)
-	if !deniedRes.IsError || deniedRes.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !deniedRes.IsError || deniedRes.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED for escalation, got %+v", deniedRes)
 	}
 	quotaRes := execSvc.Execute(ctx, "fork_workspace", map[string]any{
 		"source_workspace_id": "wt_base",
 		"purpose":             "quota-full",
 	}, workspace.ModeExec)
-	if !quotaRes.IsError || quotaRes.Telemetry.ErrorCode != ErrCodeQuotaExceeded {
+	if !quotaRes.IsError || quotaRes.Telemetry.ErrorCode != toolspec.ErrCodeQuotaExceeded {
 		t.Fatalf("expected E_QUOTA_EXCEEDED, got %+v", quotaRes)
 	}
 	busyRes := execSvc.Execute(ctx, "fork_workspace", map[string]any{
 		"source_workspace_id": "wt_base",
 		"purpose":             "busy-src",
 	}, workspace.ModeExec)
-	if !busyRes.IsError || busyRes.Telemetry.ErrorCode != ErrCodeBusyTask {
+	if !busyRes.IsError || busyRes.Telemetry.ErrorCode != toolspec.ErrCodeBusyTask {
 		t.Fatalf("expected E_BUSY_TASK, got %+v", busyRes)
 	}
 
@@ -177,7 +178,7 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 	noForkExec, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPFork: false},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPFork: false},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +188,7 @@ func TestListWorkspacesHidesSessionAndImmutableBaselineGuard(t *testing.T) {
 		"source_workspace_id": "wt_base",
 		"purpose":             "blocked",
 	}, workspace.ModeExec)
-	if !disabledRes.IsError || disabledRes.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !disabledRes.IsError || disabledRes.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED when DisableMCPFork=true, got %+v", disabledRes)
 	}
 }
@@ -232,12 +233,12 @@ func TestBaselineKindAlwaysEnforcesReadOnlyHead(t *testing.T) {
 		"workspace_id":   "wt_kind_base",
 		"path":           "README.md",
 		"create_content": "mutated",
-	}, workspace.ModeExec); !editRes.IsError || editRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	}, workspace.ModeExec); !editRes.IsError || editRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected ErrCodeBaselineImmutable on edit_file, got %+v", editRes)
 	}
 	if testRes := execSvc.Execute(ctx, "run_tests", map[string]any{
 		"workspace_id": "wt_kind_base",
-	}, workspace.ModeExec); !testRes.IsError || testRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	}, workspace.ModeExec); !testRes.IsError || testRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected ErrCodeBaselineImmutable on run_tests, got %+v", testRes)
 	}
 }

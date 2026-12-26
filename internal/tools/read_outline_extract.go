@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -69,11 +70,11 @@ func fitBatchOutlineEntryBudget(entry readBatchEntry, remBytes int) (readBatchEn
 	return entry, used
 }
 
-func readOutlineData(wsRoot, relPath string) (outlineData, ErrorCode, error) {
+func readOutlineData(wsRoot, relPath string) (outlineData, toolspec.ErrorCode, error) {
 	return readOutlineDataFromRoot(nil, wsRoot, relPath)
 }
 
-func readOutlineDataFromRoot(root *os.Root, wsRoot, relPath string) (outlineData, ErrorCode, error) {
+func readOutlineDataFromRoot(root *os.Root, wsRoot, relPath string) (outlineData, toolspec.ErrorCode, error) {
 	var (
 		data []byte
 		err  error
@@ -84,13 +85,13 @@ func readOutlineDataFromRoot(root *os.Root, wsRoot, relPath string) (outlineData
 		data, err = workspace.ReadFileRoot(wsRoot, relPath, maxOutlineFileBytes)
 	}
 	if err != nil {
-		return outlineData{}, classifyWorkspaceOrPathError(err), err
+		return outlineData{}, toolspec.ClassifyWorkspaceOrPathError(err), err
 	}
 	if len(data) > maxOutlineFileBytes {
-		return outlineData{}, ErrCodeInvalidParams, fmt.Errorf("%q exceeds outline size limit (%d bytes)", relPath, maxOutlineFileBytes)
+		return outlineData{}, toolspec.ErrCodeInvalidParams, fmt.Errorf("%q exceeds outline size limit (%d bytes)", relPath, maxOutlineFileBytes)
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
-		return outlineData{}, ErrCodeInvalidParams, fmt.Errorf("%q appears to be a binary file", relPath)
+		return outlineData{}, toolspec.ErrCodeInvalidParams, fmt.Errorf("%q appears to be a binary file", relPath)
 	}
 
 	totalLines := countLines(data)
@@ -123,7 +124,7 @@ func readOutlineDataFromRoot(root *os.Root, wsRoot, relPath string) (outlineData
 		TotalLines: totalLines,
 		Truncated:  truncated,
 		Symbols:    symbols,
-	}, ErrCodeOK, nil
+	}, toolspec.ErrCodeOK, nil
 }
 
 func (e *Executor) execReadOutline(ws workspace.Workspace, relPath string) CallResult {
@@ -141,7 +142,7 @@ func (e *Executor) execReadOutline(ws workspace.Workspace, relPath string) CallR
 		"count":        len(out.Symbols),
 		"truncated":    out.Truncated,
 		"symbols":      out.Symbols,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:        "outline",
 		Engine:        out.Engine,
 		TotalLines:    out.TotalLines,

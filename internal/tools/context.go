@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -94,30 +95,30 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 	relPath := optionalString(args, "path", ".")
 	cleaned, err := workspace.ValidateRelPath(relPath, true)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 
 	includeRules, includeSkills, includeToolchain, includeNotes, includeRepoMap, err := parseContextIncludes(args["include"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	root, err := os.OpenRoot(ws.Root)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "failed to open workspace root: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "failed to open workspace root: %v", err)
 	}
 	defer func() { _ = root.Close() }()
 
 	if cleaned != "." {
 		if symErr := workspace.CheckNoSymlinkPrefix(root, cleaned); symErr != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
 		}
 	}
 	startDir := cleaned
 	if info, statErr := root.Stat(cleaned); statErr == nil && !info.IsDir() {
 		startDir = path.Dir(cleaned)
 	} else if statErr != nil && cleaned != "." {
-		return errorResultWithCode(classifyWorkspaceOrPathError(statErr), "stat %q: %v", relPath, statErr)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(statErr), "stat %q: %v", relPath, statErr)
 	}
 
 	resp := map[string]any{
@@ -241,7 +242,7 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 		}
 	}
 
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Engine:             "open_root",
 		Truncated:          truncated,
 		UntrustedWorkspace: true,

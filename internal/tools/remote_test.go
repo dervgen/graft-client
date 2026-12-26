@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -242,7 +243,7 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
-		Capabilities: CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
 		RemoteRunner: fake,
 	})
 	if err != nil {
@@ -263,7 +264,7 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 		"category":     "test",
 		"argv":         []any{"go", "test", "./..."},
 	}, workspace.ModeExec)
-	if !roDeny.IsError || roDeny.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !roDeny.IsError || roDeny.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected ErrCodeModeDenied on ws_ro, got %+v", roDeny)
 	}
 
@@ -289,7 +290,7 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 	a100Deny := execSvc.Execute(context.Background(), "colab_apply", map[string]any{
 		"accelerator": "A100",
 	}, workspace.ModeExec)
-	if !a100Deny.IsError || a100Deny.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if !a100Deny.IsError || a100Deny.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected ErrCodeConfirmRequired for A100, got %+v", a100Deny)
 	}
 

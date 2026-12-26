@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -65,7 +66,7 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 		Registry:        reg,
 		RemoteRunner:    fake,
 		MaxMode:         workspace.ModeExec,
-		Capabilities:    CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
+		Capabilities:    toolspec.CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
 		UnsafeNoSandbox: true,
 	})
 	if err != nil {
@@ -77,13 +78,13 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 	if res := execSvc.Execute(context.Background(), "colab_apply", map[string]any{
 		"workspace_id": "ws_missing",
 		"accelerator":  "T4",
-	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != ErrCodeWSNotFound {
+	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeWSNotFound {
 		t.Fatalf("expected colab_apply missing workspace error, got %+v", res)
 	}
 	if res := execSvc.Execute(context.Background(), "colab_apply", map[string]any{
 		"workspace_id": "ws_ro",
 		"accelerator":  "T4",
-	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != ErrCodeModeDenied {
+	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected colab_apply read-only denial, got %+v", res)
 	}
 
@@ -110,14 +111,14 @@ func TestPR4aRemoteStatusKillEnforcesSourceWSIDAndColabMode(t *testing.T) {
 			"runner":       "ssh",
 			"workspace_id": wrongWS,
 			"task_id":      started.TaskID,
-		}, workspace.ModeExec); !st.IsError || st.Telemetry.ErrorCode != ErrCodeNotFound {
+		}, workspace.ModeExec); !st.IsError || st.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 			t.Fatalf("expected status denial for wrong workspace %q, got %+v", wrongWS, st)
 		}
 		if kl := execSvc.Execute(context.Background(), "task_cancel", map[string]any{
 			"runner":       "ssh",
 			"workspace_id": wrongWS,
 			"task_id":      started.TaskID,
-		}, workspace.ModeExec); !kl.IsError || kl.Telemetry.ErrorCode != ErrCodeNotFound {
+		}, workspace.ModeExec); !kl.IsError || kl.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 			t.Fatalf("expected kill denial for wrong workspace %q, got %+v", wrongWS, kl)
 		}
 	}

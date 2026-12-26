@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -140,7 +141,7 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 		Fleet:    fleetBridge,
 		GitHub:   &fakeGitHubBridge{},
 		MaxMode:  workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFleet:  true,
 			AllowMCPGitHub: true,
 		},
@@ -153,7 +154,7 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 
 	// 1. Read-only caller cannot mutate fleet.
 	deniedRes := execSvc.Execute(ctx, "fleet_manage", map[string]any{"action": "upsert", "fleet_id": "acme"}, workspace.ModeRead)
-	if !deniedRes.IsError || deniedRes.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !deniedRes.IsError || deniedRes.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED on read-only upsert, got %+v", deniedRes)
 	}
 
@@ -170,7 +171,7 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 
 	// 3. Sync + sync_status via bridge, plus invalid fleet_id mapping and resolve_org Host normalization.
 	badSync := execSvc.Execute(ctx, "fleet_manage", map[string]any{"action": "sync", "fleet_id": "../bad"}, workspace.ModeWrite)
-	if !badSync.IsError || badSync.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !badSync.IsError || badSync.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected E_INVALID_PARAMS for malformed fleet_id, got %+v", badSync)
 	}
 	syncRes := execSvc.Execute(ctx, "fleet_manage", map[string]any{"action": "sync", "fleet_id": "acme", "wait_seconds": 5}, workspace.ModeWrite)
@@ -294,7 +295,7 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 		"fleet_id":  "acme",
 		"review_id": "missing-rev",
 	}, workspace.ModeRead)
-	if !badRev.IsError || badRev.Telemetry.ErrorCode != ErrCodeReviewNotFound {
+	if !badRev.IsError || badRev.Telemetry.ErrorCode != toolspec.ErrCodeReviewNotFound {
 		t.Fatalf("expected E_REVIEW_NOT_FOUND for bad review_id, got: isErr=%v code=%q text=%s", badRev.IsError, badRev.Telemetry.ErrorCode, badRev.Text)
 	}
 
@@ -304,7 +305,7 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 		Fleets:       fleets,
 		Reviews:      reviews,
 		MaxMode:      workspace.ModeWrite,
-		Capabilities: CapabilityPolicy{AllowMCPFleet: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPFleet: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +316,7 @@ func TestFleetToolsEndToEnd(t *testing.T) {
 		"source_org":  "acme",
 		"resolve_org": true,
 	}, workspace.ModeWrite)
-	if !noGH.IsError || noGH.Telemetry.ErrorCode != ErrCodeGitHubUnavailable {
+	if !noGH.IsError || noGH.Telemetry.ErrorCode != toolspec.ErrCodeGitHubUnavailable {
 		t.Fatalf("expected E_GITHUB_UNAVAILABLE when resolve_org=true without GitHub bridge, got: isErr=%v code=%q text=%s", noGH.IsError, noGH.Telemetry.ErrorCode, noGH.Text)
 	}
 

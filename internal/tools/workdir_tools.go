@@ -7,24 +7,25 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
 // Workdir-specific RFC-0026 error codes.
 const (
-	ErrCodeWorktreeNotFound     ErrorCode = "E_WORKTREE_NOT_FOUND"
-	ErrCodeWorkdirQuotaExceeded ErrorCode = "E_WORKDIR_QUOTA_EXCEEDED"
+	ErrCodeWorktreeNotFound     toolspec.ErrorCode = "E_WORKTREE_NOT_FOUND"
+	ErrCodeWorkdirQuotaExceeded toolspec.ErrorCode = "E_WORKDIR_QUOTA_EXCEEDED"
 )
 
-func classifyWorkdirToolError(err error) ErrorCode {
+func classifyWorkdirToolError(err error) toolspec.ErrorCode {
 	if err == nil {
-		return ErrCodeOK
+		return toolspec.ErrCodeOK
 	}
 	var wte *WorkdirToolError
 	if errors.As(err, &wte) && wte.Code != "" {
 		return wte.Code
 	}
-	return ErrCodeInternal
+	return toolspec.ErrCodeInternal
 }
 
 func parseWorkdirRoMounts(raw any) ([]WorkdirRoMountInput, error) {
@@ -156,38 +157,38 @@ func parseOptionalTTLSeconds(args map[string]any) (time.Duration, error) {
 
 func (e *Executor) execCreateWorkdir(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if e.cfg.Workdirs == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "create_workdir is unavailable: workdir manager is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "create_workdir is unavailable: workdir manager is not configured")
 	}
 	purpose := workspace.SanitizePurpose(optionalString(args, "purpose", ""))
 	if purpose == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"purpose\" is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"purpose\" is required")
 	}
 	mode := ceiling
 	if rawMode := strings.TrimSpace(optionalString(args, "mode", "")); rawMode != "" {
 		parsedMode, err := workspace.ParseMode(rawMode)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
 		if !ceiling.Allows(parsedMode) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: requested mode %q exceeds caller ceiling %q", parsedMode, ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: requested mode %q exceeds caller ceiling %q", parsedMode, ceiling)
 		}
 		mode = parsedMode
 	}
 	ttl, err := parseOptionalTTLSeconds(args)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	pinned, err := parseOptionalBool(args, "pinned", false)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	roMounts, err := parseWorkdirRoMounts(args["ro_mounts"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	worktrees, err := parseWorkdirWorktrees(args["worktrees"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	owner := SessionOwnerFromContext(ctx)
 	sessionID := owner.DisplayID()
@@ -212,15 +213,15 @@ func (e *Executor) execCreateWorkdir(ctx context.Context, args map[string]any, c
 
 func (e *Executor) execAddWorktree(ctx context.Context, args map[string]any) CallResult {
 	if e.cfg.Workdirs == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "add_worktree is unavailable: workdir manager is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "add_worktree is unavailable: workdir manager is not configured")
 	}
 	workdirID, err := requiredString(args, "workdir_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	wt, err := parseWorkdirWorktreeItem(args)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	res, err := e.cfg.Workdirs.AddWorktree(ctx, AddWorktreeInput{
 		WorkdirID: strings.TrimSpace(workdirID),
@@ -234,11 +235,11 @@ func (e *Executor) execAddWorktree(ctx context.Context, args map[string]any) Cal
 
 func (e *Executor) execRemoveWorktree(ctx context.Context, args map[string]any) CallResult {
 	if e.cfg.Workdirs == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "remove_worktree is unavailable: workdir manager is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "remove_worktree is unavailable: workdir manager is not configured")
 	}
 	workdirID, err := requiredString(args, "workdir_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	aliasOrID := strings.TrimSpace(optionalString(args, "alias", ""))
 	if aliasOrID == "" {
@@ -248,21 +249,21 @@ func (e *Executor) execRemoveWorktree(ctx context.Context, args map[string]any) 
 		aliasOrID = strings.TrimSpace(optionalString(args, "repo", ""))
 	}
 	if aliasOrID == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "either \"alias\", \"worktree_id\", or \"repo\" is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "either \"alias\", \"worktree_id\", or \"repo\" is required")
 	}
 	force, err := parseOptionalBool(args, "force", false)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	keepBranch, err := parseOptionalBool(args, "keep_branch", false)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	deleteBranch := !keepBranch
 	if _, hasDelete := args["delete_branch"]; hasDelete {
 		deleteBranch, err = parseOptionalBool(args, "delete_branch", deleteBranch)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
 	}
 	res, err := e.cfg.Workdirs.RemoveWorktree(ctx, RemoveWorktreeInput{
@@ -279,25 +280,25 @@ func (e *Executor) execRemoveWorktree(ctx context.Context, args map[string]any) 
 
 func (e *Executor) execDeleteWorkdir(ctx context.Context, args map[string]any) CallResult {
 	if e.cfg.Workdirs == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "delete_workdir is unavailable: workdir manager is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "delete_workdir is unavailable: workdir manager is not configured")
 	}
 	workdirID, err := requiredString(args, "workdir_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	force, err := parseOptionalBool(args, "force", false)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	keepBranches, err := parseOptionalBool(args, "keep_branches", false)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	deleteBranches := !keepBranches
 	if _, hasDelete := args["delete_branches"]; hasDelete {
 		deleteBranches, err = parseOptionalBool(args, "delete_branches", deleteBranches)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
 	}
 	res, err := e.cfg.Workdirs.DeleteWorkdir(ctx, DeleteWorkdirInput{
@@ -313,17 +314,17 @@ func (e *Executor) execDeleteWorkdir(ctx context.Context, args map[string]any) C
 
 func (e *Executor) execPruneWorkdirs(ctx context.Context, args map[string]any) CallResult {
 	if e.cfg.Workdirs == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "prune_workdirs is unavailable: workdir manager is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "prune_workdirs is unavailable: workdir manager is not configured")
 	}
 	scope := strings.ToLower(strings.TrimSpace(optionalString(args, "scope", "")))
 	if scope == "" {
 		mergedOnly, mErr := parseOptionalBool(args, "merged_only", false)
 		if mErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", mErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", mErr.Error())
 		}
 		expiredOnly, eErr := parseOptionalBool(args, "expired_only", false)
 		if eErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", eErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", eErr.Error())
 		}
 		switch {
 		case mergedOnly && !expiredOnly:
@@ -335,11 +336,11 @@ func (e *Executor) execPruneWorkdirs(ctx context.Context, args map[string]any) C
 	switch scope {
 	case "expired", "merged", "clean", "all":
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported prune scope %q (expected expired, merged, clean, or all)", scope)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported prune scope %q (expected expired, merged, clean, or all)", scope)
 	}
 	dryRun, err := parseOptionalBool(args, "dry_run", false)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	res, err := e.cfg.Workdirs.PruneWorkdirs(ctx, PruneWorkdirsInput{
 		Scope:  scope,

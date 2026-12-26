@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -74,7 +75,7 @@ func TestReadFileBatchFilesAndBudget(t *testing.T) {
 	if len(parsed.Files[1].Symbols) == 0 {
 		t.Fatalf("expected b.go outline symbols, got %+v", parsed.Files[1])
 	}
-	if parsed.Files[2].ErrorCode != string(ErrCodeSensitivePath) {
+	if parsed.Files[2].ErrorCode != string(toolspec.ErrCodeSensitivePath) {
 		t.Fatalf("expected .env E_SENSITIVE_PATH, got %+v", parsed.Files[2])
 	}
 	if parsed.Files[3].Error == "" {
@@ -86,7 +87,7 @@ func TestReadFileBatchFilesAndBudget(t *testing.T) {
 		"workspace_id": "wt_batch_read",
 		"files":        []any{map[string]any{"path": "a.go", "mode": "image"}},
 	}, workspace.ModeRead)
-	if !imgBatch.IsError || imgBatch.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !imgBatch.IsError || imgBatch.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected image mode in batch to fail, got err=%v code=%s", imgBatch.IsError, imgBatch.Telemetry.ErrorCode)
 	}
 }
@@ -141,7 +142,7 @@ func TestReadFileImageMode(t *testing.T) {
 		"path":         "vec.svg",
 		"mode":         "image",
 	}, workspace.ModeRead)
-	if !svgRes.IsError || svgRes.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !svgRes.IsError || svgRes.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected SVG rejection, got err=%v code=%s", svgRes.IsError, svgRes.Telemetry.ErrorCode)
 	}
 	secRes := execSvc.Execute(context.Background(), "read_file", map[string]any{
@@ -149,7 +150,7 @@ func TestReadFileImageMode(t *testing.T) {
 		"path":         "secret_img.png",
 		"mode":         "image",
 	}, workspace.ModeRead)
-	if !secRes.IsError || secRes.Telemetry.ErrorCode != ErrCodeSensitivePath {
+	if !secRes.IsError || secRes.Telemetry.ErrorCode != toolspec.ErrCodeSensitivePath {
 		t.Fatalf("expected sensitive path rejection, got err=%v code=%s", secRes.IsError, secRes.Telemetry.ErrorCode)
 	}
 }
@@ -200,7 +201,7 @@ func TestEditFileBatchTransactionalAndRollback(t *testing.T) {
 			},
 		},
 	}, workspace.ModeWrite)
-	if !failRes.IsError || failRes.Telemetry.ErrorCode != ErrCodeEditNoMatch {
+	if !failRes.IsError || failRes.Telemetry.ErrorCode != toolspec.ErrCodeEditNoMatch {
 		t.Fatalf("expected atomic failure E_EDIT_NO_MATCH, got err=%v code=%s", failRes.IsError, failRes.Telemetry.ErrorCode)
 	}
 	rawOne, _ := os.ReadFile(filepath.Join(wsDir, "one.txt"))
@@ -337,7 +338,7 @@ func TestWorkspaceNotesCRUDAndEvictionCleanup(t *testing.T) {
 		"action":       "set",
 		"goal":         "should fail",
 	}, workspace.ModeWrite)
-	if !immRes.IsError || immRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	if !immRes.IsError || immRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected E_BASELINE_IMMUTABLE, got err=%v code=%s", immRes.IsError, immRes.Telemetry.ErrorCode)
 	}
 
@@ -488,7 +489,7 @@ func TestReadFileHardeningValidationAndOutlineBudget(t *testing.T) {
 		"mode":         "outline",
 		"files":        []any{map[string]any{"path": "big0.go"}},
 	}, workspace.ModeRead)
-	if !conf.IsError || conf.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !conf.IsError || conf.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected invalid params when combining files with top-level mode, got %+v", conf)
 	}
 
@@ -640,7 +641,7 @@ func TestNotesErrorClassificationAndNestedRuleRelativeGlob(t *testing.T) {
 		"action":         "set",
 		"append_finding": "   ",
 	}, workspace.ModeWrite)
-	if !wsRes.IsError || wsRes.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !wsRes.IsError || wsRes.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected invalid params for whitespace append_finding, got %+v", wsRes)
 	}
 }
@@ -663,13 +664,13 @@ func TestReadLinesWindowTinyBudgetAndRangesStarvationHardening(t *testing.T) {
 
 	// 1. Zero-budget readLinesWindow reports HasMore and NextStartLine cleanly.
 	zeroRes, code, err := readLinesWindow(wsDir, "long.txt", 3, 5, true, 0, 100)
-	if err != nil || code != ErrCodeOK || !zeroRes.Truncated || !zeroRes.HasMore || zeroRes.NextStartLine != 3 {
+	if err != nil || code != toolspec.ErrCodeOK || !zeroRes.Truncated || !zeroRes.HasMore || zeroRes.NextStartLine != 3 {
 		t.Fatalf("unexpected zero-budget readLinesWindow result: code=%s err=%v res=%+v", code, err, zeroRes)
 	}
 
 	// 2. Tiny positive byteBudget where prefix "1: " exceeds byteBudget must NOT leak full un-truncated line.
 	tinyRes, code, err := readLinesWindow(wsDir, "long.txt", 1, 10, true, 10, 2)
-	if err != nil || code != ErrCodeOK || !tinyRes.Truncated || tinyRes.LinesRead != 1 || tinyRes.Content != "1: " {
+	if err != nil || code != toolspec.ErrCodeOK || !tinyRes.Truncated || tinyRes.LinesRead != 1 || tinyRes.Content != "1: " {
 		t.Fatalf("expected prefix-only bounded truncation on tiny byteBudget, code=%s err=%v res=%+v", code, err, tinyRes)
 	}
 
@@ -678,7 +679,7 @@ func TestReadLinesWindowTinyBudgetAndRangesStarvationHardening(t *testing.T) {
 		t.Fatal(err)
 	}
 	exactRes, code, err := readLinesWindow(wsDir, "exact.txt", 1, 10, true, 10, 6)
-	if err != nil || code != ErrCodeOK || exactRes.Content != "1: abc" || !exactRes.HasMore || exactRes.NextStartLine != 2 {
+	if err != nil || code != toolspec.ErrCodeOK || exactRes.Content != "1: abc" || !exactRes.HasMore || exactRes.NextStartLine != 2 {
 		t.Fatalf("expected byte-exact 6-byte first line fit, code=%s err=%v res=%+v", code, err, exactRes)
 	}
 

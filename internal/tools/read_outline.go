@@ -17,6 +17,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -63,17 +64,17 @@ func (e *Executor) execReadFile(ws workspace.Workspace, args map[string]any) Cal
 
 	if hasFiles && rawFiles != nil {
 		if hasNonEmptyPath {
-			return errorResultWithCode(ErrCodeInvalidParams, "specify either \"path\" or \"files\", not both")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "specify either \"path\" or \"files\", not both")
 		}
 		if args["mode"] != nil || args["ranges"] != nil || args["start_line"] != nil || args["end_line"] != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "cannot combine top-level mode, ranges, start_line, or end_line with \"files\"; configure each entry inside files[]")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "cannot combine top-level mode, ranges, start_line, or end_line with \"files\"; configure each entry inside files[]")
 		}
 		return e.execReadBatch(ws, rawFiles)
 	}
 
 	relPath, err := requiredString(args, "path")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	mode := strings.TrimSpace(optionalString(args, "mode", "lines"))
@@ -81,19 +82,19 @@ func (e *Executor) execReadFile(ws workspace.Workspace, args map[string]any) Cal
 		mode = "lines"
 	}
 	if mode != "lines" && mode != "outline" && mode != "image" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported read_file mode %q: expected lines, outline, or image", mode)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported read_file mode %q: expected lines, outline, or image", mode)
 	}
 
 	rawRanges, hasRanges := args["ranges"]
 	if mode == "image" {
 		if hasRanges && rawRanges != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "cannot combine mode='image' with ranges")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "cannot combine mode='image' with ranges")
 		}
 		return e.execReadImage(ws, relPath)
 	}
 	if mode == "outline" {
 		if hasRanges && rawRanges != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "cannot combine mode='outline' with ranges")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "cannot combine mode='outline' with ranges")
 		}
 		return e.execReadOutline(ws, relPath)
 	}
@@ -118,12 +119,12 @@ type readLinesResult struct {
 	FileExceededInspect bool
 }
 
-func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd bool, lineBudget, byteBudget int) (readLinesResult, ErrorCode, error) {
+func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd bool, lineBudget, byteBudget int) (readLinesResult, toolspec.ErrorCode, error) {
 	if startLine < 1 {
-		return readLinesResult{}, ErrCodeInvalidParams, errors.New("start_line must be >= 1")
+		return readLinesResult{}, toolspec.ErrCodeInvalidParams, errors.New("start_line must be >= 1")
 	}
 	if endLine < startLine {
-		return readLinesResult{}, ErrCodeInvalidParams, fmt.Errorf("end_line (%d) must be >= start_line (%d)", endLine, startLine)
+		return readLinesResult{}, toolspec.ErrCodeInvalidParams, fmt.Errorf("end_line (%d) must be >= start_line (%d)", endLine, startLine)
 	}
 	if lineBudget <= 0 || byteBudget <= 0 {
 		return readLinesResult{
@@ -132,7 +133,7 @@ func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd
 			Truncated:     true,
 			HasMore:       true,
 			NextStartLine: startLine,
-		}, ErrCodeOK, nil
+		}, toolspec.ErrCodeOK, nil
 	}
 
 	clampedByLines := false
@@ -143,16 +144,16 @@ func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd
 
 	f, err := workspace.OpenRead(wsRoot, relPath)
 	if err != nil {
-		return readLinesResult{}, classifyWorkspaceOrPathError(err), err
+		return readLinesResult{}, toolspec.ClassifyWorkspaceOrPathError(err), err
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return readLinesResult{}, classifyWorkspaceOrPathError(err), fmt.Errorf("stat %q: %w", relPath, err)
+		return readLinesResult{}, toolspec.ClassifyWorkspaceOrPathError(err), fmt.Errorf("stat %q: %w", relPath, err)
 	}
 	if info.IsDir() {
-		return readLinesResult{}, ErrCodeInvalidParams, fmt.Errorf("%q is a directory", relPath)
+		return readLinesResult{}, toolspec.ErrCodeInvalidParams, fmt.Errorf("%q is a directory", relPath)
 	}
 	fileExceededInspect := info.Size() > maxInspectFileBytes
 	limitTruncated := fileExceededInspect
@@ -160,7 +161,7 @@ func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd
 	reader := bufio.NewReaderSize(io.LimitReader(f, maxInspectFileBytes), 64*1024)
 	peek, _ := reader.Peek(minInt(8192, int(info.Size())))
 	if bytes.IndexByte(peek, 0) >= 0 {
-		return readLinesResult{}, ErrCodeInvalidParams, fmt.Errorf("%q appears to be a binary file", relPath)
+		return readLinesResult{}, toolspec.ErrCodeInvalidParams, fmt.Errorf("%q appears to be a binary file", relPath)
 	}
 
 	var out strings.Builder
@@ -199,7 +200,7 @@ func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return readLinesResult{}, ErrCodeInternal, fmt.Errorf("read %q: %w", relPath, readErr)
+			return readLinesResult{}, toolspec.ErrCodeInternal, fmt.Errorf("read %q: %w", relPath, readErr)
 		}
 	}
 
@@ -229,13 +230,13 @@ func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd
 		FileExceededInspect: fileExceededInspect,
 		FormattedLines:      formattedLines,
 		Content:             content,
-	}, ErrCodeOK, nil
+	}, toolspec.ErrCodeOK, nil
 }
 
 func (e *Executor) execReadLines(ws workspace.Workspace, relPath string, args map[string]any) CallResult {
 	startLine := optionalInt(args, "start_line", 1)
 	if startLine < 1 {
-		return errorResultWithCode(ErrCodeInvalidParams, "start_line must be >= 1")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "start_line must be >= 1")
 	}
 	rawEnd, hasEnd := args["end_line"]
 	explicitEnd := hasEnd && rawEnd != nil
@@ -269,7 +270,7 @@ func (e *Executor) execReadLines(ws workspace.Workspace, relPath string, args ma
 	} else {
 		completedPaths = []string{res.NormPath}
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:         "lines",
 		Engine:         "open_root",
 		TotalLines:     res.TotalLines,
@@ -475,10 +476,10 @@ func estimateOutlineEntryBytes(entry readBatchEntry) int {
 func (e *Executor) execReadBatch(ws workspace.Workspace, rawFiles any) CallResult {
 	items, ok := rawFiles.([]any)
 	if !ok || len(items) == 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "files must be a non-empty array")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files must be a non-empty array")
 	}
 	if len(items) > maxReadBatchFiles {
-		return errorResultWithCode(ErrCodeInvalidParams, "files supports at most %d entries per call (got %d)", maxReadBatchFiles, len(items))
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files supports at most %d entries per call (got %d)", maxReadBatchFiles, len(items))
 	}
 
 	candidates := make([]batchReadCandidate, len(items))
@@ -489,21 +490,21 @@ func (e *Executor) execReadBatch(ws workspace.Workspace, rawFiles any) CallResul
 	for idx, item := range items {
 		m, ok := item.(map[string]any)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d] must be an object", idx)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d] must be an object", idx)
 		}
 		relPath, err := requiredString(m, "path")
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d]: %s", idx, err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d]: %s", idx, err.Error())
 		}
 		mode := strings.TrimSpace(optionalString(m, "mode", "lines"))
 		if mode == "" {
 			mode = "lines"
 		}
 		if mode == "image" {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d]: mode='image' is not supported in batch files; read images individually", idx)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d]: mode='image' is not supported in batch files; read images individually", idx)
 		}
 		if mode != "lines" && mode != "outline" {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d]: unsupported mode %q (expected lines or outline)", idx, mode)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d]: unsupported mode %q (expected lines or outline)", idx, mode)
 		}
 
 		normPath := normalizeRelSlash(relPath)
@@ -626,12 +627,12 @@ func (e *Executor) execReadBatch(ws workspace.Workspace, rawFiles any) CallResul
 
 	if successCount == 0 {
 		firstErr := "all files failed to read"
-		firstCode := ErrCodeInvalidParams
+		firstCode := toolspec.ErrCodeInvalidParams
 		for _, ent := range entries {
 			if ent.Error != "" {
 				firstErr = fmt.Sprintf("%s: %s", ent.Path, ent.Error)
 				if ent.ErrorCode != "" {
-					firstCode = ErrorCode(ent.ErrorCode)
+					firstCode = toolspec.ErrorCode(ent.ErrorCode)
 				}
 				break
 			}
@@ -659,7 +660,7 @@ func (e *Executor) execReadBatch(ws workspace.Workspace, rawFiles any) CallResul
 		"count":        len(entries),
 		"truncated":    anyTruncated,
 		"files":        entries,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:         "batch",
 		Engine:         "open_root",
 		Truncated:      anyTruncated,
@@ -673,37 +674,37 @@ func (e *Executor) execReadBatch(ws workspace.Workspace, rawFiles any) CallResul
 func (e *Executor) execReadImage(ws workspace.Workspace, relPath string) CallResult {
 	f, err := workspace.OpenRead(ws.Root, relPath)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "stat %q: %v", relPath, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "stat %q: %v", relPath, err)
 	}
 	if info.IsDir() {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q is a directory", relPath)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q is a directory", relPath)
 	}
 	if info.Size() > maxReadImageBytes {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q exceeds max image size limit (%d bytes)", relPath, maxReadImageBytes)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q exceeds max image size limit (%d bytes)", relPath, maxReadImageBytes)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxReadImageBytes+1))
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "read image %q: %v", relPath, err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "read image %q: %v", relPath, err)
 	}
 	if len(raw) == 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q is empty", relPath)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q is empty", relPath)
 	}
 	if len(raw) > maxReadImageBytes {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q exceeds max image size limit (%d bytes)", relPath, maxReadImageBytes)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q exceeds max image size limit (%d bytes)", relPath, maxReadImageBytes)
 	}
 
 	mimeType := http.DetectContentType(raw)
 	switch mimeType {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "%q has unsupported image content type %q (allowed: png, jpeg, gif, webp)", relPath, mimeType)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q has unsupported image content type %q (allowed: png, jpeg, gif, webp)", relPath, mimeType)
 	}
 
 	normPath := normalizeRelSlash(relPath)
@@ -716,18 +717,18 @@ func (e *Executor) execReadImage(ws workspace.Workspace, relPath string) CallRes
 	}
 	if mimeType == "image/webp" {
 		if !isValidWebPContainer(raw) {
-			return errorResultWithCode(ErrCodeInvalidParams, "%q is not a valid WebP image", relPath)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q is not a valid WebP image", relPath)
 		}
 	} else {
 		cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(raw))
 		if cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-			return errorResultWithCode(ErrCodeInvalidParams, "%q is not a valid %s image", relPath, mimeType)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q is not a valid %s image", relPath, mimeType)
 		}
 		payload["width"] = cfg.Width
 		payload["height"] = cfg.Height
 	}
 
-	res := jsonResultWithTelemetry(payload, CallTelemetry{
+	res := jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action:        "image",
 		Engine:        "open_root",
 		TotalBytes:    int64(len(raw)),
@@ -743,27 +744,27 @@ func (e *Executor) execReadImage(ws workspace.Workspace, relPath string) CallRes
 func (e *Executor) execReadRanges(ws workspace.Workspace, relPath string, rawRanges any) CallResult {
 	ranges, err := parseReadRanges(rawRanges)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	f, err := workspace.OpenRead(ws.Root, relPath)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "stat %q: %v", relPath, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "stat %q: %v", relPath, err)
 	}
 	if info.IsDir() {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q is a directory", relPath)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q is a directory", relPath)
 	}
 
 	reader := bufio.NewReaderSize(io.LimitReader(f, maxInspectFileBytes+1), 64*1024)
 	peek, _ := reader.Peek(minInt(8192, int(info.Size())))
 	if bytes.IndexByte(peek, 0) >= 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q appears to be a binary file", relPath)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q appears to be a binary file", relPath)
 	}
 
 	builders := make([]strings.Builder, len(ranges))
@@ -810,7 +811,7 @@ func (e *Executor) execReadRanges(ws workspace.Workspace, relPath string, rawRan
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return errorResultWithCode(ErrCodeInternal, "read %q: %v", relPath, readErr)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "read %q: %v", relPath, readErr)
 		}
 	}
 
@@ -850,7 +851,7 @@ func (e *Executor) execReadRanges(ws workspace.Workspace, relPath string, rawRan
 		"total_lines":  totalLines,
 		"truncated":    globalTruncated,
 		"segments":     segments,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:        "ranges",
 		Engine:        "open_root",
 		TotalLines:    totalLines,

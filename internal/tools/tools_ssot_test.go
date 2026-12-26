@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -12,7 +13,7 @@ func TestCatalogMatchesProtocolToolsSSOT(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadToolContract: %v", err)
 	}
-	full := CatalogWithCapabilityOptions(CapabilityPolicy{
+	full := toolspec.CatalogWithCapabilityOptions(toolspec.CapabilityPolicy{
 		AllowMCPFork:    true,
 		AllowMCPGitHub:  true,
 		AllowMCPInitEnv: true,
@@ -20,7 +21,7 @@ func TestCatalogMatchesProtocolToolsSSOT(t *testing.T) {
 		AllowMCPColab:   true,
 		AllowMCPFleet:   true,
 	})
-	byName := make(map[string]ToolSpec, len(full))
+	byName := make(map[string]toolspec.ToolSpec, len(full))
 	for _, spec := range full {
 		byName[spec.Name] = spec
 	}

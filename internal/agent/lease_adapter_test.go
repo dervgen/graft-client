@@ -11,6 +11,7 @@ import (
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -59,7 +60,7 @@ func TestToolsExecutorAdapterSessionForwardingAndHandleChunkMasking(t *testing.T
 		Forker:     &adapterTestForker{reg: reg, dir: dir},
 		LeaseStore: leaseStore,
 		MaxMode:    workspace.ModeExec,
-		Capabilities: tools.CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork: true,
 		},
 	})
@@ -119,7 +120,7 @@ func TestToolsExecutorAdapterSessionForwardingAndHandleChunkMasking(t *testing.T
 		},
 		CallerMaxMode: "exec",
 	}, nil)
-	if !denied.IsError || denied.Telemetry.ErrorCode != string(tools.ErrCodeSessionMismatch) {
+	if !denied.IsError || denied.Telemetry.ErrorCode != string(toolspec.ErrCodeSessionMismatch) {
 		t.Fatalf("expected E_SESSION_MISMATCH via adapter, got %+v", denied)
 	}
 
@@ -156,7 +157,7 @@ func TestToolsExecutorAdapterSessionForwardingAndHandleChunkMasking(t *testing.T
 		},
 		CallerMaxMode: "exec",
 	}, nil)
-	if !softDenied.IsError || softDenied.Telemetry.ErrorCode != string(tools.ErrCodeSessionMismatch) {
+	if !softDenied.IsError || softDenied.Telemetry.ErrorCode != string(toolspec.ErrCodeSessionMismatch) {
 		t.Fatalf("expected soft E_SESSION_MISMATCH via adapter, got %+v", softDenied)
 	}
 }

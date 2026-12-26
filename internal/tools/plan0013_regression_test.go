@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -179,7 +180,7 @@ func TestPlan0013_RemoteExecSemIndependentAndPreflightOnlyGuard(t *testing.T) {
 		Metrics:            m,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 2,
-		Capabilities:       CapabilityPolicy{AllowMCPGitHub: true, AllowMCPSSH: true},
+		Capabilities:       toolspec.CapabilityPolicy{AllowMCPGitHub: true, AllowMCPSSH: true},
 	})
 	if err != nil {
 		t.Fatalf("NewExecutor: %v", err)
@@ -210,7 +211,7 @@ func TestPlan0013_RemoteExecSemIndependentAndPreflightOnlyGuard(t *testing.T) {
 		"title":          "Should not submit",
 		"preflight_only": true,
 	})
-	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected E_INVALID_PARAMS for direct preflight_only=true, got %+v", res)
 	}
 
@@ -246,7 +247,7 @@ func TestPlan0013_RemoteExecReportsBusyBeforeSlotWaitAndAbortsOnFullSlot(t *test
 		RemoteRunner:       spy,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowMCPSSH: true},
+		Capabilities:       toolspec.CapabilityPolicy{AllowMCPSSH: true},
 	})
 	if err != nil {
 		t.Fatalf("NewExecutor: %v", err)
@@ -298,10 +299,10 @@ fillLoop:
 		<-execSvc.remoteExecSem
 	}
 	close(spy.release)
-	if !second.IsError || second.Telemetry.ErrorCode != ErrCodeBusyTask {
+	if !second.IsError || second.Telemetry.ErrorCode != toolspec.ErrCodeBusyTask {
 		t.Fatalf("expected E_BUSY_TASK even when remoteExecSem is full, got code=%s text=%s", second.Telemetry.ErrorCode, second.Text)
 	}
-	if !fullRes.IsError || fullRes.Telemetry.ErrorCode != ErrCodeExecSlotsFull {
+	if !fullRes.IsError || fullRes.Telemetry.ErrorCode != toolspec.ErrCodeExecSlotsFull {
 		t.Fatalf("expected E_EXEC_SLOTS_FULL on wt_full, got code=%s text=%s", fullRes.Telemetry.ErrorCode, fullRes.Text)
 	}
 	foundBusyTask := false
@@ -375,7 +376,7 @@ func TestPlan0013_FleetInspectDeadlineAndAllFailedReadBatch(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
 		MaxMode:      workspace.ModeRead,
-		Capabilities: CapabilityPolicy{AllowMCPFleet: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPFleet: true},
 	})
 	if err != nil {
 		t.Fatal(err)

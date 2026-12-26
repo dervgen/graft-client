@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -22,7 +23,7 @@ func TestListWorkspacesCapabilitiesAndMirrorNotFoundHint(t *testing.T) {
 		Registry:     reg,
 		Forker:       mirrorMissingForker{},
 		GitHub:       &fakeGitHubBridge{},
-		Capabilities: CapabilityPolicy{AllowMCPFork: true, AllowMCPGitHub: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPFork: true, AllowMCPGitHub: true},
 		MirrorLister: func(context.Context) []string { return nil },
 		MaxMode:      workspace.ModeExec,
 	})
@@ -54,7 +55,7 @@ func TestListWorkspacesCapabilitiesAndMirrorNotFoundHint(t *testing.T) {
 		"repo":    "demo-core",
 		"purpose": "arch-review",
 	}, workspace.ModeExec)
-	if !forkRes.IsError || forkRes.Telemetry.ErrorCode != ErrCodeMirrorNotFound {
+	if !forkRes.IsError || forkRes.Telemetry.ErrorCode != toolspec.ErrCodeMirrorNotFound {
 		t.Fatalf("expected E_MIRROR_NOT_FOUND, got isErr=%v code=%s text=%s", forkRes.IsError, forkRes.Telemetry.ErrorCode, forkRes.Text)
 	}
 	if strings.Contains(forkRes.Text, "invalid fork request") || !strings.Contains(forkRes.Text, "github_list_repos") {

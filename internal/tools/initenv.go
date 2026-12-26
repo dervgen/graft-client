@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dervgen/graft-client/internal/devenv"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -40,19 +41,19 @@ type InitEnvBridge interface {
 
 func (e *Executor) execInitWorkspaceEnv(ctx context.Context, ws workspace.Workspace, args map[string]any, effectiveMode workspace.PermissionMode) CallResult {
 	if !e.cfg.Capabilities.AllowMCPInitEnv || e.cfg.InitEnv == nil {
-		return errorResultWithCode(ErrCodeInitEnvUnavailable, "init_workspace_env is disabled on this server (--allow-mcp-initenv=false; servers default to code browsing/editing without local compile toolchains — run builds/tests on remote SSH/Colab runners or ask an operator to enable GRAFT_ALLOW_MCP_INITENV=true)")
+		return errorResultWithCode(toolspec.ErrCodeInitEnvUnavailable, "init_workspace_env is disabled on this server (--allow-mcp-initenv=false; servers default to code browsing/editing without local compile toolchains — run builds/tests on remote SSH/Colab runners or ask an operator to enable GRAFT_ALLOW_MCP_INITENV=true)")
 	}
 
 	profiles, err := parseOptionalStringSlice(args, "profiles")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	var cfgBazel *bool
 	if raw, exists := args["configure_bazelrc"]; exists && raw != nil {
 		b, ok := raw.(bool)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"configure_bazelrc\" must be a boolean")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"configure_bazelrc\" must be a boolean")
 		}
 		cfgBazel = &b
 	}
@@ -60,7 +61,7 @@ func (e *Executor) execInitWorkspaceEnv(ctx context.Context, ws workspace.Worksp
 	prewarm := optionalBool(args, "prewarm", false)
 	installMissing := optionalBool(args, "install_missing_toolchains", false)
 	if (prewarm || installMissing) && !effectiveMode.Allows(workspace.ModeExec) {
-		return errorResultWithCode(ErrCodeModeDenied, "permission denied: init_workspace_env with prewarm or install_missing_toolchains requires exec mode (effective mode is %q)", effectiveMode)
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: init_workspace_env with prewarm or install_missing_toolchains requires exec mode (effective mode is %q)", effectiveMode)
 	}
 
 	res, err := e.cfg.InitEnv.InitWorkspaceEnv(ctx, InitEnvRequest{
@@ -75,7 +76,7 @@ func (e *Executor) execInitWorkspaceEnv(ctx context.Context, ws workspace.Worksp
 		return errorResultWithCode(classifyInitEnvError(err), "%s", err.Error())
 	}
 
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "init_env",
 		Engine: "devenv",
 	})
@@ -114,21 +115,21 @@ func parseOptionalStringSlice(args map[string]any, key string) ([]string, error)
 	}
 }
 
-func classifyInitEnvError(err error) ErrorCode {
+func classifyInitEnvError(err error) toolspec.ErrorCode {
 	switch {
 	case errors.Is(err, ErrInitEnvUnavailable):
-		return ErrCodeInitEnvUnavailable
+		return toolspec.ErrCodeInitEnvUnavailable
 	case errors.Is(err, ErrInitEnvInvalid), errors.Is(err, devenv.ErrInvalidRequest):
-		return ErrCodeInvalidParams
+		return toolspec.ErrCodeInvalidParams
 	case errors.Is(err, ErrInitEnvBusy):
-		return ErrCodeBusyTask
+		return toolspec.ErrCodeBusyTask
 	case errors.Is(err, ErrInitEnvBaselineImmutable):
-		return ErrCodeBaselineImmutable
+		return toolspec.ErrCodeBaselineImmutable
 	case errors.Is(err, ErrInitEnvModeDenied):
-		return ErrCodeModeDenied
+		return toolspec.ErrCodeModeDenied
 	case errors.Is(err, workspace.ErrNotFound):
-		return ErrCodeWSNotFound
+		return toolspec.ErrCodeWSNotFound
 	default:
-		return ErrCodeInternal
+		return toolspec.ErrCodeInternal
 	}
 }

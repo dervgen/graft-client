@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -79,7 +80,7 @@ func (e *Executor) resolveToolWorkspaceRoot(ctx context.Context, ws workspace.Wo
 		return ws.Root, "", CallResult{}, true
 	}
 	if e.cfg.Workdirs == nil {
-		return "", wdID, errorResultWithCode(ErrCodeWorkdirNotFound, "workdir manager is not configured"), false
+		return "", wdID, errorResultWithCode(toolspec.ErrCodeWorkdirNotFound, "workdir manager is not configured"), false
 	}
 	if err := e.cfg.Workdirs.CheckWorkdirAccess(ctx, wdID); err != nil {
 		return "", wdID, errorResultWithCode(classifyWorkdirToolError(err), "%s", err.Error()), false
@@ -95,15 +96,15 @@ func (e *Executor) resolveToolWorkspaceRoot(ctx context.Context, ws workspace.Wo
 	for _, m := range spec.Mounts {
 		if (alias == "" && !m.ReadOnly) || (alias != "" && m.Alias == alias) {
 			if m.ReadOnly {
-				return "", wdID, errorResultWithCode(ErrCodeHeadImmutable, "workdir mount %q is read-only", m.Alias), false
+				return "", wdID, errorResultWithCode(toolspec.ErrCodeHeadImmutable, "workdir mount %q is read-only", m.Alias), false
 			}
 			if strings.TrimSpace(m.OverlayUpperDir) != "" || strings.TrimSpace(m.OverlayWorkDir) != "" {
-				return "", wdID, errorResultWithCode(ErrCodeHeadImmutable, "workdir mount %q uses bwrap_overlay and cannot be operated directly on the host (shared immutable HEAD snapshot); use git_worktree or reflink_shared", m.Alias), false
+				return "", wdID, errorResultWithCode(toolspec.ErrCodeHeadImmutable, "workdir mount %q uses bwrap_overlay and cannot be operated directly on the host (shared immutable HEAD snapshot); use git_worktree or reflink_shared", m.Alias), false
 			}
 			return m.HostRoot, wdID, CallResult{}, true
 		}
 	}
-	return "", wdID, errorResultWithCode(ErrCodeWorkdirNotFound, "writable mount %q not found in workdir %q", alias, wdID), false
+	return "", wdID, errorResultWithCode(toolspec.ErrCodeWorkdirNotFound, "writable mount %q not found in workdir %q", alias, wdID), false
 }
 
 func runSafeHostGit(ctx context.Context, dir string, args ...string) (string, string, error) {
@@ -131,11 +132,11 @@ func runSafeHostGitRaw(ctx context.Context, dir string, args ...string) (string,
 func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	action, err := requiredString(args, "action")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	if !validGitManageActions[action] {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported git_manage action %q", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported git_manage action %q", action)
 	}
 
 	unlock := e.cfg.Registry.Lock(ws.ID)
@@ -146,10 +147,10 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		return errRes
 	}
 	if action != "branch_list" && action != "stash_list" && e.HasRunningTask(ws.ID) {
-		return errorResultWithCode(ErrCodeBusyTask, "workspace %q has an active command task; wait or cancel before git_manage(%s)", ws.ID, action)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "workspace %q has an active command task; wait or cancel before git_manage(%s)", ws.ID, action)
 	}
 	if wdID != "" && action != "branch_list" && action != "stash_list" && e.HasRunningTask(wdID) {
-		return errorResultWithCode(ErrCodeBusyTask, "workdir %q has an active command task; wait or cancel before git_manage(%s)", wdID, action)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "workdir %q has an active command task; wait or cancel before git_manage(%s)", wdID, action)
 	}
 
 	gitCtx, cancel := context.WithTimeout(ctx, gitManageTimeout)
@@ -166,13 +167,13 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 	confirm := optionalBool(args, "confirm", false)
 
 	if len(message) > maxGitManageMsgBytes {
-		return errorResultWithCode(ErrCodeInvalidParams, "message exceeds %d byte limit", maxGitManageMsgBytes)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "message exceeds %d byte limit", maxGitManageMsgBytes)
 	}
 	if baseRef != "" && !workspace.IsSafeGitRef(baseRef) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid base_ref %q", baseRef)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid base_ref %q", baseRef)
 	}
 	if !isSafeStashRef(stashRef) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid stash_ref %q (expected stash@{N})", stashRef)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid stash_ref %q (expected stash@{N})", stashRef)
 	}
 
 	var gitArgs []string
@@ -181,10 +182,10 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		gitArgs = []string{"branch", "--list", "--format=%(refname:short)|%(HEAD)|%(objectname:short)|%(upstream:short)"}
 	case "branch_create":
 		if !gitx.IsSafeBranchName(branch) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid branch name %q", branch)
 		}
 		if isProtectedLocalBranch(branch) {
-			return errorResultWithCode(ErrCodeProtectedBranch, "refusing to create protected branch %q", branch)
+			return errorResultWithCode(toolspec.ErrCodeProtectedBranch, "refusing to create protected branch %q", branch)
 		}
 		gitArgs = []string{"checkout", "-b", branch}
 		if baseRef != "" {
@@ -192,18 +193,18 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		}
 	case "branch_switch":
 		if !gitx.IsSafeBranchName(branch) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid branch name %q", branch)
 		}
 		gitArgs = []string{"checkout", branch}
 	case "branch_delete":
 		if !gitx.IsSafeBranchName(branch) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid branch name %q", branch)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid branch name %q", branch)
 		}
 		if isProtectedLocalBranch(branch) && !AllowProtectedBranchOrWarn(ctx, branch) {
-			return errorResultWithCode(ErrCodeProtectedBranch, "refusing to delete protected branch %q", branch)
+			return errorResultWithCode(toolspec.ErrCodeProtectedBranch, "refusing to delete protected branch %q", branch)
 		}
 		if force && !confirm && RequireConfirmOrWarn(ctx, "git_manage(branch_delete --force "+branch+")") {
-			return errorResultWithCode(ErrCodeConfirmRequired, "force deleting branch %q requires confirm=true (Tier C)", branch)
+			return errorResultWithCode(toolspec.ErrCodeConfirmRequired, "force deleting branch %q requires confirm=true (Tier C)", branch)
 		}
 		flag := "-d"
 		if force {
@@ -213,22 +214,22 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 	case "stage", "unstage":
 		rawPaths, pErr := parseOptionalStringSlice(args, "paths")
 		if pErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", pErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", pErr.Error())
 		}
 		if len(rawPaths) == 0 {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"paths\" must be a non-empty array of workspace-relative paths")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"paths\" must be a non-empty array of workspace-relative paths")
 		}
 		if len(rawPaths) > maxGitManagePaths {
-			return errorResultWithCode(ErrCodeInvalidParams, "too many paths (%d > %d)", len(rawPaths), maxGitManagePaths)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "too many paths (%d > %d)", len(rawPaths), maxGitManagePaths)
 		}
 		cleanPaths := make([]string, 0, len(rawPaths))
 		for _, p := range rawPaths {
 			cleaned, vErr := workspace.ValidateRelPath(p, true)
 			if vErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(vErr), "%s", vErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(vErr), "%s", vErr.Error())
 			}
 			if cleaned != "." && workspace.IsSensitivePath(cleaned) && !AllowSensitivePathOrWarn(ctx, cleaned) {
-				return errorResultWithCode(ErrCodeSensitivePath, "refusing to %s sensitive path %q", action, cleaned)
+				return errorResultWithCode(toolspec.ErrCodeSensitivePath, "refusing to %s sensitive path %q", action, cleaned)
 			}
 			cleanPaths = append(cleanPaths, cleaned)
 		}
@@ -245,7 +246,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 					}
 					candidate := strings.TrimSpace(entry[3:])
 					if candidate != "" && workspace.IsSensitivePath(candidate) && !AllowSensitivePathOrWarn(ctx, candidate) {
-						return errorResultWithCode(ErrCodeSensitivePath, "refusing to stage sensitive path %q matched under %v", candidate, cleanPaths)
+						return errorResultWithCode(toolspec.ErrCodeSensitivePath, "refusing to stage sensitive path %q matched under %v", candidate, cleanPaths)
 					}
 					if entry[0] == 'R' || entry[0] == 'C' || entry[1] == 'R' || entry[1] == 'C' {
 						i++ // skip rename/copy source path token in -z format
@@ -259,7 +260,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 	case "commit":
 		msg := strings.TrimSpace(message)
 		if msg == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"message\" is required for commit")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"message\" is required for commit")
 		}
 		gitArgs = []string{"commit", "-m", msg}
 		if amend {
@@ -284,12 +285,12 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		}
 	case "cherry_pick":
 		if baseRef == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"base_ref\" is required for cherry_pick")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"base_ref\" is required for cherry_pick")
 		}
 		gitArgs = []string{"cherry-pick", baseRef}
 	case "revert":
 		if baseRef == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"base_ref\" is required for revert")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"base_ref\" is required for revert")
 		}
 		gitArgs = []string{"revert", "--no-edit", baseRef}
 	case "reset":
@@ -297,10 +298,10 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		case "soft", "mixed":
 		case "hard":
 			if !confirm && RequireConfirmOrWarn(ctx, "git_manage(reset --hard)") {
-				return errorResultWithCode(ErrCodeConfirmRequired, "git reset --hard requires confirm=true (Tier C)")
+				return errorResultWithCode(toolspec.ErrCodeConfirmRequired, "git reset --hard requires confirm=true (Tier C)")
 			}
 		default:
-			return errorResultWithCode(ErrCodeInvalidParams, "unsupported reset mode %q (expected soft, mixed, or hard)", mode)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported reset mode %q (expected soft, mixed, or hard)", mode)
 		}
 		gitArgs = []string{"reset", "--" + mode}
 		if baseRef != "" {
@@ -308,7 +309,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		}
 	case "tag_create":
 		if !isSafeLocalTagName(tag) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid tag name %q", tag)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid tag name %q", tag)
 		}
 		if msg := strings.TrimSpace(message); msg != "" {
 			gitArgs = []string{"tag", "-a", tag, "-m", msg}
@@ -320,7 +321,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		}
 	case "tag_delete":
 		if !isSafeLocalTagName(tag) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid tag name %q", tag)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid tag name %q", tag)
 		}
 		gitArgs = []string{"tag", "-d", "--", tag}
 	case "fetch":
@@ -343,9 +344,9 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		if msg == "" {
 			msg = runErr.Error()
 		}
-		code := ErrCodeGitActionDenied
+		code := toolspec.ErrCodeGitActionDenied
 		if errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
-			code = ErrCodeCmdTimeout
+			code = toolspec.ErrCodeCmdTimeout
 		}
 		return errorResultWithCode(code, "git_manage(%s) failed: %s", action, msg)
 	}
@@ -406,7 +407,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		}
 		resp["branches"] = branches
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action: "git_manage_" + action,
 		Engine: "git",
 	})

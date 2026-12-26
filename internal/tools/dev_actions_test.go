@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
-func newTestSemanticExecutor(t *testing.T, caps CapabilityPolicy, custom []CustomCommandSpec) (*Executor, string, string) {
+func newTestSemanticExecutor(t *testing.T, caps toolspec.CapabilityPolicy, custom []CustomCommandSpec) (*Executor, string, string) {
 	t.Helper()
 	reg := workspace.NewRegistry()
 	now := time.Now().UTC()
@@ -45,7 +46,7 @@ func newTestSemanticExecutor(t *testing.T, caps CapabilityPolicy, custom []Custo
 }
 
 func TestInspectFileActionsAndSecurity(t *testing.T) {
-	execSvc, wsDir, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, nil)
+	execSvc, wsDir, _ := newTestSemanticExecutor(t, toolspec.CapabilityPolicy{}, nil)
 	sample := "alpha beta\ngamma delta\n"
 	if err := os.WriteFile(filepath.Join(wsDir, "a.txt"), []byte(sample), 0o600); err != nil {
 		t.Fatal(err)
@@ -124,13 +125,13 @@ func TestInspectFileActionsAndSecurity(t *testing.T) {
 	secRes := execSvc.Execute(context.Background(), "inspect_file", map[string]any{
 		"workspace_id": "ws_dev", "action": "stat", "path": ".env",
 	}, workspace.ModeRead)
-	if !secRes.IsError || secRes.Telemetry.ErrorCode != ErrCodeSensitivePath {
+	if !secRes.IsError || secRes.Telemetry.ErrorCode != toolspec.ErrCodeSensitivePath {
 		t.Fatalf("expected E_SENSITIVE_PATH, got %+v", secRes)
 	}
 }
 
 func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
-	execSvc, wsDir, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, []CustomCommandSpec{
+	execSvc, wsDir, _ := newTestSemanticExecutor(t, toolspec.CapabilityPolicy{}, []CustomCommandSpec{
 		{Name: "custom-lint", Categories: []CommandCategory{CategoryCheck}, RiskTier: "B"},
 	})
 	if err := os.WriteFile(filepath.Join(wsDir, "justfile"), []byte("check:\n\t@echo ok\n"), 0o600); err != nil {
@@ -144,7 +145,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 	legacyRes := execSvc.Execute(context.Background(), "run_command", map[string]any{
 		"workspace_id": "ws_dev", "argv": []string{"go", "version"},
 	}, workspace.ModeExec)
-	if !legacyRes.IsError || legacyRes.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	if !legacyRes.IsError || legacyRes.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
 		t.Fatalf("expected E_UNKNOWN_TOOL for disabled run_command, got %+v", legacyRes)
 	}
 
@@ -161,7 +162,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 			args["name"] = "custom-lint"
 		}
 		res := execSvc.Execute(context.Background(), toolName, args, workspace.ModeExec)
-		if !res.IsError || res.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 			t.Fatalf("%s on immutable baseline = %+v, want E_BASELINE_IMMUTABLE", toolName, res)
 		}
 	}
@@ -170,7 +171,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 	catErr := execSvc.Execute(context.Background(), "run_check", map[string]any{
 		"workspace_id": "ws_dev", "tool": "jq",
 	}, workspace.ModeExec)
-	if !catErr.IsError || catErr.Telemetry.ErrorCode != ErrCodeCategoryDenied {
+	if !catErr.IsError || catErr.Telemetry.ErrorCode != toolspec.ErrCodeCategoryDenied {
 		t.Fatalf("run_check(tool=jq) = %+v, want E_CATEGORY_DENIED", catErr)
 	}
 
@@ -186,7 +187,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 		{"generic_eq_target", map[string]any{"workspace_id": "ws_dev", "tool": "go", "targets": []any{"GOFLAGS=evil"}}},
 	} {
 		r := execSvc.Execute(context.Background(), "run_check", tc.args, workspace.ModeExec)
-		if !r.IsError || r.Telemetry.ErrorCode != ErrCodeInvalidParams || !strings.Contains(r.Text, "run_recipe") {
+		if !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams || !strings.Contains(r.Text, "run_recipe") {
 			t.Fatalf("run_check(%s) = %+v, want E_INVALID_PARAMS mentioning run_recipe", tc.name, r)
 		}
 	}
@@ -195,13 +196,13 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 	badRecipe := execSvc.Execute(context.Background(), "run_recipe", map[string]any{
 		"workspace_id": "ws_dev", "runner": "just", "recipe": "not-declared",
 	}, workspace.ModeExec)
-	if !badRecipe.IsError || badRecipe.Telemetry.ErrorCode != ErrCodeRecipeNotFound {
+	if !badRecipe.IsError || badRecipe.Telemetry.ErrorCode != toolspec.ErrCodeRecipeNotFound {
 		t.Fatalf("undeclared recipe = %+v, want E_RECIPE_NOT_FOUND", badRecipe)
 	}
 	flagRecipe := execSvc.Execute(context.Background(), "run_recipe", map[string]any{
 		"workspace_id": "ws_dev", "runner": "just", "recipe": "--eval",
 	}, workspace.ModeExec)
-	if !flagRecipe.IsError || flagRecipe.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !flagRecipe.IsError || flagRecipe.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("flag-like recipe = %+v, want E_INVALID_PARAMS", flagRecipe)
 	}
 
@@ -219,7 +220,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 		{"format_code", map[string]any{"workspace_id": "ws_dev", "tool": "gofmt", "paths": []any{"-w"}}},
 	} {
 		r := execSvc.Execute(context.Background(), tc.tool, tc.args, workspace.ModeExec)
-		if !r.IsError || r.Telemetry.ErrorCode != ErrCodeInvalidParams {
+		if !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 			t.Fatalf("%s(%v) = %+v, want E_INVALID_PARAMS", tc.tool, tc.args, r)
 		}
 	}
@@ -237,7 +238,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 	badCustom := execSvc.Execute(context.Background(), "run_custom", map[string]any{
 		"workspace_id": "ws_dev", "name": "bash",
 	}, workspace.ModeExec)
-	if !badCustom.IsError || badCustom.Telemetry.ErrorCode != ErrCodeCustomCmdNotFound {
+	if !badCustom.IsError || badCustom.Telemetry.ErrorCode != toolspec.ErrCodeCustomCmdNotFound {
 		t.Fatalf("unregistered custom cmd = %+v, want E_CUSTOM_CMD_NOT_FOUND", badCustom)
 	}
 
@@ -251,7 +252,7 @@ func TestLegacyRunCommandHiddenAndSemanticGuards(t *testing.T) {
 }
 
 func TestTaskCancelIsolationAndAction(t *testing.T) {
-	execSvc, _, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, nil)
+	execSvc, _, _ := newTestSemanticExecutor(t, toolspec.CapabilityPolicy{}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	task, busyID, err := execSvc.tasks.Reserve("ws_dev", []string{"go", "test", "./..."}, cancel)
 	if err != nil || busyID != "" {
@@ -262,7 +263,7 @@ func TestTaskCancelIsolationAndAction(t *testing.T) {
 	cross := execSvc.Execute(context.Background(), "task_cancel", map[string]any{
 		"workspace_id": "ws_base", "task_id": task.id, "runner": "local",
 	}, workspace.ModeExec)
-	if !cross.IsError || cross.Telemetry.ErrorCode != ErrCodeNotFound {
+	if !cross.IsError || cross.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 		t.Fatalf("cross-workspace task_cancel = %+v, want E_NOT_FOUND", cross)
 	}
 

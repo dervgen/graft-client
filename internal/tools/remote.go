@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -43,30 +44,30 @@ type colabArtifactCleaner interface {
 	CleanupColabRunArtifacts(ctx context.Context, leaseID, runID string)
 }
 
-func classifyRemoteRunnerErr(err error) ErrorCode {
+func classifyRemoteRunnerErr(err error) toolspec.ErrorCode {
 	switch {
 	case errors.Is(err, remoterun.ErrUnavailable):
-		return ErrCodeRemoteUnavailable
+		return toolspec.ErrCodeRemoteUnavailable
 	case errors.Is(err, remoterun.ErrConfirmRequired):
-		return ErrCodeConfirmRequired
+		return toolspec.ErrCodeConfirmRequired
 	case errors.Is(err, remoterun.ErrQuotaExceeded):
-		return ErrCodeQuotaExceeded
+		return toolspec.ErrCodeQuotaExceeded
 	case errors.Is(err, remoterun.ErrForbidden):
-		return ErrCodeCmdAllowlist
+		return toolspec.ErrCodeCmdAllowlist
 	case errors.Is(err, remoterun.ErrNotFound):
-		return ErrCodeNotFound
+		return toolspec.ErrCodeNotFound
 	case errors.Is(err, remoterun.ErrBusy):
-		return ErrCodeBusyTask
+		return toolspec.ErrCodeBusyTask
 	case errors.Is(err, remoterun.ErrInvalidInput), errors.Is(err, remoterun.ErrMasterKeyRequired):
-		return ErrCodeInvalidParams
+		return toolspec.ErrCodeInvalidParams
 	default:
-		return ErrCodeInternal
+		return toolspec.ErrCodeInternal
 	}
 }
 
 func (e *Executor) execSSHListTargets(_ context.Context) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
 	}
 	targets, keySource := e.cfg.RemoteRunner.ListSSHTargets()
 	payload := map[string]any{
@@ -79,7 +80,7 @@ func (e *Executor) execSSHListTargets(_ context.Context) CallResult {
 	if len(targets) == 0 {
 		payload["hint"] = "No SSH targets registered yet; ask an operator to add targets (with Headscale/host IP and encrypted Ed25519 key) in Console -> SSH & Colab."
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action: "ssh_list_targets",
 		Engine: "ssh",
 	})
@@ -87,7 +88,7 @@ func (e *Executor) execSSHListTargets(_ context.Context) CallResult {
 
 func (e *Executor) execSSHRunTask(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
 	}
 	category := strings.ToLower(strings.TrimSpace(optionalString(args, "category", "")))
 	var cmdCat CommandCategory
@@ -101,11 +102,11 @@ func (e *Executor) execSSHRunTask(ctx context.Context, args map[string]any, ceil
 	case "diag":
 		cmdCat = CategoryDiag
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"category\" must be test, build, check, or diag")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"category\" must be test, build, check, or diag")
 	}
 	argv, err := parseArgv(args["argv"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
 	targetID := strings.TrimSpace(optionalString(args, "target_id", ""))
@@ -136,7 +137,7 @@ func (e *Executor) execSSHRunTask(ctx context.Context, args map[string]any, ceil
 
 func (e *Executor) execSSHTool(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "SSH runner support is unavailable on this server")
 	}
 	action := strings.TrimSpace(optionalString(args, "action", "run"))
 	if action == "" {
@@ -174,7 +175,7 @@ func (e *Executor) execSSHTool(ctx context.Context, args map[string]any, ceiling
 			return t, true
 		})
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported ssh_exec action %q: expected run, status, or kill", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported ssh_exec action %q: expected run, status, or kill", action)
 	}
 	res.Telemetry.Action = "ssh_" + action
 	if res.Telemetry.Engine == "" {
@@ -186,7 +187,7 @@ func (e *Executor) execSSHTool(ctx context.Context, args map[string]any, ceiling
 func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	argv, err := parseArgv(args["argv"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	tgt, err := e.cfg.RemoteRunner.ValidateSSHExec(targetID, argv)
 	if err != nil {
@@ -205,7 +206,7 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 	if rawSync, exists := args["sync"]; exists && rawSync != nil {
 		b, ok := rawSync.(bool)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"sync\" must be a boolean")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"sync\" must be a boolean")
 		}
 		syncEnabled = b
 	}
@@ -227,7 +228,7 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 		if e.leases != nil {
 			if _, leaseErr := e.leases.CheckAccessWithHandle(snap.ID, SessionOwnerFromContext(ctx), optionalString(args, "lease_handle", "")); leaseErr != nil {
 				taskCancel()
-				return errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error())
+				return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", leaseErr.Error())
 			}
 		}
 		depIDs := syncSourceDepIDs(sources)
@@ -235,13 +236,13 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 		if _, gErr := e.cfg.Registry.Get(snap.ID); gErr != nil {
 			unlockWS()
 			taskCancel()
-			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
 		}
 		for _, dID := range depIDs {
 			if _, dErr := e.cfg.Registry.Get(dID); dErr != nil {
 				unlockWS()
 				taskCancel()
-				return errorResultWithCode(classifyWorkspaceOrPathError(dErr), "read-only dependency workspace %q unavailable: %s", dID, dErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(dErr), "read-only dependency workspace %q unavailable: %s", dID, dErr.Error())
 			}
 		}
 		task, busyID, busyTask, resErr = e.tasks.reserveWithConflictAndDeps(taskKey, snap.ID, depIDs, argv, taskCancel, true)
@@ -263,14 +264,14 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 	}
 	if resErr != nil {
 		taskCancel()
-		return errorResultWithCode(ErrCodeInternal, "reserve ssh task failed: %v", resErr)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "reserve ssh task failed: %v", resErr)
 	}
 	if busyID != "" {
 		taskCancel()
 		if snap.ID != "" {
-			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
+			return errorResultWithCode(toolspec.ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
 		}
-		return errorResultWithCode(ErrCodeBusyTask, "SSH target %q (%s) already has running task %q; poll with task_status(task_id=%q, runner='ssh') or cancel with task_cancel(task_id=%q, runner='ssh') first", tgt.ID, effectiveWSID, busyID, busyID, busyID)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "SSH target %q (%s) already has running task %q; poll with task_status(task_id=%q, runner='ssh') or cancel with task_cancel(task_id=%q, runner='ssh') first", tgt.ID, effectiveWSID, busyID, busyID, busyID)
 	}
 
 	releaseSlot, queueWaitMS, slotErrRes, ok := e.acquireRemoteExecSlot(ctx, waitSec, "ssh_exec")
@@ -359,7 +360,7 @@ func (e *Executor) execSSHRunStart(ctx context.Context, targetID, wsID string, a
 
 func (e *Executor) execColabList(_ context.Context) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
 	}
 	res := e.cfg.RemoteRunner.ListColab()
 	payload := map[string]any{
@@ -371,7 +372,7 @@ func (e *Executor) execColabList(_ context.Context) CallResult {
 	if len(res.Accounts) == 0 {
 		payload["hint"] = "No Colab accounts enrolled yet; ask an operator to add ADC credentials in Console -> SSH & Colab."
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action: "colab_list",
 		Engine: "colab",
 	})
@@ -379,24 +380,24 @@ func (e *Executor) execColabList(_ context.Context) CallResult {
 
 func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
 	}
 	fallbacks, err := parseOptionalStringSlice(args, "fallback_gpus")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
-	var snap WorkspaceSnapshot
+	var snap toolspec.WorkspaceSnapshot
 	if wsID != "" {
 		if e.cfg.Registry == nil {
-			return errorResultWithCode(ErrCodeWSNotFound, "workspace registry unavailable for %q", wsID)
+			return errorResultWithCode(toolspec.ErrCodeWSNotFound, "workspace registry unavailable for %q", wsID)
 		}
 		ws, gErr := e.cfg.Registry.Get(wsID)
 		if gErr != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
 		}
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
-		snap = WorkspaceSnapshot{
+		snap = toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,
 			Repo:          ws.Repo,
 			Branch:        ws.Branch,
@@ -405,7 +406,7 @@ func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceil
 			EffectiveMode: string(effectiveMode),
 		}
 		if !effectiveMode.Allows(workspace.ModeExec) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow colab_apply", ws.ID, ws.Mode)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow colab_apply", ws.ID, ws.Mode)
 		}
 		e.cfg.Registry.Touch(ws.ID)
 	}
@@ -444,7 +445,7 @@ func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceil
 		"lease":    lease,
 		"lease_id": lease.ID,
 		"note":     fmt.Sprintf("Colab VM %s (%s) leased until %s; call colab_run_task(lease_id=%q, category=..., argv=...) and ALWAYS call colab_release(lease_id=%q) when finished.", lease.SessionName, lease.Accelerator, lease.ExpiresAt.Format(time.RFC3339), lease.ID, lease.ID),
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Workspace: snap,
 		Action:    "colab_apply",
 		Engine:    "colab",
@@ -453,17 +454,17 @@ func (e *Executor) execColabApply(ctx context.Context, args map[string]any, ceil
 
 func (e *Executor) execColabRelease(ctx context.Context, args map[string]any) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
 	}
 	leaseID, err := requiredString(args, "lease_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	res, err := e.cfg.RemoteRunner.ReleaseColabLease(ctx, leaseID)
 	if err != nil {
 		return errorResultWithCode(classifyRemoteRunnerErr(err), "%s", err.Error())
 	}
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "colab_release",
 		Engine: "colab",
 	})
@@ -471,7 +472,7 @@ func (e *Executor) execColabRelease(ctx context.Context, args map[string]any) Ca
 
 func (e *Executor) execColabRunTask(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
 	}
 	category := strings.ToLower(strings.TrimSpace(optionalString(args, "category", "")))
 	var cmdCat CommandCategory
@@ -485,11 +486,11 @@ func (e *Executor) execColabRunTask(ctx context.Context, args map[string]any, ce
 	case "gpu_diag":
 		cmdCat = CategoryDiag
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"category\" must be test, build, check, or gpu_diag")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"category\" must be test, build, check, or gpu_diag")
 	}
 	argv, err := parseArgv(args["argv"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	leaseID := strings.TrimSpace(optionalString(args, "lease_id", ""))
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
@@ -520,7 +521,7 @@ func (e *Executor) execColabRunTask(ctx context.Context, args map[string]any, ce
 
 func (e *Executor) execColabExecTool(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if e.cfg.RemoteRunner == nil {
-		return errorResultWithCode(ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
+		return errorResultWithCode(toolspec.ErrCodeRemoteUnavailable, "Colab runner support is unavailable on this server")
 	}
 	action := strings.TrimSpace(optionalString(args, "action", "run"))
 	if action == "" {
@@ -558,7 +559,7 @@ func (e *Executor) execColabExecTool(ctx context.Context, args map[string]any, c
 			return t, true
 		})
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported colab_exec action %q: expected run, status, or kill", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported colab_exec action %q: expected run, status, or kill", action)
 	}
 	res.Telemetry.Action = "colab_" + action
 	if res.Telemetry.Engine == "" {
@@ -569,11 +570,11 @@ func (e *Executor) execColabExecTool(ctx context.Context, args map[string]any, c
 
 func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if leaseID == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"lease_id\" is required for action='run'")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"lease_id\" is required for action='run'")
 	}
 	argv, err := parseArgv(args["argv"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if err := remoterun.ValidateRemoteCommandArgv(argv, nil); err != nil {
 		return errorResultWithCode(classifyRemoteRunnerErr(err), "%s", err.Error())
@@ -592,14 +593,14 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 	if rawPy, exists := args["python_env"]; exists && rawPy != nil {
 		s, ok := rawPy.(string)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"python_env\" must be a string")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"python_env\" must be a string")
 		}
 		pythonEnv = strings.ToLower(strings.TrimSpace(s))
 	}
 	switch pythonEnv {
 	case "", "auto", "venv312", "system":
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid python_env %q (expected auto, venv312, or system)", pythonEnv)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid python_env %q (expected auto, venv312, or system)", pythonEnv)
 	}
 	waitSec, timeoutSec := e.resolveWaitAndTimeout(args, 300, hardRemoteCmdMaxSeconds)
 	if waitSec > maxRemoteSyncWaitSeconds {
@@ -618,7 +619,7 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 		if e.leases != nil {
 			if _, leaseErr := e.leases.CheckAccessWithHandle(snap.ID, SessionOwnerFromContext(ctx), optionalString(args, "lease_handle", "")); leaseErr != nil {
 				taskCancel()
-				return errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error())
+				return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", leaseErr.Error())
 			}
 		}
 		depIDs := syncSourceDepIDs(sources)
@@ -626,13 +627,13 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 		if _, gErr := e.cfg.Registry.Get(snap.ID); gErr != nil {
 			unlockWS()
 			taskCancel()
-			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
 		}
 		for _, dID := range depIDs {
 			if _, dErr := e.cfg.Registry.Get(dID); dErr != nil {
 				unlockWS()
 				taskCancel()
-				return errorResultWithCode(classifyWorkspaceOrPathError(dErr), "read-only dependency workspace %q unavailable: %s", dID, dErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(dErr), "read-only dependency workspace %q unavailable: %s", dID, dErr.Error())
 			}
 		}
 		task, busyID, busyTask, resErr = e.tasks.reserveWithConflictAndDeps(taskKey, snap.ID, depIDs, argv, taskCancel, true)
@@ -654,14 +655,14 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 	}
 	if resErr != nil {
 		taskCancel()
-		return errorResultWithCode(ErrCodeInternal, "reserve colab task failed: %v", resErr)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "reserve colab task failed: %v", resErr)
 	}
 	if busyID != "" {
 		taskCancel()
 		if snap.ID != "" {
-			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
+			return errorResultWithCode(toolspec.ErrCodeBusyTask, "%s", busyTaskMessage(snap.ID, busyID, busyTask))
 		}
-		return errorResultWithCode(ErrCodeBusyTask, "Colab lease %q already has running task %q; poll with task_status(task_id=%q, runner='colab') or cancel with task_cancel(task_id=%q, runner='colab') first", leaseID, busyID, busyID, busyID)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "Colab lease %q already has running task %q; poll with task_status(task_id=%q, runner='colab') or cancel with task_cancel(task_id=%q, runner='colab') first", leaseID, busyID, busyID, busyID)
 	}
 
 	releaseSlot, queueWaitMS, slotErrRes, ok := e.acquireRemoteExecSlot(ctx, waitSec, "colab_exec")
@@ -753,21 +754,21 @@ func (e *Executor) execColabRunStart(ctx context.Context, leaseID, wsID string, 
 	return res
 }
 
-func (e *Executor) prepareRemoteSources(wsID string, args map[string]any, ceiling workspace.PermissionMode) (sources []remoterun.SyncSource, multiRepo bool, primaryMount string, resolvedWSID string, snap WorkspaceSnapshot, errRes CallResult, ok bool) {
+func (e *Executor) prepareRemoteSources(wsID string, args map[string]any, ceiling workspace.PermissionMode) (sources []remoterun.SyncSource, multiRepo bool, primaryMount string, resolvedWSID string, snap toolspec.WorkspaceSnapshot, errRes CallResult, ok bool) {
 	trimmedID := strings.TrimSpace(wsID)
 	if trimmedID == "" {
 		if rawDeps, exists := args["ro_deps"]; exists && rawDeps != nil {
-			return nil, false, "", "", WorkspaceSnapshot{}, errorResultWithCode(ErrCodeInvalidParams, "ro_deps requires workspace_id"), false
+			return nil, false, "", "", toolspec.WorkspaceSnapshot{}, errorResultWithCode(toolspec.ErrCodeInvalidParams, "ro_deps requires workspace_id"), false
 		}
-		return nil, false, "", "", WorkspaceSnapshot{}, CallResult{}, true
+		return nil, false, "", "", toolspec.WorkspaceSnapshot{}, CallResult{}, true
 	}
 
 	ws, err := e.cfg.Registry.Get(trimmedID)
 	if err != nil {
-		return nil, false, "", "", WorkspaceSnapshot{}, errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error()), false
+		return nil, false, "", "", toolspec.WorkspaceSnapshot{}, errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error()), false
 	}
 	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
-	snap = WorkspaceSnapshot{
+	snap = toolspec.WorkspaceSnapshot{
 		ID:            ws.ID,
 		Repo:          ws.Repo,
 		Branch:        ws.Branch,
@@ -776,7 +777,7 @@ func (e *Executor) prepareRemoteSources(wsID string, args map[string]any, ceilin
 		EffectiveMode: string(effectiveMode),
 	}
 	if !effectiveMode.Allows(workspace.ModeExec) {
-		return nil, false, "", "", snap, errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow remote exec", ws.ID, ws.Mode), false
+		return nil, false, "", "", snap, errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow remote exec", ws.ID, ws.Mode), false
 	}
 
 	roDeps, pMount, depCode, depErr := e.resolveReadOnlyDeps(ws, args)

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -85,7 +86,7 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 
 	// 1. Read-only caller is denied write-level workdir mutations.
 	denied := exec.Execute(context.Background(), "create_workdir", map[string]any{"purpose": "test"}, workspace.ModeRead)
-	if !denied.IsError || denied.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !denied.IsError || denied.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected ErrCodeModeDenied for read ceiling, got %+v", denied.Telemetry)
 	}
 
@@ -154,9 +155,9 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 	}
 
 	// 4. Bridge errors preserve RFC-0026 ErrorCode.
-	stub.nextErr = &WorkdirToolError{Code: ErrCodeWorktreeDirty, Msg: "dirty files"}
+	stub.nextErr = &WorkdirToolError{Code: toolspec.ErrCodeWorktreeDirty, Msg: "dirty files"}
 	dirtyRes := exec.Execute(ctx, "delete_workdir", map[string]any{"workdir_id": "wd_test_1"}, workspace.ModeWrite)
-	if !dirtyRes.IsError || dirtyRes.Telemetry.ErrorCode != ErrCodeWorktreeDirty {
+	if !dirtyRes.IsError || dirtyRes.Telemetry.ErrorCode != toolspec.ErrCodeWorktreeDirty {
 		t.Fatalf("expected ErrCodeWorktreeDirty, got %+v", dirtyRes.Telemetry)
 	}
 
@@ -201,13 +202,13 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("register workspace: %v", err)
 	}
-	stub.accessErr = &WorkdirToolError{Code: ErrCodeSessionMismatch, Msg: "owned by another session"}
-	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_foreign"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	stub.accessErr = &WorkdirToolError{Code: toolspec.ErrCodeSessionMismatch, Msg: "owned by another session"}
+	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_foreign"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH from reserveRunCommandTask, got ok=%v res=%+v", ok, errRes.Telemetry)
 	}
 	stub.accessErr = nil
-	stub.resolveErr = &WorkdirToolError{Code: ErrCodeWorkdirNotFound, Msg: "workdir missing"}
-	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_missing"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != ErrCodeWorkdirNotFound {
+	stub.resolveErr = &WorkdirToolError{Code: toolspec.ErrCodeWorkdirNotFound, Msg: "workdir missing"}
+	if _, errRes, ok := exec.reserveRunCommandTask(ctx, "ws_wd_exec", map[string]any{"workdir_id": "wd_missing"}, []string{"echo", "hi"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second)); ok || !errRes.IsError || errRes.Telemetry.ErrorCode != toolspec.ErrCodeWorkdirNotFound {
 		t.Fatalf("expected E_WORKDIR_NOT_FOUND from reserveRunCommandTask, got ok=%v res=%+v", ok, errRes.Telemetry)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -76,7 +77,7 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 		"workspace_id": "ws_exec_b",
 		"task_id":      localID,
 	}, workspace.ModeExec)
-	if !cross.IsError || cross.Telemetry.ErrorCode != ErrCodeNotFound {
+	if !cross.IsError || cross.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 		t.Fatalf("expected E_NOT_FOUND for cross-workspace poll, got %+v", cross)
 	}
 
@@ -84,13 +85,13 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 	if readToken := execSvc.Execute(context.Background(), "task_status", map[string]any{
 		"workspace_id": "ws_exec_a",
 		"task_id":      localID,
-	}, workspace.ModeRead); !readToken.IsError || readToken.Telemetry.ErrorCode != ErrCodeModeDenied {
+	}, workspace.ModeRead); !readToken.IsError || readToken.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED for read token, got %+v", readToken)
 	}
 	if writeWS := execSvc.Execute(context.Background(), "task_status", map[string]any{
 		"workspace_id": "ws_write_only",
 		"task_id":      localID,
-	}, workspace.ModeExec); !writeWS.IsError || writeWS.Telemetry.ErrorCode != ErrCodeModeDenied {
+	}, workspace.ModeExec); !writeWS.IsError || writeWS.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED for write workspace, got %+v", writeWS)
 	}
 
@@ -107,12 +108,12 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 		"workspace_id": "ws_base_exec",
 		"task_id":      sshWSID,
 		"runner":       "colab",
-	}, workspace.ModeExec); !wrongRunner.IsError || wrongRunner.Telemetry.ErrorCode != ErrCodeNotFound {
+	}, workspace.ModeExec); !wrongRunner.IsError || wrongRunner.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 		t.Fatalf("expected E_NOT_FOUND for mismatched runner filter, got %+v", wrongRunner)
 	}
 	if missingWS := execSvc.Execute(context.Background(), "task_status", map[string]any{
 		"task_id": sshWSID,
-	}, workspace.ModeExec); !missingWS.IsError || missingWS.Telemetry.ErrorCode != ErrCodeNotFound {
+	}, workspace.ModeExec); !missingWS.IsError || missingWS.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 		t.Fatalf("expected E_NOT_FOUND when omitting workspace_id for workspace-bound ssh task, got %+v", missingWS)
 	}
 
@@ -126,7 +127,7 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 	if wrongWS := execSvc.Execute(context.Background(), "task_status", map[string]any{
 		"workspace_id": "ws_exec_a",
 		"task_id":      colabStandaloneID,
-	}, workspace.ModeExec); !wrongWS.IsError || wrongWS.Telemetry.ErrorCode != ErrCodeNotFound {
+	}, workspace.ModeExec); !wrongWS.IsError || wrongWS.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 		t.Fatalf("expected E_NOT_FOUND when passing workspace_id for standalone colab task, got %+v", wrongWS)
 	}
 
@@ -137,7 +138,7 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 		{"workspace_id": "ws_exec_a", "task_id": localID, "offset_bytes": -1},
 	} {
 		res := execSvc.Execute(context.Background(), "task_status", bad, workspace.ModeExec)
-		if !res.IsError || res.Telemetry.ErrorCode != ErrCodeInvalidParams {
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 			t.Fatalf("args=%v expected E_INVALID_PARAMS, got %+v", bad, res)
 		}
 	}
@@ -146,7 +147,7 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 	if unknown := execSvc.Execute(context.Background(), "task_status", map[string]any{
 		"workspace_id": "ws_exec_a",
 		"task_id":      "task_does_not_exist",
-	}, workspace.ModeExec); !unknown.IsError || unknown.Telemetry.ErrorCode != ErrCodeNotFound {
+	}, workspace.ModeExec); !unknown.IsError || unknown.Telemetry.ErrorCode != toolspec.ErrCodeNotFound {
 		t.Fatalf("expected E_NOT_FOUND for unknown task_id, got %+v", unknown)
 	}
 	eofRes := execSvc.Execute(context.Background(), "task_status", map[string]any{
@@ -178,7 +179,7 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 		"workspace_id": "ws_exec_a",
 		"task_id":      failTask.id,
 	}, workspace.ModeExec)
-	if !failRes.IsError || failRes.Telemetry.ErrorCode != ErrCodeCmdNonZeroExit {
+	if !failRes.IsError || failRes.Telemetry.ErrorCode != toolspec.ErrCodeCmdNonZeroExit {
 		t.Fatalf("expected E_CMD_NONZERO_EXIT for failed task, got %+v", failRes)
 	}
 	if !strings.Contains(failRes.Text, "error_summary") {
@@ -192,15 +193,15 @@ func TestTaskStatusToolIsolationPagingAndRunners(t *testing.T) {
 	if err != nil || busyID != "" {
 		t.Fatalf("reserve running task: busy=%q err=%v", busyID, err)
 	}
-	localMsg := taskStatusResult("ws_exec_a", runTask, runTask.snapshot(), true, -1, maxTaskOutputPageLen, "run_command", "").Text
+	localMsg := taskStatusResultRedacted("ws_exec_a", runTask, runTask.snapshot(), true, -1, maxTaskOutputPageLen, "run_command", "", nil).Text
 	if !strings.Contains(localMsg, `task_status(workspace_id=\"ws_exec_a\", task_id=\"`+runTask.id+`\")`) {
 		t.Fatalf("local detached hint missing workspace_id/task_id: %s", localMsg)
 	}
-	sshMsg := taskStatusResult("ws_base_exec", &commandTask{sourceWSID: "ws_base_exec", outBuf: newTaskOutputBuffer()}, taskSnapshot{ID: sshWSID, Status: taskStatusRunning}, true, -1, maxTaskOutputPageLen, "ssh_exec", "").Text
+	sshMsg := taskStatusResultRedacted("ws_base_exec", &commandTask{sourceWSID: "ws_base_exec", outBuf: newTaskOutputBuffer()}, taskSnapshot{ID: sshWSID, Status: taskStatusRunning}, true, -1, maxTaskOutputPageLen, "ssh_exec", "", nil).Text
 	if !strings.Contains(sshMsg, `runner='ssh'`) || !strings.Contains(sshMsg, `workspace_id=\"ws_base_exec\"`) {
 		t.Fatalf("ssh detached hint missing workspace_id/runner: %s", sshMsg)
 	}
-	standaloneMsg := taskStatusResult("standalone", &commandTask{sourceWSID: "", outBuf: newTaskOutputBuffer()}, taskSnapshot{ID: colabStandaloneID, Status: taskStatusRunning}, true, -1, maxTaskOutputPageLen, "colab_exec", "").Text
+	standaloneMsg := taskStatusResultRedacted("standalone", &commandTask{sourceWSID: "", outBuf: newTaskOutputBuffer()}, taskSnapshot{ID: colabStandaloneID, Status: taskStatusRunning}, true, -1, maxTaskOutputPageLen, "colab_exec", "", nil).Text
 	if !strings.Contains(standaloneMsg, `runner='colab'`) || strings.Contains(standaloneMsg, `workspace_id=`) {
 		t.Fatalf("standalone colab detached hint unexpected: %s", standaloneMsg)
 	}

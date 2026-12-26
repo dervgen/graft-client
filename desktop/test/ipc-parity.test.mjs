@@ -8,8 +8,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(desktopDir, "..");
 
-test("every IPC route in electron/main.ts matches a registered LocalAPIServer route", () => {
-  const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+function readElectronSources() {
+  const electronDir = path.join(desktopDir, "electron");
+  return fs
+    .readdirSync(electronDir)
+    .filter((f) => f.endsWith(".ts") && f !== "preload.ts")
+    .sort()
+    .map((f) => fs.readFileSync(path.join(electronDir, f), "utf8"))
+    .join("\n");
+}
+
+test("every IPC route in electron main modules matches a registered LocalAPIServer route", () => {
+  const electronTS = readElectronSources();
   const goAPI = fs.readFileSync(path.join(repoRoot, "internal/agent/local_api.go"), "utf8");
 
   const registered = new Set();
@@ -31,8 +41,8 @@ test("every IPC route in electron/main.ts matches a registered LocalAPIServer ro
   assert.ok(registered.has("POST /local/v1/tunnel/start"), "local_api.go must register POST /local/v1/tunnel/start");
   assert.ok(registered.has("POST /local/v1/tunnel/stop"), "local_api.go must register POST /local/v1/tunnel/stop");
 
-  const calls = [...mainTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
-  assert.ok(calls.length >= 15, `expected at least 15 local API calls in main.ts, found ${calls.length}`);
+  const calls = [...electronTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
+  assert.ok(calls.length >= 15, `expected at least 15 local API calls in electron modules, found ${calls.length}`);
   for (const c of calls) {
     const method = c[1];
     const rawRoute = c[2].replace(/\$\{[^}]*\?.*$/, "").split("?")[0].trim();
@@ -40,13 +50,13 @@ test("every IPC route in electron/main.ts matches a registered LocalAPIServer ro
     assert.ok(registered.has(`${method} ${normalized}`), `IPC route ${method} ${normalized} missing from local_api.go`);
   }
 
-  assert.ok(mainTS.includes("/local/v1/shutdown"), "before-quit must invoke POST /local/v1/shutdown for WAL flush");
+  assert.ok(electronTS.includes("/local/v1/shutdown"), "before-quit must invoke POST /local/v1/shutdown for WAL flush");
 });
 
-test("preload.ts exposes every ipcMain.handle channel in main.ts", () => {
-  const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+test("preload.ts exposes every ipcMain.handle channel in electron main modules", () => {
+  const electronTS = readElectronSources();
   const preloadTS = fs.readFileSync(path.join(desktopDir, "electron/preload.ts"), "utf8");
-  const handled = [...mainTS.matchAll(/(?:ipcMain\.handle|handleIPC)\(\s*"(graft:[^"]+)"/g)].map((m) => m[1]);
+  const handled = [...electronTS.matchAll(/(?:ipcMain\.handle|handleIPC)\(\s*"(graft:[^"]+)"/g)].map((m) => m[1]);
   assert.ok(handled.length >= 15, `expected >= 15 IPC handlers, found ${handled.length}`);
   for (const ch of handled) {
     assert.ok(preloadTS.includes(`"${ch}"`), `preload.ts must expose IPC channel ${ch}`);
@@ -55,12 +65,13 @@ test("preload.ts exposes every ipcMain.handle channel in main.ts", () => {
 
 test("electron security hardening flags, shutdown cleanup, and audit table styles remain intact", () => {
   const mainTS = fs.readFileSync(path.join(desktopDir, "electron/main.ts"), "utf8");
+  const bridgeTS = fs.readFileSync(path.join(desktopDir, "electron/daemon-bridge.ts"), "utf8");
   assert.ok(mainTS.includes("contextIsolation: true"));
   assert.ok(mainTS.includes("nodeIntegration: false"));
   assert.ok(mainTS.includes("sandbox: true"));
   assert.ok(mainTS.includes("proc.exitCode !== null"), "shutdownLocalAPI must guard already-exited child");
-  assert.ok(mainTS.includes('localBaseURL = ""'), "shutdownLocalAPI must clear localBaseURL");
-  assert.ok(mainTS.includes('localToken = ""'), "shutdownLocalAPI must clear localToken");
+  assert.ok(bridgeTS.includes('localBaseURL = ""'), "clearConnectionState must clear localBaseURL");
+  assert.ok(bridgeTS.includes('localToken = ""'), "clearConnectionState must clear localToken");
 
   const css = fs.readFileSync(path.join(desktopDir, "src/styles.css"), "utf8");
   assert.ok(css.includes(".table-wrap"), "styles.css must define .table-wrap for SQLite audit tables");

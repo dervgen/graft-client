@@ -5,12 +5,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
 func (e *Executor) execReviewLedger(args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if !e.cfg.Capabilities.AllowMCPFleet || e.cfg.Reviews == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "review_ledger is disabled or review store is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "review_ledger is disabled or review store is not configured")
 	}
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "list")))
 	if action == "" {
@@ -30,26 +31,26 @@ func (e *Executor) execReviewLedger(args map[string]any, ceiling workspace.Permi
 		return e.execReviewExport(args)
 	case "create":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: review_ledger(create) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: review_ledger(create) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execReviewCreate(args)
 	case "update_repo":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: review_ledger(update_repo) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: review_ledger(update_repo) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execReviewUpdateRepo(args)
 	case "upsert_finding":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: review_ledger(upsert_finding) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: review_ledger(upsert_finding) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execReviewUpsertFinding(args)
 	case "delete_finding":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: review_ledger(delete_finding) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: review_ledger(delete_finding) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execReviewDeleteFinding(args)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported review_ledger action %q", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported review_ledger action %q", action)
 	}
 }
 
@@ -69,7 +70,7 @@ func (e *Executor) liveReviewSHAs(c workspace.ReviewCampaign) map[string]string 
 func (e *Executor) execReviewList() CallResult {
 	campaigns, err := e.cfg.Reviews.List()
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "list reviews: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "list reviews: %v", err)
 	}
 	items := make([]workspace.ReviewSummary, 0, len(campaigns))
 	for _, c := range campaigns {
@@ -80,27 +81,27 @@ func (e *Executor) execReviewList() CallResult {
 	return jsonResultWithTelemetry(map[string]any{
 		"reviews": items,
 		"count":   len(items),
-	}, CallTelemetry{Action: "list", Engine: "review_store"})
+	}, toolspec.CallTelemetry{Action: "list", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewCreate(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	fleetID := strings.TrimSpace(optionalString(args, "fleet_id", ""))
 	var repos []workspace.ReviewRepoEntry
 
 	if fleetID != "" {
 		if e.cfg.Fleets == nil {
-			return errorResultWithCode(ErrCodeModeDenied, "fleet store is not configured; cannot expand fleet_id %q", fleetID)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet store is not configured; cannot expand fleet_id %q", fleetID)
 		}
 		f, fErr := e.cfg.Fleets.Get(fleetID)
 		if fErr != nil {
 			if errors.Is(fErr, workspace.ErrFleetNotFound) {
-				return errorResultWithCode(ErrCodeFleetNotFound, "%s", fErr.Error())
+				return errorResultWithCode(toolspec.ErrCodeFleetNotFound, "%s", fErr.Error())
 			}
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", fErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", fErr.Error())
 		}
 		for _, fr := range f.Repos {
 			tags := slices.Clone(fr.Tags)
@@ -125,7 +126,7 @@ func (e *Executor) execReviewCreate(args map[string]any) CallResult {
 	if rawRepos, has := args["repos"]; has && rawRepos != nil {
 		parsed, pErr := parseFleetReposArg(rawRepos)
 		if pErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", pErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", pErr.Error())
 		}
 		for _, r := range parsed {
 			entry := workspace.ReviewRepoEntry{
@@ -151,7 +152,7 @@ func (e *Executor) execReviewCreate(args map[string]any) CallResult {
 		Repos:   repos,
 	})
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -159,20 +160,20 @@ func (e *Executor) execReviewCreate(args map[string]any) CallResult {
 	return jsonResultWithTelemetry(map[string]any{
 		"created": true,
 		"review":  created,
-	}, CallTelemetry{Action: "create", Engine: "review_store"})
+	}, toolspec.CallTelemetry{Action: "create", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewGet(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	c, err := e.cfg.Reviews.Get(strings.TrimSpace(reviewID))
 	if err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	repoFilter := strings.ToLower(strings.TrimSpace(optionalString(args, "repo", "")))
 	statusFilter := strings.ToLower(strings.TrimSpace(optionalString(args, "status", "")))
@@ -205,36 +206,36 @@ func (e *Executor) execReviewGet(args map[string]any) CallResult {
 		c.Repos = filteredRepos
 		c.Findings = filteredFindings
 	}
-	return jsonResultWithTelemetry(c, CallTelemetry{Action: "get", Engine: "review_store"})
+	return jsonResultWithTelemetry(c, toolspec.CallTelemetry{Action: "get", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewSummary(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	c, err := e.cfg.Reviews.Get(strings.TrimSpace(reviewID))
 	if err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	sum := workspace.BuildReviewSummary(c, e.liveReviewSHAs(c))
-	return jsonResultWithTelemetry(sum, CallTelemetry{Action: "summary", Engine: "review_store"})
+	return jsonResultWithTelemetry(sum, toolspec.CallTelemetry{Action: "summary", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewNextBatch(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	c, err := e.cfg.Reviews.Get(strings.TrimSpace(reviewID))
 	if err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	batchSize := clampInt(optionalInt(args, "batch_size", 5), 1, 10)
 	tag := optionalString(args, "tag", "")
@@ -256,29 +257,29 @@ func (e *Executor) execReviewNextBatch(args map[string]any) CallResult {
 		"review_id": c.ID,
 		"count":     len(out),
 		"batch":     out,
-	}, CallTelemetry{Action: "next_batch", Engine: "review_store"})
+	}, toolspec.CallTelemetry{Action: "next_batch", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	repo, err := requiredString(args, "repo")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	var upd workspace.ReviewRepoUpdate
 	var wsIDVal string
 	if rawVal, exists := args["workspace_id"]; exists && rawVal != nil {
 		raw, ok := rawVal.(string)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"workspace_id\" must be a string")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"workspace_id\" must be a string")
 		}
 		if strings.TrimSpace(raw) != "" {
 			wsIDVal = strings.TrimSpace(raw)
 			if err := workspace.ValidateID(wsIDVal); err != nil {
-				return errorResultWithCode(ErrCodeInvalidParams, "invalid workspace_id: %s", err.Error())
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid workspace_id: %s", err.Error())
 			}
 			upd.WorkspaceID = &wsIDVal
 		}
@@ -302,7 +303,7 @@ func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
 	if rawTags, has := args["tags"]; has && rawTags != nil {
 		tags, tErr := parseOptionalStringSlice(args, "tags")
 		if tErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", tErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", tErr.Error())
 		}
 		upd.Tags = &tags
 	}
@@ -331,28 +332,28 @@ func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
 	updated, err := e.cfg.Reviews.UpdateRepo(strings.TrimSpace(reviewID), strings.TrimSpace(repo), upd)
 	if err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	return jsonResultWithTelemetry(map[string]any{
 		"saved":   true,
 		"summary": workspace.BuildReviewSummary(updated, e.liveReviewSHAs(updated)),
-	}, CallTelemetry{Action: "update_repo", Engine: "review_store"})
+	}, toolspec.CallTelemetry{Action: "update_repo", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewUpsertFinding(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	repo, err := requiredString(args, "repo")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	title, err := requiredString(args, "title")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	saved, err := e.cfg.Reviews.UpsertFinding(strings.TrimSpace(reviewID), workspace.ReviewFinding{
 		ID:             optionalString(args, "finding_id", ""),
@@ -370,9 +371,9 @@ func (e *Executor) execReviewUpsertFinding(args map[string]any) CallResult {
 	})
 	if err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -380,23 +381,23 @@ func (e *Executor) execReviewUpsertFinding(args map[string]any) CallResult {
 	return jsonResultWithTelemetry(map[string]any{
 		"saved":   true,
 		"finding": saved,
-	}, CallTelemetry{Action: "upsert_finding", Engine: "review_store"})
+	}, toolspec.CallTelemetry{Action: "upsert_finding", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewDeleteFinding(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	findingID, err := requiredString(args, "finding_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if err := e.cfg.Reviews.DeleteFinding(strings.TrimSpace(reviewID), strings.TrimSpace(findingID)); err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -404,20 +405,20 @@ func (e *Executor) execReviewDeleteFinding(args map[string]any) CallResult {
 	return jsonResultWithTelemetry(map[string]any{
 		"deleted":    true,
 		"finding_id": strings.TrimSpace(findingID),
-	}, CallTelemetry{Action: "delete_finding", Engine: "review_store"})
+	}, toolspec.CallTelemetry{Action: "delete_finding", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewExport(args map[string]any) CallResult {
 	reviewID, err := requiredString(args, "review_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	c, err := e.cfg.Reviews.Get(strings.TrimSpace(reviewID))
 	if err != nil {
 		if errors.Is(err, workspace.ErrReviewNotFound) {
-			return errorResultWithCode(ErrCodeReviewNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	md := workspace.RenderReviewMarkdown(c, e.liveReviewSHAs(c))
 	offset := clampInt(optionalInt(args, "offset", 0), 0, len(md))
@@ -437,7 +438,7 @@ func (e *Executor) execReviewExport(args map[string]any) CallResult {
 	if hasMore {
 		resp["next_offset"] = end
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:     "export",
 		Engine:     "review_store",
 		TotalBytes: int64(len(md)),

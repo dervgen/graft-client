@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -330,7 +331,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	strictExec, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{},
+		Capabilities:     toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:  false,
 		IsLoopbackListen: true,
 	})
@@ -363,7 +364,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 	localExec, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{},
+		Capabilities:     toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 	})
@@ -621,7 +622,7 @@ func TestIsolation(t *testing.T) {
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
 		UnsafeNoSandbox: false,
-		Capabilities:    CapabilityPolicy{},
+		Capabilities:    toolspec.CapabilityPolicy{},
 	})
 	if err != nil {
 		t.Fatal(err)

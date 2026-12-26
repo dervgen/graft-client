@@ -171,7 +171,7 @@ func TestWave5P10CheckConstraintsNullColumnsAndOrderTieBreakers(t *testing.T) {
 	if err != nil || !ok || reused.LeaseID != "gcp_tie_a" {
 		t.Fatalf("P1-10 FindReusableCloudLease tie-breaker expected gcp_tie_a, got ok=%v id=%q err=%v", ok, reused.LeaseID, err)
 	}
-	active, err := store.ListActiveCloudLeases(ctx)
+	active, err := store.ListActiveCloudLeases(ctx, now)
 	if err != nil || len(active) != 2 || active[0].LeaseID != "gcp_tie_a" || active[1].LeaseID != "gcp_tie_b" {
 		t.Fatalf("P1-10 ListActiveCloudLeases tie-breaker order mismatch: %+v err=%v", active, err)
 	}

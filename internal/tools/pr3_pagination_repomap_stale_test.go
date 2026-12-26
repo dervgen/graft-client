@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -111,7 +112,7 @@ func TestListFilesPaginationGitAndWalk(t *testing.T) {
 		"workspace_id": "ws_page",
 		"offset":       float64(-1),
 	}, workspace.ModeRead)
-	if !bad.IsError || bad.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !bad.IsError || bad.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected negative offset E_INVALID_PARAMS, got %+v", bad)
 	}
 
@@ -209,7 +210,7 @@ func TestBaselineStaleMarkersInListAndFleetOverview(t *testing.T) {
 	ex, err := NewExecutor(ExecutorConfig{
 		Registry:           reg,
 		MaxMode:            workspace.ModeRead,
-		Capabilities:       CapabilityPolicy{AllowMCPFleet: true},
+		Capabilities:       toolspec.CapabilityPolicy{AllowMCPFleet: true},
 		BaselineStaleAfter: 24 * time.Hour,
 	})
 	if err != nil {

@@ -176,6 +176,7 @@ graft-agent service install && graft-agent service status
 | 诊断与排错 | `graft-agent doctor` · `graft-agent status --verify` · `graft-agent netcheck` · `graft-agent bugreport` |
 | 本地审计与日志 | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` |
 | 凭证轮换与升级 | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
+| **本地 Action 与 Playbook（RFC-0030）** | MCP `list_actions` / `run_action` 发现与执行本机扩展、`orchestrated` 编排和 SHA-256 信任钉住的仓库脚本；本机 CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` 管理信任与校验 |
 | **22 项开源 MCP 预设**（可选，默认全关） | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>`（详见 [docs/plugins.md](docs/plugins.md)） |
 | **Chrome MV3 侧边栏**（可选） | `chrome://extensions` 加载 `extensions/graft-web-plugin`（四档确认 + 防休眠，零 RPC 拦截，详见 [README](extensions/graft-web-plugin/README.md)） |
 | **Electron 桌面端**（可选） | `cd desktop && pnpm install --frozen-lockfile && pnpm run check && pnpm run build`，随后 `graft-agent ui` |

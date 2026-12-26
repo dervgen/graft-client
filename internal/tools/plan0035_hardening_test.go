@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -47,7 +48,7 @@ func TestResolveToolWorkspaceRoot_RejectsBwrapOverlay(t *testing.T) {
 	defer ex.Close()
 
 	_, _, errRes, ok := ex.resolveToolWorkspaceRoot(context.Background(), ws, map[string]any{"workdir_id": "wd_ov"})
-	if ok || !errRes.IsError || errRes.Telemetry.ErrorCode != ErrCodeHeadImmutable {
+	if ok || !errRes.IsError || errRes.Telemetry.ErrorCode != toolspec.ErrCodeHeadImmutable {
 		t.Fatalf("expected ErrCodeHeadImmutable for bwrap_overlay mount, got ok=%v res=%+v", ok, errRes)
 	}
 }
@@ -119,7 +120,7 @@ func TestManageDeps_GoOnlinePolicyGates(t *testing.T) {
 		"ecosystem":    "go",
 		"action":       "sync_locked",
 		"offline":      false,
-	}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeModeDenied {
+	}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED on write ceiling, got %+v", r)
 	}
 
@@ -130,7 +131,7 @@ func TestManageDeps_GoOnlinePolicyGates(t *testing.T) {
 		"ecosystem":    "go",
 		"action":       "sync_locked",
 		"offline":      false,
-	}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected E_INVALID_PARAMS for loopback GRAFT_GOPROXY, got %+v", r)
 	}
 }

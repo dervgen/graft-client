@@ -36,6 +36,7 @@ type actionExecSpec struct {
 	Source         string
 	WorkspaceID    string
 	WorkDir        string
+	DataDir        string
 	RunCacheDir    string
 	ScriptSHA256   string
 	Network        string
@@ -214,6 +215,9 @@ func stageVerifiedScriptInRunCache(dataDir, shaHex string, data []byte) (scriptP
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", "", fmt.Errorf("run-cache %q must be a real non-symlink directory", cacheDir)
 		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+			return "", "", fmt.Errorf("run-cache %q permissions %04o too permissive (require 0700)", cacheDir, info.Mode().Perm())
+		}
 	} else if errors.Is(lErr, os.ErrNotExist) {
 		if mkErr := os.MkdirAll(cacheDir, 0o700); mkErr != nil {
 			return "", "", mkErr
@@ -224,6 +228,9 @@ func stageVerifiedScriptInRunCache(dataDir, shaHex string, data []byte) (scriptP
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", "", fmt.Errorf("run-cache %q must be a real non-symlink directory", cacheDir)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+			return "", "", fmt.Errorf("run-cache %q permissions %04o too permissive (require 0700)", cacheDir, info.Mode().Perm())
 		}
 	} else {
 		return "", "", lErr
@@ -397,6 +404,30 @@ func collectActionBwrapMaskedDirs(env []string) []string {
 	return dirs
 }
 
+func actionBwrapDirContains(parent, child string) bool {
+	p := strings.TrimSpace(parent)
+	c := strings.TrimSpace(child)
+	if p == "" || c == "" {
+		return false
+	}
+	if absP, err := filepath.Abs(p); err == nil {
+		p = absP
+	}
+	if absC, err := filepath.Abs(c); err == nil {
+		c = absC
+	}
+	p = filepath.Clean(p)
+	c = filepath.Clean(c)
+	if p == c {
+		return true
+	}
+	rel, err := filepath.Rel(p, c)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
 func buildActionExecCommand(ctx context.Context, spec actionExecSpec, env []string, allowUnsandboxed bool) (cmd *exec.Cmd, engine string, err error) {
 	if runtime.GOOS == "linux" && spec.Network == "offline" {
 		bwrapPath, lookErr := actionLookPath("bwrap")
@@ -413,9 +444,19 @@ func buildActionExecCommand(ctx context.Context, spec actionExecSpec, env []stri
 				"--proc", "/proc",
 				"--tmpfs", "/tmp",
 			}
-			// Mask sensitive credential/config directories before binding WorkDir and RunCacheDir
-			// so WorkDir/RunCacheDir inside ~/.graft-agent remain accessible while secrets stay hidden.
-			for _, maskDir := range collectActionBwrapMaskedDirs(env) {
+			// Mask sensitive credential/config directories and any non-default DataDir
+			// before binding WorkDir and RunCacheDir so secrets stay hidden while
+			// WorkDir and RunCacheDir remain accessible inside offline bwrap.
+			maskedDirs := collectActionBwrapMaskedDirs(env)
+			if dataDir := strings.TrimSpace(spec.DataDir); dataDir != "" {
+				cleanData := filepath.Clean(dataDir)
+				if !actionBwrapDirContains(cleanData, spec.WorkDir) && !slices.Contains(maskedDirs, cleanData) {
+					if info, statErr := os.Stat(cleanData); statErr == nil && info.IsDir() {
+						maskedDirs = append(maskedDirs, cleanData)
+					}
+				}
+			}
+			for _, maskDir := range maskedDirs {
 				bArgs = append(bArgs, "--tmpfs", maskDir)
 			}
 			if spec.WorkDir != "" {

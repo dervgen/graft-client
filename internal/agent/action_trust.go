@@ -15,6 +15,7 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/atomicfile"
 )
 
@@ -37,6 +38,7 @@ type TrustActionInput struct {
 	RepoKey            string
 	WorkspaceRoot      string
 	ActionID           string
+	Category           string
 	ScriptRelPath      string
 	Interpreter        string
 	RiskTier           string
@@ -52,6 +54,7 @@ type TrustActionInput struct {
 // bound to (workspace_root / repo_key, action_id).
 type ActionTrustStore struct {
 	onChange      func()
+	loadedInfo    os.FileInfo
 	loadedModTime time.Time
 	path          string
 	pins          []tools.ActionTrustPin
@@ -96,11 +99,18 @@ func (s *ActionTrustStore) reloadLocked() error {
 			s.loadedExists = false
 			s.loadedSize = 0
 			s.loadedModTime = time.Time{}
+			s.loadedInfo = nil
 			return nil
 		}
+		s.pins = nil
 		return fmt.Errorf("agent: stat %s: %w", trustedActionsFileName, statErr)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		s.pins = nil
+		s.loadedExists = false
+		s.loadedSize = 0
+		s.loadedModTime = time.Time{}
+		s.loadedInfo = nil
 		return fmt.Errorf("agent: %s must be a regular non-symlink file", trustedActionsFileName)
 	}
 	raw, err := atomicfile.ReadFileNoFollow(s.path, maxTrustedActionsBytes)
@@ -110,27 +120,51 @@ func (s *ActionTrustStore) reloadLocked() error {
 			s.loadedExists = false
 			s.loadedSize = 0
 			s.loadedModTime = time.Time{}
+			s.loadedInfo = nil
 			return nil
 		}
+		s.pins = nil
+		s.loadedExists = true
+		s.loadedSize = info.Size()
+		s.loadedModTime = info.ModTime()
+		_ = os.SameFile(info, info)
+		s.loadedInfo = info
 		return fmt.Errorf("agent: read %s: %w", trustedActionsFileName, err)
 	}
 	var doc TrustedActionsFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
+		// Fail closed: clear in-memory pins if trusted-actions.json is corrupted on disk.
+		s.pins = nil
+		s.loadedExists = true
+		s.loadedSize = info.Size()
+		s.loadedModTime = info.ModTime()
+		_ = os.SameFile(info, info)
+		s.loadedInfo = info
 		return fmt.Errorf("agent: parse %s: %w", trustedActionsFileName, err)
 	}
 	if doc.SchemaVersion != 0 && doc.SchemaVersion != 1 {
+		s.pins = nil
+		s.loadedExists = true
+		s.loadedSize = info.Size()
+		s.loadedModTime = info.ModTime()
+		_ = os.SameFile(info, info)
+		s.loadedInfo = info
 		return fmt.Errorf("agent: unsupported %s schema_version %d", trustedActionsFileName, doc.SchemaVersion)
 	}
 	s.pins = doc.Pins
 	s.loadedExists = true
 	s.loadedSize = info.Size()
 	s.loadedModTime = info.ModTime()
+	// Prime file identity eagerly so Windows os.SameFile captures the current file index before a future atomic rename.
+	_ = os.SameFile(info, info)
+	s.loadedInfo = info
 	return nil
 }
 
 // refreshIfChangedLocked checks os.Lstat(s.path) under s.mu and reloads via atomicfile.ReadFileNoFollow
-// whenever trusted-actions.json changes or is removed on disk (P0-2: live CLI trust/revoke without restart).
-// It returns true if the on-disk trust state changed, was added, or was removed.
+// whenever trusted-actions.json changes, is atomically replaced (os.SameFile), or is removed on disk
+// (P0-2: live CLI trust/revoke without restart). It returns true if the on-disk trust state changed,
+// was added, was removed, or cleared pins on corruption.
 func (s *ActionTrustStore) refreshIfChangedLocked() bool {
 	if s.path == "" {
 		return false
@@ -143,6 +177,7 @@ func (s *ActionTrustStore) refreshIfChangedLocked() bool {
 				s.loadedExists = false
 				s.loadedSize = 0
 				s.loadedModTime = time.Time{}
+				s.loadedInfo = nil
 				return true
 			}
 			return false
@@ -156,14 +191,16 @@ func (s *ActionTrustStore) refreshIfChangedLocked() bool {
 		s.loadedExists = false
 		s.loadedSize = 0
 		s.loadedModTime = time.Time{}
+		s.loadedInfo = nil
 		return changed
 	}
-	if s.loadedExists && info.Size() == s.loadedSize && info.ModTime().Equal(s.loadedModTime) {
+	if s.loadedExists && s.loadedInfo != nil && os.SameFile(s.loadedInfo, info) && info.Size() == s.loadedSize && info.ModTime().Equal(s.loadedModTime) {
 		return false
 	}
 	prevExists := s.loadedExists
+	hadPins := len(s.pins) > 0
 	if err := s.reloadLocked(); err != nil {
-		return false
+		return hadPins
 	}
 	return s.loadedExists || prevExists
 }
@@ -191,6 +228,8 @@ func (s *ActionTrustStore) persistPinsLocked(pins []tools.ActionTrustPin) error 
 		s.loadedExists = true
 		s.loadedSize = info.Size()
 		s.loadedModTime = info.ModTime()
+		_ = os.SameFile(info, info)
+		s.loadedInfo = info
 	}
 	return nil
 }
@@ -264,9 +303,16 @@ func cloneNestedStringMap(in map[string]map[string]string) map[string]map[string
 // and atomically persists a host Trust Pin (including pinned args_schema & param_tier_overrides)
 // in `<DataDir>/trusted-actions.json` (0600).
 func (s *ActionTrustStore) TrustAction(in TrustActionInput) (tools.ActionTrustPin, error) {
+	if s == nil {
+		return tools.ActionTrustPin{}, errors.New("agent: action trust store is nil")
+	}
 	actionID := strings.ToLower(strings.TrimSpace(in.ActionID))
 	if !validExtIDRe.MatchString(actionID) {
 		return tools.ActionTrustPin{}, fmt.Errorf("agent: invalid action_id %q", in.ActionID)
+	}
+	category := strings.ToLower(strings.TrimSpace(in.Category))
+	if category != "" && !validExtCatSet[category] {
+		return tools.ActionTrustPin{}, fmt.Errorf("agent: invalid category %q", in.Category)
 	}
 	wsRoot := canonicalWorkspaceRoot(in.WorkspaceRoot)
 	if wsRoot == "" {
@@ -341,6 +387,7 @@ func (s *ActionTrustStore) TrustAction(in TrustActionInput) (tools.ActionTrustPi
 		RepoKey:            normalizeRepoKey(in.RepoKey),
 		WorkspaceRoot:      wsRoot,
 		ActionID:           actionID,
+		Category:           category,
 		ScriptRelPath:      strings.TrimSpace(in.ScriptRelPath),
 		Interpreter:        interp,
 		SHA256:             shaHex,
@@ -388,6 +435,9 @@ func (s *ActionTrustStore) TrustAction(in TrustActionInput) (tools.ActionTrustPi
 
 // RevokeAction removes any matching trust pin bound to (workspace_root / repo_key, action_id).
 func (s *ActionTrustStore) RevokeAction(wsRoot, repoKey, actionID string) (bool, error) {
+	if s == nil {
+		return false, errors.New("agent: action trust store is nil")
+	}
 	s.mu.Lock()
 	changed := s.refreshIfChangedLocked()
 	cb := s.onChange
@@ -426,6 +476,9 @@ func (s *ActionTrustStore) RevokeAction(wsRoot, repoKey, actionID string) (bool,
 // GetPin returns the matching host Trust Pin for (wsRoot, repoKey, actionID),
 // transparently reloading from disk if trusted-actions.json changed or was removed.
 func (s *ActionTrustStore) GetPin(wsRoot, repoKey, actionID string) (tools.ActionTrustPin, bool) {
+	if s == nil {
+		return tools.ActionTrustPin{}, false
+	}
 	s.mu.Lock()
 	changed := s.refreshIfChangedLocked()
 	cb := s.onChange
@@ -448,16 +501,37 @@ func (s *ActionTrustStore) GetPin(wsRoot, repoKey, actionID string) (tools.Actio
 // ListPins returns a sorted copy of all stored host Trust Pins,
 // transparently reloading from disk if trusted-actions.json changed or was removed.
 func (s *ActionTrustStore) ListPins() []tools.ActionTrustPin {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	changed := s.refreshIfChangedLocked()
 	cb := s.onChange
-	out := make([]tools.ActionTrustPin, len(s.pins))
-	for i, p := range s.pins {
-		out[i] = clonePin(p)
-	}
+	out := s.cloneSortedPinsLocked()
 	s.mu.Unlock()
 	if changed && cb != nil {
 		cb()
+	}
+	return out
+}
+
+// listPinsQuiet returns a sorted copy of all stored host Trust Pins, refreshing from disk
+// if changed, without invoking s.onChange (prevents sendHeartbeat self-trigger loops).
+func (s *ActionTrustStore) listPinsQuiet() []tools.ActionTrustPin {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	_ = s.refreshIfChangedLocked()
+	out := s.cloneSortedPinsLocked()
+	s.mu.Unlock()
+	return out
+}
+
+func (s *ActionTrustStore) cloneSortedPinsLocked() []tools.ActionTrustPin {
+	out := make([]tools.ActionTrustPin, len(s.pins))
+	for i, p := range s.pins {
+		out[i] = clonePin(p)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].WorkspaceRoot != out[j].WorkspaceRoot {
@@ -468,11 +542,12 @@ func (s *ActionTrustStore) ListPins() []tools.ActionTrustPin {
 	return out
 }
 
-// ActionBridge adapts local extensions, ActionTrustStore, ActivityStore, and cloud readiness
-// into tools.ActionProvider and heartbeat ActionDescriptors.
+// ActionBridge adapts local extensions, ActionTrustStore, ActivityStore, workspace registry,
+// and cloud readiness into tools.ActionProvider and heartbeat ActionDescriptors.
 type ActionBridge struct {
 	TrustStore       *ActionTrustStore
 	Activity         *ActivityStore
+	Registry         *workspace.Registry
 	CloudReadinessFn func(ctx context.Context) map[string]any
 	DataDir          string
 }
@@ -534,12 +609,13 @@ func mergeActionDescriptorMonotonic(a, b protocol.ActionDescriptor) protocol.Act
 	if destructive {
 		mergedBase = "C"
 	}
+	bEscalates := tools.ActionRiskTierRank(b.BaseTier) > tools.ActionRiskTierRank(a.BaseTier) || (b.Destructive && !a.Destructive)
 	cat := a.Category
-	if cat == "" {
+	if cat == "" || (bEscalates && b.Category != "") {
 		cat = b.Category
 	}
 	src := a.Source
-	if src == "" {
+	if src == "" || (bEscalates && b.Source != "") {
 		src = b.Source
 	}
 	return protocol.ActionDescriptor{
@@ -554,7 +630,14 @@ func mergeActionDescriptorMonotonic(a, b protocol.ActionDescriptor) protocol.Act
 }
 
 // SanitizedDescriptors builds bounded, non-sensitive protocol.ActionDescriptor entries for heartbeats.
-// When multiple workspaces pin the same `repo:<id>`, descriptors are merged monotonically
+// It advertises:
+//  1. Host extensions (`host:<id>`),
+//  2. Trust-pinned `repo_script` playbooks (`repo:<id>`),
+//  3. Registered workspace `.agents/graft.json` v2 `orchestrated` playbooks (Tier A non-destructive)
+//     and resolved `host_extension` playbook aliases (inheriting the host extension's tier/overrides).
+//
+// Untrusted `repo_script` playbooks are intentionally never advertised (fail closed).
+// When multiple workspaces define or pin the same `repo:<id>`, descriptors are merged monotonically
 // (max BaseTier, OR Destructive, OR DefaultDryRun, monotonic union of ParamTierOverrides).
 func (b *ActionBridge) SanitizedDescriptors() []protocol.ActionDescriptor {
 	if b == nil {
@@ -575,14 +658,16 @@ func (b *ActionBridge) SanitizedDescriptors() []protocol.ActionDescriptor {
 		out = append(out, clean)
 	}
 
+	hostByID := make(map[string]HostExtension)
 	if strings.TrimSpace(b.DataDir) != "" {
 		exts, _ := LoadHostExtensions(b.DataDir)
 		for _, ext := range exts {
+			hostByID[ext.ID] = ext
 			appendOrMerge(ext.ToActionDescriptor("host:" + ext.ID))
 		}
 	}
 	if b.TrustStore != nil {
-		for _, pin := range b.TrustStore.ListPins() {
+		for _, pin := range b.TrustStore.listPinsQuiet() {
 			baseTier := protocol.NormalizeActionRiskTier(pin.RiskTier)
 			overrides := tools.MergeParamTierOverridesMonotonic(
 				baseTier,
@@ -591,12 +676,42 @@ func (b *ActionBridge) SanitizedDescriptors() []protocol.ActionDescriptor {
 			)
 			appendOrMerge(protocol.ActionDescriptor{
 				ActionID:           "repo:" + pin.ActionID,
+				Category:           pin.Category,
 				BaseTier:           baseTier,
 				Source:             "repo_script",
 				Destructive:        pin.Destructive,
 				DefaultDryRun:      pin.DefaultDryRun,
 				ParamTierOverrides: overrides,
 			})
+		}
+	}
+	if b.Registry != nil {
+		wsList := b.Registry.List()
+		sort.Slice(wsList, func(i, j int) bool { return wsList[i].ID < wsList[j].ID })
+		for _, ws := range wsList {
+			pbs, ok := tools.LoadRepoPlaybooks(ws.Root)
+			if !ok {
+				continue
+			}
+			for _, pb := range pbs {
+				switch pb.Execution.Kind {
+				case "orchestrated":
+					// protocol.SanitizeActionDescriptor accepts host_extension, repo_playbook, repo_script.
+					// Advertise orchestrated playbooks as Tier A non-destructive repo_playbook descriptors.
+					appendOrMerge(protocol.ActionDescriptor{
+						ActionID:      "repo:" + pb.ID,
+						Category:      pb.Category,
+						BaseTier:      "A",
+						Source:        "repo_playbook",
+						Destructive:   false,
+						DefaultDryRun: false,
+					})
+				case "host_extension":
+					if refExt, exists := hostByID[pb.Execution.ExtensionID]; exists {
+						appendOrMerge(refExt.ToActionDescriptor("repo:" + pb.ID))
+					}
+				}
+			}
 		}
 	}
 	return protocol.SanitizeActionDescriptors(out)

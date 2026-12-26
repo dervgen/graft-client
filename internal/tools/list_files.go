@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -27,45 +28,45 @@ func (e *Executor) execListFiles(ctx context.Context, ws workspace.Workspace, ar
 	relPath := optionalString(args, "path", ".")
 	cleaned, err := workspace.ValidateRelPath(relPath, true)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	globPattern := strings.TrimSpace(optionalString(args, "glob", ""))
 	if globPattern != "" {
 		if _, err := matchGlobPath(globPattern, "probe.txt"); err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid glob %q: %v", globPattern, err)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid glob %q: %v", globPattern, err)
 		}
 	}
 	maxEntries := clampInt(optionalInt(args, "max_entries", defaultListFilesMax), 1, hardListFilesMax)
 	offset := optionalInt(args, "offset", 0)
 	if offset < 0 || offset > maxListFilesOffset {
-		return errorResultWithCode(ErrCodeInvalidParams, "offset must be between 0 and %d", maxListFilesOffset)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "offset must be between 0 and %d", maxListFilesOffset)
 	}
 	maxDepth := optionalInt(args, "max_depth", 0)
 	if maxDepth < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "max_depth must be >= 0")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "max_depth must be >= 0")
 	}
 	entryType := strings.TrimSpace(optionalString(args, "entry_type", "files"))
 	if entryType == "" {
 		entryType = "files"
 	}
 	if entryType != "files" && entryType != "dirs" && entryType != "all" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported entry_type %q: expected files, dirs, or all", entryType)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported entry_type %q: expected files, dirs, or all", entryType)
 	}
 	includeIgnored := optionalBool(args, "include_ignored", false)
 
 	root, err := os.OpenRoot(ws.Root)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "failed to open workspace root: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "failed to open workspace root: %v", err)
 	}
 	defer func() { _ = root.Close() }()
 
 	if symErr := workspace.CheckNoSymlinkPrefix(root, cleaned); symErr != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
 	}
 	if info, err := root.Stat(cleaned); err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "stat %q: %v", relPath, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "stat %q: %v", relPath, err)
 	} else if !info.IsDir() {
-		return errorResultWithCode(ErrCodeInvalidParams, "path %q is not a directory", relPath)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "path %q is not a directory", relPath)
 	}
 
 	isGitRepo := false
@@ -92,7 +93,7 @@ func (e *Executor) execListFiles(ctx context.Context, ws workspace.Workspace, ar
 		truncated = hasMore
 	}
 	if listErr != nil {
-		return errorResultWithCode(ErrCodeInternal, "list_files failed: %v", listErr)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "list_files failed: %v", listErr)
 	}
 
 	if entries == nil {
@@ -126,7 +127,7 @@ func (e *Executor) execListFiles(ctx context.Context, ws workspace.Workspace, ar
 			resp["hint"] = "Entry cap reached; retry with path=\"<subdir>\", entry_type=\"dirs\", glob=\"...\", or max_entries=500 (hard max 500)."
 		}
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    entryType,
 		Engine:    engine,
 		Truncated: truncated,
