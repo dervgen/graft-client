@@ -24,12 +24,13 @@ import (
 	"time"
 
 	"github.com/dervgen/solum/core/atomicfile"
-	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 // GitProvider identifies a supported Git hosting platform.
 type GitProvider string
 
+// Supported Git hosting provider identifiers.
 const (
 	ProviderGitHub GitProvider = "github"
 	ProviderGitLab GitProvider = "gitlab"
@@ -40,17 +41,17 @@ var ErrGitAccountNotFound = errors.New("agent: git account not found")
 
 // GitAccountSummary exposes non-secret metadata for UI and JSON responses.
 type GitAccountSummary struct {
+	UpdatedAt     time.Time   `json:"updated_at"`
 	ID            string      `json:"id"`
 	Provider      GitProvider `json:"provider"`
-	Host          string      `json:"host"` // e.g. https://github.com or https://gitlab.example.com
+	Host          string      `json:"host"`
 	Label         string      `json:"label"`
 	MaskedHint    string      `json:"masked_hint"`
 	Username      string      `json:"username,omitempty"`
+	Status        string      `json:"status"`
+	LastError     string      `json:"last_error,omitempty"`
 	RepoAllowlist []string    `json:"repo_allowlist,omitempty"`
 	IsDefault     bool        `json:"is_default,omitempty"`
-	Status        string      `json:"status"` // "unverified" | "verified" | "error"
-	LastError     string      `json:"last_error,omitempty"`
-	UpdatedAt     time.Time   `json:"updated_at"`
 }
 
 // AddGitAccountInput creates a new local encrypted GitHub or GitLab credential entry.
@@ -64,24 +65,24 @@ type AddGitAccountInput struct {
 }
 
 type gitAccountRecord struct {
-	Summary GitAccountSummary `json:"summary"`
 	Token   string            `json:"token"`
+	Summary GitAccountSummary `json:"summary"`
 }
 
 type gitVaultPayload struct {
-	Version  int                `json:"version"`
 	Accounts []gitAccountRecord `json:"accounts"`
+	Version  int                `json:"version"`
 }
 
 // GitHostStore stores GitHub and GitLab PATs strictly on the local machine encrypted with AES-256-GCM.
 type GitHostStore struct {
-	mu      sync.RWMutex
-	path    string
-	key     []byte
 	httpCli *http.Client
 	loopCli *http.Client
 	now     func() time.Time
 	items   map[string]gitAccountRecord
+	path    string
+	key     []byte
+	mu      sync.RWMutex
 }
 
 func loadOrCreateLocalKey(keyPath string) ([]byte, error) {
@@ -139,7 +140,7 @@ func NewGitHostStore(stateDir string) (*GitHostStore, error) {
 	st := &GitHostStore{
 		path:    filepath.Join(stateDir, "git-hosts.enc"),
 		key:     key,
-		httpCli: envelope.NewSafeHTTPClient(15 * time.Second),
+		httpCli: netguard.NewSafeHTTPClient(15 * time.Second),
 		loopCli: newLoopbackOnlyHTTPClient(15 * time.Second),
 		now:     func() time.Time { return time.Now().UTC() },
 		items:   make(map[string]gitAccountRecord),
@@ -357,9 +358,9 @@ func (s *GitHostStore) Add(in AddGitAccountInput) (GitAccountSummary, error) {
 // UpdateGitAccountInput mutates non-secret GitHub/GitLab account metadata.
 type UpdateGitAccountInput struct {
 	Label         *string  `json:"label,omitempty"`
+	IsDefault     *bool    `json:"is_default,omitempty"`
 	RepoAllowlist []string `json:"repo_allowlist,omitempty"`
 	HasAllowlist  bool     `json:"has_allowlist,omitempty"`
-	IsDefault     *bool    `json:"is_default,omitempty"`
 }
 
 // Update modifies non-secret metadata for an existing GitHub/GitLab entry without exposing tokens.

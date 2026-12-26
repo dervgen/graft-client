@@ -1,20 +1,120 @@
+# ═══ DervGen Go Linter SSOT — config/golangci.yml (v2) ═══
+# Single Source of Truth for all DervGen Go repositories (PLAN-0120 / RFC 0076).
+# Compatible with golangci-lint v2.15.0 and Go 1.27.4.
 version: "2"
+
+run:
+  tests: true
+  timeout: 5m
+
+formatters:
+  enable:
+    - gofmt
+    - gofumpt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
 
 linters:
   enable:
-    - asciicheck
-    - bidichk
     - bodyclose
     - copyloopvar
-    - durationcheck
+    - depguard
+    - errcheck
     - errorlint
-    - fatcontext
-    - makezero
-    - mirror
+    - goconst
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
     - misspell
-    - nolintlint
-    - nosprintfhostport
-    - reassign
+    - nilerr
+    - revive
     - rowserrcheck
     - sqlclosecheck
+    - staticcheck
     - unconvert
+    - unparam
+    - unused
+  settings:
+    depguard:
+      rules:
+        main:
+          deny:
+            - pkg: "github.com/dervgen/cloudbase"
+              desc: "retired in PLAN-0328; use github.com/dervgen/solum/*"
+            - pkg: "go.uber.org/automaxprocs"
+              desc: "Go 1.26+ natively supports cgroup GOMAXPROCS; use solum/core/runtimeguard"
+            - pkg: "github.com/lib/pq"
+              desc: "archived; use github.com/jackc/pgx/v5"
+            - pkg: "github.com/spf13/viper"
+              desc: "use solum/server/config"
+            - pkg: "go.uber.org/zap"
+              desc: "use log/slog (solum/server/log)"
+            - pkg: "gorm.io/gorm"
+              desc: "use pgx/v5 + solum/pg/postgres"
+    govet:
+      enable-all: true
+      disable:
+        - shadow
+    errcheck:
+      check-type-assertions: true
+      check-blank: false
+    errorlint:
+      errorf: true
+      asserts: true
+    gosec:
+      excludes:
+        - G104
+        # Local dev agent intentionally invokes allowlisted host/sandbox binaries and operates on path-jailed workspace files.
+        - G204
+        - G304
+    gocritic:
+      disabled-checks:
+        - ifElseChain
+    goconst:
+      min-len: 3
+      min-occurrences: 3
+    misspell:
+      locale: US
+      ignore-rules:
+        - foundary
+    revive:
+      rules:
+        - name: unused-parameter
+        - name: context-as-argument
+        - name: error-return
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: var-declaration
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: empty-block
+        - name: exported
+          arguments:
+            - disableStutteringCheck
+  exclusions:
+    paths:
+      - vendor
+      - third_party
+      - testdata
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - goconst
+          - gocritic
+          - gosec
+          - govet
+          - revive
+          - unparam
+      # CLI/MCP agent dispatchers intentionally repeat action, mode, status, and flag string literals.
+      - path: ^(cmd|internal)/
+        linters:
+          - goconst
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

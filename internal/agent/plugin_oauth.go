@@ -55,9 +55,9 @@ var (
 // All credentials remain strictly on the local agent host and are never sent to graft-server.
 type PluginOAuthConfig struct {
 	ClientID   string   `json:"client_id,omitempty"`
-	Scopes     []string `json:"scopes,omitempty"`
 	Resource   string   `json:"resource,omitempty"`
 	AuthServer string   `json:"auth_server,omitempty"`
+	Scopes     []string `json:"scopes,omitempty"`
 }
 
 // NormalizePluginAuthMode normalizes empty or mixed-case auth_mode values.
@@ -78,32 +78,32 @@ func NormalizePluginAuthMode(raw string) (string, error) {
 
 // PluginOAuthRecord stores encrypted client-local OAuth 2.1 credentials for a single plugin.
 type PluginOAuthRecord struct {
-	PluginID           string    `json:"plugin_id"`
-	Issuer             string    `json:"issuer,omitempty"`
-	TokenEndpoint      string    `json:"token_endpoint,omitempty"`
+	ExpiresAt          time.Time `json:"expires_at,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	TokenType          string    `json:"token_type,omitempty"`
 	RevocationEndpoint string    `json:"revocation_endpoint,omitempty"`
 	ClientID           string    `json:"client_id,omitempty"`
 	Resource           string    `json:"resource,omitempty"`
-	Scopes             []string  `json:"scopes,omitempty"`
 	AccessToken        string    `json:"access_token,omitempty"`
 	RefreshToken       string    `json:"refresh_token,omitempty"`
-	TokenType          string    `json:"token_type,omitempty"`
-	ExpiresAt          time.Time `json:"expires_at,omitempty"`
-	AuthExpired        bool      `json:"auth_expired,omitempty"`
+	PluginID           string    `json:"plugin_id"`
+	TokenEndpoint      string    `json:"token_endpoint,omitempty"`
 	LastError          string    `json:"last_error,omitempty"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	Issuer             string    `json:"issuer,omitempty"`
+	Scopes             []string  `json:"scopes,omitempty"`
+	AuthExpired        bool      `json:"auth_expired,omitempty"`
 }
 
 // PluginOAuthStatus exposes non-secret OAuth status metadata for CLI, UI, and diagnostics.
 type PluginOAuthStatus struct {
-	PluginID   string    `json:"plugin_id"`
-	Status     string    `json:"status"` // "not_logged_in" | "valid" | "expiring" | "auth_expired"
-	Issuer     string    `json:"issuer,omitempty"`
-	Scopes     []string  `json:"scopes,omitempty"`
-	HasRefresh bool      `json:"has_refresh"`
 	ExpiresAt  time.Time `json:"expires_at,omitempty"`
 	UpdatedAt  time.Time `json:"updated_at,omitempty"`
+	PluginID   string    `json:"plugin_id"`
+	Status     string    `json:"status"`
+	Issuer     string    `json:"issuer,omitempty"`
 	LastError  string    `json:"last_error,omitempty"`
+	Scopes     []string  `json:"scopes,omitempty"`
+	HasRefresh bool      `json:"has_refresh"`
 }
 
 // PluginOAuthMetadata holds discovered RFC 9728 / RFC 8414 OAuth 2.1 server endpoints.
@@ -113,37 +113,36 @@ type PluginOAuthMetadata struct {
 	TokenEndpoint                            string   `json:"token_endpoint"`
 	RegistrationEndpoint                     string   `json:"registration_endpoint,omitempty"`
 	RevocationEndpoint                       string   `json:"revocation_endpoint,omitempty"`
+	Resource                                 string   `json:"resource,omitempty"`
 	CodeChallengeMethodsSupported            []string `json:"code_challenge_methods_supported,omitempty"`
 	AuthorizationResponseIssParameterSupport bool     `json:"authorization_response_iss_parameter_supported,omitempty"`
-	Resource                                 string   `json:"resource,omitempty"`
 }
 
 // PluginOAuthLoginOptions customizes interactive loopback OAuth login (primarily for CLI and tests).
 type PluginOAuthLoginOptions struct {
 	OpenBrowser    func(string) error
 	OnAuthorizeURL func(string)
-	Timeout        time.Duration
 	HTTPClient     *http.Client
+	Timeout        time.Duration
 }
 
 type oauthRefreshCall struct {
-	wg    sync.WaitGroup
-	token string
 	err   error
+	token string
+	wg    sync.WaitGroup
 }
 
 // PluginOAuthStore persists per-plugin OAuth tokens encrypted at rest under <DataDir>/plugin-oauth/
 // using HKDF-SHA256 + AES-256-GCM (graft-common/envelope) and 0600 atomic writes.
 type PluginOAuthStore struct {
-	dir        string
-	keyPath    string
 	redactor   *redact.Redactor
 	now        func() time.Time
 	httpClient *http.Client
-
-	mu        sync.Mutex
-	masterKey []byte
-	inflight  map[string]*oauthRefreshCall
+	inflight   map[string]*oauthRefreshCall
+	dir        string
+	keyPath    string
+	masterKey  []byte
+	mu         sync.Mutex
 }
 
 // NewPluginOAuthStore creates a local encrypted OAuth token store under <dataDir>/plugin-oauth.
@@ -285,7 +284,7 @@ func (s *PluginOAuthStore) saveLocked(pluginID, path string, rec PluginOAuthReco
 	}
 	rec.PluginID = pluginID
 	rec.UpdatedAt = s.now().UTC()
-	plain, err := json.Marshal(rec)
+	plain, err := json.Marshal(rec) //nolint:gosec // plaintext is immediately encrypted with SealEnvelope and zeroed via defer clear(plain)
 	if err != nil {
 		return fmt.Errorf("plugin_oauth: marshal %s: %w", pluginID, err)
 	}
@@ -294,7 +293,7 @@ func (s *PluginOAuthStore) saveLocked(pluginID, path string, rec PluginOAuthReco
 	if err != nil {
 		return fmt.Errorf("plugin_oauth: seal %s: %w", pluginID, err)
 	}
-	if err := envelope.WriteAtomic0600(path, sealed); err != nil {
+	if err := atomicfile.WriteFile0600(path, sealed); err != nil {
 		return fmt.Errorf("plugin_oauth: write %s: %w", pluginID, err)
 	}
 	s.registerSecrets(rec)
@@ -522,12 +521,15 @@ func validatePluginOAuthEndpointURL(rawURL string, allowLoopback bool) (*url.URL
 
 // newPluginOAuthHTTPClient builds an SSRF-hardened HTTP client for OAuth discovery, DCR, and token calls.
 // Loopback hosts are allowed only when ValidatePluginURL permits them (local tests); non-loopback
-// hosts are strictly dial-validated against envelope.IsDisallowedDialIP and same-origin redirects.
+// hosts are strictly dial-validated against netguard.IsDisallowedIP and same-origin redirects.
 func newPluginOAuthHTTPClient(timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := &http.Transport{}
+	if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
+		tr = defTr.Clone()
+	}
 	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(addr)
@@ -754,16 +756,16 @@ type oauthTokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
 	Scope        string `json:"scope"`
 	Error        string `json:"error"`
 	ErrorDesc    string `json:"error_description"`
+	ExpiresIn    int64  `json:"expires_in"`
 }
 
 type oauthTokenHTTPError struct {
-	StatusCode  int
 	Code        string
 	Description string
+	StatusCode  int
 }
 
 func (e *oauthTokenHTTPError) Error() string {
@@ -877,7 +879,11 @@ func LoginPluginOAuth(ctx context.Context, store *PluginOAuthStore, pluginID str
 		return PluginOAuthRecord{}, fmt.Errorf("plugin_oauth: listen loopback callback: %w", err)
 	}
 	defer func() { _ = ln.Close() }()
-	port := ln.Addr().(*net.TCPAddr).Port
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		return PluginOAuthRecord{}, errors.New("plugin_oauth: loopback listener did not return TCPAddr")
+	}
+	port := tcpAddr.Port
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
 
 	var clientID string
@@ -930,8 +936,8 @@ func LoginPluginOAuth(ctx context.Context, store *PluginOAuthStore, pluginID str
 	authorizeURL := authU.String()
 
 	type cbResult struct {
-		code string
 		err  error
+		code string
 	}
 	resCh := make(chan cbResult, 1)
 	var once sync.Once

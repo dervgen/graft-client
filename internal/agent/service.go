@@ -42,16 +42,16 @@ type ServiceStatus struct {
 	Platform    string `json:"platform"`
 	ServiceName string `json:"service_name"`
 	SpecPath    string `json:"spec_path,omitempty"`
+	Detail      string `json:"detail,omitempty"`
 	Installed   bool   `json:"installed"`
 	Running     bool   `json:"running"`
-	Detail      string `json:"detail,omitempty"`
 }
 
 // ServiceManager installs, controls, and queries user-level OS background services.
 type ServiceManager struct {
+	Exec func(ctx context.Context, name string, args ...string) (string, error)
 	GOOS string
 	UID  int
-	Exec func(ctx context.Context, name string, args ...string) (string, error)
 }
 
 func (m *ServiceManager) goos() string {

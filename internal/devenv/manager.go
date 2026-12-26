@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -33,14 +33,20 @@ const (
 	// DefaultCacheGCInterval is the minimum interval between periodic cache GC runs in the background reaper.
 	DefaultCacheGCInterval = 30 * time.Minute
 
-	// Default pinned toolchain versions (linux/amd64).
-	DefaultBazelVersion  = "9.3.1"
-	DefaultGoVersion     = "1.27.4"
-	DefaultNodeVersion   = "22.23.5"
-	DefaultPnpmVersion   = "10.34.9"
+	// DefaultBazelVersion is the pinned default Bazel version.
+	DefaultBazelVersion = "9.3.1"
+	// DefaultGoVersion is the pinned default Go toolchain version.
+	DefaultGoVersion = "1.27.4"
+	// DefaultNodeVersion is the pinned default Node.js version.
+	DefaultNodeVersion = "22.23.5"
+	// DefaultPnpmVersion is the pinned default pnpm version.
+	DefaultPnpmVersion = "10.34.9"
+	// DefaultPythonVersion is the pinned default Python version.
 	DefaultPythonVersion = "3.12"
-	DefaultUVVersion     = "0.6.14"
-	DefaultLLVMVersion   = "19.1.7"
+	// DefaultUVVersion is the pinned default uv version.
+	DefaultUVVersion = "0.6.14"
+	// DefaultLLVMVersion is the pinned default LLVM version.
+	DefaultLLVMVersion = "19.1.7"
 
 	// SandboxMountCacheRoot is the read-only mount root for shared caches inside Linux bwrap.
 	SandboxMountCacheRoot = "/var/lib/graft/cache"
@@ -61,7 +67,6 @@ var (
 
 // MirrorConfig defines optional private mirror overrides and upstream URLs for toolchains and caches.
 type MirrorConfig struct {
-	BCRURLs        []string `json:"bcr_urls"`
 	BazelMirrorURL string   `json:"bazel_mirror_url"`
 	GoProxy        string   `json:"goproxy"`
 	NPMRegistry    string   `json:"npm_registry"`
@@ -70,6 +75,7 @@ type MirrorConfig struct {
 	LLVMBaseURL    string   `json:"llvm_base_url"`
 	ToolsBaseURL   string   `json:"tools_base_url"`
 	DistdirBaseURL string   `json:"distdir_base_url"`
+	BCRURLs        []string `json:"bcr_urls"`
 }
 
 // DefaultMirrors returns neutral public upstream defaults with no vendor-specific mirrors.
@@ -304,23 +310,23 @@ func ParseAllowedDownloadHostsFromEnv() ([]string, error) {
 
 // Config configures the host DevEnv Manager.
 type Config struct {
-	DataDir             string
-	GomodCacheDir       string
-	MaxCacheBytes       int64
-	CacheRetentionDays  int
-	CacheGCInterval     time.Duration
-	Mirrors             MirrorConfig
-	AllowedDownloadHost []string
-	AllowLoopbackURL    bool
-	UseHostCachePaths   bool     // when true (e.g. --unsafe-no-sandbox), .bazelrc.user references host cache paths directly and prewarm may run without bwrap
-	DisableBazelPrewarm bool     // when true, skip host-side `bazel fetch` prewarming while keeping cache/bazelrc setup
-	PrewarmDirectNet    bool     // runtime fallback (R-CPP-02): bypass --unshare-net UDS SSRF proxy when set
-	NetBridgeBinary     string   // host binary exposing `<prefix...> --uds <sock> -- <cmd...>` inside --unshare-net
-	NetBridgePrefixArgs []string // subcommand/test flags passed to NetBridgeBinary before `--uds`
-	LookupBwrap         func() string
-	HTTPClient          *http.Client
-	Logger              *slog.Logger
 	Now                 func() time.Time
+	Logger              *slog.Logger
+	HTTPClient          *http.Client
+	LookupBwrap         func() string
+	Mirrors             MirrorConfig
+	NetBridgeBinary     string
+	GomodCacheDir       string
+	DataDir             string
+	AllowedDownloadHost []string
+	NetBridgePrefixArgs []string
+	CacheGCInterval     time.Duration
+	CacheRetentionDays  int
+	MaxCacheBytes       int64
+	PrewarmDirectNet    bool
+	DisableBazelPrewarm bool
+	UseHostCachePaths   bool
+	AllowLoopbackURL    bool
 }
 
 // ToolchainInfo describes the resolved state of a single developer toolchain.
@@ -328,11 +334,11 @@ type ToolchainInfo struct {
 	Name             string `json:"name"`
 	DesiredVersion   string `json:"desired_version"`
 	InstalledVersion string `json:"installed_version,omitempty"`
-	Available        bool   `json:"available"`
-	Source           string `json:"source"` // "managed" | "host" | "missing"
+	Source           string `json:"source"`
 	BinaryPath       string `json:"binary_path,omitempty"`
 	BinDir           string `json:"bin_dir,omitempty"`
 	RootDir          string `json:"root_dir,omitempty"`
+	Available        bool   `json:"available"`
 	Installable      bool   `json:"installable"`
 }
 
@@ -347,26 +353,25 @@ type SandboxCacheSpec struct {
 // EnvStatus aggregates managed/host toolchains, cache breakdown, and mirror policy.
 type EnvStatus struct {
 	CheckedAt      time.Time         `json:"checked_at"`
+	Mirrors        MirrorConfig      `json:"mirrors"`
 	OS             string            `json:"os"`
 	Arch           string            `json:"arch"`
 	DataDir        string            `json:"data_dir"`
 	ToolchainsDir  string            `json:"toolchains_dir"`
 	CacheDir       string            `json:"cache_dir"`
 	Toolchains     []ToolchainInfo   `json:"toolchains"`
-	Caches         CacheStatusReport `json:"caches"`
-	Mirrors        MirrorConfig      `json:"mirrors"`
 	ManagedBinDirs []string          `json:"managed_bin_dirs,omitempty"`
+	Caches         CacheStatusReport `json:"caches"`
 }
 
 // Manager coordinates non-root managed toolchains, shared build caches, cache GC, and workspace init.
 type Manager struct {
-	cfg Config
-
-	installMu sync.Mutex
-	gcMu      sync.RWMutex
-	stateMu   sync.RWMutex
 	lastGCAt  time.Time
 	lastGCRep *CacheGCReport
+	cfg       Config
+	gcMu      sync.RWMutex
+	stateMu   sync.RWMutex
+	installMu sync.Mutex
 }
 
 // AcquireCacheReadLock acquires a shared read lock preventing cache GC mutations while
@@ -465,7 +470,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		if cfg.AllowLoopbackURL {
 			cfg.HTTPClient = &http.Client{Timeout: 10 * time.Minute}
 		} else {
-			cfg.HTTPClient = envelope.NewSafeHTTPClient(10 * time.Minute)
+			cfg.HTTPClient = netguard.NewSafeHTTPClient(10 * time.Minute)
 		}
 	}
 	if cfg.Now == nil {
@@ -542,7 +547,7 @@ func (m *Manager) EnsureLayout() error {
 	}
 	sort.Strings(dirs)
 	for _, d := range dirs {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := os.MkdirAll(d, 0o750); err != nil {
 			return fmt.Errorf("create devenv dir %s: %w", d, err)
 		}
 	}
@@ -680,9 +685,9 @@ func (m *Manager) LookupBinary(name string) (binaryPath, source string) {
 
 type probeToolDef struct {
 	name           string
+	desiredVersion string
 	binaries       []string
 	versionArgs    []string
-	desiredVersion string
 	installable    bool
 }
 

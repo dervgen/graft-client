@@ -17,6 +17,7 @@ import (
 // backing a writable worktree inside a Workdir (RFC-0026).
 type StorageBackendKind string
 
+// Storage backend kinds supported by the local workspace provisioner.
 const (
 	StorageBackendAuto          StorageBackendKind = "auto"
 	StorageBackendGitWorktree   StorageBackendKind = "git_worktree"
@@ -50,12 +51,12 @@ func ParseStorageBackendKind(raw string) (StorageBackendKind, error) {
 // StorageCapabilities summarizes host filesystem and sandbox storage capabilities
 // discovered at startup (RFC-0026).
 type StorageCapabilities struct {
-	ReflinkSupported      bool               `json:"reflink_supported"`
 	ReflinkError          string             `json:"reflink_error,omitempty"`
-	BwrapOverlaySupported bool               `json:"bwrap_overlay_supported"`
 	BwrapOverlayError     string             `json:"bwrap_overlay_error,omitempty"`
 	DefaultBackend        StorageBackendKind `json:"default_backend"`
 	ProbeDurationMS       int64              `json:"probe_duration_ms"`
+	ReflinkSupported      bool               `json:"reflink_supported"`
+	BwrapOverlaySupported bool               `json:"bwrap_overlay_supported"`
 }
 
 // ProbeStorageCapabilities probes the sandbox filesystem for zero-copy reflink support
@@ -373,7 +374,7 @@ func copyTreeReflinkSkipGit(srcRoot, dstRoot string) error {
 			if err != nil {
 				return err
 			}
-			return os.Symlink(linkTarget, target)
+			return os.Symlink(linkTarget, target) //nolint:gosec // preserves symlink inside agent-owned workspace copy
 		}
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o700)
@@ -494,7 +495,7 @@ func (bwrapOverlayBackend) Status(_ context.Context, wt ManagedWorktree) (Worktr
 	st.DiskBytes = measureDirBytes(wt.UpperDir)
 	_ = filepath.WalkDir(wt.UpperDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || path == wt.UpperDir || d.IsDir() {
-			return nil
+			return nil //nolint:nilerr // best-effort dirty file count skips unreadable entries
 		}
 		st.DirtyFiles++
 		return nil

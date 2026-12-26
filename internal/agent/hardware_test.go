@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/nodelabels"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 func TestProbeHardwareAndCacheDegradation(t *testing.T) {

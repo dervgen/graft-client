@@ -215,7 +215,7 @@ func TestRemoteTaskCancelWorkspace_NoDeadlockDuringDestroy(t *testing.T) {
 	runner := &blockingSSHRemoteRunner{
 		fakeRemoteRunner: fakeRemoteRunner{
 			sshTargets: []remoterun.SSHTargetSummary{
-				{ID: "ubuntu-dev2", Name: "Dev 2", Host: "100.64.0.4", Port: 22, User: "root", OS: "linux", WorkRoot: "/tmp/graft", IsDefault: true},
+				{ID: "build-host-2", Name: "Dev 2", Host: "198.51.100.4", Port: 22, User: "root", OS: "linux", WorkRoot: "/tmp/graft", IsDefault: true},
 			},
 		},
 		started: make(chan struct{}),
@@ -232,7 +232,7 @@ func TestRemoteTaskCancelWorkspace_NoDeadlockDuringDestroy(t *testing.T) {
 	defer ex.Close()
 
 	res := ex.Execute(context.Background(), "ssh_run_task", map[string]any{
-		"target_id":    "ubuntu-dev2",
+		"target_id":    "build-host-2",
 		"workspace_id": "ws_remote_lock",
 		"category":     "test",
 		"argv":         []any{"go", "test", "./..."},
@@ -264,7 +264,7 @@ func TestRemoteTaskCancelWorkspace_NoDeadlockDuringDestroy(t *testing.T) {
 			t.Fatalf("reg.Delete returned unexpected error: %v", delErr)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Registry.Lock + Registry.Delete deadlocked while cancelling running ssh_exec task")
+		t.Fatal("Registry.Lock + Registry.Delete deadlocked while canceling running ssh_exec task")
 	}
 }
 

@@ -32,26 +32,26 @@ const (
 // ServiceRecord describes a bounded background loopback service (e.g. dev server
 // started for Playwright verification and torn down automatically after idle TTL).
 type ServiceRecord struct {
+	StartedAt     time.Time `json:"started_at"`
+	LastTouchedAt time.Time `json:"last_touched_at"`
 	ID            string    `json:"id"`
 	WorkspaceID   string    `json:"workspace_id"`
 	Label         string    `json:"label"`
+	Status        string    `json:"status"`
+	IdleTTL       string    `json:"idle_ttl"`
 	Argv          []string  `json:"argv"`
 	LoopbackPort  int       `json:"loopback_port,omitempty"`
-	Status        string    `json:"status"`
 	PID           int       `json:"pid,omitempty"`
-	StartedAt     time.Time `json:"started_at"`
-	LastTouchedAt time.Time `json:"last_touched_at"`
-	IdleTTL       string    `json:"idle_ttl"`
 }
 
 type managedService struct {
-	rec     ServiceRecord
-	idleTTL time.Duration
 	cmd     *exec.Cmd
 	cancel  context.CancelFunc
 	done    chan struct{}
-	mu      sync.Mutex
+	rec     ServiceRecord
 	logs    bytes.Buffer
+	idleTTL time.Duration
+	mu      sync.Mutex
 }
 
 func (s *managedService) Write(p []byte) (int, error) {
@@ -80,11 +80,11 @@ func (s *managedService) readLogs() string {
 // with atomic slot reservation, process-group cleanup, log redaction, and idle expiration
 // (inspired by E2B envd Process API).
 type ServiceTable struct {
-	mu       sync.Mutex
 	services map[string]*managedService
+	redactor *redact.Redactor
 	reserved int
 	maxCount int
-	redactor *redact.Redactor
+	mu       sync.Mutex
 }
 
 // NewServiceTable creates a ServiceTable bounded to maxCount concurrent services.
@@ -158,7 +158,7 @@ func (t *ServiceTable) startWithExtraEnv(wsID, label, workDir string, argv []str
 	id := "svc_" + hex.EncodeToString(raw[:])
 
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // executes fixed host service manager command (systemctl/launchctl/sc)
 	cmd.Dir = workDir
 	cmd.Env = append(ScrubbedPluginEnv(os.Environ(), id, nil), extraEnv...)
 	workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
@@ -223,8 +223,8 @@ func (t *ServiceTable) pruneExitedLocked() {
 		return
 	}
 	type candidate struct {
-		id string
 		at time.Time
+		id string
 	}
 	var exited []candidate
 	for id, s := range t.services {

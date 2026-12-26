@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -25,25 +25,25 @@ type rtcDataError struct {
 }
 
 type rtcDataResponse struct {
+	Data  any           `json:"data,omitempty"`
+	Error *rtcDataError `json:"error,omitempty"`
 	Type  string        `json:"type"`
 	ID    string        `json:"id"`
 	OK    bool          `json:"ok"`
-	Data  any           `json:"data,omitempty"`
-	Error *rtcDataError `json:"error,omitempty"`
 }
 
 type rtcDataChunk struct {
 	Type  string `json:"type"`
 	ID    string `json:"id"`
+	Data  string `json:"data"`
 	Seq   int    `json:"seq"`
 	Total int    `json:"total"`
-	Data  string `json:"data"`
 }
 
 type rtcDataEvent struct {
+	Data  any    `json:"data,omitempty"`
 	Type  string `json:"type"`
 	Event string `json:"event"`
-	Data  any    `json:"data,omitempty"`
 }
 
 func (s *rtcViewerSession) attachDataChannel(dc *webrtc.DataChannel, act *ActivityStore) {
@@ -196,7 +196,6 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]bool{"subscribed": false})
 	case "list_sessions":
 		var p struct {
-			Limit             int    `json:"limit"`
 			WorkspaceID       string `json:"workspace_id"`
 			Repo              string `json:"repo"`
 			Status            string `json:"status"`
@@ -205,6 +204,7 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			SubAgentID        string `json:"sub_agent_id"`
 			SubAgentRole      string `json:"sub_agent_role"`
 			AttributionSource string `json:"attribution_source"`
+			Limit             int    `json:"limit"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -229,7 +229,6 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]any{"sessions": items, "total": total, "has_more": total > len(items)})
 	case "list_operations":
 		var p struct {
-			Limit             int    `json:"limit"`
 			Tool              string `json:"tool"`
 			Status            string `json:"status"`
 			SessionID         string `json:"session_id"`
@@ -239,6 +238,7 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 			SubAgentRole      string `json:"sub_agent_role"`
 			AttributionSource string `json:"attribution_source"`
 			Query             string `json:"q"`
+			Limit             int    `json:"limit"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -264,11 +264,11 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]any{"operations": items, "total": total, "has_more": total > len(items)})
 	case "list_commands":
 		var p struct {
-			Limit       int    `json:"limit"`
 			SessionID   string `json:"session_id"`
 			WorkspaceID string `json:"workspace_id"`
 			Status      string `json:"status"`
 			Query       string `json:"q"`
+			Limit       int    `json:"limit"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -285,11 +285,11 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]any{"commands": items, "total": total, "has_more": total > len(items)})
 	case "list_files":
 		var p struct {
-			Limit       int    `json:"limit"`
 			SessionID   string `json:"session_id"`
 			WorkspaceID string `json:"workspace_id"`
 			Path        string `json:"path"`
 			Kind        string `json:"kind"`
+			Limit       int    `json:"limit"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -306,11 +306,11 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]any{"files": items, "total": total, "has_more": total > len(items)})
 	case "list_prs":
 		var p struct {
-			Limit       int    `json:"limit"`
 			SessionID   string `json:"session_id"`
 			WorkspaceID string `json:"workspace_id"`
 			Repo        string `json:"repo"`
 			Status      string `json:"status"`
+			Limit       int    `json:"limit"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())
@@ -327,9 +327,9 @@ func (s *rtcViewerSession) handleRequest(req rtcDataRequest, act *ActivityStore)
 		s.sendResult(req.ID, map[string]any{"pull_requests": items, "total": total, "has_more": total > len(items)})
 	case "list_logs":
 		var p struct {
-			Limit int    `json:"limit"`
 			Level string `json:"level"`
 			Query string `json:"q"`
+			Limit int    `json:"limit"`
 		}
 		if err := decodeOptionalRTCParams(req.Params, &p); err != nil {
 			s.sendError(req.ID, "invalid_params", err.Error())

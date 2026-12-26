@@ -343,17 +343,17 @@ func (e *Executor) execEditRenameLocked(ws workspace.Workspace, cleaned, renameT
 }
 
 type plannedBatchOp struct {
-	action        string // "create" | "patch" | "delete" | "rename"
+	action        string
 	path          string
 	renameTo      string
-	existed       bool
-	origBytes     []byte
-	origPerm      os.FileMode
-	newBytes      []byte
-	editsApplied  int
-	snippets      []string
-	sizeBytes     int64
 	diffText      string
+	origBytes     []byte
+	newBytes      []byte
+	snippets      []string
+	editsApplied  int
+	sizeBytes     int64
+	origPerm      os.FileMode
+	existed       bool
 	diffTruncated bool
 }
 

@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/toolspec"
-	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 	"github.com/dervgen/solum/core/redact"
 	solummcp "github.com/dervgen/solum/mcp"
 	solummcpclient "github.com/dervgen/solum/mcp/client"
@@ -43,7 +43,7 @@ func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOn
 			if !ip.IsLoopback() {
 				return nil, fmt.Errorf("plugin_http: bridge target %q resolved to non-loopback IP %s", host, ip)
 			}
-		} else if envelope.IsDisallowedDialIP(ip) {
+		} else if netguard.IsDisallowedIP(ip) {
 			return nil, fmt.Errorf("plugin_http: target %q resolved to disallowed IP %s", host, ip)
 		}
 		allowed = append(allowed, ip)
@@ -205,21 +205,20 @@ func validateHeaderKV(name, val string) error {
 }
 
 type pluginHTTPClient struct {
-	id         string
-	endpoint   *url.URL
-	origin     string
-	headers    http.Header
-	authMode   string
-	oauthStore *PluginOAuthStore
 	deps       *DependencyTracker
-	timeout    time.Duration
+	headers    http.Header
+	oauthStore *PluginOAuthStore
 	client     *http.Client
+	endpoint   *url.URL
 	redactor   *redact.Redactor
-
-	sessMu    sync.RWMutex
-	sessionID string
-	closed    atomic.Bool
-	nextID    atomic.Int64
+	origin     string
+	authMode   string
+	id         string
+	sessionID  string
+	timeout    time.Duration
+	nextID     atomic.Int64
+	sessMu     sync.RWMutex
+	closed     atomic.Bool
 }
 
 func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, redactor *redact.Redactor, oauthStore *PluginOAuthStore, deps *DependencyTracker) (*pluginHTTPClient, error) {
@@ -264,7 +263,10 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 			hdrs.Set(strings.TrimSpace(hdrName), val)
 		}
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := &http.Transport{}
+	if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
+		tr = defTr.Clone()
+	}
 	loopbackOrigin := isLoopbackHost(u.Hostname())
 	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -306,19 +308,49 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 
 func (c *pluginHTTPClient) stderrTail() string { return "" }
 
+type pluginHeaderRoundTripper struct {
+	base    http.RoundTripper
+	headers http.Header
+}
+
+func (rt *pluginHeaderRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	for k, vals := range rt.headers {
+		if cloned.Header.Get(k) == "" {
+			cloned.Header[k] = append([]string(nil), vals...)
+		}
+	}
+	return rt.base.RoundTrip(cloned)
+}
+
 // WatchListChanged subscribes to Streamable HTTP SSE notifications/tools/list_changed
-// using solum/mcp/client and invokes onChanged whenever the remote MCP plugin refreshes
-// its active tool catalog (supporting ForgeKit Core-12 dynamic profile activation).
+// using solum/mcp/client with OAuth2/header authentication and invokes onChanged whenever
+// the remote MCP plugin refreshes its active tool catalog (supporting ForgeKit Core-12 dynamic profiles).
 func (c *pluginHTTPClient) WatchListChanged(ctx context.Context, maxTools int, onChanged func([]solummcp.Tool)) error {
 	if c == nil || c.endpoint == nil {
 		return errors.New("plugin_http: client not initialized")
 	}
 	allowLoopback := isLoopbackHost(c.endpoint.Hostname())
+	watchHTTP := *c.client
+	if len(c.headers) > 0 {
+		base := watchHTTP.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		watchHTTP.Transport = &pluginHeaderRoundTripper{base: base, headers: c.headers.Clone()}
+	}
+	var tokenProvider func(context.Context) (string, error)
+	if c.authMode == PluginAuthOAuth2 && c.oauthStore != nil {
+		tokenProvider = func(tCtx context.Context) (string, error) {
+			return c.oauthStore.AccessToken(tCtx, c.id, false)
+		}
+	}
 	cli, err := solummcpclient.NewHTTPClient(solummcpclient.HTTPOptions{
 		EndpointURL:       c.endpoint.String(),
 		ClientName:        "graft-agent",
 		ProtocolVersion:   pluginProtocolVersion,
-		HTTPClient:        c.client,
+		HTTPClient:        &watchHTTP,
+		TokenProvider:     tokenProvider,
 		AllowLoopbackHTTP: allowLoopback,
 		MaxTools:          maxTools,
 	})
@@ -569,12 +601,12 @@ func decodeRPCEnvelope(raw []byte, wantID int64) (json.RawMessage, error) {
 
 func tryDecodeRPCEnvelope(raw []byte, wantID int64) (json.RawMessage, bool, error) {
 	var env struct {
-		ID     *int64          `json:"id"`
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
+		ID    *int64 `json:"id"`
+		Error *struct {
 			Message string `json:"message"`
+			Code    int    `json:"code"`
 		} `json:"error"`
+		Result json.RawMessage `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, false, err
@@ -637,7 +669,10 @@ func ProbePluginBridge(ctx context.Context, bridge *PluginBridgeConfig) error {
 		if err != nil {
 			return err
 		}
-		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr := &http.Transport{}
+		if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
+			tr = defTr.Clone()
+		}
 		tr.Proxy = nil
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return dialPluginValidatedIP(ctx, network, addr, true)

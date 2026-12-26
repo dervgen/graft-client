@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/httpx"
 )
 
@@ -21,20 +21,20 @@ var proposalIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}$`)
 // ConfigProposalItem mirrors graft-server's redacted ConfigProposal JSON payload,
 // enriched with the validated browser approval URL.
 type ConfigProposalItem struct {
-	ID           string                 `json:"id"`
-	UserID       string                 `json:"user_id"`
-	AgentID      string                 `json:"agent_id"`
-	BaseRevision int64                  `json:"base_revision"`
-	Patch        map[string]any         `json:"patch"`
-	Diff         []configspec.FieldDiff `json:"diff"`
-	RiskTier     int                    `json:"risk_tier"`
-	Reason       string                 `json:"reason,omitempty"`
-	Status       string                 `json:"status"`
+	DecidedAt    time.Time              `json:"decided_at,omitzero"`
 	ExpiresAt    time.Time              `json:"expires_at"`
 	CreatedAt    time.Time              `json:"created_at"`
-	DecidedBy    string                 `json:"decided_by,omitempty"`
-	DecidedAt    time.Time              `json:"decided_at,omitzero"`
+	Patch        map[string]any         `json:"patch"`
+	UserID       string                 `json:"user_id"`
+	AgentID      string                 `json:"agent_id"`
+	ID           string                 `json:"id"`
 	ApproveURL   string                 `json:"approve_url"`
+	Reason       string                 `json:"reason,omitempty"`
+	Status       string                 `json:"status"`
+	DecidedBy    string                 `json:"decided_by,omitempty"`
+	Diff         []configspec.FieldDiff `json:"diff"`
+	BaseRevision int64                  `json:"base_revision"`
+	RiskTier     int                    `json:"risk_tier"`
 }
 
 // ValidateProposalID checks that a proposal ID is non-empty and safe for URL paths.
@@ -114,7 +114,7 @@ func DecideProposalWithOperatorToken(ctx context.Context, consoleURL, operatorTo
 func (s *LocalAPIServer) handleListConfigProposals(w http.ResponseWriter, r *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_error", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
 	}
 	if strings.TrimSpace(cfg.ConsoleURL) == "" || strings.TrimSpace(cfg.TokenFile) == "" {
@@ -123,13 +123,13 @@ func (s *LocalAPIServer) handleListConfigProposals(w http.ResponseWriter, r *htt
 	}
 	tok, err := LoadToken(cfg.TokenFile)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusUnauthorized, "not_paired", "agent device token unavailable")
+		writeLocalAPIError(w, http.StatusUnauthorized, "not_paired", "agent device token unavailable")
 		return
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
 	items, err := FetchAgentProposals(r.Context(), cfg.ConsoleURL, tok, status)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadGateway, "proposals_fetch_failed", err.Error())
+		writeLocalAPIError(w, http.StatusBadGateway, "proposals_fetch_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -142,7 +142,7 @@ func (s *LocalAPIServer) handleListConfigProposals(w http.ResponseWriter, r *htt
 func (s *LocalAPIServer) handleDecideConfigProposal(w http.ResponseWriter, r *http.Request) {
 	pid := strings.TrimSpace(r.PathValue("id"))
 	if err := ValidateProposalID(pid); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_proposal_id", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_proposal_id", err.Error())
 		return
 	}
 	var body struct {
@@ -150,7 +150,7 @@ func (s *LocalAPIServer) handleDecideConfigProposal(w http.ResponseWriter, r *ht
 		OperatorToken string `json:"operator_token,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_json", "malformed request body")
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_json", "malformed request body")
 		return
 	}
 	decision := strings.ToLower(strings.TrimSpace(body.Decision))
@@ -161,7 +161,7 @@ func (s *LocalAPIServer) handleDecideConfigProposal(w http.ResponseWriter, r *ht
 	case "reject":
 		approve = false
 	default:
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_decision", fmt.Sprintf("decision must be approve or reject (got %q)", body.Decision))
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_decision", fmt.Sprintf("decision must be approve or reject (got %q)", body.Decision))
 		return
 	}
 	// Prefer transient header, then request body; never fall back to device token or persist to disk.
@@ -170,17 +170,17 @@ func (s *LocalAPIServer) handleDecideConfigProposal(w http.ResponseWriter, r *ht
 		opTok = strings.TrimSpace(body.OperatorToken)
 	}
 	if opTok == "" {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "operator_token_required", "operator token is required for inline proposal approval; otherwise open approve_url in a browser")
+		writeLocalAPIError(w, http.StatusBadRequest, "operator_token_required", "operator token is required for inline proposal approval; otherwise open approve_url in a browser")
 		return
 	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_error", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_error", err.Error())
 		return
 	}
 	item, err := DecideProposalWithOperatorToken(r.Context(), cfg.ConsoleURL, opTok, pid, approve)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadGateway, "proposal_decide_failed", err.Error())
+		writeLocalAPIError(w, http.StatusBadGateway, "proposal_decide_failed", err.Error())
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, item)

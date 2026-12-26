@@ -22,13 +22,15 @@ type ExecutionPolicy struct {
 	SettingsURL             string
 }
 
-type execPolicyCtxKey struct{}
-type warningCollectorCtxKey struct{}
+type (
+	execPolicyCtxKey       struct{}
+	warningCollectorCtxKey struct{}
+)
 
 // WarningCollector gathers non-blocking risk notices emitted during a single tool call.
 type WarningCollector struct {
-	mu    sync.Mutex
 	items []configspec.PolicyWarning
+	mu    sync.Mutex
 }
 
 // Add appends a structured policy warning.

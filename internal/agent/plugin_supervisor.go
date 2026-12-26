@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 )
 
@@ -28,39 +28,39 @@ var pluginBackoffSteps = []time.Duration{
 
 // PluginRuntimeStatus describes supervisor-tracked health of a single local MCP plugin.
 type PluginRuntimeStatus struct {
-	ID            string    `json:"id"`
-	State         string    `json:"state"` // "running" | "degraded" | "restarting" | "auth_failed" | "crash_loop" | "stopped"
-	Restarts1H    int       `json:"restarts_1h"`
-	FailureCount  int       `json:"failure_count"`
-	LastError     string    `json:"last_error,omitempty"`
-	StderrTail    string    `json:"stderr_tail,omitempty"`
 	LastStartedAt time.Time `json:"last_started_at,omitzero"`
 	LastCrashAt   time.Time `json:"last_crash_at,omitzero"`
+	ID            string    `json:"id"`
+	State         string    `json:"state"`
+	LastError     string    `json:"last_error,omitempty"`
+	StderrTail    string    `json:"stderr_tail,omitempty"`
 	LastToolsHash string    `json:"last_tools_hash,omitempty"`
+	Restarts1H    int       `json:"restarts_1h"`
+	FailureCount  int       `json:"failure_count"`
 }
 
 type pluginSuperEntry struct {
-	cfg           PluginConfig
-	status        PluginRuntimeStatus
-	crashTimes    []time.Time
-	restartTimes  []time.Time
 	lastRefreshAt time.Time
 	pendingTimer  *time.Timer
 	cancel        context.CancelFunc
+	crashTimes    []time.Time
+	restartTimes  []time.Time
+	status        PluginRuntimeStatus
+	cfg           PluginConfig
 }
 
 // PluginSupervisor adds exponential backoff restart (1s->5s->30s->2m), 5/5m crash-loop breaker,
 // auth_failed detection (401/403), <30s tool-list debounce, and DependencyTracker reporting on top of PluginHost.
 type PluginSupervisor struct {
+	baseCtx    context.Context
 	host       *PluginHost
 	deps       *DependencyTracker
 	logger     *slog.Logger
 	now        func() time.Time
 	onIncident func(kind, summary, detail string)
-	baseCtx    context.Context
 	baseCancel context.CancelFunc
-	mu         sync.Mutex
 	entries    map[string]*pluginSuperEntry
+	mu         sync.Mutex
 }
 
 // NewPluginSupervisor wraps host with supervised restart and dependency health tracking.
@@ -180,7 +180,7 @@ func (s *PluginSupervisor) startOnce(ctx context.Context, id string, cfg PluginC
 
 // ReportFailure records a runtime RPC or subprocess failure and schedules backoff restart
 // unless the failure is auth_failed (401/403) or trips the 5/5m crash_loop circuit breaker.
-func (s *PluginSupervisor) ReportFailure(ctx context.Context, id string, err error) {
+func (s *PluginSupervisor) ReportFailure(_ context.Context, id string, err error) {
 	if err == nil {
 		return
 	}

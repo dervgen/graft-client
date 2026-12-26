@@ -21,8 +21,8 @@ const (
 )
 
 type diffOp struct {
-	kind diffOpKind
 	line string
+	kind diffOpKind
 }
 
 // buildBoundedUnifiedDiff renders a git-style unified diff between beforeContent and afterContent
@@ -175,11 +175,11 @@ func lcsMidDiff(a, b []string) []diffOp {
 }
 
 type diffHunk struct {
+	ops      []diffOp
 	oldStart int
 	oldCount int
 	newStart int
 	newCount int
-	ops      []diffOp
 }
 
 func groupDiffHunks(ops []diffOp, ctx int) []diffHunk {

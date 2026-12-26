@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -258,6 +258,7 @@ type panicOnceExecutor struct{}
 func (p *panicOnceExecutor) Execute(_ context.Context, _ protocol.CallRequest, _ func(string, string)) protocol.CallResult {
 	panic("simulated tool panic")
 }
+
 func (p *panicOnceExecutor) SandboxTier() protocol.SandboxTier {
 	return protocol.SandboxUnsandboxedTrusted
 }

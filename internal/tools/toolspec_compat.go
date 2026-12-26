@@ -7,18 +7,22 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
-// Thin compatibility re-exports for internal/toolspec while internal/mcp and
-// legacy cmd/graft remain coupled to internal/tools.
 type (
-	ToolAnnotations   = toolspec.ToolAnnotations
-	ToolSpec          = toolspec.ToolSpec
-	CapabilityPolicy  = toolspec.CapabilityPolicy
-	CatalogOptions    = toolspec.CatalogOptions
-	ErrorCode         = toolspec.ErrorCode
+	// ToolAnnotations aliases toolspec.ToolAnnotations.
+	ToolAnnotations = toolspec.ToolAnnotations
+	// ToolSpec aliases toolspec.ToolSpec.
+	ToolSpec = toolspec.ToolSpec
+	// CapabilityPolicy aliases toolspec.CapabilityPolicy.
+	CapabilityPolicy = toolspec.CapabilityPolicy
+	// ErrorCode aliases toolspec.ErrorCode.
+	ErrorCode = toolspec.ErrorCode
+	// WorkspaceSnapshot aliases toolspec.WorkspaceSnapshot.
 	WorkspaceSnapshot = toolspec.WorkspaceSnapshot
-	CallTelemetry     = toolspec.CallTelemetry
+	// CallTelemetry aliases toolspec.CallTelemetry.
+	CallTelemetry = toolspec.CallTelemetry
 )
 
+// Error code constants forwarded from graft-common/toolspec.
 const (
 	ErrCodeOK                        = toolspec.ErrCodeOK
 	ErrCodeUnknownTool               = toolspec.ErrCodeUnknownTool
@@ -71,36 +75,51 @@ const (
 	ErrCodeInternal                  = toolspec.ErrCodeInternal
 )
 
+// DefaultCatalog forwards toolspec.DefaultCatalog.
 func DefaultCatalog() []ToolSpec { return toolspec.DefaultCatalog() }
+
+// ResolveGitHubCapabilities forwards toolspec.ResolveGitHubCapabilities.
 func ResolveGitHubCapabilities(allowAll bool, readOverride, writeOverride *bool) (bool, bool) {
 	return toolspec.ResolveGitHubCapabilities(allowAll, readOverride, writeOverride)
 }
-func Catalog(allowMCPGitHub bool) []ToolSpec { return toolspec.Catalog(allowMCPGitHub) }
-func CatalogWithOptions(allowMCPGitHub, allowMCPInitEnv bool) []ToolSpec {
-	return toolspec.CatalogWithOptions(allowMCPGitHub, allowMCPInitEnv)
-}
-func CatalogWithAllOptions(allowMCPGitHub, allowMCPInitEnv, allowMCPSSH, allowMCPColab bool) []ToolSpec {
-	return toolspec.CatalogWithAllOptions(allowMCPGitHub, allowMCPInitEnv, allowMCPSSH, allowMCPColab)
-}
-func CatalogWithCapabilityOptions(opts CatalogOptions) []ToolSpec {
+
+// CatalogWithCapabilityOptions forwards toolspec.CatalogWithCapabilityOptions.
+func CatalogWithCapabilityOptions(opts CapabilityPolicy) []ToolSpec {
 	return toolspec.CatalogWithCapabilityOptions(opts)
 }
-func FleetCatalog() []ToolSpec       { return toolspec.FleetCatalog() }
-func InitEnvCatalog() []ToolSpec     { return toolspec.InitEnvCatalog() }
-func GitHubCatalog() []ToolSpec      { return toolspec.GitHubCatalog() }
-func GitHubReadCatalog() []ToolSpec  { return toolspec.GitHubReadCatalog() }
+
+// FleetCatalog forwards toolspec.FleetCatalog.
+func FleetCatalog() []ToolSpec { return toolspec.FleetCatalog() }
+
+// InitEnvCatalog forwards toolspec.InitEnvCatalog.
+func InitEnvCatalog() []ToolSpec { return toolspec.InitEnvCatalog() }
+
+// GitHubCatalog forwards toolspec.GitHubCatalog.
+func GitHubCatalog() []ToolSpec { return toolspec.GitHubCatalog() }
+
+// GitHubReadCatalog forwards toolspec.GitHubReadCatalog.
+func GitHubReadCatalog() []ToolSpec { return toolspec.GitHubReadCatalog() }
+
+// GitHubWriteCatalog forwards toolspec.GitHubWriteCatalog.
 func GitHubWriteCatalog() []ToolSpec { return toolspec.GitHubWriteCatalog() }
+
+// FilterByMode forwards toolspec.FilterByMode.
 func FilterByMode(catalog []ToolSpec, maxMode workspace.PermissionMode) []ToolSpec {
 	return toolspec.FilterByMode(catalog, maxMode)
 }
+
+// FindSpec forwards toolspec.FindSpec.
 func FindSpec(catalog []ToolSpec, name string) (ToolSpec, bool) {
 	return toolspec.FindSpec(catalog, name)
 }
-func SSHRemoteCatalog() []ToolSpec        { return toolspec.SSHRemoteCatalog() }
-func ColabCatalog() []ToolSpec            { return toolspec.ColabCatalog() }
-func LegacyRunCommandCatalog() []ToolSpec { return toolspec.LegacyRunCommandCatalog() }
-func LegacySSHExecCatalog() []ToolSpec    { return toolspec.LegacySSHExecCatalog() }
-func LegacyColabExecCatalog() []ToolSpec  { return toolspec.LegacyColabExecCatalog() }
+
+// SSHRemoteCatalog forwards toolspec.SSHRemoteCatalog.
+func SSHRemoteCatalog() []ToolSpec { return toolspec.SSHRemoteCatalog() }
+
+// ColabCatalog forwards toolspec.ColabCatalog.
+func ColabCatalog() []ToolSpec { return toolspec.ColabCatalog() }
+
+// SecurityDenialReason forwards toolspec.SecurityDenialReason.
 func SecurityDenialReason(code ErrorCode) string {
 	return toolspec.SecurityDenialReason(code)
 }

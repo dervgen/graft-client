@@ -161,11 +161,11 @@ func extractPullRequestMeta(tool, fallbackRepo, rawArgs, rawResult string, isErr
 		return nil
 	}
 	var argMeta struct {
+		Repo       string `json:"repo"`
+		Branch     string `json:"branch"`
 		PullNumber int    `json:"pull_number"`
 		Number     int    `json:"number"`
 		PRNumber   int    `json:"pr_number"`
-		Repo       string `json:"repo"`
-		Branch     string `json:"branch"`
 	}
 	if strings.TrimSpace(rawArgs) != "" {
 		_ = json.Unmarshal([]byte(rawArgs), &argMeta)
@@ -177,34 +177,34 @@ func extractPullRequestMeta(tool, fallbackRepo, rawArgs, rawResult string, isErr
 		return nil
 	}
 	var payload struct {
-		Branch  string `json:"branch"`
-		HeadSHA string `json:"head_sha"`
-		Merged  bool   `json:"merged"`
-		SHA     string `json:"sha"`
-		PR      struct {
-			Number     int    `json:"number"`
-			URL        string `json:"url"`
-			HTMLURL    string `json:"html_url"`
-			Title      string `json:"title"`
-			State      string `json:"state"`
-			Merged     bool   `json:"merged"`
-			BaseBranch string `json:"base_branch"`
-			Base       string `json:"base"`
-			HeadBranch string `json:"head_branch"`
-			Head       string `json:"head"`
-			HeadSHA    string `json:"head_sha"`
-		} `json:"pr"`
-		PRExisted bool `json:"pr_existed"`
 		Workspace struct {
 			Repo       string `json:"repo"`
 			Branch     string `json:"branch"`
 			BaseBranch string `json:"base_branch"`
 		} `json:"workspace"`
-		Number  int    `json:"number"`
+		Branch  string `json:"branch"`
+		HeadSHA string `json:"head_sha"`
+		SHA     string `json:"sha"`
 		URL     string `json:"url"`
 		HTMLURL string `json:"html_url"`
 		Title   string `json:"title"`
 		State   string `json:"state"`
+		PR      struct {
+			URL        string `json:"url"`
+			HTMLURL    string `json:"html_url"`
+			Title      string `json:"title"`
+			State      string `json:"state"`
+			BaseBranch string `json:"base_branch"`
+			Base       string `json:"base"`
+			HeadBranch string `json:"head_branch"`
+			Head       string `json:"head"`
+			HeadSHA    string `json:"head_sha"`
+			Number     int    `json:"number"`
+			Merged     bool   `json:"merged"`
+		} `json:"pr"`
+		Number    int  `json:"number"`
+		Merged    bool `json:"merged"`
+		PRExisted bool `json:"pr_existed"`
 	}
 	if err := json.Unmarshal([]byte(rawResult), &payload); err != nil {
 		if t == "github_submit_pr" && isError {
@@ -217,11 +217,12 @@ func extractPullRequestMeta(tool, fallbackRepo, rawArgs, rawResult string, isErr
 		prNum = payload.Number
 	}
 	if prNum == 0 {
-		if argMeta.PullNumber > 0 {
+		switch {
+		case argMeta.PullNumber > 0:
 			prNum = argMeta.PullNumber
-		} else if argMeta.PRNumber > 0 {
+		case argMeta.PRNumber > 0:
 			prNum = argMeta.PRNumber
-		} else if argMeta.Number > 0 {
+		case argMeta.Number > 0:
 			prNum = argMeta.Number
 		}
 	}

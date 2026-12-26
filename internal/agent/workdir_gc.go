@@ -32,23 +32,23 @@ var ErrSandboxDiskLow = errors.New("workdir: sandbox disk free space below hard 
 
 // TieredGCOptions configures RFC-0026 tiered auto-GC and disk/quota watermark eviction.
 type TieredGCOptions struct {
-	DryRun            bool
-	CleanOnly         bool
+	DiskFreeFn        func(string) (uint64, error)
 	CallerOwner       tools.SessionOwner
 	SoftDiskFreeBytes uint64
 	HardDiskFreeBytes uint64
 	TrashRetention    time.Duration
 	SnapshotIdleTTL   time.Duration
-	DiskFreeFn        func(string) (uint64, error)
+	DryRun            bool
+	CleanOnly         bool
 }
 
 // TieredGCResult summarizes all resources reclaimed during one tiered GC pass.
 type TieredGCResult struct {
-	PruneWorkdirsResult
 	ArchivedPatches  []string `json:"archived_patches,omitempty"`
 	PurgedTrashFiles []string `json:"purged_trash_files,omitempty"`
 	LRUEvicted       []string `json:"lru_evicted,omitempty"`
-	DiskFreeBytes    uint64   `json:"disk_free_bytes"`
+	PruneWorkdirsResult
+	DiskFreeBytes uint64 `json:"disk_free_bytes"`
 }
 
 // RunTieredGC executes RFC-0026 four-tier garbage collection:
@@ -67,7 +67,7 @@ func (m *WorkdirManager) RunTieredGC(
 		PruneWorkdirsResult: PruneWorkdirsResult{DryRun: opts.DryRun},
 	}
 	if m == nil {
-		return res, nil
+		return res, nil //nolint:nilerr // diskErr is handled as best-effort telemetry above
 	}
 	hasRunningTasks = m.runningTaskChecker(hasRunningTasks)
 	if now.IsZero() {
@@ -245,7 +245,7 @@ func (m *WorkdirManager) RunTieredGC(
 		}
 	}
 
-	return res, nil
+	return res, nil //nolint:nilerr // diskErr is handled as best-effort telemetry above
 }
 
 func (m *WorkdirManager) isWorkdirCleanForEviction(ctx context.Context, wd ManagedWorkdir) bool {

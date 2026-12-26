@@ -131,7 +131,7 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 	if s.db == nil {
 		return []SessionRecord{}, 0, nil
 	}
-	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
+	limit := clampQueryLimit(f.Limit)
 	var conds []string
 	var args []any
 	if ws := strings.TrimSpace(f.WorkspaceID); ws != "" {
@@ -178,6 +178,7 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	//nolint:gosec // where is built solely from static column predicates with ? placeholders
 	rows, err := tx.QueryContext(ctx, `
 SELECT session_id, client_session_id, parent_session_id, sub_agent_id, sub_agent_role, attribution_source,
        agent_id, workspace_id, repo, branch, mode, status,
@@ -216,7 +217,7 @@ func (s *ActivityStore) QueryCommands(f CommandFilter) ([]CommandRunRecord, int,
 	if s.db == nil {
 		return []CommandRunRecord{}, 0, nil
 	}
-	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
+	limit := clampQueryLimit(f.Limit)
 	var conds []string
 	var args []any
 	if sess := strings.TrimSpace(f.SessionID); sess != "" {
@@ -248,6 +249,7 @@ func (s *ActivityStore) QueryCommands(f CommandFilter) ([]CommandRunRecord, int,
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM command_runs"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	//nolint:gosec // where is built solely from static column predicates with ? placeholders
 	rows, err := tx.QueryContext(ctx, `
 SELECT id, operation_id, session_id, workspace_id, repo, runner, argv_json, argv_preview,
        cwd, exit_code, duration_ms, stdout_preview, sandbox_tier, status, started_at, finished_at
@@ -284,7 +286,7 @@ func (s *ActivityStore) QueryFileAccesses(f FileAccessFilter) ([]FileAccessRecor
 	if s.db == nil {
 		return []FileAccessRecord{}, 0, nil
 	}
-	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
+	limit := clampQueryLimit(f.Limit)
 	var conds []string
 	var args []any
 	if sess := strings.TrimSpace(f.SessionID); sess != "" {
@@ -319,6 +321,7 @@ func (s *ActivityStore) QueryFileAccesses(f FileAccessFilter) ([]FileAccessRecor
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM file_accesses"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	//nolint:gosec // where is built solely from static column predicates with ? placeholders
 	rows, err := tx.QueryContext(ctx, `
 SELECT id, operation_id, session_id, workspace_id, repo, path, access_kind, created_at
 FROM file_accesses`+where+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, limit)...)
@@ -349,7 +352,7 @@ func (s *ActivityStore) QueryPullRequests(f PRFilter) ([]PullRequestRecord, int,
 	if s.db == nil {
 		return []PullRequestRecord{}, 0, nil
 	}
-	limit := clampQueryLimit(f.Limit, defaultOpsQueryLimit)
+	limit := clampQueryLimit(f.Limit)
 	var conds []string
 	var args []any
 	if sess := strings.TrimSpace(f.SessionID); sess != "" {
@@ -380,6 +383,7 @@ func (s *ActivityStore) QueryPullRequests(f PRFilter) ([]PullRequestRecord, int,
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM pull_requests"+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	//nolint:gosec // where is built solely from static column predicates with ? placeholders
 	rows, err := tx.QueryContext(ctx, `
 SELECT id, COALESCE(operation_id, ''), session_id, workspace_id, repo, provider, branch, base_branch,
        pr_number, pr_url, title, head_sha, status, created_at, updated_at
@@ -406,9 +410,9 @@ FROM pull_requests`+where+" ORDER BY updated_at DESC, id DESC LIMIT ?", append(a
 	return out, total, rows.Err()
 }
 
-func clampQueryLimit(limit, fallback int) int {
+func clampQueryLimit(limit int) int {
 	if limit <= 0 {
-		return fallback
+		return defaultOpsQueryLimit
 	}
 	if limit > maxQueryLimit {
 		return maxQueryLimit

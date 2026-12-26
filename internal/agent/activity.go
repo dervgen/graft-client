@@ -20,10 +20,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/trace"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/solum/core/trace"
 )
 
 const (
@@ -44,9 +44,9 @@ const (
 // cancellation, pairing, logout, config update, or local git credential mutation).
 // Records are redacted strictly on the user's machine before hitting disk.
 type OperationRecord struct {
-	ID                string    `json:"id"`
 	Timestamp         time.Time `json:"timestamp"`
-	Event             string    `json:"event"` // tool_call | call_cancel | agent_start | agent_stop | pair | logout | config_update | git_account_add | git_account_verify | git_account_delete
+	Action            string    `json:"action,omitempty"`
+	RiskTier          string    `json:"risk_tier,omitempty"`
 	CallID            string    `json:"call_id,omitempty"`
 	SessionID         string    `json:"session_id,omitempty"`
 	ClientSessionID   string    `json:"client_session_id,omitempty"`
@@ -56,36 +56,34 @@ type OperationRecord struct {
 	AttributionSource string    `json:"attribution_source,omitempty"`
 	AgentID           string    `json:"agent_id,omitempty"`
 	WorkspaceID       string    `json:"workspace_id,omitempty"`
-	Repo              string    `json:"repo,omitempty"`
+	ResultPreview     string    `json:"result_preview,omitempty"`
+	Event             string    `json:"event"`
 	Tool              string    `json:"tool,omitempty"`
-	Action            string    `json:"action,omitempty"`
-	RiskTier          string    `json:"risk_tier,omitempty"`
+	Repo              string    `json:"repo,omitempty"`
 	SandboxTier       string    `json:"sandbox_tier,omitempty"`
-	Status            string    `json:"status"` // ok | running | completed | error | killed
-	IsError           bool      `json:"is_error,omitempty"`
+	Status            string    `json:"status"`
+	RawResultJSON     string    `json:"-"`
 	ErrorCode         string    `json:"error_code,omitempty"`
-	ExitCode          int       `json:"exit_code,omitempty"`
-	DurationMS        int64     `json:"duration_ms,omitempty"`
+	RawArgsJSON       string    `json:"-"`
+	ID                string    `json:"id"`
 	ArgvPreview       string    `json:"argv_preview,omitempty"`
 	ArgsPreview       string    `json:"args_preview,omitempty"`
-	ResultPreview     string    `json:"result_preview,omitempty"`
 	AccessedPaths     []string  `json:"accessed_paths,omitempty"`
-	// In-memory untruncated payloads used solely to extract structured command/PR metadata before redaction/truncation.
-	RawArgsJSON   string `json:"-"`
-	RawResultJSON string `json:"-"`
+	DurationMS        int64     `json:"duration_ms,omitempty"`
+	ExitCode          int       `json:"exit_code,omitempty"`
+	IsError           bool      `json:"is_error,omitempty"`
 }
 
 // LogEntry represents one redacted structured log record persisted in agent.log.
 type LogEntry struct {
 	Time  time.Time      `json:"time"`
+	Attrs map[string]any `json:"attrs,omitempty"`
 	Level string         `json:"level"`
 	Msg   string         `json:"msg"`
-	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
 // OperationFilter filters persisted OperationRecord queries.
 type OperationFilter struct {
-	Limit             int
 	Tool              string
 	Status            string
 	SessionID         string
@@ -95,44 +93,45 @@ type OperationFilter struct {
 	SubAgentRole      string
 	AttributionSource string
 	Query             string
+	Limit             int
 }
 
 // LogFilter filters persisted LogEntry queries.
 type LogFilter struct {
-	Limit int
-	Level string // minimum level: debug | info | warn | error
+	Level string
 	Query string
+	Limit int
 }
 
 // ActivityEventListener receives redacted real-time activity events and wipe notifications.
 type ActivityEventListener func(event string, payload any)
 
 type activityListenerEntry struct {
-	id int64
 	fn ActivityEventListener
+	id int64
 }
 
 // ActivityStore persists redacted local operation records and structured agent logs
 // under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
-	mu            sync.RWMutex
-	dir           string
-	dbPath        string
-	db            *sql.DB
-	hasSQLite     bool
-	dbQuarantined bool
-	closed        bool
-	opsPath       string
-	logPath       string
-	cfg           LoggingConfig
-	redactor      *redact.Redactor
-	now           func() time.Time
 	lastPrunedAt  time.Time
-	pruneInFlight atomic.Bool
+	now           func() time.Time
+	db            *sql.DB
+	redactor      *redact.Redactor
+	logPath       string
+	opsPath       string
+	dbPath        string
+	dir           string
+	listeners     []activityListenerEntry
+	cfg           LoggingConfig
 	pruneWG       sync.WaitGroup
 	listenerSeq   int64
-	listeners     []activityListenerEntry
+	mu            sync.RWMutex
+	pruneInFlight atomic.Bool
+	closed        bool
+	dbQuarantined bool
+	hasSQLite     bool
 }
 
 func normalizeLoggingConfig(cfg LoggingConfig) LoggingConfig {
@@ -1256,11 +1255,11 @@ func (s *ActivityStore) NewLogHandler(mirror io.Writer) slog.Handler {
 }
 
 type activityLogHandler struct {
-	store    *ActivityStore
-	minLevel slog.Level
 	mirror   slog.Handler
+	store    *ActivityStore
 	attrs    []slog.Attr
 	groups   []string
+	minLevel slog.Level
 }
 
 func (h *activityLogHandler) Enabled(_ context.Context, level slog.Level) bool {

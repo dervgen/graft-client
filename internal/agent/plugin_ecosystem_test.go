@@ -11,9 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/redact"
 )
 
@@ -199,13 +200,20 @@ func TestValidatePluginURLAndBlockedHosts(t *testing.T) {
 
 func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
 	t.Setenv("TEST_HTTP_PLUGIN_BEARER", "Bearer http_plugin_secret_123456")
+	var reqMu sync.Mutex
 	var gotAuth, gotSession string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/redir" {
 			http.Redirect(w, r, "https://other.example.com/mcp", http.StatusFound)
 			return
 		}
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		reqMu.Lock()
 		gotAuth = r.Header.Get("Authorization")
+		reqMu.Unlock()
 		var req struct {
 			ID     *int64         `json:"id"`
 			Method string         `json:"method"`
@@ -229,7 +237,9 @@ func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
 			})
 			return
 		}
+		reqMu.Lock()
 		gotSession = r.Header.Get("Mcp-Session-Id")
+		reqMu.Unlock()
 		switch req.Method {
 		case "tools/list":
 			w.Header().Set("Content-Type", "application/json")
@@ -283,8 +293,11 @@ func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start streamable_http: %v", err)
 	}
-	if gotAuth != "Bearer http_plugin_secret_123456" {
-		t.Fatalf("expected secret header injected, got %q", gotAuth)
+	reqMu.Lock()
+	authVal := gotAuth
+	reqMu.Unlock()
+	if authVal != "Bearer http_plugin_secret_123456" {
+		t.Fatalf("expected secret header injected, got %q", authVal)
 	}
 	if len(descs) != 2 {
 		t.Fatalf("expected 2 tools (skip_me excluded), got %d: %+v", len(descs), descs)
@@ -305,8 +318,11 @@ func TestPluginHostStreamableHTTPJSONAndSSE(t *testing.T) {
 	if callRes.IsError {
 		t.Fatalf("Call SSE failed: %+v", callRes)
 	}
-	if gotSession != "sess-blender-1" {
-		t.Fatalf("expected Mcp-Session-Id forwarded, got %q", gotSession)
+	reqMu.Lock()
+	sessVal := gotSession
+	reqMu.Unlock()
+	if sessVal != "sess-blender-1" {
+		t.Fatalf("expected Mcp-Session-Id forwarded, got %q", sessVal)
 	}
 	if !strings.Contains(callRes.Text, "remote=GetSceneInfo") {
 		t.Fatalf("expected original RemoteName sent to server, got %q", callRes.Text)

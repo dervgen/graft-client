@@ -12,9 +12,7 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
-var (
-	validRcloneRemoteRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
-)
+var validRcloneRemoteRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 const (
 	maxDriveLSEntries = 500

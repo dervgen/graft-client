@@ -14,6 +14,7 @@ import (
 // CommandCategory classifies a dev command by intent and risk boundary.
 type CommandCategory string
 
+// Command execution categories enforced by host profiles.
 const (
 	CategoryBuild CommandCategory = "build"
 	CategoryTest  CommandCategory = "test"
@@ -26,8 +27,8 @@ const (
 // without changing graft-connector.
 type CustomCommandSpec struct {
 	Name       string            `json:"name"`
+	RiskTier   string            `json:"risk_tier,omitempty"`
 	Categories []CommandCategory `json:"categories,omitempty"`
-	RiskTier   string            `json:"risk_tier,omitempty"` // "A" | "B" | "C"
 	Network    bool              `json:"network,omitempty"`
 }
 
@@ -35,19 +36,19 @@ type CustomCommandSpec struct {
 type CommandProfile struct {
 	ID             string            `json:"id"`
 	Description    string            `json:"description"`
+	NetworkClass   string            `json:"network_class"`
 	Categories     []CommandCategory `json:"categories"`
 	Commands       []string          `json:"commands"`
-	WrapperScripts []string          `json:"wrapper_scripts,omitempty"` // workspace-relative safe wrappers like "./gradlew"
-	NetworkClass   string            `json:"network_class"`             // "offline" | "deps_proxy"
+	WrapperScripts []string          `json:"wrapper_scripts,omitempty"`
 	OptIn          bool              `json:"opt_in,omitempty"`
 }
 
 // DetectedProfileSummary reports which profiles are enabled and which binaries exist on host.
 type DetectedProfileSummary struct {
 	ID                string            `json:"id"`
+	NetworkClass      string            `json:"network_class"`
 	Categories        []CommandCategory `json:"categories"`
 	InstalledCommands []string          `json:"installed_commands,omitempty"`
-	NetworkClass      string            `json:"network_class"`
 	OptIn             bool              `json:"opt_in,omitempty"`
 }
 

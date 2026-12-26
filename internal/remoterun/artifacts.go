@@ -59,8 +59,8 @@ func isForbiddenArtifactPath(clean string) bool {
 // ArtifactEntry describes one verified file inside a collected artifact tarball.
 type ArtifactEntry struct {
 	Name   string `json:"name"`
-	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
 }
 
 // ArtifactBundle holds host-local path and integrity metadata for a collected artifact archive.
@@ -68,8 +68,8 @@ type ArtifactBundle struct {
 	Path    string          `json:"-"`
 	Name    string          `json:"name"`
 	SHA256  string          `json:"sha256"`
-	Size    int64           `json:"size"`
 	Entries []ArtifactEntry `json:"entries"`
+	Size    int64           `json:"size"`
 }
 
 // PublishSpec configures atomic artifact publishing into a remote POSIX directory.
@@ -526,6 +526,7 @@ func buildRemoteArtifactPackCommand(osName, remoteDir string, relPaths []string)
 	), nil
 }
 
+//nolint:unparam // returns error for consistent builder contract with validation hooks
 func buildRemotePublishCommand(destDir, tarballName, expectedSHA string) (string, error) {
 	qDir := posixShellQuote(destDir)
 	qName := posixShellQuote(tarballName)
@@ -555,6 +556,7 @@ func buildRemotePublishCommand(destDir, tarballName, expectedSHA string) (string
 	), nil
 }
 
+//nolint:unparam // returns error for consistent builder contract with validation hooks
 func buildRemoteDeployCommand(spec DeploySpec, tarballName, expectedSHA string) (string, error) {
 	skipProbe := "0"
 	if spec.SkipProbe {

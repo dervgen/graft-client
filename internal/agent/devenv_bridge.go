@@ -22,7 +22,7 @@ import (
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/atomicfile"
-	"github.com/dervgen/solum/core/envelope"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -31,20 +31,20 @@ const (
 )
 
 type devEnvPersistedProfile struct {
-	Preset     string            `json:"preset,omitempty"`
+	UpdatedAt  time.Time         `json:"updated_at,omitempty"`
 	Mirrors    map[string]string `json:"mirrors,omitempty"`
+	Preset     string            `json:"preset,omitempty"`
 	HTTPProxy  string            `json:"http_proxy,omitempty"`
 	HTTPSProxy string            `json:"https_proxy,omitempty"`
 	NoProxy    string            `json:"no_proxy,omitempty"`
-	UpdatedAt  time.Time         `json:"updated_at,omitempty"`
 }
 
 type devenvBridgeAdapter struct {
 	mgr                   *devenv.Manager
-	stateDir              string
-	allowSystemPkgInstall bool
 	httpClient            *http.Client
+	stateDir              string
 	mu                    sync.Mutex
+	allowSystemPkgInstall bool
 }
 
 func newDevEnvBridgeAdapter(mgr *devenv.Manager, stateDir string, allowSystemPkg bool) *devenvBridgeAdapter {
@@ -52,7 +52,7 @@ func newDevEnvBridgeAdapter(mgr *devenv.Manager, stateDir string, allowSystemPkg
 		mgr:                   mgr,
 		stateDir:              strings.TrimSpace(stateDir),
 		allowSystemPkgInstall: allowSystemPkg,
-		httpClient:            envelope.NewSafeHTTPClient(devEnvProbeTTL),
+		httpClient:            netguard.NewSafeHTTPClient(devEnvProbeTTL),
 	}
 }
 
@@ -143,7 +143,7 @@ func validateNonSecretURL(ctx context.Context, label, raw string, allowGOPROXYLi
 		if host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
 			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s host %q is disallowed (metadata)", label, host)
 		}
-		if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && envelope.IsDisallowedDialIP(ip) {
+		if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && netguard.IsDisallowedIP(ip) {
 			return "", devEnvErr(toolspec.ErrCodeInvalidParams, "%s IP %q is disallowed (private/link-local/metadata)", label, host)
 		}
 	}
@@ -376,7 +376,7 @@ func (a *devenvBridgeAdapter) probeClientForProfile(prof devEnvPersistedProfile)
 		}
 		return nil, nil
 	}
-	// Preserve the SSRF-hardened DialContext from envelope.NewSafeHTTPClient (PLAN-0035 P1-4)
+	// Preserve the SSRF-hardened DialContext from netguard.NewSafeHTTPClient (PLAN-0035 P1-4)
 	// instead of cloning http.DefaultTransport, while permitting explicitly configured loopback proxies.
 	var baseTr *http.Transport
 	if a.httpClient != nil {
@@ -385,10 +385,12 @@ func (a *devenvBridgeAdapter) probeClientForProfile(prof devEnvPersistedProfile)
 		}
 	}
 	if baseTr == nil {
-		if t, ok := envelope.NewSafeHTTPClient(devEnvProbeTTL).Transport.(*http.Transport); ok && t != nil {
+		if t, ok := netguard.NewSafeHTTPClient(devEnvProbeTTL).Transport.(*http.Transport); ok && t != nil {
 			baseTr = t.Clone()
+		} else if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
+			baseTr = defTr.Clone()
 		} else {
-			baseTr = http.DefaultTransport.(*http.Transport).Clone()
+			baseTr = &http.Transport{}
 		}
 	}
 	allowedLoopbackProxies := map[string]struct{}{}

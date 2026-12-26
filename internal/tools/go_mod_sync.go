@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -11,11 +12,13 @@ import (
 
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
-	"github.com/dervgen/solum/core/httpx"
+	"github.com/dervgen/solum/core/netguard"
 )
 
-const defaultControlledGoProxy = "https://proxy.golang.org"
-const defaultControlledGoSumDB = "sum.golang.org"
+const (
+	defaultControlledGoProxy = "https://proxy.golang.org"
+	defaultControlledGoSumDB = "sum.golang.org"
+)
 
 // validateControlledGoProxy validates a GOPROXY list for host-side Go module warming (#177).
 // Each comma-separated entry must be "off" or a safe public HTTPS URL vetted by
@@ -49,7 +52,13 @@ func validateControlledGoProxy(raw string, allowDirect bool) (string, error) {
 			}
 			cleaned = append(cleaned, "direct")
 		default:
-			if _, err := httpx.ValidateSafeHTTPSURL(entry); err != nil {
+			if !strings.HasPrefix(strings.ToLower(entry), "https://") {
+				return "", fmt.Errorf("unsafe GOPROXY entry %q: must use https://", entry)
+			}
+			if u, pErr := url.Parse(entry); pErr != nil || u.User != nil {
+				return "", fmt.Errorf("unsafe GOPROXY entry %q: userinfo is disallowed", entry)
+			}
+			if err := netguard.ValidateURL(entry, netguard.Policy{}); err != nil {
 				return "", fmt.Errorf("unsafe GOPROXY entry %q: %w", entry, err)
 			}
 			cleaned = append(cleaned, entry)
@@ -146,7 +155,7 @@ func (e *Executor) execControlledGoModDownload(
 		defer releaseCache()
 	}
 	if g := strings.TrimSpace(cfgSnap.GomodCacheDir); g != "" {
-		if err := os.MkdirAll(g, 0o755); err != nil {
+		if err := os.MkdirAll(g, 0o750); err != nil {
 			return errorResultWithCode(ErrCodeInternal, "prepare GOMODCACHE %q: %v", g, err)
 		}
 	}

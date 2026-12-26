@@ -82,7 +82,7 @@ func TestSSHHostValidation_DNSFailClosedAndRebindingPinned(t *testing.T) {
 	// 2. Any resolved metadata IP must be rejected even when paired with a valid IP.
 	mu.Lock()
 	dnsErr = nil
-	dnsIPs = []net.IPAddr{{IP: net.ParseIP("100.64.0.4")}, {IP: net.ParseIP("169.254.169.254")}}
+	dnsIPs = []net.IPAddr{{IP: net.ParseIP("100.64.10.4")}, {IP: net.ParseIP("169.254.169.254")}}
 	mu.Unlock()
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "dns-meta",
@@ -96,7 +96,7 @@ func TestSSHHostValidation_DNSFailClosedAndRebindingPinned(t *testing.T) {
 
 	// 3. Valid DNS registers and verifies with pinned HostName + HostKeyAlias.
 	mu.Lock()
-	dnsIPs = []net.IPAddr{{IP: net.ParseIP("100.64.0.4")}}
+	dnsIPs = []net.IPAddr{{IP: net.ParseIP("100.64.10.4")}}
 	mu.Unlock()
 	tgt, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "dns-ok",
@@ -114,7 +114,7 @@ func TestSSHHostValidation_DNSFailClosedAndRebindingPinned(t *testing.T) {
 	mu.Lock()
 	vJoined := strings.Join(verifyArgs, " ")
 	mu.Unlock()
-	if !strings.Contains(vJoined, "HostName=100.64.0.4") || !strings.Contains(vJoined, "HostKeyAlias=dev2.example.internal") {
+	if !strings.Contains(vJoined, "HostName=100.64.10.4") || !strings.Contains(vJoined, "HostKeyAlias=dev2.example.internal") {
 		t.Fatalf("expected HostName + HostKeyAlias pinning during verify, got %s", vJoined)
 	}
 
@@ -133,7 +133,7 @@ func TestSSHHostValidation_DNSFailClosedAndRebindingPinned(t *testing.T) {
 
 	// 5. Re-resolved valid IP pins OpenSSH HostName to the freshly validated IP.
 	mu.Lock()
-	dnsIPs = []net.IPAddr{{IP: net.ParseIP("100.64.0.8")}}
+	dnsIPs = []net.IPAddr{{IP: net.ParseIP("100.64.10.8")}}
 	mu.Unlock()
 	cmd, cleanup, err := store.PrepareSSHExecCmd(context.Background(), tgt.ID, "ws_1", ".", "", []string{"go", "version"})
 	if err != nil {
@@ -141,8 +141,8 @@ func TestSSHHostValidation_DNSFailClosedAndRebindingPinned(t *testing.T) {
 	}
 	defer cleanup()
 	cmdJoined := strings.Join(cmd.Args, " ")
-	if !strings.Contains(cmdJoined, "HostName=100.64.0.8") || !strings.Contains(cmdJoined, "HostKeyAlias=dev2.example.internal") {
-		t.Fatalf("expected fresh HostName=100.64.0.8 and HostKeyAlias=dev2.example.internal, got %s", cmdJoined)
+	if !strings.Contains(cmdJoined, "HostName=100.64.10.8") || !strings.Contains(cmdJoined, "HostKeyAlias=dev2.example.internal") {
+		t.Fatalf("expected fresh HostName=100.64.10.8 and HostKeyAlias=dev2.example.internal, got %s", cmdJoined)
 	}
 }
 

@@ -39,12 +39,12 @@ type lineRange struct {
 }
 
 type readSegment struct {
+	Content   string `json:"content"`
 	StartLine int    `json:"start_line"`
 	EndLine   int    `json:"end_line"`
 	TotalRead int    `json:"lines_returned"`
 	Truncated bool   `json:"truncated,omitempty"`
 	HasMore   bool   `json:"has_more,omitempty"`
-	Content   string `json:"content"`
 }
 
 type outlineSymbol struct {
@@ -105,17 +105,17 @@ func (e *Executor) execReadFile(ws workspace.Workspace, args map[string]any) Cal
 
 type readLinesResult struct {
 	NormPath            string
+	Content             string
+	FormattedLines      []string
 	StartLine           int
 	ActualEnd           int
 	TotalLines          int
 	LinesRead           int
 	BytesUsed           int
+	NextStartLine       int
 	Truncated           bool
 	HasMore             bool
-	NextStartLine       int
 	FileExceededInspect bool
-	FormattedLines      []string
-	Content             string
 }
 
 func readLinesWindow(wsRoot, relPath string, startLine, endLine int, explicitEnd bool, lineBudget, byteBudget int) (readLinesResult, ErrorCode, error) {
@@ -283,30 +283,30 @@ func (e *Executor) execReadLines(ws workspace.Workspace, relPath string, args ma
 }
 
 type readBatchEntry struct {
-	Path          string          `json:"path"`
+	HasMore       *bool           `json:"has_more,omitempty"`
+	Parser        string          `json:"parser,omitempty"`
 	Mode          string          `json:"mode,omitempty"`
+	Content       string          `json:"content,omitempty"`
+	Path          string          `json:"path"`
+	Error         string          `json:"error,omitempty"`
+	ErrorCode     string          `json:"error_code,omitempty"`
+	Symbols       []outlineSymbol `json:"symbols,omitempty"`
 	StartLine     int             `json:"start_line,omitempty"`
 	EndLine       int             `json:"end_line,omitempty"`
 	TotalLines    int             `json:"total_lines,omitempty"`
-	Truncated     bool            `json:"truncated,omitempty"`
-	HasMore       *bool           `json:"has_more,omitempty"`
 	NextStartLine int             `json:"next_start_line,omitempty"`
-	Content       string          `json:"content,omitempty"`
-	Parser        string          `json:"parser,omitempty"`
 	Count         int             `json:"count,omitempty"`
-	Symbols       []outlineSymbol `json:"symbols,omitempty"`
-	Error         string          `json:"error,omitempty"`
-	ErrorCode     string          `json:"error_code,omitempty"`
+	Truncated     bool            `json:"truncated,omitempty"`
 }
 
 type batchReadCandidate struct {
-	mode        string
-	explicitEnd bool
-	linesRes    readLinesResult
-	outlineEnt  readBatchEntry
 	errEnt      *readBatchEntry
+	mode        string
+	outlineEnt  readBatchEntry
+	linesRes    readLinesResult
 	lineAlloc   int
 	byteAlloc   int
+	explicitEnd bool
 }
 
 func boolPtrCopy(v bool) *bool {

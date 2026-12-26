@@ -30,11 +30,11 @@ var _ tools.WorkspaceForker = (*localWorkspaceForker)(nil)
 type baselineFetcher func(ctx context.Context, wsID, ref, keyID string, ttl time.Duration) (string, string, workspace.Workspace, error)
 
 type localWorkspaceForker struct {
-	dataDir  string
 	registry *workspace.Registry
 	fetchFn  baselineFetcher
-	forkMu   sync.Mutex
 	now      func() time.Time
+	dataDir  string
+	forkMu   sync.Mutex
 }
 
 func newLocalWorkspaceForker(dataDir string, reg *workspace.Registry) *localWorkspaceForker {

@@ -25,12 +25,12 @@ type repoMapFileSymbols struct {
 }
 
 type repoMapSummary struct {
-	TotalFilesScanned int                  `json:"total_files_scanned"`
 	TopDirs           map[string]int       `json:"top_dirs,omitempty"`
 	Languages         map[string]int       `json:"languages,omitempty"`
 	Entrypoints       []string             `json:"entrypoints,omitempty"`
 	KeySymbols        []repoMapFileSymbols `json:"key_symbols,omitempty"`
 	DocSections       []repoMapFileSymbols `json:"doc_sections,omitempty"`
+	TotalFilesScanned int                  `json:"total_files_scanned"`
 	Truncated         bool                 `json:"truncated,omitempty"`
 }
 

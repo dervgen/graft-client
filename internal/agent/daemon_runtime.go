@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 )
 
@@ -36,44 +36,44 @@ type DaemonEvent struct {
 
 // PendingLocalApproval describes an in-flight local EffectAsk rule waiting on CLI/UI confirmation.
 type PendingLocalApproval struct {
+	ExpiresAt  time.Time `json:"expires_at"`
 	ApprovalID string    `json:"approval_id"`
 	CallID     string    `json:"call_id"`
 	Tool       string    `json:"tool"`
 	RuleAction string    `json:"rule_action,omitempty"`
 	RuleTarget string    `json:"rule_target,omitempty"`
 	Summary    string    `json:"summary"`
-	ExpiresAt  time.Time `json:"expires_at"`
 }
 
 type localApprovalWaiter struct {
-	info  PendingLocalApproval
 	resCh chan bool
+	info  PendingLocalApproval
 	once  sync.Once
 }
 
 // DaemonStateSnapshot captures real-time daemon runtime state for /local/v1/status.
 type DaemonStateSnapshot struct {
-	State            string                 `json:"state"` // stopped|starting|connecting|online|paused|auth_required|quota_exceeded|error
-	Paused           bool                   `json:"paused"`
+	TokenExpiresAt   time.Time              `json:"token_expires_at,omitzero"`
+	AutoUpdate       *UpdateStatusSnapshot  `json:"auto_update,omitempty"`
 	LastError        string                 `json:"last_error,omitempty"`
 	BootEpoch        string                 `json:"boot_epoch,omitempty"`
-	RTTMillis        int64                  `json:"rtt_ms,omitempty"`
-	ClockSkewMS      int64                  `json:"clock_skew_ms,omitempty"`
-	PolicyRevision   int64                  `json:"policy_revision,omitempty"`
-	TokenExpiresAt   time.Time              `json:"token_expires_at,omitzero"`
-	HealthWarnings   []string               `json:"health_warnings,omitempty"`
+	State            string                 `json:"state"`
 	HealthSnapshot   []HealthWarning        `json:"health_snapshot,omitempty"`
-	ActiveCalls      int                    `json:"active_calls"`
+	HealthWarnings   []string               `json:"health_warnings,omitempty"`
 	PendingApprovals []PendingLocalApproval `json:"pending_approvals,omitempty"`
-	AutoUpdate       *UpdateStatusSnapshot  `json:"auto_update,omitempty"`
+	PolicyRevision   int64                  `json:"policy_revision,omitempty"`
+	ClockSkewMS      int64                  `json:"clock_skew_ms,omitempty"`
+	RTTMillis        int64                  `json:"rtt_ms,omitempty"`
+	ActiveCalls      int                    `json:"active_calls"`
+	Paused           bool                   `json:"paused"`
 }
 
 // DaemonRuntimeInfo is persisted atomically at <stateDir>/daemon.json (0600) while daemon runs.
 type DaemonRuntimeInfo struct {
-	PID    int    `json:"pid"`
 	Socket string `json:"socket,omitempty"`
 	Addr   string `json:"addr,omitempty"`
 	Token  string `json:"token,omitempty"`
+	PID    int    `json:"pid"`
 }
 
 // WriteDaemonRuntimeInfo writes daemon discovery metadata with 0600 permissions.
@@ -107,27 +107,25 @@ func RemoveDaemonRuntimeInfo(stateDir string) {
 // DaemonController coordinates live daemon state, pause/resume, safe config reload,
 // local EffectAsk approval prompts, and /local/v1/watch SSE fan-out.
 type DaemonController struct {
-	configPath              string
-	initialCfg              Config
-	currentAllowUnsandboxed bool
+	updateApplyFn           func() error
+	stopFn                  func()
+	approvals               map[string]*localApprovalWaiter
 	onReload                func(Config)
 	logger                  *slog.Logger
+	noSubsCh                chan struct{}
+	subscribers             map[chan DaemonEvent]struct{}
+	updateStatus            *UpdateStatusSnapshot
+	updateCheckFn           func() error
+	restartFn               func() error
+	runner                  *Runner
+	lastError               string
+	configPath              string
+	initialCfg              Config
 	approvalTimeout         time.Duration
-
-	paused atomic.Bool
-
-	tunnelLifeMu  sync.Mutex
-	mu            sync.Mutex
-	runner        *Runner
-	lastError     string
-	stopFn        func()
-	restartFn     func() error
-	updateCheckFn func() error
-	updateApplyFn func() error
-	updateStatus  *UpdateStatusSnapshot
-	subscribers   map[chan DaemonEvent]struct{}
-	noSubsCh      chan struct{}
-	approvals     map[string]*localApprovalWaiter
+	mu                      sync.Mutex
+	tunnelLifeMu            sync.Mutex
+	paused                  atomic.Bool
+	currentAllowUnsandboxed bool
 }
 
 // NewDaemonController constructs a controller attached to a running Runner.

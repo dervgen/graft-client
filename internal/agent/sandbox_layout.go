@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	gitSHAPattern     = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
-	trashNamePattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	gitSHAPattern    = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+	trashNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	// ErrSandboxInvalid indicates a malformed sandbox path or identifier.
 	ErrSandboxInvalid = errors.New("sandbox: invalid path or identifier")
 )
 

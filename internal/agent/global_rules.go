@@ -25,9 +25,9 @@ func DefaultGlobalRulesPath(cfg Config) string {
 // GlobalRulesSummary carries a bounded, non-symlink-followed excerpt of user-level rules.
 type GlobalRulesSummary struct {
 	Path      string `json:"path"`
+	Content   string `json:"content"`
 	Bytes     int    `json:"bytes"`
 	Truncated bool   `json:"truncated,omitempty"`
-	Content   string `json:"content"`
 }
 
 // LoadGlobalRulesSummary loads ~/.graft-agent/AGENTS.md safely via ReadFileNoFollow.

@@ -22,11 +22,11 @@ const (
 
 // ToolAnnotations mirrors MCP tool annotations consumed by PluginHost for risk-tier mapping.
 type ToolAnnotations struct {
-	Title           string `json:"title,omitempty"`
 	ReadOnlyHint    *bool  `json:"readOnlyHint,omitempty"`
 	DestructiveHint *bool  `json:"destructiveHint,omitempty"`
 	IdempotentHint  *bool  `json:"idempotentHint,omitempty"`
 	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
+	Title           string `json:"title,omitempty"`
 }
 
 // ToolHandler executes a single tool invocation and returns a JSON-serializable payload.
@@ -34,11 +34,11 @@ type ToolHandler func(ctx context.Context, args map[string]any) (any, error)
 
 // ToolDef declares one MCP tool exposed by a bundled stdio plugin server.
 type ToolDef struct {
+	Annotations ToolAnnotations `json:"annotations"`
+	InputSchema map[string]any  `json:"inputSchema"`
+	Handler     ToolHandler     `json:"-"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
-	InputSchema map[string]any  `json:"inputSchema"`
-	Annotations ToolAnnotations `json:"annotations"`
-	Handler     ToolHandler     `json:"-"`
 }
 
 // CommandRunner abstracts external CLI execution (rclone, gcloud) for testing.
@@ -109,10 +109,10 @@ func (osCommandRunner) Run(ctx context.Context, name string, args ...string) ([]
 
 // Server serves one bundled plugin's MCP tools over line-delimited JSON-RPC stdio.
 type Server struct {
+	byName  map[string]ToolDef
 	name    string
 	version string
 	tools   []ToolDef
-	byName  map[string]ToolDef
 }
 
 // NewServer constructs a bundled MCP stdio server for the provided tool set.
@@ -149,15 +149,15 @@ type rpcRequest struct {
 }
 
 type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
 	Result  any             `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
 }
 
 type rpcError struct {
-	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Code    int    `json:"code"`
 }
 
 // Serve processes newline-delimited JSON-RPC 2.0 requests from in until EOF or ctx cancellation.
@@ -226,8 +226,8 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) rpcResponse 
 		}
 	case "tools/call":
 		var params struct {
-			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
+			Name      string         `json:"name"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return rpcResponse{

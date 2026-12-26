@@ -36,21 +36,21 @@ type RepoVerifyRule struct {
 
 // RepoContract holds a validated, strictly read-only .agents/graft.json contract.
 type RepoContract struct {
-	SchemaVersion int                `json:"schema_version"`
 	Guidance      []RepoGuidanceRule `json:"guidance,omitempty"`
 	Verify        []RepoVerifyRule   `json:"verify,omitempty"`
+	SchemaVersion int                `json:"schema_version"`
 }
 
 // RepoContractSummary is the compact metadata injected into workspace_context.
 type RepoContractSummary struct {
 	Path          string             `json:"path"`
+	Note          string             `json:"note"`
+	Guidance      []RepoGuidanceRule `json:"guidance,omitempty"`
+	Verify        []RepoVerifyRule   `json:"verify,omitempty"`
 	SchemaVersion int                `json:"schema_version"`
 	GuidanceCount int                `json:"guidance_count"`
 	VerifyCount   int                `json:"verify_count"`
-	Guidance      []RepoGuidanceRule `json:"guidance,omitempty"`
-	Verify        []RepoVerifyRule   `json:"verify,omitempty"`
 	Truncated     bool               `json:"truncated,omitempty"`
-	Note          string             `json:"note"`
 }
 
 // LoadRepoContract safely reads and validates .agents/graft.json via os.OpenRoot.

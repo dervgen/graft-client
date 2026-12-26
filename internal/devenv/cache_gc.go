@@ -15,19 +15,19 @@ import (
 // CacheCategoryStatus reports disk usage and file count for one language/build cache category.
 type CacheCategoryStatus struct {
 	Category  string   `json:"category"`
+	Paths     []string `json:"paths"`
 	Bytes     int64    `json:"bytes"`
 	FileCount int      `json:"file_count"`
-	Paths     []string `json:"paths"`
 }
 
 // CacheStatusReport summarizes shared cache disk consumption and retention settings.
 type CacheStatusReport struct {
+	LastGCAt              *time.Time            `json:"last_gc_at,omitempty"`
+	Categories            []CacheCategoryStatus `json:"categories"`
 	TotalBytes            int64                 `json:"total_bytes"`
 	MaxCacheBytes         int64                 `json:"max_cache_bytes"`
 	RetentionDays         int                   `json:"retention_days"`
 	GCIntervalSeconds     int64                 `json:"gc_interval_seconds"`
-	Categories            []CacheCategoryStatus `json:"categories"`
-	LastGCAt              *time.Time            `json:"last_gc_at,omitempty"`
 	LastGCReclaimedBytes  int64                 `json:"last_gc_reclaimed_bytes,omitempty"`
 	LastGCFilesDeleted    int                   `json:"last_gc_files_deleted,omitempty"`
 	ToolchainsDiskBytes   int64                 `json:"toolchains_disk_bytes"`
@@ -36,12 +36,12 @@ type CacheStatusReport struct {
 
 // CacheGCRequest configures an on-demand or scheduled cache cleanup pass.
 type CacheGCRequest struct {
-	DryRun             bool     `json:"dry_run"`
-	TryOnly            bool     `json:"-"`
 	Categories         []string `json:"categories,omitempty"`
 	MaxAgeDays         int      `json:"max_age_days,omitempty"`
 	MaxCacheBytes      int64    `json:"max_cache_bytes,omitempty"`
 	TargetReclaimBytes int64    `json:"target_reclaim_bytes,omitempty"`
+	DryRun             bool     `json:"dry_run"`
+	TryOnly            bool     `json:"-"`
 }
 
 // CacheCategoryGCResult summarizes cleanup results for one cache category.
@@ -58,15 +58,15 @@ type CacheCategoryGCResult struct {
 // CacheGCReport summarizes a completed or simulated cache GC run.
 type CacheGCReport struct {
 	RanAt          time.Time               `json:"ran_at"`
-	DryRun         bool                    `json:"dry_run"`
+	Categories     []CacheCategoryGCResult `json:"categories"`
+	Errors         []string                `json:"errors,omitempty"`
 	BeforeBytes    int64                   `json:"before_bytes"`
 	AfterBytes     int64                   `json:"after_bytes"`
 	ReclaimedBytes int64                   `json:"reclaimed_bytes"`
 	DeletedFiles   int                     `json:"deleted_files"`
 	MaxCacheBytes  int64                   `json:"max_cache_bytes"`
 	MaxAgeDays     int                     `json:"max_age_days"`
-	Categories     []CacheCategoryGCResult `json:"categories"`
-	Errors         []string                `json:"errors,omitempty"`
+	DryRun         bool                    `json:"dry_run"`
 }
 
 type cacheSubdirSpec struct {
@@ -278,11 +278,11 @@ func (m *Manager) MaybePeriodicGC(ctx context.Context) (CacheGCReport, bool, err
 }
 
 type cacheFileItem struct {
+	modTime  time.Time
 	category string
 	rootDir  string
 	path     string
 	size     int64
-	modTime  time.Time
 	tier     int
 }
 
@@ -313,7 +313,6 @@ func (m *Manager) RunCacheGC(ctx context.Context, req CacheGCRequest) (CacheGCRe
 }
 
 func (m *Manager) runCacheGCLocked(ctx context.Context, req CacheGCRequest, selectedCats map[string]bool) (CacheGCReport, error) {
-
 	now := m.cfg.Now().UTC()
 	maxAgeDays := m.effectiveRetentionDays(req.MaxAgeDays)
 	maxBytes := m.effectiveMaxCacheBytes(req.MaxCacheBytes)
@@ -350,14 +349,14 @@ func (m *Manager) runCacheGCLocked(ctx context.Context, req CacheGCRequest, sele
 				return ctx.Err()
 			}
 			if wErr != nil {
-				return nil
+				return nil //nolint:nilerr // best-effort cache scan skips unreadable entries
 			}
 			if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 				return nil
 			}
 			info, iErr := d.Info()
 			if iErr != nil {
-				return nil
+				return nil //nolint:nilerr // entry disappeared or unreadable during scan
 			}
 			sz := info.Size()
 			beforeTotal += sz
@@ -605,7 +604,7 @@ func pruneEmptySubdirs(root string) {
 	var dirs []string
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() || p == root {
-			return nil
+			return nil //nolint:nilerr // best-effort empty directory scan
 		}
 		dirs = append(dirs, p)
 		return nil
@@ -629,7 +628,7 @@ func dirSizeAndFiles(root string) (int64, int) {
 	var files int
 	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
+			return nil //nolint:nilerr // best-effort directory size scan
 		}
 		if info, iErr := d.Info(); iErr == nil {
 			total += info.Size()

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 )
 
@@ -19,10 +19,10 @@ const (
 
 // AuthKeyRegisterResponse mirrors the control plane response for pre-auth key registration.
 type AuthKeyRegisterResponse struct {
+	ApprovalStatus string `json:"approval_status,omitempty"`
 	protocol.DeviceTokenResponse
-	Ephemeral      bool     `json:"ephemeral,omitempty"`
-	ApprovalStatus string   `json:"approval_status,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Ephemeral bool     `json:"ephemeral,omitempty"`
 }
 
 // ReadAuthKeyFile reads a gkey1_* pre-auth key from path without following symlinks.

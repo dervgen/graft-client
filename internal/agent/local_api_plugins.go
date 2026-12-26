@@ -12,8 +12,8 @@ import (
 
 // LocalPluginSummary exposes non-secret metadata and OAuth status for a configured local MCP plugin.
 type LocalPluginSummary struct {
+	OAuthStatus *PluginOAuthStatus `json:"oauth_status,omitempty"`
 	ID          string             `json:"id"`
-	Enabled     bool               `json:"enabled"`
 	Transport   string             `json:"transport"`
 	AuthMode    string             `json:"auth_mode"`
 	MaxTier     string             `json:"max_tier"`
@@ -22,18 +22,18 @@ type LocalPluginSummary struct {
 	PresetName  string             `json:"preset_name,omitempty"`
 	Category    string             `json:"category,omitempty"`
 	InstallHint string             `json:"install_hint,omitempty"`
-	OAuthStatus *PluginOAuthStatus `json:"oauth_status,omitempty"`
+	Enabled     bool               `json:"enabled"`
 }
 
 func (s *LocalAPIServer) handleListPlugins(w http.ResponseWriter, _ *http.Request) {
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	catalogDoc, err := LoadPluginCatalog()
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "catalog_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "catalog_read_failed", err.Error())
 		return
 	}
 	presetByID := make(map[string]PluginPreset, len(catalogDoc.Presets))
@@ -117,16 +117,16 @@ func (s *LocalAPIServer) endPluginOAuthLogin(pluginID string) {
 func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := ValidatePluginID(id); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
 		return
 	}
 	preset, found, err := FindPluginPreset(id)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "catalog_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "catalog_read_failed", err.Error())
 		return
 	}
 	if !found {
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "preset_not_found", "unknown plugin preset "+id)
+		writeLocalAPIError(w, http.StatusNotFound, "preset_not_found", "unknown plugin preset "+id)
 		return
 	}
 	var body struct {
@@ -140,13 +140,13 @@ func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Re
 	if strings.TrimSpace(body.AuthMode) != "" {
 		normAuth, err := NormalizePluginAuthMode(body.AuthMode)
 		if err != nil {
-			httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_auth_mode", err.Error())
+			writeLocalAPIError(w, http.StatusBadRequest, "invalid_auth_mode", err.Error())
 			return
 		}
 		pcfg.AuthMode = normAuth
 	}
 	if err := ValidatePluginConfig(id, pcfg); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_config", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_config", err.Error())
 		return
 	}
 
@@ -154,7 +154,7 @@ func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Re
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	if cfg.Plugins == nil {
@@ -162,18 +162,18 @@ func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Re
 	}
 	if _, exists := cfg.Plugins[id]; exists {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusConflict, "plugin_exists", "plugin "+id+" is already configured")
+		writeLocalAPIError(w, http.StatusConflict, "plugin_exists", "plugin "+id+" is already configured")
 		return
 	}
 	cfg.Plugins[id] = pcfg
 	if err := ValidateConfig(cfg); err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_config", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_config", err.Error())
 		return
 	}
 	if err := SaveConfig(s.configPath, cfg); err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 		return
 	}
 	s.cfgMu.Unlock()
@@ -189,7 +189,7 @@ func (s *LocalAPIServer) handleAddPluginPreset(w http.ResponseWriter, r *http.Re
 func (s *LocalAPIServer) handleTogglePlugin(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := ValidatePluginID(id); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
 		return
 	}
 	var body struct {
@@ -203,25 +203,25 @@ func (s *LocalAPIServer) handleTogglePlugin(w http.ResponseWriter, r *http.Reque
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	pcfg, ok := cfg.Plugins[id]
 	if !ok {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
+		writeLocalAPIError(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
 		return
 	}
 	pcfg.Enabled = body.Enabled
 	if err := ValidatePluginConfig(id, pcfg); err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_config", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_config", err.Error())
 		return
 	}
 	cfg.Plugins[id] = pcfg
 	if err := SaveConfig(s.configPath, cfg); err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 		return
 	}
 	s.cfgMu.Unlock()
@@ -241,33 +241,33 @@ func (s *LocalAPIServer) handleTogglePlugin(w http.ResponseWriter, r *http.Reque
 func (s *LocalAPIServer) handleLoginPluginOAuth(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := ValidatePluginID(id); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
 		return
 	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	pcfg, ok := cfg.Plugins[id]
 	if !ok {
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
+		writeLocalAPIError(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
 		return
 	}
 	authMode, _ := NormalizePluginAuthMode(pcfg.AuthMode)
 	if authMode != PluginAuthOAuth2 {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "oauth_not_configured", "plugin "+id+" does not use auth_mode=oauth2")
+		writeLocalAPIError(w, http.StatusBadRequest, "oauth_not_configured", "plugin "+id+" does not use auth_mode=oauth2")
 		return
 	}
 	if !s.tryBeginPluginOAuthLogin(id) {
-		httpx.WriteErrorJSON(w, http.StatusConflict, "oauth_login_in_progress", "OAuth login is already in progress for plugin "+id)
+		writeLocalAPIError(w, http.StatusConflict, "oauth_login_in_progress", "OAuth login is already in progress for plugin "+id)
 		return
 	}
 	defer s.endPluginOAuthLogin(id)
 
 	store, err := NewPluginOAuthStore(cfg.DataDir, nil)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_store_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "oauth_store_failed", err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), pluginOAuthDefaultTTL)
@@ -276,12 +276,12 @@ func (s *LocalAPIServer) handleLoginPluginOAuth(w http.ResponseWriter, r *http.R
 		Timeout: pluginOAuthDefaultTTL,
 	}); err != nil {
 		s.recordPluginAudit("plugin_oauth", id, "login", "error")
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "oauth_login_failed", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "oauth_login_failed", err.Error())
 		return
 	}
 	st, err := store.Status(id)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_status_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "oauth_status_failed", err.Error())
 		return
 	}
 	s.recordPluginAudit("plugin_oauth", id, "login", "ok")
@@ -295,27 +295,27 @@ func (s *LocalAPIServer) handleLoginPluginOAuth(w http.ResponseWriter, r *http.R
 func (s *LocalAPIServer) handleLogoutPluginOAuth(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := ValidatePluginID(id); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
 		return
 	}
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	if _, ok := cfg.Plugins[id]; !ok {
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
+		writeLocalAPIError(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
 		return
 	}
 	store, err := NewPluginOAuthStore(cfg.DataDir, nil)
 	if err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_store_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "oauth_store_failed", err.Error())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	if err := LogoutPluginOAuth(ctx, store, id, nil); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "oauth_logout_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "oauth_logout_failed", err.Error())
 		return
 	}
 	s.recordPluginAudit("plugin_oauth", id, "logout", "ok")
@@ -328,25 +328,25 @@ func (s *LocalAPIServer) handleLogoutPluginOAuth(w http.ResponseWriter, r *http.
 func (s *LocalAPIServer) handleRemovePlugin(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
 	if err := ValidatePluginID(id); err != nil {
-		httpx.WriteErrorJSON(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_plugin_id", err.Error())
 		return
 	}
 	s.cfgMu.Lock()
 	cfg, err := LoadConfig(s.configPath)
 	if err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_read_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_read_failed", err.Error())
 		return
 	}
 	if _, ok := cfg.Plugins[id]; !ok {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
+		writeLocalAPIError(w, http.StatusNotFound, "plugin_not_found", "plugin "+id+" is not configured")
 		return
 	}
 	delete(cfg.Plugins, id)
 	if err := SaveConfig(s.configPath, cfg); err != nil {
 		s.cfgMu.Unlock()
-		httpx.WriteErrorJSON(w, http.StatusInternalServerError, "config_write_failed", err.Error())
+		writeLocalAPIError(w, http.StatusInternalServerError, "config_write_failed", err.Error())
 		return
 	}
 	dataDir := cfg.DataDir

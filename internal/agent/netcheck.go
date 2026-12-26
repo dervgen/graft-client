@@ -15,18 +15,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 // NetcheckOptions configures a RunNetcheck diagnostic sweep.
 type NetcheckOptions struct {
+	HTTPClient         *http.Client
 	ConsoleURL         string
 	Token              string
 	ClientVersion      string
 	SandboxTier        protocol.SandboxTier
 	Timeout            time.Duration
 	SSEBufferThreshold time.Duration
-	HTTPClient         *http.Client // optional test override
 }
 
 // ProxyInfo exposes non-sensitive proxy configuration status without credentials.
@@ -38,75 +38,75 @@ type ProxyInfo struct {
 
 // DNSProbe reports DNS lookup outcome and latency.
 type DNSProbe struct {
-	OK         bool     `json:"ok"`
 	Host       string   `json:"host,omitempty"`
+	Error      string   `json:"error,omitempty"`
 	Addrs      []string `json:"addrs,omitempty"`
 	DurationMS int64    `json:"duration_ms"`
-	Error      string   `json:"error,omitempty"`
+	OK         bool     `json:"ok"`
 }
 
 // TLSProbe reports TLS handshake outcome and certificate expiration.
 type TLSProbe struct {
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Version   string    `json:"version,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	DaysLeft  int       `json:"days_left,omitempty"`
 	OK        bool      `json:"ok"`
 	Skipped   bool      `json:"skipped,omitempty"`
-	Version   string    `json:"version,omitempty"`
-	ExpiresAt time.Time `json:"expires_at,omitzero"`
-	DaysLeft  int       `json:"days_left,omitempty"`
-	Error     string    `json:"error,omitempty"`
 }
 
 // HTTPProbe reports /healthz reachability and captive portal detection.
 type HTTPProbe struct {
-	OK            bool   `json:"ok"`
-	Status        int    `json:"status,omitempty"`
-	CaptivePortal bool   `json:"captive_portal,omitempty"`
-	RTTMS         int64  `json:"rtt_ms"`
 	Error         string `json:"error,omitempty"`
+	Status        int    `json:"status,omitempty"`
+	RTTMS         int64  `json:"rtt_ms"`
+	OK            bool   `json:"ok"`
+	CaptivePortal bool   `json:"captive_portal,omitempty"`
 }
 
 // MetaProbe reports /api/v1/meta compatibility with the running graft-agent version.
 type MetaProbe struct {
-	OK                      bool   `json:"ok"`
 	ServerVersion           string `json:"server_version,omitempty"`
 	MinAgentVersion         string `json:"min_agent_version,omitempty"`
 	RecommendedAgentVersion string `json:"recommended_agent_version,omitempty"`
+	Error                   string `json:"error,omitempty"`
 	CapVer                  int    `json:"cap_ver,omitempty"`
+	OK                      bool   `json:"ok"`
 	ClientOutdated          bool   `json:"client_outdated,omitempty"`
 	UpdateRecommended       bool   `json:"update_recommended,omitempty"`
 	CaptivePortal           bool   `json:"captive_portal,omitempty"`
-	Error                   string `json:"error,omitempty"`
 }
 
 // SSEProbe checks whether proxies allow unbuffered text/event-stream responses.
 type SSEProbe struct {
+	Error           string `json:"error,omitempty"`
+	FirstFrameMS    int64  `json:"first_frame_ms"`
 	OK              bool   `json:"ok"`
 	Skipped         bool   `json:"skipped,omitempty"`
-	FirstFrameMS    int64  `json:"first_frame_ms"`
 	BufferedSuspect bool   `json:"buffered_suspect,omitempty"`
 	CaptivePortal   bool   `json:"captive_portal,omitempty"`
-	Error           string `json:"error,omitempty"`
 }
 
 // NetcheckReport captures a structured connectivity and compatibility diagnostic sweep.
 type NetcheckReport struct {
 	Timestamp        time.Time            `json:"timestamp"`
+	Proxy            ProxyInfo            `json:"proxy"`
+	Version          string               `json:"version"`
 	ConsoleURL       string               `json:"console_url"`
 	OS               string               `json:"os"`
 	Arch             string               `json:"arch"`
-	Version          string               `json:"version"`
 	SandboxTier      protocol.SandboxTier `json:"sandbox_tier,omitempty"`
-	Proxy            ProxyInfo            `json:"proxy"`
-	DNS              DNSProbe             `json:"dns"`
-	TLS              TLSProbe             `json:"tls"`
-	Healthz          HTTPProbe            `json:"healthz"`
+	Warnings         []string             `json:"warnings,omitempty"`
 	Meta             MetaProbe            `json:"meta"`
+	TLS              TLSProbe             `json:"tls"`
 	SSE              SSEProbe             `json:"sse"`
+	DNS              DNSProbe             `json:"dns"`
+	Healthz          HTTPProbe            `json:"healthz"`
 	ClockSkewMS      int64                `json:"clock_skew_ms,omitempty"`
 	ClockSkewWarning bool                 `json:"clock_skew_warning,omitempty"`
 	GitPresent       bool                 `json:"git_present"`
 	RGPresent        bool                 `json:"rg_present"`
 	BwrapPresent     bool                 `json:"bwrap_present"`
-	Warnings         []string             `json:"warnings,omitempty"`
 }
 
 func redactProxyURL(raw string) string {

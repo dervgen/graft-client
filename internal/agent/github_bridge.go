@@ -26,8 +26,8 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/envelope"
 	"github.com/dervgen/solum/core/gitx"
+	"github.com/dervgen/solum/core/netguard"
 )
 
 const (
@@ -48,16 +48,16 @@ var (
 var _ tools.GitHubBridge = (*localGitHubBridge)(nil)
 
 type localGitHubBridge struct {
-	dataDir       string
 	registry      *workspace.Registry
 	store         *GitHostStore
 	deps          *DependencyTracker
 	safeClient    *http.Client
 	loopClient    *http.Client
-	maxWorkspaces int
 	onPRMerged    func(ctx context.Context, repo, branch string, prNumber int)
-	cloneMu       sync.Mutex
 	now           func() time.Time
+	dataDir       string
+	maxWorkspaces int
+	cloneMu       sync.Mutex
 }
 
 func newLocalGitHubBridge(dataDir string, reg *workspace.Registry, store *GitHostStore) *localGitHubBridge {
@@ -65,7 +65,7 @@ func newLocalGitHubBridge(dataDir string, reg *workspace.Registry, store *GitHos
 		dataDir:       strings.TrimSpace(dataDir),
 		registry:      reg,
 		store:         store,
-		safeClient:    envelope.NewSafeHTTPClient(20 * time.Second),
+		safeClient:    netguard.NewSafeHTTPClient(20 * time.Second),
 		loopClient:    newLoopbackOnlyHTTPClient(20 * time.Second),
 		maxWorkspaces: maxGitHubWorkspaces,
 		now:           func() time.Time { return time.Now().UTC() },
@@ -500,11 +500,11 @@ func (b *localGitHubBridge) ListRepos(ctx context.Context, req tools.GitHubListR
 			Name          string `json:"name"`
 			DefaultBranch string `json:"default_branch"`
 			Description   string `json:"description"`
-			Private       bool   `json:"private"`
-			Archived      bool   `json:"archived"`
 			Owner         struct {
 				Login string `json:"login"`
 			} `json:"owner"`
+			Private  bool `json:"private"`
+			Archived bool `json:"archived"`
 		}
 		if _, err := b.doAPI(ctx, acc, http.MethodGet, apiPath, nil, &rawRepos); err != nil {
 			return nil, err
@@ -756,22 +756,22 @@ func (b *localGitHubBridge) fetchDefaultBranch(ctx context.Context, acc gitAccou
 }
 
 type rawPRPayload struct {
-	Number         int    `json:"number"`
-	Title          string `json:"title"`
-	Body           string `json:"body"`
-	State          string `json:"state"`
-	Merged         bool   `json:"merged"`
-	HTMLURL        string `json:"html_url"`
-	Draft          bool   `json:"draft"`
-	Mergeable      *bool  `json:"mergeable"`
-	MergeableState string `json:"mergeable_state"`
-	Head           struct {
+	Mergeable *bool `json:"mergeable"`
+	Head      struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
-	Base struct {
+	Title          string `json:"title"`
+	Body           string `json:"body"`
+	State          string `json:"state"`
+	HTMLURL        string `json:"html_url"`
+	MergeableState string `json:"mergeable_state"`
+	Base           struct {
 		Ref string `json:"ref"`
 	} `json:"base"`
+	Number int  `json:"number"`
+	Merged bool `json:"merged"`
+	Draft  bool `json:"draft"`
 }
 
 func mapPRJSON(raw rawPRPayload) tools.GitHubPRInfo {
@@ -811,7 +811,6 @@ func (b *localGitHubBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 	info := mapPRJSON(rawPR)
 	if req.IncludeReviews {
 		var rawRev []struct {
-			ID          int64  `json:"id"`
 			State       string `json:"state"`
 			Body        string `json:"body"`
 			SubmittedAt string `json:"submitted_at"`
@@ -819,6 +818,7 @@ func (b *localGitHubBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 			User        struct {
 				Login string `json:"login"`
 			} `json:"user"`
+			ID int64 `json:"id"`
 		}
 		if _, rErr := b.doAPI(ctx, acc, http.MethodGet, basePath+"/reviews?per_page=100", nil, &rawRev); rErr != nil {
 			return nil, ws, rErr
@@ -831,12 +831,12 @@ func (b *localGitHubBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 	}
 	if req.IncludeComments {
 		var rawComments []struct {
-			ID        int64  `json:"id"`
 			Body      string `json:"body"`
 			CreatedAt string `json:"created_at"`
 			User      struct {
 				Login string `json:"login"`
 			} `json:"user"`
+			ID int64 `json:"id"`
 		}
 		issuePath := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100", url.PathEscape(owner), url.PathEscape(repo), prNum)
 		if _, cErr := b.doAPI(ctx, acc, http.MethodGet, issuePath, nil, &rawComments); cErr != nil {
@@ -848,15 +848,15 @@ func (b *localGitHubBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 			})
 		}
 		var rawRC []struct {
-			ID        int64  `json:"id"`
 			Path      string `json:"path"`
-			Line      int    `json:"line"`
 			Body      string `json:"body"`
 			CreatedAt string `json:"created_at"`
-			InReplyTo int64  `json:"in_reply_to_id"`
 			User      struct {
 				Login string `json:"login"`
 			} `json:"user"`
+			ID        int64 `json:"id"`
+			Line      int   `json:"line"`
+			InReplyTo int64 `json:"in_reply_to_id"`
 		}
 		if _, rcErr := b.doAPI(ctx, acc, http.MethodGet, basePath+"/comments?per_page=100", nil, &rawRC); rcErr == nil {
 			for _, rc := range rawRC {
@@ -1134,9 +1134,9 @@ func (b *localGitHubBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 		payload["commit_message"] = req.CommitMessage
 	}
 	var out struct {
-		Merged  bool   `json:"merged"`
 		SHA     string `json:"sha"`
 		Message string `json:"message"`
+		Merged  bool   `json:"merged"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodPut,
 		fmt.Sprintf("/repos/%s/%s/pulls/%d/merge", url.PathEscape(owner), url.PathEscape(repo), prNum),
@@ -1476,32 +1476,32 @@ func (b *localGitHubBridge) Issues(ctx context.Context, req tools.GitHubIssuesRe
 	repoURL := fmt.Sprintf("%s/%s/%s", host, owner, repo)
 	if req.IssueNumber > 0 {
 		var raw struct {
-			Number    int    `json:"number"`
-			Title     string `json:"title"`
-			State     string `json:"state"`
-			Body      string `json:"body"`
-			HTMLURL   string `json:"html_url"`
-			CreatedAt string `json:"created_at"`
-			UpdatedAt string `json:"updated_at"`
-			User      struct {
+			PullRequest any    `json:"pull_request"`
+			Title       string `json:"title"`
+			State       string `json:"state"`
+			Body        string `json:"body"`
+			HTMLURL     string `json:"html_url"`
+			CreatedAt   string `json:"created_at"`
+			UpdatedAt   string `json:"updated_at"`
+			User        struct {
 				Login string `json:"login"`
 			} `json:"user"`
 			Labels []struct {
 				Name string `json:"name"`
 			} `json:"labels"`
-			PullRequest any `json:"pull_request"`
+			Number int `json:"number"`
 		}
 		issuePath := fmt.Sprintf("/repos/%s/%s/issues/%d", url.PathEscape(owner), url.PathEscape(repo), req.IssueNumber)
 		if _, err := b.doAPI(ctx, acc, http.MethodGet, issuePath, nil, &raw); err != nil {
 			return tools.GitHubIssuesResult{}, err
 		}
 		var rawComments []struct {
-			ID        int64  `json:"id"`
 			Body      string `json:"body"`
 			CreatedAt string `json:"created_at"`
 			User      struct {
 				Login string `json:"login"`
 			} `json:"user"`
+			ID int64 `json:"id"`
 		}
 		var comments []tools.GitHubComment
 		if _, cErr := b.doAPI(ctx, acc, http.MethodGet, issuePath+"/comments?per_page=100", nil, &rawComments); cErr == nil {
@@ -1549,20 +1549,20 @@ func (b *localGitHubBridge) Issues(ctx context.Context, req tools.GitHubIssuesRe
 			q.Set("labels", lb)
 		}
 		var rawList []struct {
-			Number    int    `json:"number"`
-			Title     string `json:"title"`
-			State     string `json:"state"`
-			Body      string `json:"body"`
-			HTMLURL   string `json:"html_url"`
-			CreatedAt string `json:"created_at"`
-			UpdatedAt string `json:"updated_at"`
-			User      struct {
+			PullRequest any    `json:"pull_request"`
+			Title       string `json:"title"`
+			State       string `json:"state"`
+			Body        string `json:"body"`
+			HTMLURL     string `json:"html_url"`
+			CreatedAt   string `json:"created_at"`
+			UpdatedAt   string `json:"updated_at"`
+			User        struct {
 				Login string `json:"login"`
 			} `json:"user"`
 			Labels []struct {
 				Name string `json:"name"`
 			} `json:"labels"`
-			PullRequest any `json:"pull_request"`
+			Number int `json:"number"`
 		}
 		if _, err := b.doAPI(ctx, acc, http.MethodGet,
 			fmt.Sprintf("/repos/%s/%s/issues?%s", url.PathEscape(owner), url.PathEscape(repo), q.Encode()),
@@ -1615,9 +1615,9 @@ func (b *localGitHubBridge) PostPRComment(ctx context.Context, req tools.GitHubP
 		apiPath = fmt.Sprintf("/repos/%s/%s/pulls/%d/comments/%d/replies", url.PathEscape(owner), url.PathEscape(repo), prNum, req.InReplyTo)
 	}
 	var out struct {
-		ID      int64  `json:"id"`
 		HTMLURL string `json:"html_url"`
 		Body    string `json:"body"`
+		ID      int64  `json:"id"`
 	}
 	if _, err := b.doAPI(ctx, acc, http.MethodPost, apiPath, map[string]any{"body": req.Body}, &out); err != nil {
 		return tools.GitHubPostPRCommentResult{}, err

@@ -482,8 +482,8 @@ func unifiedLineDiff(labelA, labelB, textA, textB string, ctxLines int) string {
 	b := strings.Split(strings.ReplaceAll(textB, "\r\n", "\n"), "\n")
 
 	type diffOp struct {
-		kind byte // ' ', '-', '+'
 		line string
+		kind byte
 	}
 	var ops []diffOp
 	if len(a)*len(b) > maxDiffMatrixCells {
@@ -497,16 +497,16 @@ func unifiedLineDiff(labelA, labelB, textA, textB string, ctxLines int) string {
 			suf++
 		}
 		for i := 0; i < pre; i++ {
-			ops = append(ops, diffOp{' ', a[i]})
+			ops = append(ops, diffOp{kind: ' ', line: a[i]})
 		}
 		for i := pre; i < len(a)-suf; i++ {
-			ops = append(ops, diffOp{'-', a[i]})
+			ops = append(ops, diffOp{kind: '-', line: a[i]})
 		}
 		for i := pre; i < len(b)-suf; i++ {
-			ops = append(ops, diffOp{'+', b[i]})
+			ops = append(ops, diffOp{kind: '+', line: b[i]})
 		}
 		for i := len(a) - suf; i < len(a); i++ {
-			ops = append(ops, diffOp{' ', a[i]})
+			ops = append(ops, diffOp{kind: ' ', line: a[i]})
 		}
 	} else {
 		n, m := len(a), len(b)
@@ -528,22 +528,22 @@ func unifiedLineDiff(labelA, labelB, textA, textB string, ctxLines int) string {
 		i, j := 0, 0
 		for i < n && j < m {
 			if a[i] == b[j] {
-				ops = append(ops, diffOp{' ', a[i]})
+				ops = append(ops, diffOp{kind: ' ', line: a[i]})
 				i++
 				j++
 			} else if dp[i+1][j] >= dp[i][j+1] {
-				ops = append(ops, diffOp{'-', a[i]})
+				ops = append(ops, diffOp{kind: '-', line: a[i]})
 				i++
 			} else {
-				ops = append(ops, diffOp{'+', b[j]})
+				ops = append(ops, diffOp{kind: '+', line: b[j]})
 				j++
 			}
 		}
 		for ; i < n; i++ {
-			ops = append(ops, diffOp{'-', a[i]})
+			ops = append(ops, diffOp{kind: '-', line: a[i]})
 		}
 		for ; j < m; j++ {
-			ops = append(ops, diffOp{'+', b[j]})
+			ops = append(ops, diffOp{kind: '+', line: b[j]})
 		}
 	}
 
@@ -601,8 +601,8 @@ func unifiedLineDiff(labelA, labelB, textA, textB string, ctxLines int) string {
 // using stdlib only so graft-client keeps zero extra dependencies.
 func parseMinimalYAML(content string) (any, error) {
 	type yamlLine struct {
-		indent int
 		text   string
+		indent int
 	}
 	rawLines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	lines := make([]yamlLine, 0, len(rawLines))

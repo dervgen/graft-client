@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
-	"github.com/dervgen/graft-common/trace"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/solum/core/trace"
 	"github.com/pion/webrtc/v4"
 )
 

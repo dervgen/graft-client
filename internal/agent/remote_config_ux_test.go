@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 )
 

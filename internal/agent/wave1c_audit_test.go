@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 func TestWave1CRotateUsesReadOnlyPolicyEndpointAndProbeBlocksRedirect(t *testing.T) {

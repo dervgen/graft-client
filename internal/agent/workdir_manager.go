@@ -29,6 +29,7 @@ const (
 	maxActiveWorkdirs      = 64
 )
 
+// Sentinel errors returned by WorkdirManager operations.
 var (
 	ErrWorkdirInvalid            = errors.New("workdir: invalid parameter")
 	ErrWorkdirNotFound           = errors.New("workdir: workdir not found")
@@ -50,40 +51,40 @@ type ManagedRoMount struct {
 
 // ManagedWorktree describes one writable repository worktree attached to a Workdir.
 type ManagedWorktree struct {
-	ID                string             `json:"id"`
-	WorkdirID         string             `json:"workdir_id"`
-	Alias             string             `json:"alias"`
-	Repo              string             `json:"repo"`
+	CreatedAt         time.Time          `json:"created_at"`
+	LastUsedAt        time.Time          `json:"last_used_at,omitzero"`
+	PinnedHeadSHA     string             `json:"pinned_head_sha,omitempty"`
+	Backend           StorageBackendKind `json:"backend"`
 	SourceWorkspaceID string             `json:"source_workspace_id,omitempty"`
 	SourceGitDir      string             `json:"source_git_dir,omitempty"`
 	Branch            string             `json:"branch"`
 	BaseSHA           string             `json:"base_sha"`
-	PinnedHeadSHA     string             `json:"pinned_head_sha,omitempty"`
-	Backend           StorageBackendKind `json:"backend"`
+	ID                string             `json:"id"`
+	Repo              string             `json:"repo"`
 	Root              string             `json:"root"`
 	UpperDir          string             `json:"upper_dir,omitempty"`
 	WorkDir           string             `json:"work_dir,omitempty"`
-	PRNumber          int                `json:"pr_number,omitempty"`
+	WorkdirID         string             `json:"workdir_id"`
 	PRState           string             `json:"pr_state,omitempty"`
-	CreatedAt         time.Time          `json:"created_at"`
-	LastUsedAt        time.Time          `json:"last_used_at,omitzero"`
+	Alias             string             `json:"alias"`
+	PRNumber          int                `json:"pr_number,omitempty"`
 }
 
 // ManagedWorkdir is a multi-repository isolated sandbox session container (RFC-0026).
 type ManagedWorkdir struct {
-	ID         string                     `json:"id"`
-	Purpose    string                     `json:"purpose,omitempty"`
-	Mode       workspace.PermissionMode   `json:"mode"`
-	Root       string                     `json:"root"`
-	TmpDir     string                     `json:"tmp_dir"`
-	Worktrees  map[string]ManagedWorktree `json:"worktrees,omitempty"`
-	RoMounts   map[string]ManagedRoMount  `json:"ro_mounts,omitempty"`
-	Pinned     bool                       `json:"pinned,omitempty"`
 	CreatedAt  time.Time                  `json:"created_at"`
-	LastUsedAt time.Time                  `json:"last_used_at,omitzero"`
 	ExpiresAt  time.Time                  `json:"expires_at,omitzero"`
-	SessionID  string                     `json:"session_id,omitempty"`
+	LastUsedAt time.Time                  `json:"last_used_at,omitzero"`
+	RoMounts   map[string]ManagedRoMount  `json:"ro_mounts,omitempty"`
+	Worktrees  map[string]ManagedWorktree `json:"worktrees,omitempty"`
 	Owner      tools.SessionOwner         `json:"owner,omitempty"`
+	TmpDir     string                     `json:"tmp_dir"`
+	ID         string                     `json:"id"`
+	Root       string                     `json:"root"`
+	Mode       workspace.PermissionMode   `json:"mode"`
+	Purpose    string                     `json:"purpose,omitempty"`
+	SessionID  string                     `json:"session_id,omitempty"`
+	Pinned     bool                       `json:"pinned,omitempty"`
 }
 
 // IsExpired reports whether the workdir TTL has elapsed at now.
@@ -115,10 +116,10 @@ func cloneManagedWorkdir(wd ManagedWorkdir) ManagedWorkdir {
 type WorkdirMountEntry struct {
 	Alias           string
 	HostRoot        string
-	ReadOnly        bool
 	Backend         StorageBackendKind
 	OverlayUpperDir string
 	OverlayWorkDir  string
+	ReadOnly        bool
 }
 
 // RoMountInput requests a read-only sibling repository snapshot inside a Workdir.
@@ -143,34 +144,34 @@ type WorktreeInput struct {
 
 // CreateWorkdirRequest defines inputs for creating a new multi-repo Workdir.
 type CreateWorkdirRequest struct {
+	Owner     tools.SessionOwner
 	Purpose   string
 	Mode      workspace.PermissionMode
-	TTL       time.Duration
 	SessionID string
-	Owner     tools.SessionOwner
-	Pinned    bool
 	RoMounts  []RoMountInput
 	Worktrees []WorktreeInput
+	TTL       time.Duration
+	Pinned    bool
 }
 
 // WorktreeSummary pairs a ManagedWorktree with optional live git status metrics.
 type WorktreeSummary struct {
-	ManagedWorktree
 	Status *WorktreeGitStatus `json:"status,omitempty"`
+	ManagedWorktree
 }
 
 // WorkdirSummary exposes workdir metadata and per-worktree status for listing/UI.
 type WorkdirSummary struct {
+	CreatedAt  time.Time                `json:"created_at"`
+	LastUsedAt time.Time                `json:"last_used_at,omitzero"`
+	ExpiresAt  time.Time                `json:"expires_at,omitzero"`
 	ID         string                   `json:"id"`
 	Purpose    string                   `json:"purpose,omitempty"`
 	Mode       workspace.PermissionMode `json:"mode"`
 	Worktrees  []WorktreeSummary        `json:"worktrees"`
 	RoMounts   []ManagedRoMount         `json:"ro_mounts"`
-	Pinned     bool                     `json:"pinned,omitempty"`
-	CreatedAt  time.Time                `json:"created_at"`
-	LastUsedAt time.Time                `json:"last_used_at,omitzero"`
-	ExpiresAt  time.Time                `json:"expires_at,omitzero"`
 	DiskBytes  int64                    `json:"disk_bytes"`
+	Pinned     bool                     `json:"pinned,omitempty"`
 }
 
 // PruneWorkdirsOptions controls workdir and old-snapshot garbage collection.
@@ -190,28 +191,27 @@ type PruneWorkdirsResult struct {
 }
 
 type persistedWorkdirManagerState struct {
-	Version  int              `json:"version"`
 	Workdirs []ManagedWorkdir `json:"workdirs"`
+	Version  int              `json:"version"`
 }
 
 // WorkdirManager orchestrates RFC-0026 multi-repo Workdir and Worktree lifecycles
 // inside <DataDir>/sandbox/workdirs/ with pluggable storage backends and refcounted
 // immutable HEAD snapshots.
 type WorkdirManager struct {
-	layout          *SandboxLayout
+	hasRunningTasks func(string) bool
 	snapshots       *HeadSnapshotStore
-	caps            StorageCapabilities
-	statePath       string
 	backends        map[StorageBackendKind]WorktreeBackend
 	now             func() time.Time
 	diskFreeFn      func(string) (uint64, error)
+	layout          *SandboxLayout
+	workdirs        map[string]ManagedWorkdir
+	wdLocks         map[string]*repoLockEntry
+	statePath       string
+	caps            StorageCapabilities
 	softDiskBytes   uint64
 	hardDiskBytes   uint64
-	hasRunningTasks func(string) bool
-
-	mu       sync.RWMutex
-	workdirs map[string]ManagedWorkdir
-	wdLocks  map[string]*repoLockEntry
+	mu              sync.RWMutex
 }
 
 // SetRunningTaskChecker registers a live callback used by preflight checks,

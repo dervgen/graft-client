@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const testMockHostKey = "100.64.0.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+const testMockHostKey = "198.51.100.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
 func writeTestTarGz(t *testing.T, path string, fn func(tw *tar.Writer)) []byte {
 	t.Helper()
@@ -505,10 +505,10 @@ func TestJobManagerColabLifecycleValidationAndPruning(t *testing.T) {
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "mac-box",
 		Name:          "macOS host",
-		Host:          "100.64.0.8",
+		Host:          "198.51.100.8",
 		User:          "dev",
 		OS:            "darwin",
-		HostKey:       "100.64.0.8 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+		HostKey:       "198.51.100.8 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEY-DARWIN\n-----END OPENSSH PRIVATE KEY-----\n",
 	}); err != nil {
 		t.Fatal(err)
@@ -516,7 +516,7 @@ func TestJobManagerColabLifecycleValidationAndPruning(t *testing.T) {
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "unpinned-linux",
 		Name:          "Unpinned Linux",
-		Host:          "100.64.0.9",
+		Host:          "198.51.100.9",
 		User:          "root",
 		OS:            "linux",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEY-UNPIN\n-----END OPENSSH PRIVATE KEY-----\n",
@@ -719,9 +719,9 @@ esac
 		t.Fatal(err)
 	}
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
-		ID:            "ubuntu-dev1",
+		ID:            "build-host-1",
 		Name:          "Ubuntu Dev 1",
-		Host:          "100.64.0.7",
+		Host:          "198.51.100.7",
 		User:          "root",
 		OS:            "linux",
 		IsDefault:     true,
@@ -749,8 +749,8 @@ esac
 	if err != nil {
 		t.Fatalf("StartJob(build) failed: %v", err)
 	}
-	if job.TargetID != "ubuntu-dev1" {
-		t.Fatalf("expected canonical default target_id ubuntu-dev1, got %q", job.TargetID)
+	if job.TargetID != "build-host-1" {
+		t.Fatalf("expected canonical default target_id build-host-1, got %q", job.TargetID)
 	}
 	final := waitJobDone(t, mgr, job.ID)
 	if final.Status != JobStatusCompleted || !final.ArtifactReady || final.PublishedTo == "" || final.DeployedTo == "" {
@@ -784,8 +784,8 @@ esac
 	if err != nil {
 		t.Fatalf("StartJob(colab prebuild) failed: %v", err)
 	}
-	if pJob.TargetID != "ubuntu-dev1" {
-		t.Fatalf("expected canonical prebuild target_id ubuntu-dev1, got %q", pJob.TargetID)
+	if pJob.TargetID != "build-host-1" {
+		t.Fatalf("expected canonical prebuild target_id build-host-1, got %q", pJob.TargetID)
 	}
 	pFinal := waitJobDone(t, mgr, pJob.ID)
 	if pFinal.Status != JobStatusCompleted || fakeColab.lastReq.ArtifactTarPath == "" || fakeColab.releaseCalls != 1 {
@@ -824,9 +824,9 @@ func TestFetchPublishAndDeployArtifactsWithMockSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
-		ID:            "ubuntu-dev1",
+		ID:            "build-host-1",
 		Name:          "Ubuntu Dev 1",
-		Host:          "100.64.0.7",
+		Host:          "198.51.100.7",
 		User:          "root",
 		HostKey:       testMockHostKey,
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEY\n-----END OPENSSH PRIVATE KEY-----\n",
@@ -836,17 +836,17 @@ func TestFetchPublishAndDeployArtifactsWithMockSSH(t *testing.T) {
 	if _, err := store.AddSSHTarget(context.Background(), AddSSHTargetInput{
 		ID:            "mac-dev1",
 		Name:          "macOS Dev 1",
-		Host:          "100.64.0.8",
+		Host:          "198.51.100.8",
 		User:          "dev",
 		OS:            "darwin",
-		HostKey:       "100.64.0.8 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+		HostKey:       "198.51.100.8 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
 		PrivateKeyPEM: "-----BEGIN OPENSSH PRIVATE KEY-----\nTESTKEY\n-----END OPENSSH PRIVATE KEY-----\n",
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	dstTar := filepath.Join(dir, "fetched.tar.gz")
-	bundle, err := store.FetchRemoteArtifacts(context.Background(), "ubuntu-dev1", "ws_build1", "", []string{"bin/graft"}, dstTar)
+	bundle, err := store.FetchRemoteArtifacts(context.Background(), "build-host-1", "ws_build1", "", []string{"bin/graft"}, dstTar)
 	if err != nil {
 		t.Fatalf("FetchRemoteArtifacts failed: %v", err)
 	}
@@ -855,7 +855,7 @@ func TestFetchPublishAndDeployArtifactsWithMockSSH(t *testing.T) {
 	}
 
 	if err := store.PublishArtifactBundle(context.Background(), PublishSpec{
-		TargetID: "ubuntu-dev1",
+		TargetID: "build-host-1",
 		DestDir:  "/opt/releases/graft",
 	}, bundle, "graft-test.tar.gz"); err != nil {
 		t.Fatalf("PublishArtifactBundle failed: %v", err)
@@ -872,7 +872,7 @@ func TestFetchPublishAndDeployArtifactsWithMockSSH(t *testing.T) {
 	}
 
 	dryOut, err := store.DeployArtifactBundle(context.Background(), DeploySpec{
-		TargetID: "ubuntu-dev1",
+		TargetID: "build-host-1",
 		Service:  "graft",
 		DryRun:   true,
 	}, bundle, "graft-test.tar.gz")
@@ -881,7 +881,7 @@ func TestFetchPublishAndDeployArtifactsWithMockSSH(t *testing.T) {
 	}
 	prevCalls := len(calls)
 	if _, err := store.DeployArtifactBundle(context.Background(), DeploySpec{
-		TargetID:       "ubuntu-dev1",
+		TargetID:       "build-host-1",
 		Service:        "graft",
 		ExpectedCommit: "a3f7983",
 	}, bundle, "graft-test.tar.gz"); err != nil {

@@ -241,8 +241,8 @@ func (e *Executor) execReviewNextBatch(args map[string]any) CallResult {
 	items := workspace.SelectNextReviewBatch(c, batchSize, e.liveReviewSHAs(c), tag)
 
 	type batchWithURL struct {
-		workspace.ReviewBatchItem
 		ConsoleURL string `json:"console_url,omitempty"`
+		workspace.ReviewBatchItem
 	}
 	out := make([]batchWithURL, 0, len(items))
 	for _, it := range items {

@@ -935,7 +935,7 @@ func encodePowerShellCommand(script string) string {
 	u16 := utf16.Encode([]rune(script))
 	raw := make([]byte, len(u16)*2)
 	for i, v := range u16 {
-		raw[i*2] = byte(v)
+		raw[i*2] = byte(v & 0xff)
 		raw[i*2+1] = byte(v >> 8)
 	}
 	return "powershell -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(raw)
@@ -1088,7 +1088,7 @@ func (s *Store) prepareSSHInvocation(rec sshTargetRecord, allowAcceptNew bool, k
 				cleanup()
 				return nil, nil, nil, cErr
 			}
-			_ = os.Chmod(askPath, 0o700)
+			_ = os.Chmod(askPath, 0o700) //nolint:gosec // SSH_ASKPASS helper script requires owner-only execute permission (0700)
 		} else {
 			askFile, askErr := os.CreateTemp(s.tmpDir, ".graft-askpass-*")
 			if askErr != nil {
@@ -1107,7 +1107,7 @@ func (s *Store) prepareSSHInvocation(rec sshTargetRecord, allowAcceptNew bool, k
 				cleanup()
 				return nil, nil, nil, cErr
 			}
-			if chErr := os.Chmod(askPath, 0o700); chErr != nil {
+			if chErr := os.Chmod(askPath, 0o700); chErr != nil { //nolint:gosec // SSH_ASKPASS helper script requires owner-only execute permission (0700)
 				cleanup()
 				return nil, nil, nil, chErr
 			}

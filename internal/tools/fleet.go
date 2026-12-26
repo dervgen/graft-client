@@ -20,10 +20,10 @@ type FleetSyncRequest struct {
 	RefOverride string
 	KeyID       string
 	TTL         string
-	RefreshOrg  bool
+	CallerMax   workspace.PermissionMode
 	ReposFilter []string
 	WaitSeconds int
-	CallerMax   workspace.PermissionMode
+	RefreshOrg  bool
 	EnforceRate bool
 }
 
@@ -35,24 +35,24 @@ type FleetSyncRepoResult struct {
 	Status      string `json:"status"`
 	PrevSHA     string `json:"prev_sha,omitempty"`
 	BaseSHA     string `json:"base_sha,omitempty"`
-	Changed     bool   `json:"changed,omitempty"`
 	Error       string `json:"error,omitempty"`
+	Changed     bool   `json:"changed,omitempty"`
 }
 
 // FleetSyncResult mirrors provisioner.FleetSyncJob without coupling tools to provisioner.
 type FleetSyncResult struct {
+	StartedAt  time.Time             `json:"started_at"`
+	FinishedAt time.Time             `json:"finished_at,omitzero"`
 	SyncID     string                `json:"sync_id"`
 	FleetID    string                `json:"fleet_id"`
 	Status     string                `json:"status"`
+	Error      string                `json:"error,omitempty"`
+	Repos      []FleetSyncRepoResult `json:"repos"`
 	Total      int                   `json:"total"`
 	Succeeded  int                   `json:"succeeded"`
 	Unchanged  int                   `json:"unchanged"`
 	Skipped    int                   `json:"skipped"`
 	Failed     int                   `json:"failed"`
-	Repos      []FleetSyncRepoResult `json:"repos"`
-	StartedAt  time.Time             `json:"started_at"`
-	FinishedAt time.Time             `json:"finished_at,omitzero"`
-	Error      string                `json:"error,omitempty"`
 }
 
 // FleetBridge decouples fleet sync orchestration in internal/tools from internal/provisioner.
@@ -113,12 +113,12 @@ func (e *Executor) execFleetList() CallResult {
 		return errorResultWithCode(ErrCodeInternal, "list fleets: %v", err)
 	}
 	type fleetSummary struct {
+		UpdatedAt   time.Time `json:"updated_at"`
 		ID          string    `json:"id"`
 		Name        string    `json:"name"`
 		SourceOrg   string    `json:"source_org,omitempty"`
 		RepoCount   int       `json:"repo_count"`
 		SyncedCount int       `json:"synced_count"`
-		UpdatedAt   time.Time `json:"updated_at"`
 	}
 	items := make([]fleetSummary, 0, len(fleets))
 	for _, f := range fleets {
@@ -158,12 +158,12 @@ func (e *Executor) execFleetGet(args map[string]any) CallResult {
 		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
 	}
 	type memberStatus struct {
-		workspace.FleetRepo
-		Synced   bool      `json:"synced"`
+		SyncedAt time.Time `json:"synced_at,omitzero"`
 		BaseSHA  string    `json:"base_sha,omitempty"`
 		Branch   string    `json:"branch,omitempty"`
 		Mode     string    `json:"mode,omitempty"`
-		SyncedAt time.Time `json:"synced_at,omitzero"`
+		workspace.FleetRepo
+		Synced bool `json:"synced"`
 	}
 	members := make([]memberStatus, 0, len(f.Repos))
 	syncedCount := 0

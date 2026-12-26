@@ -105,7 +105,7 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 
 func hasSystemdUserBus() bool {
 	if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
-		if info, err := os.Stat(filepath.Join(runtimeDir, "bus")); err == nil && info.Mode()&os.ModeSocket != 0 {
+		if info, err := os.Stat(filepath.Join(runtimeDir, "bus")); err == nil && info.Mode()&os.ModeSocket != 0 { //nolint:gosec // probing systemd user D-Bus socket under XDG_RUNTIME_DIR
 			return true
 		}
 	}

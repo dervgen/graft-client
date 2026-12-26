@@ -418,10 +418,10 @@ func cmdPluginRemove(args []string) error {
 
 type pluginDoctorEntry struct {
 	ID        string   `json:"id"`
-	Enabled   bool     `json:"enabled"`
 	Transport string   `json:"transport"`
-	OK        bool     `json:"ok"`
 	Issues    []string `json:"issues,omitempty"`
+	Enabled   bool     `json:"enabled"`
+	OK        bool     `json:"ok"`
 }
 
 func cmdPluginDoctor(args []string) error {
@@ -645,16 +645,16 @@ func cmdPluginLogout(args []string) error {
 }
 
 type pluginStatusEntry struct {
+	ExpiresAt  time.Time `json:"expires_at,omitempty"`
 	ID         string    `json:"id"`
-	Enabled    bool      `json:"enabled"`
 	Transport  string    `json:"transport"`
 	AuthMode   string    `json:"auth_mode"`
 	Status     string    `json:"status"`
 	Issuer     string    `json:"issuer,omitempty"`
-	Scopes     []string  `json:"scopes,omitempty"`
-	HasRefresh bool      `json:"has_refresh,omitempty"`
-	ExpiresAt  time.Time `json:"expires_at,omitempty"`
 	LastError  string    `json:"last_error,omitempty"`
+	Scopes     []string  `json:"scopes,omitempty"`
+	Enabled    bool      `json:"enabled"`
+	HasRefresh bool      `json:"has_refresh,omitempty"`
 }
 
 func cmdPluginStatus(args []string) error {

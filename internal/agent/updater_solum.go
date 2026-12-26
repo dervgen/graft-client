@@ -23,20 +23,33 @@ var (
 	ErrUpdateBusy            = updater.ErrUpdateBusy
 )
 
+// AutoUpdateConfig and sibling type aliases forward solum/updater types for internal/agent callers.
 type (
-	AutoUpdateConfig      = updater.AutoUpdateConfig
-	UpdateArtifact        = updater.UpdateArtifact
-	UpdateManifest        = updater.UpdateManifest
-	ManifestVerifyPolicy  = updater.ManifestVerifyPolicy
-	UpdateOptions         = updater.UpdateOptions
-	UpdateResult          = updater.UpdateResult
-	UpdateEnvironment     = updater.UpdateEnvironment
-	UpdateState           = updater.UpdateState
-	UpdateStatusSnapshot  = updater.UpdateStatusSnapshot
+	// AutoUpdateConfig aliases updater.AutoUpdateConfig.
+	AutoUpdateConfig = updater.AutoUpdateConfig
+	// UpdateArtifact aliases updater.UpdateArtifact.
+	UpdateArtifact = updater.UpdateArtifact
+	// UpdateManifest aliases updater.UpdateManifest.
+	UpdateManifest = updater.UpdateManifest
+	// ManifestVerifyPolicy aliases updater.ManifestVerifyPolicy.
+	ManifestVerifyPolicy = updater.ManifestVerifyPolicy
+	// UpdateOptions aliases updater.UpdateOptions.
+	UpdateOptions = updater.UpdateOptions
+	// UpdateResult aliases updater.UpdateResult.
+	UpdateResult = updater.UpdateResult
+	// UpdateEnvironment aliases updater.UpdateEnvironment.
+	UpdateEnvironment = updater.UpdateEnvironment
+	// UpdateState aliases updater.UpdateState.
+	UpdateState = updater.UpdateState
+	// UpdateStatusSnapshot aliases updater.UpdateStatusSnapshot.
+	UpdateStatusSnapshot = updater.UpdateStatusSnapshot
+	// UpdateSchedulerConfig aliases updater.UpdateSchedulerConfig.
 	UpdateSchedulerConfig = updater.UpdateSchedulerConfig
-	UpdateScheduler       = updater.UpdateScheduler
+	// UpdateScheduler aliases updater.UpdateScheduler.
+	UpdateScheduler = updater.UpdateScheduler
 )
 
+// Function aliases forwarding solum/updater helpers for internal/agent callers.
 var (
 	ResolveDefaultManifestURL = updater.ResolveDefaultManifestURL
 	ParseEd25519PubKeys       = updater.ParseEd25519PubKeys

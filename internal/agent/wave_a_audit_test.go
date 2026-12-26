@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 type noopLocalExec struct{}
@@ -20,6 +20,7 @@ type noopLocalExec struct{}
 func (noopLocalExec) Execute(context.Context, protocol.CallRequest, func(string, string)) protocol.CallResult {
 	return protocol.CallResult{}
 }
+
 func (noopLocalExec) SandboxTier() protocol.SandboxTier     { return protocol.SandboxUnsandboxedTrusted }
 func (noopLocalExec) Workspaces() []protocol.WorkspaceBrief { return nil }
 func (noopLocalExec) RunningTaskIDs() []string              { return nil }

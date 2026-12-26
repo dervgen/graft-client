@@ -18,8 +18,10 @@ import (
 	"github.com/dervgen/solum/core/gitx"
 )
 
-const maxListFilesOffset = 10000
-const maxWalkPaginationCollect = 5000
+const (
+	maxListFilesOffset       = 10000
+	maxWalkPaginationCollect = 5000
+)
 
 func (e *Executor) execListFiles(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	relPath := optionalString(args, "path", ".")
@@ -210,7 +212,7 @@ func listEntriesViaWalk(ctx context.Context, wsRoot string, root *os.Root, clean
 			return err
 		}
 		if wErr != nil {
-			return nil
+			return nil //nolint:nilerr // skip unreadable directory entries during bounded listing
 		}
 		if p == "." || p == cleaned {
 			return nil
@@ -285,7 +287,7 @@ func listEntriesViaWalk(ctx context.Context, wsRoot string, root *os.Root, clean
 		if globPattern != "" {
 			matched, mErr := matchGlobPath(globPattern, p)
 			if mErr != nil || !matched {
-				return nil
+				return nil //nolint:nilerr // non-matching or invalid glob entry is skipped
 			}
 		}
 		if len(entries) >= collectLimit {

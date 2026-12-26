@@ -16,38 +16,38 @@ var embeddedPluginCatalogJSON []byte
 
 // PluginPreset declares an open-source, curated MCP plugin preset for `graft-agent plugin`.
 type PluginPreset struct {
-	ID                 string              `json:"id"`
-	Name               string              `json:"name"`
-	Category           string              `json:"category"`
-	VerifiedLevel      string              `json:"verified_level"` // "bundled" | "preset"
-	Transport          string              `json:"transport"`      // "stdio" | "app_bridge" | "streamable_http"
-	Description        string              `json:"description"`
-	UpstreamURL        string              `json:"upstream_url,omitempty"`
-	License            string              `json:"license,omitempty"`
-	DefaultMaxTier     string              `json:"default_max_tier,omitempty"`
-	TimeoutSeconds     int                 `json:"timeout_seconds,omitempty"`
-	MaxTools           int                 `json:"max_tools,omitempty"`
-	CommandCandidates  []string            `json:"command_candidates,omitempty"`
-	ArgsTemplate       []string            `json:"args_template,omitempty"`
-	DefaultURL         string              `json:"default_url,omitempty"`
-	AllowedOrigins     []string            `json:"allowed_origins,omitempty"`
-	AuthMode           string              `json:"auth_mode,omitempty"`
-	OAuth              *PluginOAuthConfig  `json:"oauth,omitempty"`
-	Bridge             *PluginBridgeConfig `json:"bridge,omitempty"`
-	AllowedEnvKeys     []string            `json:"allowed_env_keys,omitempty"`
 	DefaultEnv         map[string]string   `json:"default_env,omitempty"`
+	Bridge             *PluginBridgeConfig `json:"bridge,omitempty"`
+	OAuth              *PluginOAuthConfig  `json:"oauth,omitempty"`
 	SecretEnv          map[string]string   `json:"secret_env,omitempty"`
 	SecretHeaderEnv    map[string]string   `json:"secret_header_env,omitempty"`
+	ToolTierOverrides  map[string]string   `json:"tool_tier_overrides,omitempty"`
+	DefaultMaxTier     string              `json:"default_max_tier,omitempty"`
+	License            string              `json:"license,omitempty"`
+	UpstreamURL        string              `json:"upstream_url,omitempty"`
+	InstallHint        string              `json:"install_hint,omitempty"`
+	Description        string              `json:"description"`
+	Transport          string              `json:"transport"`
+	ID                 string              `json:"id"`
+	DefaultURL         string              `json:"default_url,omitempty"`
+	VerifiedLevel      string              `json:"verified_level"`
+	AuthMode           string              `json:"auth_mode,omitempty"`
+	Category           string              `json:"category"`
+	Name               string              `json:"name"`
+	ArgsTemplate       []string            `json:"args_template,omitempty"`
+	AllowedEnvKeys     []string            `json:"allowed_env_keys,omitempty"`
+	AllowedOrigins     []string            `json:"allowed_origins,omitempty"`
+	CommandCandidates  []string            `json:"command_candidates,omitempty"`
 	RecommendedInclude []string            `json:"recommended_include,omitempty"`
 	RecommendedExclude []string            `json:"recommended_exclude,omitempty"`
-	ToolTierOverrides  map[string]string   `json:"tool_tier_overrides,omitempty"`
-	InstallHint        string              `json:"install_hint,omitempty"`
+	MaxTools           int                 `json:"max_tools,omitempty"`
+	TimeoutSeconds     int                 `json:"timeout_seconds,omitempty"`
 }
 
 // PluginCatalogDocument is the root schema of plugins/catalog.json.
 type PluginCatalogDocument struct {
-	SchemaVersion int            `json:"schema_version"`
 	Presets       []PluginPreset `json:"presets"`
+	SchemaVersion int            `json:"schema_version"`
 }
 
 // LoadPluginCatalog parses the embedded curated MCP plugin preset catalog.

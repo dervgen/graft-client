@@ -21,10 +21,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
+	solummcp "github.com/dervgen/solum/mcp"
 )
 
 const (
@@ -51,48 +52,48 @@ var (
 
 // PluginBridgeConfig describes the local desktop application socket/API used by app_bridge plugins.
 type PluginBridgeConfig struct {
-	Protocol string `json:"protocol"` // "tcp" | "http"
+	Protocol string `json:"protocol"`
 	Host     string `json:"host,omitempty"`
-	Port     int    `json:"port"`
 	Path     string `json:"path,omitempty"`
+	Port     int    `json:"port"`
 }
 
 // PluginConfig declares an optional MCP plugin managed by graft-agent.
 // Plugins are opt-in (default disabled) and run with scrubbed environments or outbound HTTP guards.
 type PluginConfig struct {
-	Enabled           bool                `json:"enabled"`
-	Transport         string              `json:"transport,omitempty"` // "stdio" (default) | "app_bridge" | "streamable_http"
-	Command           string              `json:"command,omitempty"`
-	Args              []string            `json:"args,omitempty"`
-	URL               string              `json:"url,omitempty"`
-	AllowedOrigins    []string            `json:"allowed_origins,omitempty"`
-	AuthMode          string              `json:"auth_mode,omitempty"` // ""|"none"|"secret_env"|"secret_header"|"oauth2"
-	OAuth             *PluginOAuthConfig  `json:"oauth,omitempty"`
-	Headers           map[string]string   `json:"headers,omitempty"`
-	SecretHeaderEnv   map[string]string   `json:"secret_header_env,omitempty"` // Header-Name -> Host env var name
-	Env               map[string]string   `json:"env,omitempty"`               // non-secret child env overrides
-	SecretEnv         map[string]string   `json:"secret_env,omitempty"`        // Child env -> Host env var name
-	Bridge            *PluginBridgeConfig `json:"bridge,omitempty"`
-	IncludeTools      []string            `json:"include_tools,omitempty"`
-	ExcludeTools      []string            `json:"exclude_tools,omitempty"`
 	ToolTierOverrides map[string]string   `json:"tool_tier_overrides,omitempty"`
-	MaxTools          int                 `json:"max_tools,omitempty"` // per-plugin cap (default 32, max 64)
-	MaxTier           string              `json:"max_tier,omitempty"`  // "A" | "B" | "C" (default "B")
-	TimeoutSeconds    int                 `json:"timeout_seconds,omitempty"`
 	Config            map[string]any      `json:"config,omitempty"`
+	Headers           map[string]string   `json:"headers,omitempty"`
+	OAuth             *PluginOAuthConfig  `json:"oauth,omitempty"`
+	SecretHeaderEnv   map[string]string   `json:"secret_header_env,omitempty"`
+	Bridge            *PluginBridgeConfig `json:"bridge,omitempty"`
+	SecretEnv         map[string]string   `json:"secret_env,omitempty"`
+	Env               map[string]string   `json:"env,omitempty"`
+	MaxTier           string              `json:"max_tier,omitempty"`
+	Command           string              `json:"command,omitempty"`
+	URL               string              `json:"url,omitempty"`
+	AuthMode          string              `json:"auth_mode,omitempty"`
+	Transport         string              `json:"transport,omitempty"`
+	AllowedOrigins    []string            `json:"allowed_origins,omitempty"`
+	ExcludeTools      []string            `json:"exclude_tools,omitempty"`
+	IncludeTools      []string            `json:"include_tools,omitempty"`
+	Args              []string            `json:"args,omitempty"`
+	MaxTools          int                 `json:"max_tools,omitempty"`
+	TimeoutSeconds    int                 `json:"timeout_seconds,omitempty"`
+	Enabled           bool                `json:"enabled"`
 }
 
 // PluginToolDescriptor is the namespaced metadata surfaced to graft-connector.
 type PluginToolDescriptor struct {
-	Name         string         `json:"name"` // ext_<plugin>_<normalized_tool>
+	InputSchema  map[string]any `json:"inputSchema,omitempty"`
+	Name         string         `json:"name"`
 	Plugin       string         `json:"plugin"`
 	RemoteName   string         `json:"remote_name"`
 	Description  string         `json:"description,omitempty"`
-	RiskTier     string         `json:"risk_tier"`               // "A" | "B" | "C"
-	RequiredMode string         `json:"required_mode,omitempty"` // "read" | "write" | "exec"
+	RiskTier     string         `json:"risk_tier"`
+	RequiredMode string         `json:"required_mode,omitempty"`
 	ReadOnly     bool           `json:"read_only,omitempty"`
 	Destructive  bool           `json:"destructive,omitempty"`
-	InputSchema  map[string]any `json:"inputSchema,omitempty"`
 }
 
 // NormalizePluginTransport normalizes empty or mixed-case transport values.
@@ -225,9 +226,9 @@ func ValidatePluginConfig(id string, cfg PluginConfig) error {
 }
 
 type boundedTailBuffer struct {
-	mu  sync.Mutex
 	buf bytes.Buffer
 	max int
+	mu  sync.Mutex
 }
 
 func (b *boundedTailBuffer) Write(p []byte) (int, error) {
@@ -258,27 +259,28 @@ func (b *boundedTailBuffer) String() string {
 }
 
 type pluginProcess struct {
+	stdin    io.WriteCloser
+	redactor *redact.Redactor
+	stdout   *bufio.Reader
+	cmd      *exec.Cmd
+	cancel   context.CancelFunc
+	stderr   *boundedTailBuffer
+	waitDone chan struct{}
 	id       string
 	cfg      PluginConfig
 	timeout  time.Duration
-	cmd      *exec.Cmd
-	cancel   context.CancelFunc
-	stdin    io.WriteCloser
-	stdout   *bufio.Reader
-	stderr   *boundedTailBuffer
-	redactor *redact.Redactor
+	nextID   atomic.Int64
 	rpcMu    sync.Mutex
 	closed   atomic.Bool
-	waitDone chan struct{}
-	nextID   atomic.Int64
 }
 
 type pluginSession struct {
-	id        string
-	cfg       PluginConfig
-	timeout   time.Duration
-	transport pluginRPCTransport
-	tools     []PluginToolDescriptor
+	transport   pluginRPCTransport
+	watchCancel context.CancelFunc
+	id          string
+	tools       []PluginToolDescriptor
+	cfg         PluginConfig
+	timeout     time.Duration
 }
 
 // PluginHost supervises local MCP stdio/app_bridge subprocesses and outbound Streamable HTTP
@@ -286,13 +288,13 @@ type pluginSession struct {
 // tool filtering, and image bounds.
 type PluginHost struct {
 	redactor   *redact.Redactor
-	mu         sync.RWMutex
 	oauthStore *PluginOAuthStore
 	deps       *DependencyTracker
 	plugins    map[string]*pluginSession
 	byTool     map[string]*pluginSession
 	toolSpec   map[string]PluginToolDescriptor
 	closeWG    sync.WaitGroup
+	mu         sync.RWMutex
 }
 
 // NewPluginHost creates an empty PluginHost.
@@ -632,7 +634,8 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 		}
 		procCtx, procCancel := context.WithCancel(context.Background())
 		cmd := exec.CommandContext(procCtx, resolvedCmd, cfg.Args...)
-		cmd.Env = append(env, extraEnv...)
+		env = append(env, extraEnv...)
+		cmd.Env = env
 		workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
 		stdin, sErr := cmd.StdinPipe()
 		if sErr != nil {
@@ -705,9 +708,28 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 		tools:     descs,
 	}
 
+	if hc, ok := tr.(*pluginHTTPClient); ok {
+		watchCtx, watchCancel := context.WithCancel(context.Background())
+		sess.watchCancel = watchCancel
+		h.closeWG.Add(1)
+		go func() {
+			defer h.closeWG.Done()
+			maxTools := cfg.MaxTools
+			if maxTools <= 0 {
+				maxTools = defaultMaxToolsPerPlug
+			}
+			_ = hc.WatchListChanged(watchCtx, maxTools, func(updated []solummcp.Tool) {
+				h.applyUpdatedRemoteTools(sess, updated)
+			})
+		}()
+	}
+
 	h.mu.Lock()
 	if old, exists := h.plugins[id]; exists {
 		h.unregisterLocked(id)
+		if old.watchCancel != nil {
+			old.watchCancel()
+		}
 		h.closeWG.Add(1)
 		go func(oldSess *pluginSession) {
 			defer h.closeWG.Done()
@@ -723,21 +745,51 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 	return slices.Clone(descs), nil
 }
 
+func (h *PluginHost) applyUpdatedRemoteTools(sess *pluginSession, updated []solummcp.Tool) {
+	if sess == nil || len(updated) == 0 {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{"tools": updated})
+	if err != nil {
+		return
+	}
+	descs, err := h.filterToolsFromRaw(sess.id, sess.cfg, payload)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, ok := h.plugins[sess.id]; !ok || cur != sess {
+		return
+	}
+	h.unregisterLocked(sess.id)
+	sess.tools = descs
+	h.plugins[sess.id] = sess
+	for _, d := range descs {
+		h.byTool[d.Name] = sess
+		h.toolSpec[d.Name] = d
+	}
+}
+
 func (h *PluginHost) fetchAndFilterTools(ctx context.Context, id string, cfg PluginConfig, tr pluginRPCTransport) ([]PluginToolDescriptor, error) {
 	rawTools, err := tr.rpcCall(ctx, "tools/list", map[string]any{})
 	if err != nil {
 		return nil, fmt.Errorf("plugin_host: %s tools/list failed: %w", id, err)
 	}
+	return h.filterToolsFromRaw(id, cfg, rawTools)
+}
+
+func (h *PluginHost) filterToolsFromRaw(id string, cfg PluginConfig, rawTools json.RawMessage) ([]PluginToolDescriptor, error) {
 	var listResp struct {
 		Tools []struct {
-			Name        string         `json:"name"`
-			Description string         `json:"description"`
-			InputSchema map[string]any `json:"inputSchema"`
-			RiskTier    string         `json:"riskTier"`
 			Annotations struct {
 				DestructiveHint *bool `json:"destructiveHint"`
 				ReadOnlyHint    *bool `json:"readOnlyHint"`
 			} `json:"annotations"`
+			InputSchema map[string]any `json:"inputSchema"`
+			Name        string         `json:"name"`
+			Description string         `json:"description"`
+			RiskTier    string         `json:"riskTier"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(rawTools, &listResp); err != nil {
@@ -950,13 +1002,13 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 		}
 	}
 	var resp struct {
-		IsError bool `json:"isError"`
 		Content []struct {
 			Type     string `json:"type"`
 			Text     string `json:"text,omitempty"`
 			MIMEType string `json:"mimeType,omitempty"`
 			Data     string `json:"data,omitempty"`
 		} `json:"content"`
+		IsError bool `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return protocol.CallResult{
@@ -1051,6 +1103,9 @@ func (h *PluginHost) Close() {
 	h.toolSpec = make(map[string]PluginToolDescriptor)
 	h.mu.Unlock()
 	for _, s := range sessions {
+		if s.watchCancel != nil {
+			s.watchCancel()
+		}
 		_ = s.transport.close()
 	}
 	h.closeWG.Wait()
@@ -1113,8 +1168,8 @@ func (p *pluginProcess) rpcCall(ctx context.Context, method string, params any) 
 	}
 
 	type readResult struct {
-		result json.RawMessage
 		err    error
+		result json.RawMessage
 	}
 	resCh := make(chan readResult, 1)
 	go func() {
@@ -1125,13 +1180,13 @@ func (p *pluginProcess) rpcCall(ctx context.Context, method string, params any) 
 				return
 			}
 			var env struct {
-				ID     *int64          `json:"id"`
+				ID    *int64 `json:"id"`
+				Error *struct {
+					Message string `json:"message"`
+					Code    int    `json:"code"`
+				} `json:"error"`
 				Method string          `json:"method"`
 				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Code    int    `json:"code"`
-					Message string `json:"message"`
-				} `json:"error"`
 			}
 			if err := json.Unmarshal(line, &env); err != nil {
 				resCh <- readResult{err: err}

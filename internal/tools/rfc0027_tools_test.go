@@ -219,21 +219,26 @@ func (s *stubWorkflowGitHubBridge) Actions(_ context.Context, req GitHubActionsR
 	s.lastAction = req.Action
 	return map[string]any{"ok": true, "action": req.Action}, nil
 }
+
 func (s *stubWorkflowGitHubBridge) Search(_ context.Context, req GitHubSearchRequest) (any, error) {
 	return map[string]any{"ok": true, "scope": req.Scope}, nil
 }
+
 func (s *stubWorkflowGitHubBridge) IssueManage(_ context.Context, req GitHubIssueManageRequest) (any, error) {
 	s.lastIssue = req
 	return map[string]any{"ok": true, "action": req.Action}, nil
 }
+
 func (s *stubWorkflowGitHubBridge) PRManage(_ context.Context, req GitHubPRManageRequest) (any, error) {
 	s.lastPR = req
 	return map[string]any{"ok": true, "action": req.Action}, nil
 }
+
 func (s *stubWorkflowGitHubBridge) PRReview(_ context.Context, req GitHubPRReviewRequest) (any, error) {
 	s.lastReview = req
 	return map[string]any{"ok": true, "action": req.Action}, nil
 }
+
 func (s *stubWorkflowGitHubBridge) Release(_ context.Context, req GitHubReleaseRequest) (any, error) {
 	s.lastRelease = req
 	return map[string]any{"ok": true, "action": req.Action}, nil

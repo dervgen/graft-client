@@ -230,7 +230,7 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 
 	fake := &fakeRemoteRunner{
 		sshTargets: []remoterun.SSHTargetSummary{
-			{ID: "linux-runner", Name: "Dev 2", Host: "100.64.0.4", Port: 22, User: "root", OS: "linux", WorkRoot: "/root/work/workspaces/graft", IsDefault: true},
+			{ID: "linux-runner", Name: "Dev 2", Host: "198.51.100.4", Port: 22, User: "root", OS: "linux", WorkRoot: "/root/work/workspaces/graft", IsDefault: true},
 		},
 		sshOutput:        "PASS remote tests\n",
 		colabOutputLines: "pytest ran 12 tests\nGRAFT_EXIT_CODE_run_deadbeef0001=0\n",
@@ -242,7 +242,7 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
-		Capabilities: CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true, AllowLegacyRunCommand: true},
+		Capabilities: CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
 		RemoteRunner: fake,
 	})
 	if err != nil {
@@ -256,10 +256,11 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 		t.Fatalf("unexpected ssh_list_targets result: %+v", listRes)
 	}
 
-	// 2. Disallow read-only workspace for remote ssh_exec
-	roDeny := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
+	// 2. Disallow read-only workspace for remote ssh_run_task
+	roDeny := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"target_id":    "linux-runner",
 		"workspace_id": "ws_ro",
+		"category":     "test",
 		"argv":         []any{"go", "test", "./..."},
 	}, workspace.ModeExec)
 	if !roDeny.IsError || roDeny.Telemetry.ErrorCode != ErrCodeModeDenied {
@@ -268,15 +269,16 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 
 	// 3. Allowed on immutable mode=exec baseline + ro_deps
 	if runtime.GOOS != "windows" {
-		sshRes := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
+		sshRes := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 			"target_id":    "linux-runner",
 			"workspace_id": "base_app",
 			"ro_deps":      []any{"base_lib"},
+			"category":     "test",
 			"argv":         []any{"bazel", "test", "//tests:test_core"},
 			"wait_seconds": 10,
 		}, workspace.ModeExec)
 		if sshRes.IsError || !strings.Contains(sshRes.Text, "PASS remote tests") {
-			t.Fatalf("unexpected ssh_exec result: %+v", sshRes)
+			t.Fatalf("unexpected ssh_run_task result: %+v", sshRes)
 		}
 		if fake.sshSyncCalls != 1 || !fake.sshMultiRepo || len(fake.sshSyncSources) != 2 {
 			t.Fatalf("expected multi-repo sync on SSH, calls=%d multi=%v sources=%+v", fake.sshSyncCalls, fake.sshMultiRepo, fake.sshSyncSources)
@@ -307,20 +309,22 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 	}
 
 	if runtime.GOOS != "windows" {
-		colabExecOK := execSvc.Execute(context.Background(), "colab_exec", map[string]any{
+		colabExecOK := execSvc.Execute(context.Background(), "colab_run_task", map[string]any{
 			"lease_id":     parsedApply.LeaseID,
 			"workspace_id": "base_app",
+			"category":     "test",
 			"argv":         []any{"pytest", "-q"},
 			"wait_seconds": 10,
 		}, workspace.ModeExec)
 		if colabExecOK.IsError || !strings.Contains(colabExecOK.Text, "pytest ran 12 tests") {
-			t.Fatalf("expected colab_exec pass, got %+v", colabExecOK)
+			t.Fatalf("expected colab_run_task pass, got %+v", colabExecOK)
 		}
 
 		// Non-zero sentinel must mark IsError=true even though colab CLI exited 0.
 		fake.colabOutputLines = "FAIL assertion\nGRAFT_EXIT_CODE_run_deadbeef0001=1\n"
-		colabExecFail := execSvc.Execute(context.Background(), "colab_exec", map[string]any{
+		colabExecFail := execSvc.Execute(context.Background(), "colab_run_task", map[string]any{
 			"lease_id": parsedApply.LeaseID,
+			"category": "test",
 			"argv":     []any{"pytest", "-q"},
 		}, workspace.ModeExec)
 		if !colabExecFail.IsError || colabExecFail.Telemetry.ExitCode != 1 {
@@ -329,8 +333,9 @@ func TestRemoteSSHandColabMCPTools(t *testing.T) {
 
 		// Missing sentinel must fail closed.
 		fake.colabOutputLines = "output truncated without sentinel"
-		colabNoSentinel := execSvc.Execute(context.Background(), "colab_exec", map[string]any{
+		colabNoSentinel := execSvc.Execute(context.Background(), "colab_run_task", map[string]any{
 			"lease_id": parsedApply.LeaseID,
+			"category": "test",
 			"argv":     []any{"pytest", "-q"},
 		}, workspace.ModeExec)
 		if !colabNoSentinel.IsError || !strings.Contains(colabNoSentinel.Text, "GRAFT_EXIT_CODE") {

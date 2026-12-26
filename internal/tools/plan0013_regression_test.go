@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
-	"github.com/dervgen/graft-common/metrics"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -34,12 +33,12 @@ type spyRemoteRunner struct {
 
 func (s *spyRemoteRunner) ListSSHTargets() ([]remoterun.SSHTargetSummary, string) {
 	return []remoterun.SSHTargetSummary{
-		{ID: "t1", Name: "Target 1", Host: "100.64.0.4", Port: 22, User: "root", OS: "linux"},
+		{ID: "t1", Name: "Target 1", Host: "198.51.100.4", Port: 22, User: "root", OS: "linux"},
 	}, "/usr/bin/ssh"
 }
 
 func (s *spyRemoteRunner) ValidateSSHExec(targetID string, _ []string) (remoterun.SSHTargetSummary, error) {
-	return remoterun.SSHTargetSummary{ID: targetID, Name: "Target 1", Host: "100.64.0.4", Port: 22, User: "root", OS: "linux"}, nil
+	return remoterun.SSHTargetSummary{ID: targetID, Name: "Target 1", Host: "198.51.100.4", Port: 22, User: "root", OS: "linux"}, nil
 }
 
 func (s *spyRemoteRunner) PrepareSSHExecCmd(ctx context.Context, _, _, _, _ string, _ []string) (*exec.Cmd, func(), error) {
@@ -171,7 +170,7 @@ func TestPlan0013_RemoteExecSemIndependentAndPreflightOnlyGuard(t *testing.T) {
 	if err := reg.Register(ws); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	m := metrics.NewMetrics()
+	m := NewExecutorMetrics()
 	m.ExecSlotsInUse.Set(0)
 	spyGH := &spyGitHubListBridge{}
 	execSvc, err := NewExecutor(ExecutorConfig{
@@ -247,7 +246,7 @@ func TestPlan0013_RemoteExecReportsBusyBeforeSlotWaitAndAbortsOnFullSlot(t *test
 		RemoteRunner:       spy,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{AllowMCPSSH: true, AllowLegacyRunCommand: true},
+		Capabilities:       CapabilityPolicy{AllowMCPSSH: true},
 	})
 	if err != nil {
 		t.Fatalf("NewExecutor: %v", err)
@@ -255,14 +254,15 @@ func TestPlan0013_RemoteExecReportsBusyBeforeSlotWaitAndAbortsOnFullSlot(t *test
 	defer execSvc.Close()
 
 	// First call starts detached and holds the task key.
-	first := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
+	first := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"workspace_id": "wt_busy",
 		"target_id":    "t1",
+		"category":     "check",
 		"argv":         []any{"go", "version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 	if first.IsError {
-		t.Fatalf("first ssh_exec failed: %+v", first)
+		t.Fatalf("first ssh_run_task failed: %+v", first)
 	}
 	<-spy.started
 
@@ -278,17 +278,19 @@ fillLoop:
 			break fillLoop
 		}
 	}
-	second := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
+	second := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"workspace_id": "wt_busy",
 		"target_id":    "t1",
+		"category":     "check",
 		"argv":         []any{"go", "version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 
 	// Separate workspace hitting full remoteExecSem must abort its reserved task (no phantom failed entry).
-	fullRes := execSvc.Execute(context.Background(), "ssh_exec", map[string]any{
+	fullRes := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"workspace_id": "wt_full",
 		"target_id":    "t1",
+		"category":     "check",
 		"argv":         []any{"go", "version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)

@@ -30,9 +30,9 @@ type LintHint struct {
 	Path     string `json:"path"`
 	Tool     string `json:"tool"`
 	Severity string `json:"severity"`
+	Message  string `json:"message"`
 	Line     int    `json:"line,omitempty"`
 	Column   int    `json:"column,omitempty"`
-	Message  string `json:"message"`
 }
 
 type editedFileSnapshot struct {

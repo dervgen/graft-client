@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
 	"github.com/dervgen/graft-common/configspec"
+	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
@@ -21,14 +21,13 @@ import (
 // (catalog, list, install, uninstall, enable, disable) against local agent.json
 // and PluginHost with zero-restart hot reload and immediate heartbeat notification.
 type PluginLifecycleManager struct {
-	ConfigPath       string
 	PluginHost       *PluginHost
 	Logger           *slog.Logger
 	WithConfigLock   func(fn func())
 	OnPluginsChanged func(cfg Config)
 	RecordAudit      func(action, pluginID, status string)
-
-	mu sync.Mutex
+	ConfigPath       string
+	mu               sync.Mutex
 }
 
 func (m *PluginLifecycleManager) withLock(fn func()) {
@@ -54,6 +53,7 @@ func (m *PluginLifecycleManager) recordAudit(action, pluginID, status string) {
 	}
 }
 
+//nolint:unparam // isErr allows uniform success/error envelope encoding
 func pluginManageJSON(payload any, action string, isErr bool, errCode protocol.ErrorCode) protocol.CallResult {
 	raw, _ := json.MarshalIndent(payload, "", "  ")
 	code := string(errCode)

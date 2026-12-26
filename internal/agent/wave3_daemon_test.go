@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/graft-client/protocol"
+	"github.com/dervgen/graft-common/protocol"
 )
 
 func TestDaemonControllerPauseReloadAndLocalApprovals(t *testing.T) {
