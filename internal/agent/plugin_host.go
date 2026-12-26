@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -559,6 +560,21 @@ func applyToolTierOverrides(remoteName, normName, baseTier string, overrides map
 	return tier
 }
 
+// resolvePluginExecutable resolves cmdName on PATH, preferring the currently running
+// graft-agent executable when a bundled preset invokes "graft-agent" or "graft-agent.exe".
+func resolvePluginExecutable(cmdName string) (string, error) {
+	lower := strings.ToLower(strings.TrimSpace(cmdName))
+	if lower == "graft-agent" || lower == "graft-agent.exe" {
+		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			base := strings.ToLower(filepath.Base(exe))
+			if strings.HasPrefix(base, "graft-agent") && !IsUnsafeWindowsShim(exe) {
+				return exe, nil
+			}
+		}
+	}
+	return exec.LookPath(cmdName)
+}
+
 // Start launches an enabled MCP plugin (stdio, app_bridge, or streamable_http), runs
 // initialize + tools/list, and registers its namespaced ext_<id>_<tool> descriptors.
 func (h *PluginHost) Start(ctx context.Context, id string, cfg PluginConfig) ([]PluginToolDescriptor, error) {
@@ -603,7 +619,7 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 		if IsUnsafeWindowsShim(cmdName) {
 			return nil, fmt.Errorf("plugin_host: plugin %q command %q uses unsafe Windows script shim", id, cmdName)
 		}
-		resolvedCmd, lookErr := exec.LookPath(cmdName)
+		resolvedCmd, lookErr := resolvePluginExecutable(cmdName)
 		if lookErr != nil {
 			return nil, fmt.Errorf("plugin_host: plugin %q command %q not found: %w", id, cmdName, lookErr)
 		}
@@ -997,6 +1013,29 @@ func (h *PluginHost) Call(ctx context.Context, toolName string, args map[string]
 		Text:    combined,
 		Images:  images,
 		IsError: resp.IsError,
+	}
+}
+
+// Stop terminates a single running plugin session and unregisters its ext_<id>_* tools.
+func (h *PluginHost) Stop(id string) {
+	if h == nil {
+		return
+	}
+	cleanID := strings.ToLower(strings.TrimSpace(id))
+	h.mu.Lock()
+	sess, ok := h.plugins[cleanID]
+	if ok {
+		delete(h.plugins, cleanID)
+		for toolName, owner := range h.byTool {
+			if owner == sess {
+				delete(h.byTool, toolName)
+				delete(h.toolSpec, toolName)
+			}
+		}
+	}
+	h.mu.Unlock()
+	if ok && sess != nil && sess.transport != nil {
+		_ = sess.transport.close()
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 // and in-process Electron TunnelManager execution.
 type RuntimeOptions struct {
 	Config          Config
+	ConfigPath      string
 	Token           string
 	Version         string
 	HasBwrap        bool
@@ -30,16 +31,17 @@ type RuntimeOptions struct {
 
 // Runtime holds all initialized stores, bridges, plugins, and the outbound Runner.
 type Runtime struct {
-	StateDir      string
-	Tier          protocol.SandboxTier
-	Registry      *workspace.Registry
-	Bridges       RuntimeBridges
-	Executor      *tools.Executor
-	PluginHost    *PluginHost
-	Adapter       *ToolsExecutorAdapter
-	Runner        *Runner
-	SealingPriv   *ecdh.PrivateKey
-	SealingPubkey string
+	StateDir        string
+	Tier            protocol.SandboxTier
+	Registry        *workspace.Registry
+	Bridges         RuntimeBridges
+	Executor        *tools.Executor
+	PluginHost      *PluginHost
+	PluginLifecycle *PluginLifecycleManager
+	Adapter         *ToolsExecutorAdapter
+	Runner          *Runner
+	SealingPriv     *ecdh.PrivateKey
+	SealingPubkey   string
 }
 
 // Close shuts down plugins, executor resources, and runtime bridges in reverse order.
@@ -209,11 +211,27 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 			return false
 		}
 	}
+	pluginLifecycle := &PluginLifecycleManager{
+		ConfigPath: opts.ConfigPath,
+		PluginHost: pluginHost,
+		Logger:     logger,
+		RecordAudit: func(action, pluginID, status string) {
+			if opts.Activity != nil {
+				_ = opts.Activity.RecordOperation(OperationRecord{
+					Event:  "plugin_manage",
+					Tool:   "plugin:" + pluginID,
+					Action: action,
+					Status: status,
+				})
+			}
+		},
+	}
 	adapter := &ToolsExecutorAdapter{
 		Executor:        execSvc,
 		Registry:        reg,
 		Redactor:        redactor,
 		PluginHost:      pluginHost,
+		PluginLifecycle: pluginLifecycle,
 		Permissions:     cfg.Permissions,
 		ApprovalHandler: approvalFn,
 		SandboxKind:     tier,
@@ -232,6 +250,12 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		runner.SetActivityStore(opts.Activity)
 	}
 	runner.SetPluginHost(pluginHost)
+	pluginLifecycle.OnPluginsChanged = func(nextCfg Config) {
+		runnerNext := nextCfg
+		runnerNext.Capabilities = bridges.EffectiveCaps
+		runner.UpdateConfigSnapshot(runnerNext)
+		runner.TriggerHeartbeat()
+	}
 	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
 	sealPriv, sealPub, sealErr := LoadOrCreateSealingKey(stateDir)
 	if sealErr != nil {
@@ -247,15 +271,16 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		})
 	}
 	return &Runtime{
-		StateDir:      stateDir,
-		Tier:          tier,
-		Registry:      reg,
-		Bridges:       bridges,
-		Executor:      execSvc,
-		PluginHost:    pluginHost,
-		Adapter:       adapter,
-		Runner:        runner,
-		SealingPriv:   sealPriv,
-		SealingPubkey: sealPub,
+		StateDir:        stateDir,
+		Tier:            tier,
+		Registry:        reg,
+		Bridges:         bridges,
+		Executor:        execSvc,
+		PluginHost:      pluginHost,
+		PluginLifecycle: pluginLifecycle,
+		Adapter:         adapter,
+		Runner:          runner,
+		SealingPriv:     sealPriv,
+		SealingPubkey:   sealPub,
 	}, nil
 }

@@ -17,7 +17,7 @@
 - **零入站端口**：`graft-agent` 仅主动出站连接 `graft-console`（HTTPS `SSE + POST`），无需公网 IP、端口映射或内网穿透。
 - **核心安全数据 100% 本地化**：目录白名单、`allowed_roots`、资源上限、GitHub/GitLab PAT（AES-256-GCM 加密）、SSH 私钥、源码、**SQLite WAL 审计库 (`agent.db`)** 与 **运行日志 (`agent.log`)** 均只保存在本机，永不上传控制面。
 - **CLI 核心独立可用**：零 CGO、零 Node/Electron 运行时依赖的单二进制 `graft-agent`，开箱完成配对、隧道、配置、审计与日志查询；Electron 桌面端、Chrome 侧边栏与 MCP 插件全部**按需选装**。
-- **全工具与插件生态**：支持 **51 项核心开发工具**（含 `fork_workspace`、RFC-0026 多仓工作目录 5 工具、`git_manage`、`package_publish`、`dev_env`、GitHub 14 工具、`init_workspace_env`、SSH/Colab 远端跑测、Repo Fleet 与跨仓审查账本），并通过 `plugins/catalog.json` 集成 **19 项开源 MCP 预设**（Notion、Linear、Jira/Confluence、Obsidian、ForgeKit、Blender、Unity、Unreal、Godot、Houdini、ComfyUI、Figma、Meshy、Tripo、Playwright、Chrome DevTools、Context7、PostgreSQL、SQLite），全部默认关闭、风险档位只允许单调收紧。
+- **全工具与插件生态**：支持 **51 项核心开发工具**（含 `fork_workspace`、RFC-0026 多仓工作目录 5 工具、`git_manage`、`package_publish`、`dev_env`、GitHub 14 工具、`init_workspace_env`、SSH/Colab 远端跑测、Repo Fleet 与跨仓审查账本），并通过 `plugins/catalog.json` 集成 **22 项开源 MCP 预设**（含内置零依赖 Go 敏感云插件 `gdrive` / `gcp` / `colab`、内置 `playwright`，以及 Notion、Linear、Jira/Confluence、Obsidian、ForgeKit、Blender、Unity、Unreal、Godot、Houdini、ComfyUI、Figma、Meshy、Tripo、Chrome DevTools、Context7、PostgreSQL、SQLite），全部默认关闭、风险档位只允许单调收紧，支持在 `/mcp/v1` 通过 `plugin_manage` 零重启热安装/启停/卸载（详见 [docs/plugins.md](docs/plugins.md)）。
 
 ### 架构总览
 
@@ -50,7 +50,7 @@ flowchart LR
 | **`cmd/graft-agent/`（CLI）** | **必需** | Go `1.27.4+`（仅编译期）；**运行时零依赖** | 跨平台执行器（`linux`/`darwin`/`windows` × `amd64`/`arm64`，零 CGO、内嵌 SQLite WAL `modernc.org/sqlite`、纯 Go `pion/webrtc/v4` 直连查看器，支持查询与本人手动清理）。提供单进程守护 `daemon`、OS 用户服务 `service`、无头 `--auth-key-file`/`--ephemeral` 接入、`auth rotate`、`netcheck`/`bugreport`、`update`、配置、审计与日志查看。 |
 | **`desktop/`（Electron 桌面端）** | 可选 | Node `22+`、`pnpm 10+` | 零 Tecton 本地管理界面（强制 `contextIsolation` + `sandbox` + CSP `connect-src 'none'`），内置 **Account & Tunnel Session** 卡片（Device Code 浏览器配对/重配、`gkey1_*` 无头接入、独立隧道连接/断开、Token 轮换与二次确认登出），优先接管运行中 `graft-agent daemon`（支持 loopback/Unix Socket `/watch` SSE、暂停/恢复、登出停隧道与重配热重启、热重载、10 项健康警告横幅与 `EffectAsk` 审批弹窗；退出时不关闭外部 daemon），无守护时自动回退拉起 `ui-api`。 |
 | **`extensions/graft-web-plugin/`（Chrome MV3）** | 可选 | Chrome `114+` | 零构建伴生 Side Panel，提供 `Review`/`Ask`/`Auto`/`Turbo` 四档弹窗确认与中英双语时间线（零 RPC/`fetch`/`XHR` 拦截）。 |
-| **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | Node / `uvx` / Python（按需） | 独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 18 项社区预设（共 19 项），默认全关。 |
+| **`plugins/playwright/` & `plugins/catalog.json`** | 可选 | 零依赖（`gdrive`/`gcp`/`colab` 内置）或 Node / `uvx` / Python（按需） | 内置零依赖 Go 敏感云插件（`gdrive`/`gcp`/`colab`）、独立 Playwright stdio 插件（`bundled`，ARIA 快照、≤ 2 MiB 截图、永久硬拦截 Gemini 与云元数据地址）及 18 项社区预设（共 22 项），默认全关。 |
 | **`protocol/`** | 内置 | Go stdlib | 开放线协议契约（`contract.json`、`tools.json`、`plugin_tools.go`），与 `graft-server` 保持同步。 |
 | **`skills/graft-client-install/`** | 内置 | Antigravity | 供 Antigravity 直接执行跨平台安装、自检、隔离演示与配对的官方 Skill。 |
 | **`scripts/demo_mock_console.go`** | 内置 | Go stdlib | 仅绑定 `127.0.0.1` 的模拟 `graft-console`，零外部服务器完成端到端安装与演示。 |
@@ -300,6 +300,7 @@ graft-agent service uninstall && graft-agent logout
 | `history [--view ops\|sessions\|commands\|files\|prs] [--limit N] [--tool T] [--status S] [--session ID] [--workspace WS] [--repo R] [--path P] [--kind K] [--q Q] [--json] [--clear]` | 按视图查询、筛选或清空本地 SQLite 审计库（`agent.db`） |
 | `logs [--lines N] [--level L] [--q Q] [--follow] [--json] [--clear]` | 查询、实时跟踪或清空本地 `agent.log` |
 | `plugin <catalog\|list\|add\|enable\|disable\|remove\|doctor>` | 浏览并管理 `stdio` / `app_bridge` / `streamable_http` MCP 插件预设（默认全关） |
+| `plugin-serve <gdrive\|gcp\|colab>` | 运行内置零依赖 Go MCP stdio 敏感云插件服务端（由 `PluginHost` 自动拉起） |
 | `ui [--desktop-dir <dir>]` | 启动可选 Electron 桌面端（缺失时提示 CLI 独立可用） |
 | `ui-api --listen 127.0.0.1:0 --token-stdin` | 启动仅回环 + Bearer 鉴权的本地 HTTP API（供 Electron 调用） |
 | `version` | 打印版本与平台信息 |
@@ -345,6 +346,7 @@ bash scripts/check-oss-hygiene.sh
 - [AGENTS.md](AGENTS.md) — 仓库架构与 AI Agent 开发规范
 - [desktop/README.md](desktop/README.md) — 可选 Electron 桌面端说明
 - [extensions/graft-web-plugin/README.md](extensions/graft-web-plugin/README.md) — 可选 Chrome MV3 侧边栏说明
+- [docs/plugins.md](docs/plugins.md) — 插件体系架构、内置敏感云插件（`gdrive`/`gcp`/`colab`）与开发指南
 - [plugins/playwright/README.md](plugins/playwright/README.md) — 可选 Playwright stdio 插件说明
 
 ## 支持与赞助

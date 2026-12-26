@@ -20,6 +20,7 @@ type ToolsExecutorAdapter struct {
 	Registry        *workspace.Registry
 	Redactor        *redact.Redactor
 	PluginHost      *PluginHost
+	PluginLifecycle *PluginLifecycleManager
 	Incidents       *IncidentStore
 	Permissions     []PermissionRule
 	permMu          sync.RWMutex
@@ -114,6 +115,16 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 				ErrorCode: protocol.ErrCodeAgentDenied,
 			}
 		}
+	}
+	if req.Tool == "plugin_manage" && a.PluginLifecycle != nil {
+		res := a.PluginLifecycle.Execute(ctx, req.Arguments, callerMode)
+		if a.Redactor != nil {
+			res.Text = a.Redactor.RedactString(res.Text)
+		}
+		if emitChunk != nil && res.Text != "" {
+			emitChunk("stdout", truncateTailUTF8(res.Text, 2048))
+		}
+		return res
 	}
 	if a.PluginHost != nil && a.PluginHost.HasTool(req.Tool) {
 		res := a.PluginHost.Call(ctx, req.Tool, req.Arguments)
