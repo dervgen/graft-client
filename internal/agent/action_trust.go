@@ -51,12 +51,25 @@ type TrustActionInput struct {
 // live mtime/size-based disk reload, and concurrency-safe lookup, pinning, and revocation
 // bound to (workspace_root / repo_key, action_id).
 type ActionTrustStore struct {
+	onChange      func()
 	loadedModTime time.Time
 	path          string
 	pins          []tools.ActionTrustPin
 	loadedSize    int64
 	mu            sync.Mutex
 	loadedExists  bool
+}
+
+// SetOnChange registers an optional non-blocking callback invoked (outside s.mu)
+// whenever ActionTrustStore detects that trusted-actions.json changed, was added,
+// or was removed on disk.
+func (s *ActionTrustStore) SetOnChange(fn func()) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
 }
 
 // NewActionTrustStore loads or initializes `<dataDir>/trusted-actions.json`.
@@ -117,9 +130,10 @@ func (s *ActionTrustStore) reloadLocked() error {
 
 // refreshIfChangedLocked checks os.Lstat(s.path) under s.mu and reloads via atomicfile.ReadFileNoFollow
 // whenever trusted-actions.json changes or is removed on disk (P0-2: live CLI trust/revoke without restart).
-func (s *ActionTrustStore) refreshIfChangedLocked() {
+// It returns true if the on-disk trust state changed, was added, or was removed.
+func (s *ActionTrustStore) refreshIfChangedLocked() bool {
 	if s.path == "" {
-		return
+		return false
 	}
 	info, err := os.Lstat(s.path)
 	if err != nil {
@@ -129,23 +143,29 @@ func (s *ActionTrustStore) refreshIfChangedLocked() {
 				s.loadedExists = false
 				s.loadedSize = 0
 				s.loadedModTime = time.Time{}
+				return true
 			}
-			return
+			return false
 		}
-		return
+		return false
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		// Fail closed if trusted-actions.json was replaced with a symlink.
+		changed := s.loadedExists || len(s.pins) > 0
 		s.pins = nil
 		s.loadedExists = false
 		s.loadedSize = 0
 		s.loadedModTime = time.Time{}
-		return
+		return changed
 	}
 	if s.loadedExists && info.Size() == s.loadedSize && info.ModTime().Equal(s.loadedModTime) {
-		return
+		return false
 	}
-	_ = s.reloadLocked()
+	prevExists := s.loadedExists
+	if err := s.reloadLocked(); err != nil {
+		return false
+	}
+	return s.loadedExists || prevExists
 }
 
 func (s *ActionTrustStore) persistPinsLocked(pins []tools.ActionTrustPin) error {
@@ -335,8 +355,8 @@ func (s *ActionTrustStore) TrustAction(in TrustActionInput) (tools.ActionTrustPi
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.refreshIfChangedLocked()
+	changed := s.refreshIfChangedLocked()
+	cb := s.onChange
 	nextPins := make([]tools.ActionTrustPin, len(s.pins))
 	copy(nextPins, s.pins)
 	replaced := false
@@ -352,17 +372,25 @@ func (s *ActionTrustStore) TrustAction(in TrustActionInput) (tools.ActionTrustPi
 	}
 	// P1-7: Commit s.pins in memory ONLY after atomic disk persistence succeeds.
 	if err := s.persistPinsLocked(nextPins); err != nil {
+		s.mu.Unlock()
+		if changed && cb != nil {
+			cb()
+		}
 		return tools.ActionTrustPin{}, err
 	}
 	s.pins = nextPins
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return clonePin(pin), nil
 }
 
 // RevokeAction removes any matching trust pin bound to (workspace_root / repo_key, action_id).
 func (s *ActionTrustStore) RevokeAction(wsRoot, repoKey, actionID string) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.refreshIfChangedLocked()
+	changed := s.refreshIfChangedLocked()
+	cb := s.onChange
 	kept := make([]tools.ActionTrustPin, 0, len(s.pins))
 	removed := false
 	for _, p := range s.pins {
@@ -373,13 +401,25 @@ func (s *ActionTrustStore) RevokeAction(wsRoot, repoKey, actionID string) (bool,
 		kept = append(kept, p)
 	}
 	if !removed {
+		s.mu.Unlock()
+		if changed && cb != nil {
+			cb()
+		}
 		return false, nil
 	}
 	// P1-7: Commit s.pins in memory ONLY after atomic disk persistence succeeds.
 	if err := s.persistPinsLocked(kept); err != nil {
+		s.mu.Unlock()
+		if changed && cb != nil {
+			cb()
+		}
 		return false, err
 	}
 	s.pins = kept
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return true, nil
 }
 
@@ -387,25 +427,37 @@ func (s *ActionTrustStore) RevokeAction(wsRoot, repoKey, actionID string) (bool,
 // transparently reloading from disk if trusted-actions.json changed or was removed.
 func (s *ActionTrustStore) GetPin(wsRoot, repoKey, actionID string) (tools.ActionTrustPin, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.refreshIfChangedLocked()
+	changed := s.refreshIfChangedLocked()
+	cb := s.onChange
+	var found tools.ActionTrustPin
+	ok := false
 	for _, p := range s.pins {
 		if pinMatchesScope(p, wsRoot, repoKey, actionID) {
-			return clonePin(p), true
+			found = clonePin(p)
+			ok = true
+			break
 		}
 	}
-	return tools.ActionTrustPin{}, false
+	s.mu.Unlock()
+	if changed && cb != nil {
+		cb()
+	}
+	return found, ok
 }
 
 // ListPins returns a sorted copy of all stored host Trust Pins,
 // transparently reloading from disk if trusted-actions.json changed or was removed.
 func (s *ActionTrustStore) ListPins() []tools.ActionTrustPin {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.refreshIfChangedLocked()
+	changed := s.refreshIfChangedLocked()
+	cb := s.onChange
 	out := make([]tools.ActionTrustPin, len(s.pins))
 	for i, p := range s.pins {
 		out[i] = clonePin(p)
+	}
+	s.mu.Unlock()
+	if changed && cb != nil {
+		cb()
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].WorkspaceRoot != out[j].WorkspaceRoot {

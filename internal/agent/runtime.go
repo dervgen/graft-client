@@ -300,6 +300,11 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	runner.SetPluginHost(pluginHost)
 	runner.SetActionDescriptorsProvider(actionBridge.SanitizedDescriptors)
+	if actionTrustStore != nil {
+		actionTrustStore.SetOnChange(func() {
+			runner.TriggerHeartbeat()
+		})
+	}
 	pluginLifecycle.OnPluginsChanged = func(nextCfg Config) {
 		runnerNext := nextCfg
 		runnerNext.Capabilities = bridges.EffectiveCaps

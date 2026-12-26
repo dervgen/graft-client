@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,5 +170,46 @@ func TestPluginLifecycleManagerFullFlowAndGuardrails(t *testing.T) {
 	enCustom := mgr.Execute(context.Background(), map[string]any{"action": "enable", "plugin_id": "hand_edited"}, workspace.ModeWrite)
 	if !enCustom.IsError || enCustom.ErrorCode != protocol.ErrCodeAgentDenied {
 		t.Fatalf("expected enabling non-catalog custom plugin denied, got %+v", enCustom)
+	}
+}
+
+func TestPluginLifecycleManagerInstallGCPForwardsConfigPath(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "custom-agent.json")
+	cfg := DefaultConfig()
+	cfg.DataDir = filepath.Join(tmp, "data")
+	cfg.ConsoleURL = "http://127.0.0.1:18790"
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	host := NewPluginHost(redact.NewRedactor())
+	defer host.Close()
+
+	mgr := &PluginLifecycleManager{
+		ConfigPath: cfgPath,
+		PluginHost: host,
+	}
+
+	res := mgr.Execute(context.Background(), map[string]any{
+		"action":    "install",
+		"plugin_id": "gcp",
+		"enable":    false,
+	}, workspace.ModeWrite)
+	if res.IsError {
+		t.Fatalf("install gcp failed: %s", res.Text)
+	}
+
+	loaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	gcpCfg, ok := loaded.Plugins["gcp"]
+	if !ok {
+		t.Fatalf("expected gcp plugin persisted in %s", cfgPath)
+	}
+	wantArgs := []string{"plugin-serve", "gcp", "--config", cfgPath}
+	if !slices.Equal(gcpCfg.Args, wantArgs) {
+		t.Fatalf("gcp plugin args = %v, want %v", gcpCfg.Args, wantArgs)
 	}
 }
