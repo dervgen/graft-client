@@ -133,7 +133,7 @@ type oauthRefreshCall struct {
 }
 
 // PluginOAuthStore persists per-plugin OAuth tokens encrypted at rest under <DataDir>/plugin-oauth/
-// using HKDF-SHA256 + AES-256-GCM (graft-common/envelope) and 0600 atomic writes.
+// using HKDF-SHA256 + AES-256-GCM (solum/core/envelope) and 0600 atomic writes.
 type PluginOAuthStore struct {
 	dir        string
 	keyPath    string
