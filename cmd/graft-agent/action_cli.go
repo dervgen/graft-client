@@ -109,7 +109,8 @@ func cmdActionList(args []string) error {
 				tier = "B"
 				if pin, ok := ts.GetPin(ws.Root, ws.Repo, pb.ID); ok {
 					tier = pin.RiskTier
-					if liveSHA, _, sErr := tools.ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath); sErr == nil && strings.EqualFold(liveSHA, pin.SHA256) {
+					schemaOK := pin.ArgsSchemaSHA256 == "" || strings.EqualFold(tools.CanonicalArgsSchemaSHA256(pb.Execution.ArgsSchema), pin.ArgsSchemaSHA256)
+					if liveSHA, _, sErr := tools.ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath); sErr == nil && strings.EqualFold(liveSHA, pin.SHA256) && schemaOK {
 						status = "trusted"
 					} else {
 						status = "hash_mismatch"
@@ -256,6 +257,7 @@ func cmdActionTrust(args []string) error {
 	}
 
 	pin, err := ts.TrustAction(agent.TrustActionInput{
+		ArgsSchema:    target.Execution.ArgsSchema,
 		RepoKey:       ws.Repo,
 		WorkspaceRoot: ws.Root,
 		ActionID:      actionID,

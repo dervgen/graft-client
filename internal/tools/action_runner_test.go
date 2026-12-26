@@ -419,23 +419,29 @@ echo "LEAK_LD=$LD_PRELOAD"
 	defer mockDeploy.Close()
 
 	// Verify buildActionExecCommand uses bwrap --unshare-net when network=offline on Linux (if bwrap present).
-	cmdOffline, engOffline := buildActionExecCommand(context.Background(), actionExecSpec{
+	cmdOffline, engOffline, errOffline := buildActionExecCommand(context.Background(), actionExecSpec{
 		ActionID: "host:test",
 		WorkDir:  ws.Root,
 		Argv:     []string{"/bin/true"},
 		Network:  "offline",
-	}, []string{"PATH=/usr/bin:/bin"})
+	}, []string{"PATH=/usr/bin:/bin"}, true)
+	if errOffline != nil {
+		t.Fatalf("TC-EXT-13 offline command error: %v", errOffline)
+	}
 	if runtime.GOOS == "linux" && strings.Contains(engOffline, "bwrap") {
 		if !strings.Contains(strings.Join(cmdOffline.Args, " "), "--unshare-net") {
 			t.Fatalf("TC-EXT-13 offline bwrap missing --unshare-net: %v", cmdOffline.Args)
 		}
 	}
-	cmdHost, engHost := buildActionExecCommand(context.Background(), actionExecSpec{
+	cmdHost, engHost, errHost := buildActionExecCommand(context.Background(), actionExecSpec{
 		ActionID: "host:test",
 		WorkDir:  ws.Root,
 		Argv:     []string{"/bin/true"},
 		Network:  "host",
-	}, []string{"PATH=/usr/bin:/bin"})
+	}, []string{"PATH=/usr/bin:/bin"}, false)
+	if errHost != nil {
+		t.Fatalf("TC-EXT-13 host command error: %v", errHost)
+	}
 	if engHost != "action_host" || strings.Contains(strings.Join(cmdHost.Args, " "), "--unshare-net") {
 		t.Fatalf("TC-EXT-13 host mode unexpected engine=%s args=%v", engHost, cmdHost.Args)
 	}

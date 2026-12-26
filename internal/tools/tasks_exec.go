@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 func (e *Executor) execRunCommand(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
@@ -402,13 +403,14 @@ func (e *Executor) awaitOrDetachTask(ctx context.Context, displayWSID string, ta
 
 func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID string, task *commandTask, taskCancel context.CancelFunc, pollTool string, waitDur time.Duration, timeoutSec int, engine string, queueWaitMS int64, waitUntilDone bool) CallResult {
 	consoleURL := e.WorkspaceConsoleURL(task.sourceWSID, "diff")
+	red := e.cfgSnapshot().Redactor
 	if waitDur <= 0 {
 		detached := queueWaitMS > 0
 		if detached {
 			task.markDetachedIfRunning()
 		}
 		snap := task.snapshot()
-		res := taskStatusResult(displayWSID, task, snap, detached, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+		res := taskStatusResultRedacted(displayWSID, task, snap, detached, -1, MaxCommandOutputBytes, pollTool, consoleURL, red)
 		res.Telemetry.QueueWaitMS = queueWaitMS
 		res.Telemetry.Engine = engine
 		return res
@@ -418,7 +420,7 @@ func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID st
 		select {
 		case <-task.done:
 			snap := task.snapshot()
-			return taskCompletionResult(displayWSID, task, snap, engine, queueWaitMS, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+			return taskCompletionResultRedacted(displayWSID, task, snap, engine, queueWaitMS, -1, MaxCommandOutputBytes, pollTool, consoleURL, red)
 		case <-ctx.Done():
 			taskCancel()
 			waitTaskDoneBounded(task.done, cancelWaitTimeout)
@@ -435,11 +437,11 @@ func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID st
 	select {
 	case <-task.done:
 		snap := task.snapshot()
-		return taskCompletionResult(displayWSID, task, snap, engine, queueWaitMS, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+		return taskCompletionResultRedacted(displayWSID, task, snap, engine, queueWaitMS, -1, MaxCommandOutputBytes, pollTool, consoleURL, red)
 	case <-waitTimer.C:
 		task.markDetachedIfRunning()
 		snap := task.snapshot()
-		res := taskStatusResult(displayWSID, task, snap, true, -1, MaxCommandOutputBytes, pollTool, consoleURL)
+		res := taskStatusResultRedacted(displayWSID, task, snap, true, -1, MaxCommandOutputBytes, pollTool, consoleURL, red)
 		res.Telemetry.QueueWaitMS = queueWaitMS
 		res.Telemetry.Engine = engine
 		return res
@@ -577,7 +579,7 @@ func sameStringSet(a, b []string) bool {
 	return true
 }
 
-func taskCompletionResult(wsID string, task *commandTask, snap taskSnapshot, engine string, queueWaitMS int64, offsetBytes, maxBytes int, pollTool, consoleURL string) CallResult {
+func taskCompletionResultRedacted(wsID string, task *commandTask, snap taskSnapshot, engine string, queueWaitMS int64, offsetBytes, maxBytes int, pollTool, consoleURL string, red *redact.Redactor) CallResult {
 	if snap.ExecErr != "" {
 		code := ErrCodeInternal
 		switch {
@@ -586,14 +588,18 @@ func taskCompletionResult(wsID string, task *commandTask, snap taskSnapshot, eng
 		case strings.Contains(snap.ExecErr, "per-workspace quota"):
 			code = ErrCodeQuotaExceeded
 		}
-		r := errorResultWithCode(code, "%s", snap.ExecErr)
+		errMsg := snap.ExecErr
+		if red != nil {
+			errMsg = red.RedactString(errMsg)
+		}
+		r := errorResultWithCode(code, "%s", errMsg)
 		r.Telemetry.QueueWaitMS = queueWaitMS
 		r.Telemetry.Engine = engine
 		r.Telemetry.TaskID = snap.ID
 		r.Telemetry.TaskStatus = snap.Status
 		return r
 	}
-	res := taskStatusResult(wsID, task, snap, false, offsetBytes, maxBytes, pollTool, consoleURL)
+	res := taskStatusResultRedacted(wsID, task, snap, false, offsetBytes, maxBytes, pollTool, consoleURL, red)
 	res.Telemetry.QueueWaitMS = queueWaitMS
 	res.Telemetry.Engine = engine
 	return res
@@ -743,7 +749,7 @@ func (e *Executor) execTaskStatusByLookup(ctx context.Context, args map[string]a
 	if displayWSID == "" {
 		displayWSID = snap.Workspace
 	}
-	return taskCompletionResult(displayWSID, task, snap, "", 0, offsetBytes, maxBytes, pollTool, e.WorkspaceConsoleURL(task.sourceWSID, "diff"))
+	return taskCompletionResultRedacted(displayWSID, task, snap, "", 0, offsetBytes, maxBytes, pollTool, e.WorkspaceConsoleURL(task.sourceWSID, "diff"), e.cfgSnapshot().Redactor)
 }
 
 func (e *Executor) execRunCommandKill(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
@@ -785,6 +791,9 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 		return r
 	}
 	output, truncated := task.outBuf.RenderHeadTail()
+	if red := e.cfgSnapshot().Redactor; red != nil {
+		output = red.RedactString(output)
+	}
 	if snap.Truncated {
 		truncated = true
 	}
@@ -832,6 +841,10 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 }
 
 func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detached bool, offsetBytes, maxBytes int, pollTool, consoleURL string) CallResult {
+	return taskStatusResultRedacted(wsID, task, snap, detached, offsetBytes, maxBytes, pollTool, consoleURL, nil)
+}
+
+func taskStatusResultRedacted(wsID string, task *commandTask, snap taskSnapshot, detached bool, offsetBytes, maxBytes int, pollTool, consoleURL string, red *redact.Redactor) CallResult {
 	var output string
 	var truncated bool
 	var nextOffset int
@@ -842,9 +855,13 @@ func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detache
 	if offsetBytes >= 0 {
 		rawBytes, total, pagedOv := task.outBuf.PagedSnapshot()
 		totalBytes = total
-		capturedLen = len(rawBytes)
-		pagedCap = pagedOv
 		s := string(rawBytes)
+		// P1-7: Apply full-buffer redaction before slicing so secrets spanning write chunk boundaries never leak.
+		if red != nil {
+			s = red.RedactString(s)
+		}
+		capturedLen = len(s)
+		pagedCap = pagedOv
 		if offsetBytes >= capturedLen {
 			output = ""
 			nextOffset = capturedLen
@@ -860,6 +877,9 @@ func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detache
 	} else {
 		totalBytes = task.outBuf.TotalBytes()
 		output, truncated = task.outBuf.RenderHeadTail()
+		if red != nil {
+			output = red.RedactString(output)
+		}
 		if snap.Truncated {
 			truncated = true
 		}
@@ -924,15 +944,19 @@ func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detache
 		body["output"] = output
 		if offsetBytes < 0 && (snap.Status == taskStatusFailed || snap.Status == taskStatusTimedOut) {
 			rawFull, totalSnap, pagedOv := task.outBuf.PagedSnapshot()
+			rawFullStr := string(rawFull)
+			if red != nil {
+				rawFullStr = red.RedactString(rawFullStr)
+			}
 			var summary *FailureSummary
 			if pagedOv || totalSnap > int64(len(rawFull)) {
 				// Prefer the tail-preserving truncated output when the 2 MiB paged prefix dropped the final failure.
 				summary = ExtractFailureSummary(output, snap.Argv)
 				if summary == nil {
-					summary = ExtractFailureSummary(string(rawFull), snap.Argv)
+					summary = ExtractFailureSummary(rawFullStr, snap.Argv)
 				}
 			} else {
-				summary = ExtractFailureSummary(string(rawFull), snap.Argv)
+				summary = ExtractFailureSummary(rawFullStr, snap.Argv)
 			}
 			if summary != nil {
 				body["error_summary"] = summary

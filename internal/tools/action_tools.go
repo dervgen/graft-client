@@ -3,12 +3,16 @@ package tools
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/dervgen/graft-common/protocol"
@@ -63,20 +67,185 @@ type ActionExtensionSpec struct {
 
 // ActionTrustPin represents a host-signed SHA-256 trust pin for a repository playbook script.
 type ActionTrustPin struct {
-	SecretEnv      map[string]string `json:"secret_env,omitempty"`
-	RepoKey        string            `json:"repo_key,omitempty"`
-	WorkspaceRoot  string            `json:"workspace_root"`
-	ActionID       string            `json:"action_id"`
-	ScriptRelPath  string            `json:"script_relpath"`
-	Interpreter    string            `json:"interpreter,omitempty"`
-	SHA256         string            `json:"sha256"`
-	RiskTier       string            `json:"risk_tier"`
-	Network        string            `json:"network,omitempty"`
-	PinnedAt       string            `json:"pinned_at,omitempty"`
-	PinnedBy       string            `json:"pinned_by,omitempty"`
-	AllowedEnvKeys []string          `json:"allowed_env_keys,omitempty"`
-	DefaultDryRun  bool              `json:"default_dry_run,omitempty"`
-	Destructive    bool              `json:"destructive,omitempty"`
+	ArgsSchema         map[string]RepoPlaybookArgSchema `json:"args_schema,omitempty"`
+	ParamTierOverrides map[string]map[string]string     `json:"param_tier_overrides,omitempty"`
+	SecretEnv          map[string]string                `json:"secret_env,omitempty"`
+	RepoKey            string                           `json:"repo_key,omitempty"`
+	WorkspaceRoot      string                           `json:"workspace_root"`
+	ActionID           string                           `json:"action_id"`
+	ScriptRelPath      string                           `json:"script_relpath"`
+	Interpreter        string                           `json:"interpreter,omitempty"`
+	SHA256             string                           `json:"sha256"`
+	ArgsSchemaSHA256   string                           `json:"args_schema_sha256,omitempty"`
+	RiskTier           string                           `json:"risk_tier"`
+	Network            string                           `json:"network,omitempty"`
+	PinnedAt           string                           `json:"pinned_at,omitempty"`
+	PinnedBy           string                           `json:"pinned_by,omitempty"`
+	AllowedEnvKeys     []string                         `json:"allowed_env_keys,omitempty"`
+	DefaultDryRun      bool                             `json:"default_dry_run,omitempty"`
+	Destructive        bool                             `json:"destructive,omitempty"`
+}
+
+// CanonicalArgsSchemaSHA256 computes a deterministic SHA-256 hex digest over a repository
+// playbook's args_schema so any post-pin drift (flags, patterns, enum values, or tier_overrides)
+// fails closed with E_ACTION_HASH_MISMATCH.
+func CanonicalArgsSchemaSHA256(schema map[string]RepoPlaybookArgSchema) string {
+	type canonicalArg struct {
+		Min           *int              `json:"min,omitempty"`
+		Max           *int              `json:"max,omitempty"`
+		TierOverrides map[string]string `json:"tier_overrides,omitempty"`
+		Type          string            `json:"type"`
+		Flag          string            `json:"flag,omitempty"`
+		FlagTrue      string            `json:"flag_true,omitempty"`
+		Pattern       string            `json:"pattern,omitempty"`
+		Values        []string          `json:"values,omitempty"`
+		Required      bool              `json:"required,omitempty"`
+	}
+	canonical := make(map[string]canonicalArg, len(schema))
+	for k, v := range schema {
+		var vals []string
+		if len(v.Values) > 0 {
+			vals = append([]string(nil), v.Values...)
+		}
+		var ov map[string]string
+		if len(v.TierOverrides) > 0 {
+			ov = make(map[string]string, len(v.TierOverrides))
+			for ok, ot := range v.TierOverrides {
+				ov[ok] = protocol.NormalizeActionRiskTier(ot)
+			}
+		}
+		canonical[k] = canonicalArg{
+			Type:          strings.ToLower(strings.TrimSpace(v.Type)),
+			Flag:          strings.TrimSpace(v.Flag),
+			FlagTrue:      strings.TrimSpace(v.FlagTrue),
+			Pattern:       v.Pattern,
+			Values:        vals,
+			Min:           v.Min,
+			Max:           v.Max,
+			Required:      v.Required,
+			TierOverrides: ov,
+		}
+	}
+	// encoding/json sorts map keys lexicographically, producing a canonical byte stream.
+	raw, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// ExtractParamTierOverrides extracts normalized parameter-level risk tier overrides from args_schema.
+func ExtractParamTierOverrides(schema map[string]RepoPlaybookArgSchema) map[string]map[string]string {
+	if len(schema) == 0 {
+		return nil
+	}
+	var out map[string]map[string]string
+	keys := make([]string, 0, len(schema))
+	for k := range schema {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		arg := schema[k]
+		if len(arg.TierOverrides) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]map[string]string)
+		}
+		m := make(map[string]string, len(arg.TierOverrides))
+		for val, tier := range arg.TierOverrides {
+			m[val] = protocol.NormalizeActionRiskTier(tier)
+		}
+		out[k] = m
+	}
+	return out
+}
+
+// CloneRepoPlaybookArgsSchema returns a deep copy of a playbook's args_schema.
+func CloneRepoPlaybookArgsSchema(in map[string]RepoPlaybookArgSchema) map[string]RepoPlaybookArgSchema {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]RepoPlaybookArgSchema, len(in))
+	for k, v := range in {
+		cp := v
+		if v.Min != nil {
+			m := *v.Min
+			cp.Min = &m
+		}
+		if v.Max != nil {
+			m := *v.Max
+			cp.Max = &m
+		}
+		if len(v.Values) > 0 {
+			cp.Values = slices.Clone(v.Values)
+		}
+		if len(v.TierOverrides) > 0 {
+			cp.TierOverrides = make(map[string]string, len(v.TierOverrides))
+			for ok, ov := range v.TierOverrides {
+				cp.TierOverrides[ok] = ov
+			}
+		}
+		out[k] = cp
+	}
+	return out
+}
+
+// ActionRiskTierRank returns the monotonic ordinal rank of a normalized risk tier (A=1, B=2, C=3).
+func ActionRiskTierRank(tier string) int {
+	switch protocol.NormalizeActionRiskTier(tier) {
+	case "A":
+		return 1
+	case "B":
+		return 2
+	default:
+		return 3
+	}
+}
+
+// MaxActionRiskTier returns the higher (more restrictive) of two risk tiers.
+func MaxActionRiskTier(a, b string) string {
+	na := protocol.NormalizeActionRiskTier(a)
+	nb := protocol.NormalizeActionRiskTier(b)
+	if ActionRiskTierRank(nb) > ActionRiskTierRank(na) {
+		return nb
+	}
+	return na
+}
+
+// MergeParamTierOverridesMonotonic returns the monotonic union of a and b, taking the maximum
+// tier for any overlapping parameter value and clamping all entries to at least baseTier.
+func MergeParamTierOverridesMonotonic(baseTier string, a, b map[string]map[string]string) map[string]map[string]string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	base := protocol.NormalizeActionRiskTier(baseTier)
+	out := make(map[string]map[string]string)
+	apply := func(src map[string]map[string]string) {
+		for pk, vm := range src {
+			if len(vm) == 0 {
+				continue
+			}
+			dst, ok := out[pk]
+			if !ok {
+				dst = make(map[string]string, len(vm))
+				out[pk] = dst
+			}
+			for pv, tier := range vm {
+				clamped := MaxActionRiskTier(base, tier)
+				if prev, exists := dst[pv]; exists {
+					dst[pv] = MaxActionRiskTier(prev, clamped)
+				} else {
+					dst[pv] = clamped
+				}
+			}
+		}
+	}
+	apply(a)
+	apply(b)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // ActionAuditEvent carries redacted action execution metadata for local SQLite audit logging.
@@ -237,8 +406,10 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 	}
 
 	hostIDs := make(map[string]bool, len(hostExts))
+	hostByID := make(map[string]ActionExtensionSpec, len(hostExts))
 	for _, ext := range hostExts {
 		hostIDs[ext.ID] = true
+		hostByID[ext.ID] = ext
 	}
 	repoIDs := make(map[string]bool, len(repoPBs))
 	for _, pb := range repoPBs {
@@ -312,12 +483,20 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 			item["effective_tier"] = "A"
 		case "host_extension":
 			item["extension_id"] = pb.Execution.ExtensionID
-			if hostIDs[pb.Execution.ExtensionID] {
+			if refExt, ok := hostByID[pb.Execution.ExtensionID]; ok {
+				refDesc := BuildExtensionDescriptor(refExt, "host:"+refExt.ID)
 				item["trusted"] = true
 				item["trust_status"] = "trusted"
+				item["effective_tier"] = refDesc.BaseTier
+				item["default_dry_run"] = refExt.DefaultDryRun
 			} else {
+				if !includeUntrusted {
+					continue
+				}
 				item["trusted"] = false
 				item["trust_status"] = "missing_host_extension"
+				item["effective_tier"] = "C"
+				item["default_dry_run"] = true
 			}
 		case "repo_script":
 			trusted := false
@@ -329,13 +508,26 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 				if pin, ok := cfgSnap.Actions.LookupTrustPin(ws.Root, ws.Repo, pb.ID); ok {
 					effTier = protocol.NormalizeActionRiskTier(pin.RiskTier)
 					defaultDryRun = pin.DefaultDryRun
-					if liveSHA, _, shaErr := ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath); shaErr == nil && strings.EqualFold(liveSHA, pin.SHA256) {
+					schemaOK := true
+					if wantSchema := strings.ToLower(strings.TrimSpace(pin.ArgsSchemaSHA256)); wantSchema != "" {
+						liveSchema := CanonicalArgsSchemaSHA256(pb.Execution.ArgsSchema)
+						schemaOK = len(wantSchema) == 64 && subtle.ConstantTimeCompare([]byte(liveSchema), []byte(wantSchema)) == 1
+					} else if len(pin.ArgsSchema) > 0 {
+						liveSchema := CanonicalArgsSchemaSHA256(pb.Execution.ArgsSchema)
+						pinnedSchema := CanonicalArgsSchemaSHA256(pin.ArgsSchema)
+						schemaOK = subtle.ConstantTimeCompare([]byte(liveSchema), []byte(pinnedSchema)) == 1
+					}
+					if liveSHA, _, shaErr := ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath); shaErr == nil && strings.EqualFold(liveSHA, pin.SHA256) && schemaOK {
 						trusted = true
 						trustStatus = "trusted"
 						trustHint = ""
 					} else {
 						trustStatus = "hash_mismatch"
-						trustHint = fmt.Sprintf("Script changed since trust pin; inspect and re-trust locally: graft-agent action trust %s %s", ws.ID, pb.ID)
+						if !schemaOK {
+							trustHint = fmt.Sprintf("Playbook args_schema changed since trust pin; inspect and re-trust locally: graft-agent action trust %s %s", ws.ID, pb.ID)
+						} else {
+							trustHint = fmt.Sprintf("Script changed since trust pin; inspect and re-trust locally: graft-agent action trust %s %s", ws.ID, pb.ID)
+						}
 					}
 				}
 			}

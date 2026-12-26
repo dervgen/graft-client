@@ -226,7 +226,7 @@ func (h *colabHandler) handleApply(ctx context.Context, args map[string]any) (an
 				}, nil
 			}
 		}
-		// 2. Also reuse active matching lease directly from remoterun.Store.
+		// 2. Also reuse active matching lease directly from remoterun.Store while respecting session_scope isolation (P2-4).
 		listed := b.ListColab()
 		for _, lease := range listed.Leases {
 			if lease.Status != remoterun.LeaseActive {
@@ -240,6 +240,19 @@ func (h *colabHandler) handleApply(ctx context.Context, args map[string]any) (an
 			}
 			if wsID != "" && lease.WorkspaceID != wsID {
 				continue
+			}
+			if sessionScope != "" {
+				if h.ledger == nil {
+					continue
+				}
+				rec, ok, gErr := h.ledger.GetCloudLease(ctx, lease.ID)
+				if gErr != nil || !ok || rec.OwnerSessionID != sessionScope {
+					continue
+				}
+			} else if h.ledger != nil {
+				if rec, ok, gErr := h.ledger.GetCloudLease(ctx, lease.ID); gErr == nil && ok && rec.OwnerSessionID != "" {
+					continue
+				}
 			}
 			if h.ledger != nil {
 				_ = h.ledger.TouchCloudLease(ctx, lease.ID, now, remoterun.DefaultColabIdleTTL)

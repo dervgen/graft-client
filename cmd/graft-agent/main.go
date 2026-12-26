@@ -991,10 +991,19 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				logger.Warn("ignoring unsupported remote control action", "action", ev.Action)
 			}
 		}
+		if workerIPC != nil {
+			dc.SetServerCapsForwarder(func(caps map[string]any) {
+				_ = workerIPC.Send(agent.WorkerFrame{
+					Type:       "server_caps",
+					ServerCaps: caps,
+				})
+			})
+		}
 		wireRunner := func(r *agent.Runner) {
 			if r != nil {
 				rt.Bridges.SetDependencyTracker(r.Dependencies())
 				attachIncidents(r)
+				r.SetServerCapsHandler(dc.HandleServerCaps)
 				if workerIPC != nil {
 					r.SetUpdateHintHandler(func(minVer, recVer string) {
 						_ = workerIPC.Send(agent.WorkerFrame{

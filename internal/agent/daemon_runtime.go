@@ -112,6 +112,7 @@ type DaemonController struct {
 	stopFn                  func()
 	approvals               map[string]*localApprovalWaiter
 	onReload                func(Config)
+	onServerCaps            func(map[string]any)
 	logger                  *slog.Logger
 	noSubsCh                chan struct{}
 	subscribers             map[chan DaemonEvent]struct{}
@@ -217,6 +218,60 @@ func (d *DaemonController) SetUpdateControl(checkFn, applyFn func() error) {
 	d.updateCheckFn = checkFn
 	d.updateApplyFn = applyFn
 	d.mu.Unlock()
+}
+
+// SetServerCapsForwarder registers a callback invoked when the runner receives heartbeat
+// server_caps (used to forward canary circuit-breaker update_paused signals to Supervisor).
+func (d *DaemonController) SetServerCapsForwarder(fn func(map[string]any)) {
+	d.mu.Lock()
+	d.onServerCaps = fn
+	d.mu.Unlock()
+}
+
+// HandleServerCaps processes heartbeat server_caps from Runner and forwards them to the
+// supervising UpdateScheduler when wired.
+func (d *DaemonController) HandleServerCaps(caps map[string]any) {
+	d.mu.Lock()
+	fn := d.onServerCaps
+	d.mu.Unlock()
+	if fn != nil {
+		fn(caps)
+	}
+}
+
+// IsServerUpdatePausedForTrack reports whether console server_caps pauses automatic updates
+// globally (`update_paused: true`) or for the specified local release track (`update_paused_tracks`).
+func IsServerUpdatePausedForTrack(caps map[string]any, track string) (paused bool, pausedVersion string) {
+	if len(caps) == 0 {
+		return false, ""
+	}
+	pausedVersion, _ = caps["update_paused_version"].(string)
+	if globalPaused, _ := caps["update_paused"].(bool); globalPaused {
+		return true, strings.TrimSpace(pausedVersion)
+	}
+	normTrack := strings.ToLower(strings.TrimSpace(track))
+	if normTrack == "" {
+		normTrack = "stable"
+	}
+	matchesTrack := func(raw string) bool {
+		t := strings.ToLower(strings.TrimSpace(raw))
+		return t == normTrack || t == "*" || t == "all"
+	}
+	switch rawTracks := caps["update_paused_tracks"].(type) {
+	case []string:
+		for _, t := range rawTracks {
+			if matchesTrack(t) {
+				return true, strings.TrimSpace(pausedVersion)
+			}
+		}
+	case []any:
+		for _, item := range rawTracks {
+			if s, ok := item.(string); ok && matchesTrack(s) {
+				return true, strings.TrimSpace(pausedVersion)
+			}
+		}
+	}
+	return false, strings.TrimSpace(pausedVersion)
 }
 
 // SetUpdateStatus updates the cached auto-update snapshot and fans it out over /local/v1/watch.

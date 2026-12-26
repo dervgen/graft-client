@@ -99,13 +99,26 @@ func ExtensionsDir(dataDir string) string {
 	return filepath.Join(strings.TrimSpace(dataDir), extensionsDirName)
 }
 
-// LoadHostExtensions scans `<dataDir>/extensions/*.{json,yaml,yml}`, enforcing 0600 permissions
+// LoadHostExtensions scans `<dataDir>/extensions/*.{json,yaml,yml}`, enforcing 0700 dir / 0600 file permissions
 // (on Unix), rejecting symlinks, plaintext secrets, bare shells, Windows shims, and tier downgrades.
 func LoadHostExtensions(dataDir string) ([]HostExtension, []ExtensionLoadError) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, nil
 	}
 	dir := ExtensionsDir(dataDir)
+	dirInfo, statErr := os.Lstat(dir)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, []ExtensionLoadError{{Path: dir, Error: statErr.Error()}}
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return nil, []ExtensionLoadError{{Path: dir, Error: "extensions directory must be a regular non-symlink directory"}}
+	}
+	if runtime.GOOS != "windows" && dirInfo.Mode().Perm()&0o077 != 0 {
+		return nil, []ExtensionLoadError{{Path: dir, Error: fmt.Sprintf("extensions directory permissions %04o too permissive (require 0700)", dirInfo.Mode().Perm())}}
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

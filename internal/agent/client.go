@@ -124,6 +124,7 @@ type Runner struct {
 	rotateInFlight       atomic.Bool
 	paused               atomic.Bool
 	hasBwrap             bool
+	hadServerCaps        bool
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {
@@ -1423,8 +1424,19 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 				"paused_version", pausedVer,
 			)
 		}
+		r.mu.Lock()
+		r.hadServerCaps = true
+		r.mu.Unlock()
 		if onServerCaps != nil {
 			onServerCaps(maps.Clone(resp.ServerCaps))
+		}
+	} else if onServerCaps != nil {
+		r.mu.Lock()
+		prevHad := r.hadServerCaps
+		r.hadServerCaps = false
+		r.mu.Unlock()
+		if prevHad {
+			onServerCaps(map[string]any{})
 		}
 	}
 }

@@ -44,6 +44,7 @@ const (
 
 	defaultCloudReapSweepInterval = 60 * time.Second
 	cloudReapWarnAttemptThreshold = 3
+	staleReapingLeaseThreshold    = 5 * time.Minute
 	cloudLeaseTimeFormat          = "2006-01-02T15:04:05.000000000Z"
 )
 
@@ -76,6 +77,7 @@ type CloudLeaseLedger interface {
 	TouchCloudLease(ctx context.Context, leaseID string, now time.Time, idleTTL time.Duration) error
 	FindReusableCloudLease(ctx context.Context, provider, ownerSessionID, workspaceID, acceleratorOrMachine string, now time.Time) (CloudLease, bool, error)
 	GetCloudLease(ctx context.Context, leaseID string) (CloudLease, bool, error)
+	ClaimCloudLeaseForReap(ctx context.Context, leaseID string, now time.Time) (bool, error)
 	MarkCloudLeaseStatus(ctx context.Context, leaseID, status, lastErr string, attempts int) error
 	ListDueCloudLeases(ctx context.Context, now time.Time) ([]CloudLease, error)
 	ListActiveCloudLeases(ctx context.Context) ([]CloudLease, error)
@@ -105,18 +107,18 @@ type SQLiteCloudLeaseStore struct {
 const ensureCloudLeasesTableSQL = `
 CREATE TABLE IF NOT EXISTS cloud_leases (
     lease_id               TEXT PRIMARY KEY,
-    provider               TEXT NOT NULL,
+    provider               TEXT NOT NULL CHECK (provider IN ('gcp', 'colab')),
     resource_ref           TEXT NOT NULL,
-    owner_session_id       TEXT NOT NULL DEFAULT '',
-    workspace_id           TEXT NOT NULL DEFAULT '',
-    accelerator_or_machine TEXT NOT NULL DEFAULT '',
+    owner_session_id       TEXT DEFAULT NULL,
+    workspace_id           TEXT DEFAULT NULL,
+    accelerator_or_machine TEXT DEFAULT NULL,
     created_at             TEXT NOT NULL,
     last_used_at           TEXT NOT NULL,
     ttl_expires_at         TEXT NOT NULL,
     idle_expires_at        TEXT NOT NULL,
-    status                 TEXT NOT NULL,
-    reap_attempts          INTEGER NOT NULL DEFAULT 0,
-    last_error             TEXT NOT NULL DEFAULT ''
+    status                 TEXT NOT NULL CHECK (status IN ('active', 'reaping', 'released', 'reap_failed')),
+    reap_attempts          INTEGER NOT NULL DEFAULT 0 CHECK (reap_attempts >= 0),
+    last_error             TEXT DEFAULT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cloud_leases_due
     ON cloud_leases (status, ttl_expires_at, idle_expires_at);
@@ -162,7 +164,9 @@ func OpenSQLiteCloudLeaseStore(dbPath string) (*SQLiteCloudLeaseStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("remoterun: ensure cloud_leases table: %w", err)
 	}
-	return &SQLiteCloudLeaseStore{db: db, ownsDB: true}, nil
+	st := &SQLiteCloudLeaseStore{db: db, ownsDB: true}
+	_, _ = st.RecoverStaleReapingLeases(ctx, time.Now().UTC(), staleReapingLeaseThreshold)
+	return st, nil
 }
 
 // NewSQLiteCloudLeaseStoreFromDB wraps an already-open *sql.DB (caller retains ownership).
@@ -175,7 +179,9 @@ func NewSQLiteCloudLeaseStoreFromDB(db *sql.DB) (*SQLiteCloudLeaseStore, error) 
 	if _, err := db.ExecContext(ctx, ensureCloudLeasesTableSQL); err != nil {
 		return nil, fmt.Errorf("remoterun: ensure cloud_leases table: %w", err)
 	}
-	return &SQLiteCloudLeaseStore{db: db, ownsDB: false}, nil
+	st := &SQLiteCloudLeaseStore{db: db, ownsDB: false}
+	_, _ = st.RecoverStaleReapingLeases(ctx, time.Now().UTC(), staleReapingLeaseThreshold)
+	return st, nil
 }
 
 // Close closes the database handle when owned by this store.
@@ -216,6 +222,43 @@ func parseCloudTime(raw string) time.Time {
 	return time.Time{}
 }
 
+func nullIfEmptyString(s string) sql.NullString {
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
+}
+
+func (s *SQLiteCloudLeaseStore) recoverStaleReapingLocked(ctx context.Context, now time.Time, staleAfter time.Duration) (int64, error) {
+	if s.closed || s.db == nil {
+		return 0, errors.New("remoterun: cloud lease store closed")
+	}
+	if staleAfter <= 0 {
+		staleAfter = staleReapingLeaseThreshold
+	}
+	cutoff := formatCloudTime(now.UTC().Add(-staleAfter))
+	res, err := s.db.ExecContext(ctx, `
+UPDATE cloud_leases
+SET status = ?,
+    last_error = CASE WHEN last_error IS NULL OR last_error = '' THEN 'recovered stale reaping lease' ELSE last_error END
+WHERE status = ?
+  AND last_used_at <= ?`,
+		CloudLeaseStatusReapFailed, CloudLeaseStatusReaping, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// RecoverStaleReapingLeases transitions leases stuck in status='reaping' longer than staleAfter
+// back to 'reap_failed' so a SIGKILL mid-teardown never permanently strands cloud VMs.
+func (s *SQLiteCloudLeaseStore) RecoverStaleReapingLeases(ctx context.Context, now time.Time, staleAfter time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recoverStaleReapingLocked(ctx, now, staleAfter)
+}
+
 // UpsertCloudLease inserts or updates a cloud_leases record.
 func (s *SQLiteCloudLeaseStore) UpsertCloudLease(ctx context.Context, lease CloudLease) error {
 	s.mu.Lock()
@@ -250,16 +293,16 @@ ON CONFLICT(lease_id) DO UPDATE SET
 		lease.LeaseID,
 		strings.ToLower(strings.TrimSpace(lease.Provider)),
 		lease.ResourceRef,
-		lease.OwnerSessionID,
-		lease.WorkspaceID,
-		lease.AcceleratorOrMachine,
+		nullIfEmptyString(lease.OwnerSessionID),
+		nullIfEmptyString(lease.WorkspaceID),
+		nullIfEmptyString(lease.AcceleratorOrMachine),
 		formatCloudTime(lease.CreatedAt),
 		formatCloudTime(lease.LastUsedAt),
 		formatCloudTime(lease.TTLExpiresAt),
 		formatCloudTime(lease.IdleExpiresAt),
 		lease.Status,
 		lease.ReapAttempts,
-		lease.LastError,
+		nullIfEmptyString(lease.LastError),
 	)
 	return err
 }
@@ -293,17 +336,22 @@ WHERE lease_id = ? AND status = ?`,
 
 func scanCloudLeaseRow(scanner interface{ Scan(...any) error }) (CloudLease, error) {
 	var (
-		l                                CloudLease
-		createdS, lastUsedS, ttlS, idleS string
+		l                                 CloudLease
+		ownerNS, wsNS, accelNS, lastErrNS sql.NullString
+		createdS, lastUsedS, ttlS, idleS  string
 	)
 	err := scanner.Scan(
-		&l.LeaseID, &l.Provider, &l.ResourceRef, &l.OwnerSessionID, &l.WorkspaceID,
-		&l.AcceleratorOrMachine, &createdS, &lastUsedS, &ttlS, &idleS,
-		&l.Status, &l.ReapAttempts, &l.LastError,
+		&l.LeaseID, &l.Provider, &l.ResourceRef, &ownerNS, &wsNS,
+		&accelNS, &createdS, &lastUsedS, &ttlS, &idleS,
+		&l.Status, &l.ReapAttempts, &lastErrNS,
 	)
 	if err != nil {
 		return CloudLease{}, err
 	}
+	l.OwnerSessionID = ownerNS.String
+	l.WorkspaceID = wsNS.String
+	l.AcceleratorOrMachine = accelNS.String
+	l.LastError = lastErrNS.String
 	l.CreatedAt = parseCloudTime(createdS)
 	l.LastUsedAt = parseCloudTime(lastUsedS)
 	l.TTLExpiresAt = parseCloudTime(ttlS)
@@ -326,12 +374,12 @@ SELECT lease_id, provider, resource_ref, owner_session_id, workspace_id,
 FROM cloud_leases
 WHERE provider = ?
   AND status = ?
-  AND (? = '' OR owner_session_id = ?)
-  AND (? = '' OR workspace_id = ?)
-  AND (? = '' OR accelerator_or_machine = ?)
+  AND (? = '' OR COALESCE(owner_session_id, '') = ?)
+  AND (? = '' OR COALESCE(workspace_id, '') = ?)
+  AND (? = '' OR COALESCE(accelerator_or_machine, '') = ?)
   AND ttl_expires_at > ?
   AND idle_expires_at > ?
-ORDER BY last_used_at DESC
+ORDER BY last_used_at DESC, lease_id ASC
 LIMIT 1`,
 		strings.ToLower(strings.TrimSpace(provider)),
 		CloudLeaseStatusActive,
@@ -373,6 +421,30 @@ WHERE lease_id = ?`, leaseID)
 	return l, true, nil
 }
 
+// ClaimCloudLeaseForReap atomically transitions leaseID from active/reap_failed to reaping
+// using SQL CAS so cross-process plugin-serve and daemon reaper never double-reap.
+func (s *SQLiteCloudLeaseStore) ClaimCloudLeaseForReap(ctx context.Context, leaseID string, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return false, errors.New("remoterun: cloud lease store closed")
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE cloud_leases
+SET status = ?, last_used_at = ?
+WHERE lease_id = ?
+  AND status IN (?, ?)`,
+		CloudLeaseStatusReaping, formatCloudTime(now), leaseID, CloudLeaseStatusActive, CloudLeaseStatusReapFailed)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 // MarkCloudLeaseStatus updates status, last_error, and reap_attempts for leaseID.
 func (s *SQLiteCloudLeaseStore) MarkCloudLeaseStatus(ctx context.Context, leaseID, status, lastErr string, attempts int) error {
 	s.mu.Lock()
@@ -383,17 +455,19 @@ func (s *SQLiteCloudLeaseStore) MarkCloudLeaseStatus(ctx context.Context, leaseI
 	_, err := s.db.ExecContext(ctx, `
 UPDATE cloud_leases
 SET status = ?, last_error = ?, reap_attempts = ?
-WHERE lease_id = ?`, status, lastErr, attempts, leaseID)
+WHERE lease_id = ?`, status, nullIfEmptyString(lastErr), attempts, leaseID)
 	return err
 }
 
-// ListDueCloudLeases lists all active or reap_failed leases past ttl_expires_at or idle_expires_at.
+// ListDueCloudLeases recovers stale reaping rows (>5m) and lists all active or reap_failed
+// leases past ttl_expires_at or idle_expires_at.
 func (s *SQLiteCloudLeaseStore) ListDueCloudLeases(ctx context.Context, now time.Time) ([]CloudLease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return nil, errors.New("remoterun: cloud lease store closed")
 	}
+	_, _ = s.recoverStaleReapingLocked(ctx, now, staleReapingLeaseThreshold)
 	nowStr := formatCloudTime(now)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT lease_id, provider, resource_ref, owner_session_id, workspace_id,
@@ -402,7 +476,7 @@ SELECT lease_id, provider, resource_ref, owner_session_id, workspace_id,
 FROM cloud_leases
 WHERE status IN (?, ?)
   AND (ttl_expires_at <= ? OR idle_expires_at <= ?)
-ORDER BY ttl_expires_at ASC`,
+ORDER BY ttl_expires_at ASC, lease_id ASC`,
 		CloudLeaseStatusActive, CloudLeaseStatusReapFailed, nowStr, nowStr)
 	if err != nil {
 		return nil, err
@@ -419,20 +493,21 @@ ORDER BY ttl_expires_at ASC`,
 	return out, rows.Err()
 }
 
-// ListActiveCloudLeases lists all non-released leases (active or reap_failed).
+// ListActiveCloudLeases recovers stale reaping rows (>5m) and lists all non-released leases (active or reap_failed).
 func (s *SQLiteCloudLeaseStore) ListActiveCloudLeases(ctx context.Context) ([]CloudLease, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return nil, errors.New("remoterun: cloud lease store closed")
 	}
+	_, _ = s.recoverStaleReapingLocked(ctx, time.Now().UTC(), staleReapingLeaseThreshold)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT lease_id, provider, resource_ref, owner_session_id, workspace_id,
        accelerator_or_machine, created_at, last_used_at, ttl_expires_at,
        idle_expires_at, status, reap_attempts, last_error
 FROM cloud_leases
 WHERE status IN (?, ?)
-ORDER BY created_at ASC`, CloudLeaseStatusActive, CloudLeaseStatusReapFailed)
+ORDER BY created_at ASC, lease_id ASC`, CloudLeaseStatusActive, CloudLeaseStatusReapFailed)
 	if err != nil {
 		return nil, err
 	}
@@ -547,8 +622,13 @@ func (r *CloudLeaseReaper) ReleaseLease(ctx context.Context, leaseID string) (re
 	if prov == nil {
 		return false, fmt.Errorf("remoterun: no reap provider registered for %q", lease.Provider)
 	}
-	if err := r.ledger.MarkCloudLeaseStatus(ctx, leaseID, CloudLeaseStatusReaping, lease.LastError, lease.ReapAttempts); err != nil {
+	// P0-5: Atomic SQL CAS claim ensures cross-process plugin-serve and daemon reaper never double-reap.
+	claimed, err := r.ledger.ClaimCloudLeaseForReap(ctx, leaseID, r.clk.Now().UTC())
+	if err != nil {
 		return false, err
+	}
+	if !claimed {
+		return false, nil
 	}
 	if err := prov.ReapCloudLease(ctx, lease); err != nil {
 		attempts := lease.ReapAttempts + 1
