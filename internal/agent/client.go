@@ -93,7 +93,6 @@ type Runner struct {
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	onServerCaps         func(map[string]any)
 	actionDescFn         func() []protocol.ActionDescriptor
-	hadServerCaps        bool
 	activity             *ActivityStore
 	gitStore             *GitHostStore
 	sealingPubkey        string
@@ -125,6 +124,7 @@ type Runner struct {
 	rotateInFlight       atomic.Bool
 	paused               atomic.Bool
 	hasBwrap             bool
+	hadServerCaps        bool
 }
 
 func newAgentHTTPClient(timeout time.Duration) *http.Client {

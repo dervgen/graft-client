@@ -579,10 +579,6 @@ func sameStringSet(a, b []string) bool {
 	return true
 }
 
-func taskCompletionResult(wsID string, task *commandTask, snap taskSnapshot, engine string, queueWaitMS int64, offsetBytes, maxBytes int, pollTool, consoleURL string) CallResult {
-	return taskCompletionResultRedacted(wsID, task, snap, engine, queueWaitMS, offsetBytes, maxBytes, pollTool, consoleURL, nil)
-}
-
 func taskCompletionResultRedacted(wsID string, task *commandTask, snap taskSnapshot, engine string, queueWaitMS int64, offsetBytes, maxBytes int, pollTool, consoleURL string, red *redact.Redactor) CallResult {
 	if snap.ExecErr != "" {
 		code := ErrCodeInternal
