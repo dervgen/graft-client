@@ -3,7 +3,7 @@
 **`graft` 开源客户端（Apache-2.0）** — 通过**仅出站 HTTPS 隧道**把你的本机开发机（Windows / macOS / Linux）安全接入 **Gemini Web（`gemini.google.com`）**，让网页端 Gemini 直接在你的权限边界内读仓、改代码、跑测试、提 PR 与调用本地 MCP 插件，同时让**源码、凭证、审计库与日志 100% 留存本机**。
 
 > - **托管控制面与在线文档**：[`https://graft.somlab.top`](https://graft.somlab.top/) · [安装指南](https://graft.somlab.top/install.html) · [最佳实践](https://graft.somlab.top/best-practices.html)
-> - **核心特点**：单二进制零 CGO（`v1.12.0`） · 零入站端口 · **53 项核心开发工具** · **22 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
+> - **核心特点**：单二进制零 CGO（`v1.13.0`） · 零入站端口 · **53 项核心开发工具** · **22 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
 
 ---
 
@@ -59,7 +59,7 @@ flowchart LR
 请严格按以下 5 个阶段执行，遇到登录/OAuth 授权/验证码时一律暂停等我手动确认，严禁代填密码、读 Cookie 或回显任何 token/密钥：
 
 【Phase 1：安装本机 graft-agent 并初始化全局 AGENTS.md】
-1. 识别当前 OS 与架构，下载并校验 SHA256SUMS 安装 graft-agent v1.12.0（或在本仓 CGO_ENABLED=0 编译 ./bin/graft-agent），运行 `graft-agent version` 与 `graft-agent doctor`。
+1. 识别当前 OS 与架构，下载并校验 SHA256SUMS 安装 graft-agent v1.13.0（或在本仓 CGO_ENABLED=0 编译 ./bin/graft-agent），运行 `graft-agent version` 与 `graft-agent doctor`。
 2. 配置允许根目录与默认安全上限：
    `graft-agent config set --add-allowed-root "<工作区根目录>" --max-mode write`（如为 Linux 且已装 bwrap，可设为 `--max-mode exec`）。
 3. 检查用户全局规则文件（Windows `%APPDATA%\graft-agent\AGENTS.md`，macOS/Linux `~/.graft-agent/AGENTS.md`）；若不存在，写入 README 中的默认精简模板（UTF-8 无 BOM + LF，≤ 2 KiB，不含任何密钥），并再次运行 `graft-agent doctor` 确认 `global_rules=... (loaded ...)`。
@@ -111,16 +111,16 @@ flowchart LR
 
 ## 3. 手动 3 步快速上手（不依赖 Antigravity）
 
-### Step 1：安装预编译 `graft-agent`（`v1.12.0`，运行时零依赖）
+### Step 1：安装预编译 `graft-agent`（`v1.13.0`，运行时零依赖）
 
-也可从 [GitHub Releases `v1.12.0`](https://github.com/dervgen/graft-client/releases/tag/v1.12.0) 下载，或源码编译 `CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent`（需 Go `1.27.4+`）。
+也可从 [GitHub Releases `v1.13.0`](https://github.com/dervgen/graft-client/releases/tag/v1.13.0) 下载，或源码编译 `CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent`（需 Go `1.27.4+`）。
 
 - **macOS (`bash`)**：
   ```bash
   ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.12.0-darwin-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.12.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.12.0/SHA256SUMS"
+  PKG="graft-agent-1.13.0-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.13.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.13.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "${PKG}" && xattr -d com.apple.quarantine ./graft-agent 2>/dev/null || true
   install -d ~/.local/bin && install -m 0755 ./graft-agent ~/.local/bin/graft-agent
@@ -129,9 +129,9 @@ flowchart LR
 - **Linux (`bash`)**：
   ```bash
   ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.12.0-linux-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.12.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.12.0/SHA256SUMS"
+  PKG="graft-agent-1.13.0-linux-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.13.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.13.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | sha256sum -c -
   tar -xzf "${PKG}" && sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
   graft-agent version && graft-agent doctor
@@ -139,8 +139,8 @@ flowchart LR
 - **Windows (`pwsh`)**：
   ```powershell
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
-  $pkg  = "graft-agent-1.12.0-windows-$arch.zip"
-  $base = "https://graft.somlab.top/downloads/v1.12.0"
+  $pkg  = "graft-agent-1.13.0-windows-$arch.zip"
+  $base = "https://graft.somlab.top/downloads/v1.13.0"
   Invoke-WebRequest "$base/$pkg" -OutFile $pkg
   Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
   $expected = ((Select-String -Path SHA256SUMS -SimpleMatch "  $pkg").Line -split '\s+')[0]
