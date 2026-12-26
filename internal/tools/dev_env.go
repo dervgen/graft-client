@@ -17,7 +17,7 @@ var ErrDevEnvDenied = errors.New("tools: dev_env operation denied")
 
 // DevEnvToolError carries a typed ErrorCode across the agent->tools bridge boundary.
 type DevEnvToolError struct {
-	Code ErrorCode
+	Code toolspec.ErrorCode
 	Msg  string
 }
 
@@ -71,11 +71,11 @@ func parseOptionalStringMap(args map[string]any, key string) (map[string]string,
 
 func (e *Executor) execDevEnv(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if !e.cfg.Capabilities.AllowMCPInitEnv {
-		return errorResultWithCode(ErrCodeInitEnvUnavailable, "dev_env is disabled on this agent (allow_initenv=false)")
+		return errorResultWithCode(toolspec.ErrCodeInitEnvUnavailable, "dev_env is disabled on this agent (allow_initenv=false)")
 	}
 	action, err := requiredString(args, "action")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
 
@@ -84,70 +84,70 @@ func (e *Executor) execDevEnv(ctx context.Context, args map[string]any, ceiling 
 		return jsonResultWithTelemetry(map[string]any{
 			"toolchains": toolspec.BuiltinToolchains(),
 			"ecosystems": toolspec.CuratedMirrorEcosystems(),
-		}, CallTelemetry{Action: "dev_env_list_catalog", Engine: "devenv"})
+		}, toolspec.CallTelemetry{Action: "dev_env_list_catalog", Engine: "devenv"})
 	case "doctor", "net_diagnose", "mirror_get", "proxy_get", "plan":
 	case "mirror_set":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: dev_env(mirror_set) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: dev_env(mirror_set) requires write mode (ceiling is %q)", ceiling)
 		}
 	case "proxy_set":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: dev_env(proxy_set) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: dev_env(proxy_set) requires write mode (ceiling is %q)", ceiling)
 		}
 		if !optionalBool(args, "confirm", false) && RequireConfirmOrWarn(ctx, "dev_env(proxy_set)") {
-			return errorResultWithCode(ErrCodeConfirmRequired, "dev_env(proxy_set) requires confirm=true (Tier C)")
+			return errorResultWithCode(toolspec.ErrCodeConfirmRequired, "dev_env(proxy_set) requires confirm=true (Tier C)")
 		}
 	case "install", "upgrade":
 		if !ceiling.Allows(workspace.ModeExec) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: dev_env(%s) requires exec mode (ceiling is %q)", action, ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: dev_env(%s) requires exec mode (ceiling is %q)", action, ceiling)
 		}
 	case "init_workspace":
 		if e.cfg.InitEnv == nil {
-			return errorResultWithCode(ErrCodeInitEnvUnavailable, "init_workspace_env bridge is not configured")
+			return errorResultWithCode(toolspec.ErrCodeInitEnvUnavailable, "init_workspace_env bridge is not configured")
 		}
 		wsID, wsErr := requiredString(args, "workspace_id")
 		if wsErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", wsErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", wsErr.Error())
 		}
 		ws, gErr := e.cfg.Registry.Get(wsID)
 		if gErr != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(gErr), "%s", gErr.Error())
 		}
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
 		if !effectiveMode.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow dev_env(init_workspace)", ws.ID, ws.Mode)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow dev_env(init_workspace)", ws.ID, ws.Mode)
 		}
 		if isReadOnlyBaseline(ws) {
-			return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; fork first", ws.ID)
+			return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; fork first", ws.ID)
 		}
 		if e.leases != nil {
 			if _, lErr := e.leases.CheckAccessWithHandle(ws.ID, SessionOwnerFromContext(ctx), optionalString(args, "lease_handle", "")); lErr != nil {
-				return errorResultWithCode(ErrCodeSessionMismatch, "%s", lErr.Error())
+				return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", lErr.Error())
 			}
 		}
 		return e.execInitWorkspaceEnv(ctx, ws, args, effectiveMode)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported dev_env action %q", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported dev_env action %q", action)
 	}
 
 	if e.cfg.DevEnv == nil {
-		return errorResultWithCode(ErrCodeInitEnvUnavailable, "dev_env bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeInitEnvUnavailable, "dev_env bridge is not configured")
 	}
 	toolchains, err := parseOptionalStringSlice(args, "toolchains")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	ecosystems, err := parseOptionalStringSlice(args, "ecosystems")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	mirrors, err := parseOptionalStringMap(args, "mirrors")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	versions, err := parseOptionalStringMap(args, "versions")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	res, err := e.cfg.DevEnv.HandleDevEnv(ctx, DevEnvRequest{
 		Action:       action,
@@ -166,15 +166,15 @@ func (e *Executor) execDevEnv(ctx context.Context, args map[string]any, ceiling 
 		code := classifyDevEnvError(err)
 		return errorResultWithCode(code, "%s", err.Error())
 	}
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "dev_env_" + action,
 		Engine: "devenv",
 	})
 }
 
-func classifyDevEnvError(err error) ErrorCode {
+func classifyDevEnvError(err error) toolspec.ErrorCode {
 	if err == nil {
-		return ErrCodeOK
+		return toolspec.ErrCodeOK
 	}
 	var dte *DevEnvToolError
 	if errors.As(err, &dte) && dte.Code != "" {
@@ -182,12 +182,12 @@ func classifyDevEnvError(err error) ErrorCode {
 	}
 	switch {
 	case errors.Is(err, ErrDevEnvUnavailable):
-		return ErrCodeInitEnvUnavailable
+		return toolspec.ErrCodeInitEnvUnavailable
 	case errors.Is(err, ErrDevEnvDenied):
-		return ErrCodeToolchainInstallDenied
+		return toolspec.ErrCodeToolchainInstallDenied
 	case errors.Is(err, ErrInitEnvInvalid):
-		return ErrCodeInvalidParams
+		return toolspec.ErrCodeInvalidParams
 	default:
-		return ErrCodeInternal
+		return toolspec.ErrCodeInternal
 	}
 }

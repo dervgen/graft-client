@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -555,7 +556,7 @@ func TestAsyncSlow(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:         reg,
 		MaxMode:          workspace.ModeExec,
-		Capabilities:     CapabilityPolicy{},
+		Capabilities:     toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:  true,
 		IsLoopbackListen: true,
 	})
@@ -763,7 +764,7 @@ func TestRunCommandSlotNotLeakedOnEarlyError(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{},
+		Capabilities:       toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -818,7 +819,7 @@ func TestRunCommandPrechecksPermissionBeforeSemaphoreWait(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{},
+		Capabilities:       toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -839,7 +840,7 @@ func TestRunCommandPrechecksPermissionBeforeSemaphoreWait(t *testing.T) {
 		"wait_seconds": 5,
 	}, workspace.ModeExec)
 	elapsed := time.Since(start)
-	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED, got %+v", res)
 	}
 	if elapsed > 500*time.Millisecond {
@@ -869,7 +870,7 @@ func TestRunCommandQuotaExceededDoesNotLeakTaskOrDeadlockClose(t *testing.T) {
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
 		MaxWorkspaceBytes:  512,
-		Capabilities:       CapabilityPolicy{},
+		Capabilities:       toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -882,7 +883,7 @@ func TestRunCommandQuotaExceededDoesNotLeakTaskOrDeadlockClose(t *testing.T) {
 		"tool":         "go",
 		"targets":      []any{"version"},
 	}, workspace.ModeExec)
-	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeQuotaExceeded {
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeQuotaExceeded {
 		t.Fatalf("expected ErrCodeQuotaExceeded, got %+v", res)
 	}
 	if active := execSvc.RunningTask("wt_quota_task"); active != "" {
@@ -1292,7 +1293,7 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{},
+		Capabilities:       toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -1315,7 +1316,7 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 		"targets":      []any{"version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
-	if !fastFail.IsError || fastFail.Telemetry.ErrorCode != ErrCodeBusyTask {
+	if !fastFail.IsError || fastFail.Telemetry.ErrorCode != toolspec.ErrCodeBusyTask {
 		cancel()
 		execSvc.tasks.Complete(fakeTask, commandExecResult{}, nil)
 		t.Fatalf("expected immediate E_BUSY_TASK with wait_seconds=0, got %+v", fastFail)
@@ -1352,7 +1353,7 @@ func TestRunCommandBusyTaskBriefWaitAndExplicitZeroFastFail(t *testing.T) {
 		"targets":      []any{"version"},
 		"wait_seconds": 1,
 	}, workspace.ModeExec)
-	if !timeoutFail.IsError || timeoutFail.Telemetry.ErrorCode != ErrCodeBusyTask {
+	if !timeoutFail.IsError || timeoutFail.Telemetry.ErrorCode != toolspec.ErrCodeBusyTask {
 		t.Fatalf("expected E_BUSY_TASK after bounded 1s wait, got %+v", timeoutFail)
 	}
 	cancelLong()
@@ -1397,7 +1398,7 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 		Registry:           reg,
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 1,
-		Capabilities:       CapabilityPolicy{},
+		Capabilities:       toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -1434,7 +1435,7 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 		"wait_seconds": 1,
 	}, workspace.ModeExec)
 	elapsed := time.Since(start)
-	if !slotFail.IsError || slotFail.Telemetry.ErrorCode != ErrCodeExecSlotsFull {
+	if !slotFail.IsError || slotFail.Telemetry.ErrorCode != toolspec.ErrCodeExecSlotsFull {
 		t.Fatalf("expected E_EXEC_SLOTS_FULL after unified 1s budget, got err=%v code=%s text=%s", slotFail.IsError, slotFail.Telemetry.ErrorCode, slotFail.Text)
 	}
 	if elapsed < 800*time.Millisecond || elapsed > 2500*time.Millisecond {

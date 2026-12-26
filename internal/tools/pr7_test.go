@@ -7,17 +7,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 func TestPR7ClassifyGitHubErrorSentinels(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
-		want ErrorCode
+		want toolspec.ErrorCode
 	}{
-		{"forbidden", fmt.Errorf("%w: repo denied", ErrGitHubForbidden), ErrCodeModeDenied},
-		{"baseline_immutable", fmt.Errorf("%w: immutable", ErrGitHubBaselineImmutable), ErrCodeBaselineImmutable},
-		{"master_key_required", fmt.Errorf("%w: missing key", ErrGitHubMasterKeyRequired), ErrCodeGitHubUnavailable},
+		{"forbidden", fmt.Errorf("%w: repo denied", ErrGitHubForbidden), toolspec.ErrCodeModeDenied},
+		{"baseline_immutable", fmt.Errorf("%w: immutable", ErrGitHubBaselineImmutable), toolspec.ErrCodeBaselineImmutable},
+		{"master_key_required", fmt.Errorf("%w: missing key", ErrGitHubMasterKeyRequired), toolspec.ErrCodeGitHubUnavailable},
 	}
 	for _, tc := range cases {
 		if got := classifyGitHubError(tc.err); got != tc.want {

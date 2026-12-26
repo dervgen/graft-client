@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -41,11 +42,11 @@ type fleetTarget struct {
 
 func (e *Executor) execFleetInspect(ctx context.Context, args map[string]any) CallResult {
 	if !e.cfg.Capabilities.AllowMCPFleet {
-		return errorResultWithCode(ErrCodeModeDenied, "fleet_inspect is disabled by server policy")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet_inspect is disabled by server policy")
 	}
 	action, err := requiredString(args, "action")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
 
@@ -59,7 +60,7 @@ func (e *Executor) execFleetInspect(ctx context.Context, args map[string]any) Ca
 	case "diff_since":
 		return e.execFleetDiffSince(ctx, args)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported fleet_inspect action %q: expected overview, search, read_batch, or diff_since", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported fleet_inspect action %q: expected overview, search, read_batch, or diff_since", action)
 	}
 }
 
@@ -232,9 +233,9 @@ type fleetOverviewCard struct {
 func (e *Executor) execFleetOverview(ctx context.Context, args map[string]any) CallResult {
 	targets, targetsTrunc, err := e.resolveFleetTargets(args)
 	if err != nil {
-		code := classifyWorkspaceOrPathError(err)
+		code := toolspec.ClassifyWorkspaceOrPathError(err)
 		if errors.Is(err, workspace.ErrFleetNotFound) {
-			code = ErrCodeFleetNotFound
+			code = toolspec.ErrCodeFleetNotFound
 		}
 		return errorResultWithCode(code, "%s", err.Error())
 	}
@@ -242,9 +243,9 @@ func (e *Executor) execFleetOverview(ctx context.Context, args map[string]any) C
 	limit := clampInt(optionalInt(args, "limit", defaultFleetLimit), 1, hardFleetLimit)
 	reviewLookup, rErr := e.loadReviewLookup(optionalString(args, "review_id", ""))
 	if rErr != nil {
-		code := ErrCodeInvalidParams
+		code := toolspec.ErrCodeInvalidParams
 		if errors.Is(rErr, workspace.ErrReviewNotFound) {
-			code = ErrCodeReviewNotFound
+			code = toolspec.ErrCodeReviewNotFound
 		}
 		return errorResultWithCode(code, "%s", rErr.Error())
 	}
@@ -299,7 +300,7 @@ func (e *Executor) execFleetOverview(ctx context.Context, args map[string]any) C
 		resp["stale_count"] = staleCount
 		resp["stale_hint"] = fmt.Sprintf("%d synced repo(s) are older than %s; refresh with fleet_manage(action='sync') before cross-repo ownership claims.", staleCount, staleThreshold)
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    "overview",
 		Engine:    "fleet_open_root",
 		Truncated: truncated,
@@ -478,11 +479,11 @@ type fleetSearchFile struct {
 func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) CallResult {
 	query, err := requiredString(args, "query")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	globFilter := strings.TrimSpace(optionalString(args, "glob", ""))
 	if err := validateSearchGlob(globFilter); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	isRegex := optionalBool(args, "is_regex", false)
 	caseInsensitive := optionalBool(args, "case_insensitive", false)
@@ -492,7 +493,7 @@ func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) Cal
 		mode = "matches"
 	}
 	if mode != "matches" && mode != "files_only" && mode != "count" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported search mode %q: expected matches, files_only, or count", mode)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported search mode %q: expected matches, files_only, or count", mode)
 	}
 	perRepoLimit := clampInt(optionalInt(args, "per_repo_limit", 5), 1, 20)
 	maxMatches := clampInt(optionalInt(args, "max_matches", defaultSearchMax), 1, hardSearchMax)
@@ -505,15 +506,15 @@ func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) Cal
 		}
 		matcher, err = regexp.Compile(pat)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid regex %q: %v", query, err)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid regex %q: %v", query, err)
 		}
 	}
 
 	targets, targetsTrunc, err := e.resolveFleetTargets(args)
 	if err != nil {
-		code := classifyWorkspaceOrPathError(err)
+		code := toolspec.ClassifyWorkspaceOrPathError(err)
 		if errors.Is(err, workspace.ErrFleetNotFound) {
-			code = ErrCodeFleetNotFound
+			code = toolspec.ErrCodeFleetNotFound
 		}
 		return errorResultWithCode(code, "%s", err.Error())
 	}
@@ -704,7 +705,7 @@ doneSearch:
 	if nextOffset > 0 {
 		resp["next_offset"] = nextOffset
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    "search",
 		Engine:    engine,
 		Truncated: truncated,
@@ -734,10 +735,10 @@ type fleetReadEntry struct {
 func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 	rawFiles, ok := args["files"].([]any)
 	if !ok || len(rawFiles) == 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "files must be a non-empty array of 1..6 entries")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files must be a non-empty array of 1..6 entries")
 	}
 	if len(rawFiles) > maxReadBatchFiles {
-		return errorResultWithCode(ErrCodeInvalidParams, "files exceeds maximum %d entries", maxReadBatchFiles)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files exceeds maximum %d entries", maxReadBatchFiles)
 	}
 
 	type reqItem struct {
@@ -758,22 +759,22 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 	for i, raw := range rawFiles {
 		obj, isObj := raw.(map[string]any)
 		if !isObj {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d] must be an object", i)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d] must be an object", i)
 		}
 		wsID, err := requiredString(obj, "workspace_id")
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d].%s", i, err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d].%s", i, err.Error())
 		}
 		relPath, err := requiredString(obj, "path")
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d].%s", i, err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d].%s", i, err.Error())
 		}
 		mode := strings.ToLower(strings.TrimSpace(optionalString(obj, "mode", "lines")))
 		if mode == "" {
 			mode = "lines"
 		}
 		if mode != "lines" && mode != "outline" {
-			return errorResultWithCode(ErrCodeInvalidParams, "files[%d].mode %q invalid (expected lines or outline)", i, mode)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "files[%d].mode %q invalid (expected lines or outline)", i, mode)
 		}
 		ws, gErr := e.cfg.Registry.Get(strings.TrimSpace(wsID))
 		if gErr != nil {
@@ -783,7 +784,7 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 					Path:        relPath,
 					Mode:        mode,
 					Error:       gErr.Error(),
-					ErrorCode:   string(classifyWorkspaceOrPathError(gErr)),
+					ErrorCode:   string(toolspec.ClassifyWorkspaceOrPathError(gErr)),
 				},
 			})
 			continue
@@ -826,9 +827,9 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 	entries := make([]fleetReadEntry, len(reqs))
 	anyTruncated := false
 	successCount := 0
-	var firstCode ErrorCode
+	var firstCode toolspec.ErrorCode
 	var firstErr string
-	recordFailure := func(code ErrorCode, msg string) {
+	recordFailure := func(code toolspec.ErrorCode, msg string) {
 		if firstErr == "" {
 			firstCode = code
 			firstErr = msg
@@ -837,7 +838,7 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 	for i, req := range reqs {
 		if req.errEnt != nil {
 			entries[i] = *req.errEnt
-			recordFailure(ErrorCode(req.errEnt.ErrorCode), req.errEnt.Error)
+			recordFailure(toolspec.ErrorCode(req.errEnt.ErrorCode), req.errEnt.Error)
 			continue
 		}
 		lAlloc := max(lineAllocs[i], 1)
@@ -915,7 +916,7 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 
 	if successCount == 0 && len(entries) > 0 {
 		if firstCode == "" {
-			firstCode = ErrCodeInternal
+			firstCode = toolspec.ErrCodeInternal
 		}
 		payload, _ := json.MarshalIndent(map[string]any{
 			"files":     entries,
@@ -927,11 +928,11 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 		return CallResult{
 			Text:    string(payload),
 			IsError: true,
-			Telemetry: CallTelemetry{
+			Telemetry: toolspec.CallTelemetry{
 				Action:    "read_batch",
 				Engine:    "fleet_open_root",
 				ErrorCode: firstCode,
-				Outcome:   outcomeForErrorCode(firstCode),
+				Outcome:   toolspec.OutcomeForErrorCode(firstCode),
 				Truncated: anyTruncated,
 			},
 		}
@@ -941,7 +942,7 @@ func (e *Executor) execFleetReadBatch(args map[string]any) CallResult {
 		"files":     entries,
 		"count":     len(entries),
 		"truncated": anyTruncated,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:    "read_batch",
 		Engine:    "fleet_open_root",
 		Truncated: anyTruncated,
@@ -964,18 +965,18 @@ type fleetDiffEntry struct {
 func (e *Executor) execFleetDiffSince(ctx context.Context, args map[string]any) CallResult {
 	targets, targetsTrunc, err := e.resolveFleetTargets(args)
 	if err != nil {
-		code := classifyWorkspaceOrPathError(err)
+		code := toolspec.ClassifyWorkspaceOrPathError(err)
 		if errors.Is(err, workspace.ErrFleetNotFound) {
-			code = ErrCodeFleetNotFound
+			code = toolspec.ErrCodeFleetNotFound
 		}
 		return errorResultWithCode(code, "%s", err.Error())
 	}
 	sinceMap := make(map[string]string)
 	reviewLookup, rErr := e.loadReviewLookup(optionalString(args, "review_id", ""))
 	if rErr != nil {
-		code := ErrCodeInvalidParams
+		code := toolspec.ErrCodeInvalidParams
 		if errors.Is(rErr, workspace.ErrReviewNotFound) {
-			code = ErrCodeReviewNotFound
+			code = toolspec.ErrCodeReviewNotFound
 		}
 		return errorResultWithCode(code, "%s", rErr.Error())
 	}
@@ -1059,7 +1060,7 @@ func (e *Executor) execFleetDiffSince(ctx context.Context, args map[string]any) 
 	if nextOffset > 0 {
 		resp["next_offset"] = nextOffset
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{
 		Action:    "diff_since",
 		Engine:    "gitx",
 		Truncated: truncated,

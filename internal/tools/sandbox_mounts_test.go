@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -238,7 +239,7 @@ func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
 		Registry:        reg,
 		MaxMode:         workspace.ModeExec,
 		UnsafeNoSandbox: false,
-		Capabilities:    CapabilityPolicy{},
+		Capabilities:    toolspec.CapabilityPolicy{},
 	})
 	if err != nil {
 		t.Fatal(err)

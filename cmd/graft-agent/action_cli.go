@@ -261,6 +261,7 @@ func cmdActionTrust(args []string) error {
 		RepoKey:       ws.Repo,
 		WorkspaceRoot: ws.Root,
 		ActionID:      actionID,
+		Category:      target.Category,
 		ScriptRelPath: target.Execution.Script,
 		Interpreter:   target.Execution.Interpreter,
 		RiskTier:      *tier,

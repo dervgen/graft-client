@@ -63,6 +63,14 @@ func TestActionCLIEndToEnd(t *testing.T) {
 	if err := cmdAction([]string{"trust", "--config", cfgPath, "--tier", "B", "--network", "host", "--secret-env", "API_KEY=GRAFT_SECRET_API_KEY", "ws-cli", "deploy-cli"}); err != nil {
 		t.Fatalf("action trust: %v", err)
 	}
+	ts, err := agent.NewActionTrustStore(dataDir)
+	if err != nil {
+		t.Fatalf("NewActionTrustStore: %v", err)
+	}
+	pin, ok := ts.GetPin(wsDir, "github.com/example/cli-demo", "deploy-cli")
+	if !ok || pin.Category != "deploy" {
+		t.Fatalf("expected persisted trust pin with category=deploy, got ok=%v pin=%+v", ok, pin)
+	}
 	if err := cmdAction([]string{"validate", "--config", cfgPath}); err != nil {
 		t.Fatalf("action validate: %v", err)
 	}

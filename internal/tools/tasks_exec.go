@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -33,7 +34,7 @@ func (e *Executor) execRunCommand(ctx context.Context, ws workspace.Workspace, a
 	case "kill":
 		res = e.execRunCommandKill(ctx, ws, args)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported run_command action %q: expected run, status, or kill", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported run_command action %q: expected run, status, or kill", action)
 	}
 	res.Telemetry.Action = action
 	if res.Telemetry.Engine == "" {
@@ -54,11 +55,11 @@ func (e *Executor) commandEngine() string {
 func (e *Executor) execRunCommandStart(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	argv, err := parseArgv(args["argv"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cfgSnap := e.cfgSnapshot()
 	if err := ValidateCommandArgv(argv, cfgSnap.AllowedCommands); err != nil {
-		return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "%s", err.Error())
 	}
 
 	waitSec, timeoutSec := e.resolveWaitAndTimeout(args, int(defaultCmdTimeout.Seconds()), hardCmdMaxSeconds)
@@ -147,13 +148,13 @@ func isReadOnlyBaseline(ws workspace.Workspace) bool {
 
 func (e *Executor) checkExecWorkspaceState(ws workspace.Workspace, getErr error, ceiling workspace.PermissionMode, args map[string]any) ([]ReadOnlyDepMount, string, CallResult, bool) {
 	if getErr != nil {
-		return nil, "", errorResultWithCode(classifyWorkspaceOrPathError(getErr), "%s", getErr.Error()), false
+		return nil, "", errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(getErr), "%s", getErr.Error()), false
 	}
 	if isReadOnlyBaseline(ws) {
-		return nil, "", errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), false
+		return nil, "", errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), false
 	}
 	if !workspace.CapMode(ceiling, ws.Mode).Allows(workspace.ModeExec) {
-		return nil, "", errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"run_command\" (exec)", ws.ID, ws.Mode), false
+		return nil, "", errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"run_command\" (exec)", ws.ID, ws.Mode), false
 	}
 	roDeps, primaryMnt, depErrCode, depErr := e.resolveReadOnlyDeps(ws, args)
 	if depErr != nil {
@@ -174,7 +175,7 @@ func (e *Executor) reserveRunCommandTask(
 	waitForBusyTask := func(busyID string, busyTask *commandTask) (CallResult, bool) {
 		remWait := time.Until(busyWaitDeadline)
 		if waitSec <= 0 || remWait <= 0 || busyTask == nil {
-			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
+			return errorResultWithCode(toolspec.ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
 		}
 		timer := time.NewTimer(remWait)
 		defer timer.Stop()
@@ -182,9 +183,9 @@ func (e *Executor) reserveRunCommandTask(
 		case <-busyTask.done:
 			return CallResult{}, true
 		case <-ctx.Done():
-			return errorResultWithCode(ErrCodeInternal, "run_command canceled while waiting for running task %q: %v", busyID, ctx.Err()), false
+			return errorResultWithCode(toolspec.ErrCodeInternal, "run_command canceled while waiting for running task %q: %v", busyID, ctx.Err()), false
 		case <-timer.C:
-			return errorResultWithCode(ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
+			return errorResultWithCode(toolspec.ErrCodeBusyTask, "%s", busyTaskMessage(wsID, busyID, busyTask)), false
 		}
 	}
 
@@ -213,7 +214,7 @@ func (e *Executor) reserveRunCommandTask(
 		if waitSec > 0 {
 			slotWaitBudget = time.Until(queueDeadline)
 			if slotWaitBudget <= 0 {
-				return reservedRunCommand{}, errorResultWithCode(ErrCodeExecSlotsFull, "run_command timed out waiting for execution slot"), false
+				return reservedRunCommand{}, errorResultWithCode(toolspec.ErrCodeExecSlotsFull, "run_command timed out waiting for execution slot"), false
 			}
 		}
 		release, _, slotErrRes, ok := e.acquireExecSlotBounded(ctx, slotWaitBudget, "run_command")
@@ -278,7 +279,7 @@ func (e *Executor) reserveRunCommandTask(
 		if resErr != nil {
 			cancelFn()
 			release()
-			return reservedRunCommand{}, errorResultWithCode(ErrCodeInternal, "reserve task failed: %v", resErr), false
+			return reservedRunCommand{}, errorResultWithCode(toolspec.ErrCodeInternal, "reserve task failed: %v", resErr), false
 		}
 		if resBusyID != "" {
 			cancelFn()
@@ -301,7 +302,7 @@ func (e *Executor) reserveRunCommandTask(
 			if cfgSnap.Workdirs == nil {
 				e.tasks.Abort(reservedTask)
 				release()
-				return reservedRunCommand{}, errorResultWithCode(ErrCodeInvalidParams, "workdir_id %q specified, but workdir bridge is not enabled on this agent", workdirID), false
+				return reservedRunCommand{}, errorResultWithCode(toolspec.ErrCodeInvalidParams, "workdir_id %q specified, but workdir bridge is not enabled on this agent", workdirID), false
 			}
 			if accErr := cfgSnap.Workdirs.CheckWorkdirAccess(ctx, workdirID); accErr != nil {
 				e.tasks.Abort(reservedTask)
@@ -364,7 +365,7 @@ func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem chan struct{},
 		select {
 		case sem <- struct{}{}:
 		default:
-			return nil, 0, errorResultWithCode(ErrCodeExecSlotsFull, "%s concurrency limit reached (%d active slots); retry shortly", toolLabel, cap(sem)), false
+			return nil, 0, errorResultWithCode(toolspec.ErrCodeExecSlotsFull, "%s concurrency limit reached (%d active slots); retry shortly", toolLabel, cap(sem)), false
 		}
 	} else {
 		slotWait := minDuration(maxWait, 10*time.Second)
@@ -375,9 +376,9 @@ func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem chan struct{},
 		case <-slotCtx.Done():
 			slotCancel()
 			if ctx.Err() != nil {
-				return nil, 0, errorResultWithCode(ErrCodeInternal, "%s canceled while waiting for execution slot: %v", toolLabel, ctx.Err()), false
+				return nil, 0, errorResultWithCode(toolspec.ErrCodeInternal, "%s canceled while waiting for execution slot: %v", toolLabel, ctx.Err()), false
 			}
-			return nil, 0, errorResultWithCode(ErrCodeExecSlotsFull, "%s timed out waiting for execution slot", toolLabel), false
+			return nil, 0, errorResultWithCode(toolspec.ErrCodeExecSlotsFull, "%s timed out waiting for execution slot", toolLabel), false
 		}
 	}
 	queueWaitMS := time.Since(waitStart).Milliseconds()
@@ -424,7 +425,7 @@ func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID st
 		case <-ctx.Done():
 			taskCancel()
 			waitTaskDoneBounded(task.done, cancelWaitTimeout)
-			r := errorResultWithCode(ErrCodeInternal, "%s canceled: %v", pollTool, ctx.Err())
+			r := errorResultWithCode(toolspec.ErrCodeInternal, "%s canceled: %v", pollTool, ctx.Err())
 			r.Telemetry.QueueWaitMS = queueWaitMS
 			r.Telemetry.Engine = engine
 			return r
@@ -448,7 +449,7 @@ func (e *Executor) awaitOrDetachTaskDuration(ctx context.Context, displayWSID st
 	case <-ctx.Done():
 		taskCancel()
 		waitTaskDoneBounded(task.done, cancelWaitTimeout)
-		r := errorResultWithCode(ErrCodeInternal, "%s canceled: %v", pollTool, ctx.Err())
+		r := errorResultWithCode(toolspec.ErrCodeInternal, "%s canceled: %v", pollTool, ctx.Err())
 		r.Telemetry.QueueWaitMS = queueWaitMS
 		r.Telemetry.Engine = engine
 		return r
@@ -470,22 +471,22 @@ func sandboxMountName(repo, fallbackID string) string {
 	return "main"
 }
 
-func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[string]any) ([]ReadOnlyDepMount, string, ErrorCode, error) {
+func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[string]any) ([]ReadOnlyDepMount, string, toolspec.ErrorCode, error) {
 	var specs []workspace.RoDepSpec
 	rawDeps, hasExplicit := args["ro_deps"]
 	if hasExplicit && rawDeps != nil {
 		depStrs, err := parseOptionalStringSlice(args, "ro_deps")
 		if err != nil {
-			return nil, "", ErrCodeInvalidParams, err
+			return nil, "", toolspec.ErrCodeInvalidParams, err
 		}
 		if len(depStrs) > 4 {
-			return nil, "", ErrCodeInvalidParams, fmt.Errorf("ro_deps supports at most 4 sibling dependencies (got %d)", len(depStrs))
+			return nil, "", toolspec.ErrCodeInvalidParams, fmt.Errorf("ro_deps supports at most 4 sibling dependencies (got %d)", len(depStrs))
 		}
 		specs = make([]workspace.RoDepSpec, 0, len(depStrs))
 		for _, raw := range depStrs {
 			spec, parseErr := workspace.ParseRoDepSpec(raw)
 			if parseErr != nil {
-				return nil, "", ErrCodeInvalidParams, parseErr
+				return nil, "", toolspec.ErrCodeInvalidParams, parseErr
 			}
 			specs = append(specs, spec)
 		}
@@ -493,10 +494,10 @@ func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[s
 		specs = primaryWS.RoDeps
 	}
 	if len(specs) == 0 {
-		return nil, "", ErrCodeOK, nil
+		return nil, "", toolspec.ErrCodeOK, nil
 	}
 	if len(specs) > 4 {
-		return nil, "", ErrCodeInvalidParams, fmt.Errorf("ro_deps supports at most 4 sibling dependencies (got %d)", len(specs))
+		return nil, "", toolspec.ErrCodeInvalidParams, fmt.Errorf("ro_deps supports at most 4 sibling dependencies (got %d)", len(specs))
 	}
 
 	primaryMount := sandboxMountName(primaryWS.Repo, primaryWS.ID)
@@ -507,15 +508,15 @@ func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[s
 	for _, spec := range specs {
 		depID := strings.TrimSpace(spec.WorkspaceID)
 		if seenIDs[depID] {
-			return nil, "", ErrCodeInvalidParams, fmt.Errorf("duplicate or self-referencing ro_dep %q", depID)
+			return nil, "", toolspec.ErrCodeInvalidParams, fmt.Errorf("duplicate or self-referencing ro_dep %q", depID)
 		}
 		depWS, getErr := e.cfg.Registry.Get(depID)
 		if getErr != nil {
-			return nil, "", classifyWorkspaceOrPathError(getErr), fmt.Errorf("read-only dependency workspace %q for %q unavailable: %w", depID, primaryWS.ID, getErr)
+			return nil, "", toolspec.ClassifyWorkspaceOrPathError(getErr), fmt.Errorf("read-only dependency workspace %q for %q unavailable: %w", depID, primaryWS.ID, getErr)
 		}
 		info, statErr := os.Stat(depWS.Root)
 		if statErr != nil || !info.IsDir() {
-			return nil, "", ErrCodeWSNotFound, fmt.Errorf("read-only dependency workspace %q directory unavailable", depID)
+			return nil, "", toolspec.ErrCodeWSNotFound, fmt.Errorf("read-only dependency workspace %q directory unavailable", depID)
 		}
 		seenIDs[depID] = true
 		depMount := strings.TrimSpace(spec.MountName)
@@ -523,11 +524,11 @@ func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[s
 			depMount = sandboxMountName(depWS.Repo, depWS.ID)
 		}
 		if err := workspace.ValidateRoDepMountName(depMount); err != nil {
-			return nil, "", ErrCodeInvalidParams, err
+			return nil, "", toolspec.ErrCodeInvalidParams, err
 		}
 		key := strings.ToLower(depMount)
 		if seenMounts[key] {
-			return nil, "", ErrCodeInvalidParams, fmt.Errorf("duplicate multi-repo mount name %q for ro_dep %q", depMount, depID)
+			return nil, "", toolspec.ErrCodeInvalidParams, fmt.Errorf("duplicate multi-repo mount name %q for ro_dep %q", depMount, depID)
 		}
 		seenMounts[key] = true
 		deps = append(deps, ReadOnlyDepMount{
@@ -536,7 +537,7 @@ func (e *Executor) resolveReadOnlyDeps(primaryWS workspace.Workspace, args map[s
 			HostRoot:    depWS.Root,
 		})
 	}
-	return deps, primaryMount, ErrCodeOK, nil
+	return deps, primaryMount, toolspec.ErrCodeOK, nil
 }
 
 func lockWorkspacesSorted(reg *workspace.Registry, ids []string) func() {
@@ -581,12 +582,12 @@ func sameStringSet(a, b []string) bool {
 
 func taskCompletionResultRedacted(wsID string, task *commandTask, snap taskSnapshot, engine string, queueWaitMS int64, offsetBytes, maxBytes int, pollTool, consoleURL string, red *redact.Redactor) CallResult {
 	if snap.ExecErr != "" {
-		code := ErrCodeInternal
+		code := toolspec.ErrCodeInternal
 		switch {
 		case isSandboxUnavailableErr(snap.ExecErr):
-			code = ErrCodeSandboxUnavailable
+			code = toolspec.ErrCodeSandboxUnavailable
 		case strings.Contains(snap.ExecErr, "per-workspace quota"):
-			code = ErrCodeQuotaExceeded
+			code = toolspec.ErrCodeQuotaExceeded
 		}
 		errMsg := snap.ExecErr
 		if red != nil {
@@ -618,23 +619,23 @@ func (e *Executor) execTaskStatus(ctx context.Context, args map[string]any, ceil
 		runner = "auto"
 	}
 	if runner != "auto" && runner != "local" && runner != "ssh" && runner != "colab" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported runner %q: expected auto, local, ssh, or colab", runner)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported runner %q: expected auto, local, ssh, or colab", runner)
 	}
 	if runner == "local" && wsID == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"workspace_id\" is required when runner='local'")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"workspace_id\" is required when runner='local'")
 	}
 
-	var snap WorkspaceSnapshot
+	var snap toolspec.WorkspaceSnapshot
 	if wsID != "" {
 		ws, err := e.cfg.Registry.Get(wsID)
 		if err != nil {
-			res := errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
-			res.Telemetry.Workspace = WorkspaceSnapshot{ID: wsID}
+			res := errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+			res.Telemetry.Workspace = toolspec.WorkspaceSnapshot{ID: wsID}
 			res.Telemetry.Action = "task_status"
 			return res
 		}
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
-		snap = WorkspaceSnapshot{
+		snap = toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,
 			Repo:          ws.Repo,
 			Branch:        ws.Branch,
@@ -643,7 +644,7 @@ func (e *Executor) execTaskStatus(ctx context.Context, args map[string]any, ceil
 			EffectiveMode: string(effectiveMode),
 		}
 		if !effectiveMode.Allows(workspace.ModeExec) {
-			res := errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow task_status (exec)", ws.ID, ws.Mode)
+			res := errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow task_status (exec)", ws.ID, ws.Mode)
 			res.Telemetry.Workspace = snap
 			res.Telemetry.Action = "task_status"
 			return res
@@ -680,6 +681,10 @@ func (e *Executor) execTaskStatus(ctx context.Context, args map[string]any, ceil
 					return t, true
 				}
 			}
+			if t, ok := e.tasks.GetByPrefix("action:", taskID); ok && t.sourceWSID == wsID {
+				matchedEngine = "action_async"
+				return t, true
+			}
 			if t, ok := e.tasks.GetByPrefix("ssh:", taskID); ok && t.sourceWSID == wsID {
 				matchedEngine = "ssh"
 				return t, true
@@ -711,14 +716,14 @@ func (e *Executor) checkTaskOwner(ctx context.Context, task *commandTask, provid
 	caller := SessionOwnerFromContext(ctx)
 	if task.sourceWSID != "" && e.leases != nil {
 		if _, err := e.leases.CheckAccessWithHandle(task.sourceWSID, caller, providedHandle); err != nil {
-			return errorResultWithCode(ErrCodeSessionMismatch, "%s", err.Error()), false
+			return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", err.Error()), false
 		}
 		if lease, hasLease := e.leases.Get(task.sourceWSID); hasLease && lease.LeaseHandleHash != "" {
 			return CallResult{}, true
 		}
 	}
 	if owner := task.getOwner(); owner.ConflictsWith(caller) {
-		return errorResultWithCode(ErrCodeSessionMismatch, "%s: task %q belongs to another session (%s) on workspace %q", ErrSessionMismatch, task.id, owner.DisplayID(), task.sourceWSID), false
+		return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s: task %q belongs to another session (%s) on workspace %q", ErrSessionMismatch, task.id, owner.DisplayID(), task.sourceWSID), false
 	}
 	return CallResult{}, true
 }
@@ -726,11 +731,11 @@ func (e *Executor) checkTaskOwner(ctx context.Context, task *commandTask, provid
 func (e *Executor) execTaskStatusByLookup(ctx context.Context, args map[string]any, displayWSID, pollTool string, lookup func(taskID string) (*commandTask, bool)) CallResult {
 	taskID, err := requiredString(args, "task_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	task, ok := lookup(taskID)
 	if !ok {
-		return errorResultWithCode(ErrCodeNotFound, "task %q not found", taskID)
+		return errorResultWithCode(toolspec.ErrCodeNotFound, "task %q not found", taskID)
 	}
 	if errRes, allowed := e.checkTaskOwner(ctx, task, optionalString(args, "lease_handle", "")); !allowed {
 		return errRes
@@ -740,7 +745,7 @@ func (e *Executor) execTaskStatusByLookup(ctx context.Context, args map[string]a
 	if rawOff, exists := args["offset_bytes"]; exists && rawOff != nil {
 		offsetBytes = optionalInt(args, "offset_bytes", 0)
 		if offsetBytes < 0 {
-			return errorResultWithCode(ErrCodeInvalidParams, "offset_bytes must be >= 0")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "offset_bytes must be >= 0")
 		}
 	}
 	maxBytes := clampInt(optionalInt(args, "max_bytes", maxTaskOutputPageLen), minDiffPageBytes, maxTaskOutputPageLen)
@@ -761,11 +766,11 @@ func (e *Executor) execRunCommandKill(ctx context.Context, ws workspace.Workspac
 func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any, displayWSID string, lookup func(taskID string) (*commandTask, bool)) CallResult {
 	taskID, err := requiredString(args, "task_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	task, ok := lookup(taskID)
 	if !ok {
-		return errorResultWithCode(ErrCodeNotFound, "task %q not found", taskID)
+		return errorResultWithCode(toolspec.ErrCodeNotFound, "task %q not found", taskID)
 	}
 	if errRes, allowed := e.checkTaskOwner(ctx, task, optionalString(args, "lease_handle", "")); !allowed {
 		return errRes
@@ -781,9 +786,9 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 
 	snap := task.snapshot()
 	if snap.ExecErr != "" {
-		code := ErrCodeInternal
+		code := toolspec.ErrCodeInternal
 		if isSandboxUnavailableErr(snap.ExecErr) {
-			code = ErrCodeSandboxUnavailable
+			code = toolspec.ErrCodeSandboxUnavailable
 		}
 		r := errorResultWithCode(code, "%s", snap.ExecErr)
 		r.Telemetry.TaskID = snap.ID
@@ -828,9 +833,9 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 	return CallResult{
 		Text:    string(payload),
 		IsError: false,
-		Telemetry: CallTelemetry{
+		Telemetry: toolspec.CallTelemetry{
 			Action:     "kill",
-			ErrorCode:  ErrCodeOK,
+			ErrorCode:  toolspec.ErrCodeOK,
 			Outcome:    "ok",
 			TaskID:     snap.ID,
 			TaskStatus: snap.Status,
@@ -838,10 +843,6 @@ func (e *Executor) execTaskKillByLookup(ctx context.Context, args map[string]any
 			Truncated:  truncated,
 		},
 	}
-}
-
-func taskStatusResult(wsID string, task *commandTask, snap taskSnapshot, detached bool, offsetBytes, maxBytes int, pollTool, consoleURL string) CallResult {
-	return taskStatusResultRedacted(wsID, task, snap, detached, offsetBytes, maxBytes, pollTool, consoleURL, nil)
 }
 
 func taskStatusResultRedacted(wsID string, task *commandTask, snap taskSnapshot, detached bool, offsetBytes, maxBytes int, pollTool, consoleURL string, red *redact.Redactor) CallResult {
@@ -977,19 +978,19 @@ func taskStatusResultRedacted(wsID string, task *commandTask, snap taskSnapshot,
 
 	payload, _ := json.MarshalIndent(body, "", "  ")
 	isErr := snap.Status == taskStatusFailed || snap.Status == taskStatusTimedOut
-	errCode := ErrCodeOK
+	errCode := toolspec.ErrCodeOK
 	switch snap.Status {
 	case taskStatusTimedOut:
-		errCode = ErrCodeCmdTimeout
+		errCode = toolspec.ErrCodeCmdTimeout
 	case taskStatusFailed:
-		errCode = ErrCodeCmdNonZeroExit
+		errCode = toolspec.ErrCodeCmdNonZeroExit
 	}
 	return CallResult{
 		Text:    string(payload),
 		IsError: isErr,
-		Telemetry: CallTelemetry{
+		Telemetry: toolspec.CallTelemetry{
 			ErrorCode:        errCode,
-			Outcome:          outcomeForErrorCode(errCode),
+			Outcome:          toolspec.OutcomeForErrorCode(errCode),
 			TaskID:           snap.ID,
 			TaskStatus:       snap.Status,
 			ExitCode:         snap.ExitCode,

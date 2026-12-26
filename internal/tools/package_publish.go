@@ -227,12 +227,12 @@ func buildPublishStage2Argv(ecosystem, pkgFilter, distTag, access, registryURL, 
 func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	ecosystem := strings.ToLower(strings.TrimSpace(optionalString(args, "ecosystem", "")))
 	if ecosystem == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"ecosystem\" is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"ecosystem\" is required")
 	}
 	switch ecosystem {
 	case "go", "npm", "pnpm", "bcr", "pypi", "crates", "docker":
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported ecosystem %q (expected go, npm, pnpm, bcr, pypi, crates, or docker)", ecosystem)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported ecosystem %q (expected go, npm, pnpm, bcr, pypi, crates, or docker)", ecosystem)
 	}
 
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "dry_run")))
@@ -242,34 +242,34 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	switch action {
 	case "preflight", "dry_run", "publish":
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported action %q (expected preflight, dry_run, or publish)", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported action %q (expected preflight, dry_run, or publish)", action)
 	}
 
 	version := strings.TrimSpace(optionalString(args, "version", ""))
 	if version != "" {
 		if err := toolspec.ValidateToolchainVersion(version); err != nil || !publishSemVerRe.MatchString(version) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid SemVer version %q", version)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid SemVer version %q", version)
 		}
 	}
 	pkgFilter := strings.TrimSpace(optionalString(args, "package_filter", ""))
 	if err := validatePackageFilter(pkgFilter); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	distTag := strings.TrimSpace(optionalString(args, "dist_tag", ""))
 	if distTag != "" && !publishTagRe.MatchString(distTag) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid dist_tag %q", distTag)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid dist_tag %q", distTag)
 	}
 	access := strings.ToLower(strings.TrimSpace(optionalString(args, "access", "")))
 	if access != "" && access != "public" && access != "restricted" {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid access %q (expected public or restricted)", access)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid access %q (expected public or restricted)", access)
 	}
 	registryURL := strings.TrimSpace(optionalString(args, "registry_url", ""))
 	if err := validateSafeRegistryURL(registryURL); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	bcrRepo := strings.TrimSpace(optionalString(args, "bcr_repo", "bazelbuild/bazel-central-registry"))
 	if bcrRepo != "" && (strings.HasPrefix(bcrRepo, "-") || strings.ContainsAny(bcrRepo, "\x00\r\n ")) {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid bcr_repo %q", bcrRepo)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid bcr_repo %q", bcrRepo)
 	}
 	provenance := optionalBool(args, "provenance", false)
 	confirm := optionalBool(args, "confirm", false)
@@ -277,7 +277,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	if action == "publish" && !confirm {
 		// Unsandboxed host Docker builds always require explicit confirmation even under ux_first.
 		if ecosystem == "docker" || RequireConfirmOrWarn(ctx, "package_publish(ecosystem="+ecosystem+", action=publish)") {
-			return errorResultWithCode(ErrCodeConfirmRequired, "package_publish(ecosystem=%q, action='publish') requires confirm=true (Tier C)", ecosystem)
+			return errorResultWithCode(toolspec.ErrCodeConfirmRequired, "package_publish(ecosystem=%q, action='publish') requires confirm=true (Tier C)", ecosystem)
 		}
 	}
 
@@ -296,7 +296,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		return errRes
 	}
 	if e.HasRunningTask(ws.ID) {
-		return errorResultWithCode(ErrCodeBusyTask, "workspace %q has an active command task", ws.ID)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "workspace %q has an active command task", ws.ID)
 	}
 
 	_, timeoutSec := e.resolveWaitAndTimeout(args, 60, hardCmdMaxSeconds)
@@ -337,7 +337,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		manifestCheckErr = requireWorkspaceFile(wsRoot, "Dockerfile")
 	}
 	if manifestCheckErr != nil {
-		return errorResultWithCode(ErrCodePreflightFailed, "package_publish(%s) preflight failed: %s", ecosystem, manifestCheckErr.Error())
+		return errorResultWithCode(toolspec.ErrCodePreflightFailed, "package_publish(%s) preflight failed: %s", ecosystem, manifestCheckErr.Error())
 	}
 
 	// Dirty tree check for real publishing (preflight reports cleanliness without failing).
@@ -345,7 +345,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	dirty := gErr == nil && strings.TrimSpace(porcelain) != ""
 	preflight["git_clean"] = !dirty
 	if action == "publish" && dirty {
-		return errorResultWithCode(ErrCodePreflightFailed, "refusing to publish %s package from a dirty working tree; commit or stash changes first", ecosystem)
+		return errorResultWithCode(toolspec.ErrCodePreflightFailed, "refusing to publish %s package from a dirty working tree; commit or stash changes first", ecosystem)
 	}
 
 	if ecosystem == "bcr" {
@@ -357,7 +357,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		preflight["host_credential_env"] = credEnvName
 		preflight["host_credential_configured"] = credReady
 		preflight["ready"] = !dirty && (version != "" || ecosystem == "docker")
-		return jsonResultWithTelemetry(preflight, CallTelemetry{
+		return jsonResultWithTelemetry(preflight, toolspec.CallTelemetry{
 			Action: "package_publish_preflight",
 			Engine: ecosystem,
 		})
@@ -368,7 +368,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	if action == "dry_run" {
 		dryArgv, err := buildPublishDryRunArgv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version, provenance)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
 		// Release Registry lock before calling execCategorizedArgv, which acquires it internally.
 		releaseLock()
@@ -377,22 +377,22 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 
 	if ecosystem == "go" {
 		if version == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "version tag (e.g. 'v1.8.0') is required for Go publish")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "version tag (e.g. 'v1.8.0') is required for Go publish")
 		}
 		tag := version
 		if !strings.HasPrefix(tag, "v") {
 			tag = "v" + tag
 		}
 		if !isSafeLocalTagName(tag) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid Go module tag %q", tag)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid Go module tag %q", tag)
 		}
 		if _, stderr, tErr := runSafeHostGit(pubCtx, wsRoot, "tag", "-a", tag, "-m", "release "+tag); tErr != nil {
-			return errorResultWithCode(ErrCodePublishDenied, "failed to create tag %q: %s", tag, stderr)
+			return errorResultWithCode(toolspec.ErrCodePublishDenied, "failed to create tag %q: %s", tag, stderr)
 		}
 		preflight["tag_created"] = tag
 		preflight["published"] = false
 		preflight["note"] = "Local annotated tag created safely with hooks disabled; push tag via host-mediated git credential or GitHub Release to publish to GOPROXY."
-		return jsonResultWithTelemetry(preflight, CallTelemetry{
+		return jsonResultWithTelemetry(preflight, toolspec.CallTelemetry{
 			Action: "package_publish_publish",
 			Engine: "go",
 		})
@@ -401,12 +401,12 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	// Verify publish command & host credentials before running Stage 1 sandbox build.
 	stage2Argv, err := buildPublishStage2Argv(ecosystem, pkgFilter, distTag, access, registryURL, wsRoot, version, provenance)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cfgSnap := e.cfgSnapshot()
 	if len(cfgSnap.AllowedCommands) > 0 {
 		if allowErr := validateExplicitAllowedCommand(stage2Argv, cfgSnap.AllowedCommands); allowErr != nil {
-			return errorResultWithCode(ErrCodeCmdAllowlist, "package_publish(%s) blocked by allowed_commands: %s", ecosystem, allowErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "package_publish(%s) blocked by allowed_commands: %s", ecosystem, allowErr.Error())
 		}
 	}
 
@@ -415,7 +415,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	if credEnvName != "" {
 		tok := lookupEnvTrim(credEnvName)
 		if tok == "" {
-			return errorResultWithCode(ErrCodePublishDenied, "host credential %s is not configured for %s publish (R-GOV-03: refusing unauthenticated publish)", credEnvName, ecosystem)
+			return errorResultWithCode(toolspec.ErrCodePublishDenied, "host credential %s is not configured for %s publish (R-GOV-03: refusing unauthenticated publish)", credEnvName, ecosystem)
 		}
 		credSecret = tok
 		if ecosystem == "npm" || ecosystem == "pnpm" {
@@ -454,12 +454,12 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	preflight["stderr"] = scrubSecretOutput(strings.TrimSpace(stderr.String()), credSecret)
 	if runErr != nil {
 		if errors.Is(pubCtx.Err(), context.DeadlineExceeded) {
-			return errorResultWithCode(ErrCodeCmdTimeout, "package_publish(%s, %s) timed out", ecosystem, action)
+			return errorResultWithCode(toolspec.ErrCodeCmdTimeout, "package_publish(%s, %s) timed out", ecosystem, action)
 		}
 		preflight["error"] = scrubSecretOutput(runErr.Error(), credSecret)
-		out := jsonResultWithTelemetry(preflight, CallTelemetry{
-			ErrorCode: ErrCodePublishDenied,
-			Outcome:   outcomeForErrorCode(ErrCodePublishDenied),
+		out := jsonResultWithTelemetry(preflight, toolspec.CallTelemetry{
+			ErrorCode: toolspec.ErrCodePublishDenied,
+			Outcome:   toolspec.OutcomeForErrorCode(toolspec.ErrCodePublishDenied),
 			Action:    "package_publish_" + action,
 			Engine:    ecosystem,
 		})
@@ -467,7 +467,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		return out
 	}
 	preflight["ok"] = true
-	return jsonResultWithTelemetry(preflight, CallTelemetry{
+	return jsonResultWithTelemetry(preflight, toolspec.CallTelemetry{
 		Action: "package_publish_" + action,
 		Engine: ecosystem,
 	})
@@ -494,12 +494,12 @@ func cleanPublishEnv(ecosystem string, extraEnv []string) []string {
 func (e *Executor) execBCRPackagePublish(wsRoot, wdID, wsID, action, version, bcrRepo, registryURL string, out map[string]any) CallResult {
 	root, err := os.OpenRoot(wsRoot)
 	if err != nil {
-		return errorResultWithCode(ErrCodePathJail, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodePathJail, "%s", err.Error())
 	}
 	defer func() { _ = root.Close() }()
 	modRaw, err := root.ReadFile("MODULE.bazel")
 	if err != nil {
-		return errorResultWithCode(ErrCodePreflightFailed, "read MODULE.bazel: %v", err)
+		return errorResultWithCode(toolspec.ErrCodePreflightFailed, "read MODULE.bazel: %v", err)
 	}
 	sum := sha256.Sum256(modRaw)
 	modDigest := hex.EncodeToString(sum[:])
@@ -511,7 +511,7 @@ func (e *Executor) execBCRPackagePublish(wsRoot, wdID, wsID, action, version, bc
 		out["registry_url"] = registryURL
 	}
 	if action == "publish" {
-		return errorResultWithCode(ErrCodePublishDenied, "automated BCR PR submission requires host-side BCR fork configuration and tarball archive upload; use preflight/dry_run to verify MODULE.bazel and submit via github_submit_pr against %s", bcrRepo)
+		return errorResultWithCode(toolspec.ErrCodePublishDenied, "automated BCR PR submission requires host-side BCR fork configuration and tarball archive upload; use preflight/dry_run to verify MODULE.bazel and submit via github_submit_pr against %s", bcrRepo)
 	}
 	meta := map[string]any{
 		"name_line": firstMatchingLine(string(modRaw), "module("),
@@ -524,7 +524,7 @@ func (e *Executor) execBCRPackagePublish(wsRoot, wdID, wsID, action, version, bc
 	if wdID != "" {
 		out["workdir_id"] = wdID
 	}
-	return jsonResultWithTelemetry(out, CallTelemetry{
+	return jsonResultWithTelemetry(out, toolspec.CallTelemetry{
 		Action: "package_publish_" + action,
 		Engine: "bcr",
 	})

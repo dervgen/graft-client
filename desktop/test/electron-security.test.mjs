@@ -55,15 +55,17 @@ test("parseLoopbackOrigin and isSafeExternalURL reject smuggling and control cha
   assert.equal(sec.isSafeExternalURL("javascript:alert(1)"), null);
 });
 
-test("electron/main.ts enforces packaged dev-URL gate, IPC sender check, and fetch timeout", () => {
+test("electron main modules enforce packaged dev-URL gate, IPC sender check, and fetch timeout", () => {
   const mainTS = fs.readFileSync(path.join(desktopDir, "electron", "main.ts"), "utf8");
+  const bridgeTS = fs.readFileSync(path.join(desktopDir, "electron", "daemon-bridge.ts"), "utf8");
+  const ipcTS = fs.readFileSync(path.join(desktopDir, "electron", "ipc-handlers.ts"), "utf8");
   assert.ok(mainTS.includes("resolveSafeDevServerURL(process.env.VITE_DEV_SERVER_URL, app.isPackaged)"));
-  assert.ok(mainTS.includes("assertAuthorizedIPC"));
-  assert.ok(mainTS.includes("AbortSignal.timeout(15_000)"));
-  assert.ok(mainTS.includes("isValidDaemonSocketPath(parsed.socket, process.platform)"));
-  assert.ok(mainTS.includes("validateWorkdirID(id)"));
-  assert.ok(mainTS.includes("validateWorktreeAlias(alias)"));
-  assert.ok(mainTS.includes("validatePruneScope(input?.scope)"));
+  assert.ok(ipcTS.includes("assertAuthorizedIPC"));
+  assert.ok(bridgeTS.includes("AbortSignal.timeout(15_000)"));
+  assert.ok(bridgeTS.includes("isValidDaemonSocketPath(parsed.socket, process.platform)"));
+  assert.ok(ipcTS.includes("validateWorkdirID(id)"));
+  assert.ok(ipcTS.includes("validateWorktreeAlias(alias)"));
+  assert.ok(ipcTS.includes("validatePruneScope(input?.scope)"));
 });
 
 test("validateWorkdirID, validateWorktreeAlias, and validatePruneScope enforce P1-11 bounds", () => {

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -52,7 +53,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		MaxMode:            workspace.ModeExec,
 		MaxExecConcurrency: 2,
 		AllowedCommands:    []string{"go"},
-		Capabilities:       CapabilityPolicy{},
+		Capabilities:       toolspec.CapabilityPolicy{},
 		UnsafeNoSandbox:    true,
 		IsLoopbackListen:   true,
 	})
@@ -72,63 +73,63 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		tool     string
 		args     map[string]any
 		wantErr  bool
-		wantCode ErrorCode
+		wantCode toolspec.ErrorCode
 	}{
 		{
 			name:     "unknown tool",
 			tool:     "nonexistent_tool",
 			args:     map[string]any{},
 			wantErr:  true,
-			wantCode: ErrCodeUnknownTool,
+			wantCode: toolspec.ErrCodeUnknownTool,
 		},
 		{
 			name:     "missing workspace_id",
 			tool:     "read_file",
 			args:     map[string]any{"path": "dup.txt"},
 			wantErr:  true,
-			wantCode: ErrCodeInvalidParams,
+			wantCode: toolspec.ErrCodeInvalidParams,
 		},
 		{
 			name:     "workspace not found",
 			tool:     "read_file",
 			args:     map[string]any{"workspace_id": "wt_missing", "path": "dup.txt"},
 			wantErr:  true,
-			wantCode: ErrCodeWSNotFound,
+			wantCode: toolspec.ErrCodeWSNotFound,
 		},
 		{
 			name:     "mode denied",
 			tool:     "edit_file",
 			args:     map[string]any{"workspace_id": "wt_ro", "path": "ro.txt", "create_content": "x"},
 			wantErr:  true,
-			wantCode: ErrCodeModeDenied,
+			wantCode: toolspec.ErrCodeModeDenied,
 		},
 		{
 			name:     "path escape",
 			tool:     "read_file",
 			args:     map[string]any{"workspace_id": "wt_exec", "path": "../etc/passwd"},
 			wantErr:  true,
-			wantCode: ErrCodePathJail,
+			wantCode: toolspec.ErrCodePathJail,
 		},
 		{
 			name:     "git internal",
 			tool:     "read_file",
 			args:     map[string]any{"workspace_id": "wt_exec", "path": ".GIT/config"},
 			wantErr:  true,
-			wantCode: ErrCodeGitInternal,
+			wantCode: toolspec.ErrCodeGitInternal,
 		},
 		{
 			name:     "sensitive path",
 			tool:     "read_file",
 			args:     map[string]any{"workspace_id": "wt_exec", "path": ".env"},
 			wantErr:  true,
-			wantCode: ErrCodeSensitivePath,
+			wantCode: toolspec.ErrCodeSensitivePath,
 		},
 		{
 			name:     "file not found",
 			tool:     "read_file",
 			args:     map[string]any{"workspace_id": "wt_exec", "path": "missing.go"},
 			wantErr:  true,
-			wantCode: ErrCodeNotFound,
+			wantCode: toolspec.ErrCodeNotFound,
 		},
 		{
 			name: "edit no match",
@@ -139,7 +140,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 				"edits":        []any{map[string]any{"old_text": "absent", "new_text": "x"}},
 			},
 			wantErr:  true,
-			wantCode: ErrCodeEditNoMatch,
+			wantCode: toolspec.ErrCodeEditNoMatch,
 		},
 		{
 			name: "edit ambiguous",
@@ -150,7 +151,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 				"edits":        []any{map[string]any{"old_text": "repeat", "new_text": "once"}},
 			},
 			wantErr:  true,
-			wantCode: ErrCodeEditAmbiguous,
+			wantCode: toolspec.ErrCodeEditAmbiguous,
 		},
 		{
 			name: "command allowlist denied",
@@ -161,7 +162,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 				"targets":      []any{"check"},
 			},
 			wantErr:  true,
-			wantCode: ErrCodeCmdAllowlist,
+			wantCode: toolspec.ErrCodeCmdAllowlist,
 		},
 		{
 			name: "command nonzero exit",
@@ -172,14 +173,14 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 				"targets":      []any{"./nonexistent-pkg"},
 			},
 			wantErr:  true,
-			wantCode: ErrCodeCmdNonZeroExit,
+			wantCode: toolspec.ErrCodeCmdNonZeroExit,
 		},
 		{
 			name:     "valid read",
 			tool:     "read_file",
 			args:     map[string]any{"workspace_id": "wt_exec", "path": "dup.txt"},
 			wantErr:  false,
-			wantCode: ErrCodeOK,
+			wantCode: toolspec.ErrCodeOK,
 		},
 	}
 
@@ -218,14 +219,14 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 	}, workspace.ModeExec)
 	<-execSvc.execSem
 	<-execSvc.execSem
-	if !fullRes.IsError || fullRes.Telemetry.ErrorCode != ErrCodeExecSlotsFull {
+	if !fullRes.IsError || fullRes.Telemetry.ErrorCode != toolspec.ErrCodeExecSlotsFull {
 		t.Fatalf("expected E_EXEC_SLOTS_FULL, got %+v", fullRes.Telemetry)
 	}
 
-	if got := SecurityDenialReason(ErrCodeBaselineImmutable); got != "baseline_immutable" {
+	if got := toolspec.SecurityDenialReason(toolspec.ErrCodeBaselineImmutable); got != "baseline_immutable" {
 		t.Fatalf("SecurityDenialReason(ErrCodeBaselineImmutable) = %q", got)
 	}
-	if got := SecurityDenialReason(ErrCodeSessionMismatch); got != "session_mismatch" {
+	if got := toolspec.SecurityDenialReason(toolspec.ErrCodeSessionMismatch); got != "session_mismatch" {
 		t.Fatalf("SecurityDenialReason(ErrCodeSessionMismatch) = %q", got)
 	}
 
@@ -246,7 +247,7 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 		"path":           "huge.txt",
 		"create_content": strings.Repeat("Z", 512),
 	}, workspace.ModeExec)
-	if !qRes.IsError || qRes.Telemetry.ErrorCode != ErrCodeQuotaExceeded {
+	if !qRes.IsError || qRes.Telemetry.ErrorCode != toolspec.ErrCodeQuotaExceeded {
 		t.Fatalf("expected E_QUOTA_EXCEEDED for oversized create_content, got %+v (%s)", qRes.Telemetry, qRes.Text)
 	}
 

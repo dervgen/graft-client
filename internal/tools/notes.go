@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -14,13 +15,13 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 		action = "get"
 	}
 	if action != "get" && action != "set" && action != "clear" {
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported workspace_notes action %q: expected get, set, or clear", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported workspace_notes action %q: expected get, set, or clear", action)
 	}
 
 	if action == "get" {
 		notes, ok, err := e.cfg.Notes.Get(ws.ID)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInternal, "%s", err.Error())
 		}
 		payload := map[string]any{
 			"workspace_id": ws.ID,
@@ -29,7 +30,7 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 		if ok {
 			payload["notes"] = notes
 		}
-		return jsonResultWithTelemetry(payload, CallTelemetry{
+		return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 			Action: "get",
 			Engine: "notes_store",
 		})
@@ -40,23 +41,23 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 
 	freshWS, err := e.cfg.Registry.Get(ws.ID)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	if isReadOnlyBaseline(freshWS) {
-		return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
+		return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
 	}
 	if !workspace.CapMode(ceiling, freshWS.Mode).Allows(workspace.ModeWrite) {
-		return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"workspace_notes\" (%s)", freshWS.ID, freshWS.Mode, action)
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"workspace_notes\" (%s)", freshWS.ID, freshWS.Mode, action)
 	}
 
 	if action == "clear" {
 		if err := e.cfg.Notes.Clear(freshWS.ID); err != nil {
-			return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInternal, "%s", err.Error())
 		}
 		return jsonResultWithTelemetry(map[string]any{
 			"workspace_id": freshWS.ID,
 			"cleared":      true,
-		}, CallTelemetry{
+		}, toolspec.CallTelemetry{
 			Action: "clear",
 			Engine: "notes_store",
 		})
@@ -64,13 +65,13 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 
 	upd, err := parseNotesUpdate(args)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	updated, err := e.cfg.Notes.Set(freshWS.ID, upd)
 	if err != nil {
-		code := ErrCodeInternal
+		code := toolspec.ErrCodeInternal
 		if errors.Is(err, workspace.ErrNotesInvalid) {
-			code = ErrCodeInvalidParams
+			code = toolspec.ErrCodeInvalidParams
 		}
 		return errorResultWithCode(code, "%s", err.Error())
 	}
@@ -78,7 +79,7 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 		"workspace_id": freshWS.ID,
 		"saved":        true,
 		"notes":        updated,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action: "set",
 		Engine: "notes_store",
 	})

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -20,18 +21,18 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 
 	if hasBatch && rawBatch != nil {
 		if hasNonEmptyPath || args["edits"] != nil || args["create_content"] != nil || args["delete"] != nil || args["rename_to"] != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "batch_edits cannot be combined with top-level path, edits, create_content, delete, or rename_to")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits cannot be combined with top-level path, edits, create_content, delete, or rename_to")
 		}
 		return e.execEditBatchLocked(ctx, ws, rawBatch, args, ceiling)
 	}
 
 	relPath, err := requiredString(args, "path")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cleaned, err := workspace.ValidateRelPath(relPath, false)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 
 	unlock := e.cfg.Registry.Lock(ws.ID)
@@ -40,16 +41,16 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 	// Re-check workspace existence and effective permission under the workspace lock.
 	freshWS, err := e.cfg.Registry.Get(ws.ID)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	if isReadOnlyBaseline(freshWS) {
-		return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
+		return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
 	}
 	if !workspace.CapMode(ceiling, freshWS.Mode).Allows(workspace.ModeWrite) {
-		return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"edit_file\" (write)", freshWS.ID, freshWS.Mode)
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"edit_file\" (write)", freshWS.ID, freshWS.Mode)
 	}
 	if runningID := e.tasks.RunningForWorkspace(freshWS.ID); runningID != "" {
-		return errorResultWithCode(ErrCodeBusyTask, "workspace %q has active background task %q; poll status or kill it before editing", freshWS.ID, runningID)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "workspace %q has active background task %q; poll status or kill it before editing", freshWS.ID, runningID)
 	}
 	ws = freshWS
 
@@ -62,7 +63,7 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 	if hasDelete && rawDelete != nil {
 		b, ok := rawDelete.(bool)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "delete must be a boolean")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "delete must be a boolean")
 		}
 		deleteFlag = b
 	}
@@ -71,11 +72,11 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 	if hasRename && rawRename != nil {
 		s, ok := rawRename.(string)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "rename_to must be a string")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "rename_to must be a string")
 		}
 		renameTo = strings.TrimSpace(s)
 		if renameTo == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "rename_to must not be empty when provided")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "rename_to must not be empty when provided")
 		}
 		hasRenameVal = true
 	}
@@ -94,11 +95,11 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 		opModes++
 	}
 	if opModes != 1 {
-		return errorResultWithCode(ErrCodeInvalidParams, "specify exactly one of edits, create_content, delete=true, or rename_to")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "specify exactly one of edits, create_content, delete=true, or rename_to")
 	}
 	includeDiff, diffOptErr := parseOptionalBool(args, "include_diff", true)
 	if diffOptErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", diffOptErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", diffOptErr.Error())
 	}
 
 	if deleteFlag {
@@ -111,28 +112,28 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 	if hasCreate && createContent != nil {
 		contentStr, ok := createContent.(string)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "create_content must be a string")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "create_content must be a string")
 		}
 		if len(contentStr) > maxEditableBytes {
-			return errorResultWithCode(ErrCodeInvalidParams, "create_content exceeds editable size limit (%d bytes)", maxEditableBytes)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "create_content exceeds editable size limit (%d bytes)", maxEditableBytes)
 		}
 		root, err := os.OpenRoot(ws.Root)
 		if err != nil {
-			return errorResultWithCode(ErrCodeInternal, "open workspace root: %v", err)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", err)
 		}
 		_, statErr := root.Lstat(cleaned)
 		_ = root.Close()
 		if statErr == nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "cannot create %q: file already exists", cleaned)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "cannot create %q: file already exists", cleaned)
 		}
 		if !errors.Is(statErr, os.ErrNotExist) {
-			return errorResultWithCode(classifyWorkspaceOrPathError(statErr), "stat %q: %v", cleaned, statErr)
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(statErr), "stat %q: %v", cleaned, statErr)
 		}
 		if qRes, exceeded := e.checkWorkspaceQuota(ws.ID, ws.Root, int64(len(contentStr))); exceeded {
 			return qRes
 		}
 		if err := workspace.AtomicWrite(ws.Root, cleaned, []byte(contentStr), 0o644); err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "create %q failed: %v", cleaned, err)
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "create %q failed: %v", cleaned, err)
 		}
 		autoDiff, diffTrunc := "", false
 		if includeDiff && !bytes.Contains([]byte(contentStr), []byte{0}) {
@@ -159,7 +160,7 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 				payload["lint_hints"] = hints
 			}
 		}
-		return jsonResultWithTelemetry(payload, CallTelemetry{
+		return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 			Action:        "create",
 			Engine:        "open_root",
 			Truncated:     diffTrunc,
@@ -169,39 +170,39 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 
 	edits, err := parseEdits(rawEdits)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	data, err := workspace.ReadFileRoot(ws.Root, cleaned, maxEditableBytes)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "read %q: %v", cleaned, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "read %q: %v", cleaned, err)
 	}
 	if len(data) > maxEditableBytes {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q exceeds editable size limit (%d bytes)", cleaned, maxEditableBytes)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q exceeds editable size limit (%d bytes)", cleaned, maxEditableBytes)
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "%q appears to be a binary file", cleaned)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q appears to be a binary file", cleaned)
 	}
 
 	updated := string(data)
 	snippets := make([]string, 0, len(edits))
 	for idx, ed := range edits {
 		if ed.OldText == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "edit[%d]: old_text must not be empty", idx)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "edit[%d]: old_text must not be empty", idx)
 		}
 		count := strings.Count(updated, ed.OldText)
 		if count == 0 {
-			return errorResultWithCode(ErrCodeEditNoMatch, "edit[%d]: old_text not found in %q", idx, cleaned)
+			return errorResultWithCode(toolspec.ErrCodeEditNoMatch, "edit[%d]: old_text not found in %q", idx, cleaned)
 		}
 		if count > 1 {
 			lines := matchLineNumbers(updated, ed.OldText)
-			return errorResultWithCode(ErrCodeEditAmbiguous, "edit[%d]: old_text matched %d times in %q at lines %v; include more surrounding context", idx, count, cleaned, lines)
+			return errorResultWithCode(toolspec.ErrCodeEditAmbiguous, "edit[%d]: old_text matched %d times in %q at lines %v; include more surrounding context", idx, count, cleaned, lines)
 		}
 		pos := strings.Index(updated, ed.OldText)
 		startLine := 1 + strings.Count(updated[:pos], "\n")
 		updated = strings.Replace(updated, ed.OldText, ed.NewText, 1)
 		if len(updated) > maxEditableBytes {
-			return errorResultWithCode(ErrCodeInvalidParams, "%q edited content (%d bytes) exceeds editable size limit (%d bytes)", cleaned, len(updated), maxEditableBytes)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%q edited content (%d bytes) exceeds editable size limit (%d bytes)", cleaned, len(updated), maxEditableBytes)
 		}
 		snippets = append(snippets, fmt.Sprintf("edit[%d] line %d: -%d/+%d chars", idx, startLine, len(ed.OldText), len(ed.NewText)))
 	}
@@ -214,7 +215,7 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 		return qRes
 	}
 	if err := workspace.AtomicWrite(ws.Root, cleaned, []byte(updated), 0); err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "write %q failed: %v", cleaned, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "write %q failed: %v", cleaned, err)
 	}
 
 	autoDiff, diffTrunc := "", false
@@ -242,7 +243,7 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 			payload["lint_hints"] = hints
 		}
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action:        "patch",
 		Engine:        "open_root",
 		Truncated:     diffTrunc,
@@ -279,7 +280,7 @@ func (e *Executor) execEditDeleteLocked(ws workspace.Workspace, cleaned string, 
 	}
 
 	if err := workspace.RemoveRegularRoot(ws.Root, cleaned); err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "delete %q failed: %v", cleaned, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "delete %q failed: %v", cleaned, err)
 	}
 
 	var autoDiff string
@@ -306,7 +307,7 @@ func (e *Executor) execEditDeleteLocked(ws workspace.Workspace, cleaned string, 
 	if diffTrunc {
 		payload["auto_diff_truncated"] = true
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action:        "delete",
 		Engine:        "open_root",
 		Truncated:     diffTrunc,
@@ -317,11 +318,11 @@ func (e *Executor) execEditDeleteLocked(ws workspace.Workspace, cleaned string, 
 func (e *Executor) execEditRenameLocked(ws workspace.Workspace, cleaned, renameTo string, includeDiff bool) CallResult {
 	dstCleaned, err := workspace.ValidateRelPath(renameTo, false)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	sizeBytes, err := workspace.RenameRegularRoot(ws.Root, cleaned, dstCleaned)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "rename %q -> %q failed: %v", cleaned, dstCleaned, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "rename %q -> %q failed: %v", cleaned, dstCleaned, err)
 	}
 	renamePayload := map[string]any{
 		"workspace_id": ws.ID,
@@ -335,7 +336,7 @@ func (e *Executor) execEditRenameLocked(ws workspace.Workspace, cleaned, renameT
 	if u := e.WorkspaceConsoleURL(ws.ID, "diff"); u != "" {
 		renamePayload["console_url"] = u
 	}
-	return jsonResultWithTelemetry(renamePayload, CallTelemetry{
+	return jsonResultWithTelemetry(renamePayload, toolspec.CallTelemetry{
 		Action:        "rename",
 		Engine:        "open_root",
 		AccessedPaths: []string{cleaned, dstCleaned},
@@ -360,14 +361,14 @@ type plannedBatchOp struct {
 func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspace, rawBatch any, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	items, ok := rawBatch.([]any)
 	if !ok || len(items) == 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "batch_edits must be a non-empty array")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits must be a non-empty array")
 	}
 	if len(items) > maxBatchEditFiles {
-		return errorResultWithCode(ErrCodeInvalidParams, "batch_edits supports at most %d files per call (got %d)", maxBatchEditFiles, len(items))
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits supports at most %d files per call (got %d)", maxBatchEditFiles, len(items))
 	}
 	includeDiff, diffOptErr := parseOptionalBool(args, "include_diff", true)
 	if diffOptErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", diffOptErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", diffOptErr.Error())
 	}
 
 	unlock := e.cfg.Registry.Lock(ws.ID)
@@ -375,16 +376,16 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 
 	freshWS, err := e.cfg.Registry.Get(ws.ID)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	if isReadOnlyBaseline(freshWS) {
-		return errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
+		return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
 	}
 	if !workspace.CapMode(ceiling, freshWS.Mode).Allows(workspace.ModeWrite) {
-		return errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"edit_file\" (write)", freshWS.ID, freshWS.Mode)
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow \"edit_file\" (write)", freshWS.ID, freshWS.Mode)
 	}
 	if runningID := e.tasks.RunningForWorkspace(freshWS.ID); runningID != "" {
-		return errorResultWithCode(ErrCodeBusyTask, "workspace %q has active background task %q; poll status or kill it before editing", freshWS.ID, runningID)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "workspace %q has active background task %q; poll status or kill it before editing", freshWS.ID, runningID)
 	}
 	ws = freshWS
 
@@ -396,18 +397,18 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 	for idx, rawItem := range items {
 		m, ok := rawItem.(map[string]any)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d] must be an object", idx)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d] must be an object", idx)
 		}
 		relPath, err := requiredString(m, "path")
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %s", idx, err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %s", idx, err.Error())
 		}
 		cleaned, err := workspace.ValidateRelPath(relPath, false)
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "batch_edits[%d]: %s", idx, err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "batch_edits[%d]: %s", idx, err.Error())
 		}
 		if seenTargets[cleaned] {
-			return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: duplicate target path %q", idx, cleaned)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: duplicate target path %q", idx, cleaned)
 		}
 		seenTargets[cleaned] = true
 
@@ -420,7 +421,7 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 		if hasDelete && rawDelete != nil {
 			b, ok := rawDelete.(bool)
 			if !ok {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: delete must be a boolean", idx)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: delete must be a boolean", idx)
 			}
 			deleteFlag = b
 		}
@@ -429,11 +430,11 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 		if hasRename && rawRename != nil {
 			s, ok := rawRename.(string)
 			if !ok {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: rename_to must be a string", idx)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: rename_to must be a string", idx)
 			}
 			renameTo = strings.TrimSpace(s)
 			if renameTo == "" {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: rename_to must not be empty when provided", idx)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: rename_to must not be empty when provided", idx)
 			}
 			hasRenameVal = true
 		}
@@ -452,33 +453,33 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 			opModes++
 		}
 		if opModes != 1 {
-			return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: specify exactly one of edits, create_content, delete=true, or rename_to", idx)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: specify exactly one of edits, create_content, delete=true, or rename_to", idx)
 		}
 
 		switch {
 		case deleteFlag:
 			root, openErr := os.OpenRoot(ws.Root)
 			if openErr != nil {
-				return errorResultWithCode(ErrCodeInternal, "open workspace root: %v", openErr)
+				return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", openErr)
 			}
 			symErr := workspace.CheckNoSymlinkPrefix(root, cleaned)
 			info, stErr := root.Lstat(cleaned)
 			_ = root.Close()
 			if symErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
 			}
 			if stErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(stErr), "batch_edits[%d]: delete %q: %v", idx, cleaned, stErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(stErr), "batch_edits[%d]: delete %q: %v", idx, cleaned, stErr)
 			}
 			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() || !info.Mode().IsRegular() {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q is not a regular file", idx, cleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q is not a regular file", idx, cleaned)
 			}
 			orig, rErr := workspace.ReadFileRoot(ws.Root, cleaned, maxEditableBytes)
 			if rErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(rErr), "batch_edits[%d]: read %q: %v", idx, cleaned, rErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(rErr), "batch_edits[%d]: read %q: %v", idx, cleaned, rErr)
 			}
 			if len(orig) > maxEditableBytes {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q exceeds editable size limit (%d bytes) for atomic batch delete", idx, cleaned, maxEditableBytes)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q exceeds editable size limit (%d bytes) for atomic batch delete", idx, cleaned, maxEditableBytes)
 			}
 			var (
 				diffText      string
@@ -504,16 +505,16 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 		case hasRenameVal:
 			dstCleaned, dstErr := workspace.ValidateRelPath(renameTo, false)
 			if dstErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(dstErr), "batch_edits[%d]: %s", idx, dstErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(dstErr), "batch_edits[%d]: %s", idx, dstErr.Error())
 			}
 			if seenTargets[dstCleaned] {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: rename_to %q collides with another path in batch_edits", idx, dstCleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: rename_to %q collides with another path in batch_edits", idx, dstCleaned)
 			}
 			seenTargets[dstCleaned] = true
 
 			root, openErr := os.OpenRoot(ws.Root)
 			if openErr != nil {
-				return errorResultWithCode(ErrCodeInternal, "open workspace root: %v", openErr)
+				return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", openErr)
 			}
 			symErr := workspace.CheckNoSymlinkPrefix(root, cleaned)
 			dstSymErr := workspace.CheckNoSymlinkPrefix(root, dstCleaned)
@@ -521,21 +522,21 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 			_, dstStatErr := root.Lstat(dstCleaned)
 			_ = root.Close()
 			if symErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
 			}
 			if dstSymErr != nil && !errors.Is(dstSymErr, os.ErrNotExist) {
-				return errorResultWithCode(classifyWorkspaceOrPathError(dstSymErr), "batch_edits[%d]: %s", idx, dstSymErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(dstSymErr), "batch_edits[%d]: %s", idx, dstSymErr.Error())
 			}
 			if srcErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(srcErr), "batch_edits[%d]: rename %q: %v", idx, cleaned, srcErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(srcErr), "batch_edits[%d]: rename %q: %v", idx, cleaned, srcErr)
 			}
 			if srcInfo.Mode()&os.ModeSymlink != 0 || srcInfo.IsDir() || !srcInfo.Mode().IsRegular() {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q is not a regular file", idx, cleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q is not a regular file", idx, cleaned)
 			}
 			if dstStatErr == nil {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: rename destination %q already exists", idx, dstCleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: rename destination %q already exists", idx, dstCleaned)
 			} else if !errors.Is(dstStatErr, os.ErrNotExist) {
-				return errorResultWithCode(classifyWorkspaceOrPathError(dstStatErr), "batch_edits[%d]: stat %q: %v", idx, dstCleaned, dstStatErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(dstStatErr), "batch_edits[%d]: stat %q: %v", idx, dstCleaned, dstStatErr)
 			}
 			var diffText string
 			if includeDiff {
@@ -553,26 +554,26 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 		case hasCreate && createContent != nil:
 			contentStr, ok := createContent.(string)
 			if !ok {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: create_content must be a string", idx)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: create_content must be a string", idx)
 			}
 			if len(contentStr) > maxEditableBytes {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: create_content exceeds editable size limit (%d bytes)", idx, maxEditableBytes)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: create_content exceeds editable size limit (%d bytes)", idx, maxEditableBytes)
 			}
 			root, openErr := os.OpenRoot(ws.Root)
 			if openErr != nil {
-				return errorResultWithCode(ErrCodeInternal, "open workspace root: %v", openErr)
+				return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", openErr)
 			}
 			symErr := workspace.CheckNoSymlinkPrefix(root, cleaned)
 			_, statErr := root.Lstat(cleaned)
 			_ = root.Close()
 			if symErr != nil && !errors.Is(symErr, os.ErrNotExist) {
-				return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
 			}
 			if statErr == nil {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: cannot create %q: file already exists", idx, cleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: cannot create %q: file already exists", idx, cleaned)
 			}
 			if !errors.Is(statErr, os.ErrNotExist) {
-				return errorResultWithCode(classifyWorkspaceOrPathError(statErr), "batch_edits[%d]: stat %q: %v", idx, cleaned, statErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(statErr), "batch_edits[%d]: stat %q: %v", idx, cleaned, statErr)
 			}
 			totalPositiveDelta += int64(len(contentStr))
 			var (
@@ -594,54 +595,54 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 		default:
 			edits, parseErr := parseEdits(rawEdits)
 			if parseErr != nil {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %s", idx, parseErr.Error())
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %s", idx, parseErr.Error())
 			}
 			root, openErr := os.OpenRoot(ws.Root)
 			if openErr != nil {
-				return errorResultWithCode(ErrCodeInternal, "open workspace root: %v", openErr)
+				return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", openErr)
 			}
 			symErr := workspace.CheckNoSymlinkPrefix(root, cleaned)
 			info, stErr := root.Lstat(cleaned)
 			_ = root.Close()
 			if symErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "batch_edits[%d]: %s", idx, symErr.Error())
 			}
 			if stErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(stErr), "batch_edits[%d]: stat %q: %v", idx, cleaned, stErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(stErr), "batch_edits[%d]: stat %q: %v", idx, cleaned, stErr)
 			}
 			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() || !info.Mode().IsRegular() {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q is not a regular file", idx, cleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q is not a regular file", idx, cleaned)
 			}
 			origPerm := info.Mode().Perm()
 			data, rErr := workspace.ReadFileRoot(ws.Root, cleaned, maxEditableBytes)
 			if rErr != nil {
-				return errorResultWithCode(classifyWorkspaceOrPathError(rErr), "batch_edits[%d]: read %q: %v", idx, cleaned, rErr)
+				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(rErr), "batch_edits[%d]: read %q: %v", idx, cleaned, rErr)
 			}
 			if len(data) > maxEditableBytes {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q exceeds editable size limit (%d bytes)", idx, cleaned, maxEditableBytes)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q exceeds editable size limit (%d bytes)", idx, cleaned, maxEditableBytes)
 			}
 			if bytes.IndexByte(data, 0) >= 0 {
-				return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q appears to be a binary file", idx, cleaned)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q appears to be a binary file", idx, cleaned)
 			}
 			updated := string(data)
 			snippets := make([]string, 0, len(edits))
 			for eIdx, ed := range edits {
 				if ed.OldText == "" {
-					return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d].edit[%d]: old_text must not be empty", idx, eIdx)
+					return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d].edit[%d]: old_text must not be empty", idx, eIdx)
 				}
 				count := strings.Count(updated, ed.OldText)
 				if count == 0 {
-					return errorResultWithCode(ErrCodeEditNoMatch, "batch_edits[%d].edit[%d]: old_text not found in %q", idx, eIdx, cleaned)
+					return errorResultWithCode(toolspec.ErrCodeEditNoMatch, "batch_edits[%d].edit[%d]: old_text not found in %q", idx, eIdx, cleaned)
 				}
 				if count > 1 {
 					lines := matchLineNumbers(updated, ed.OldText)
-					return errorResultWithCode(ErrCodeEditAmbiguous, "batch_edits[%d].edit[%d]: old_text matched %d times in %q at lines %v; include more surrounding context", idx, eIdx, count, cleaned, lines)
+					return errorResultWithCode(toolspec.ErrCodeEditAmbiguous, "batch_edits[%d].edit[%d]: old_text matched %d times in %q at lines %v; include more surrounding context", idx, eIdx, count, cleaned, lines)
 				}
 				pos := strings.Index(updated, ed.OldText)
 				startLine := 1 + strings.Count(updated[:pos], "\n")
 				updated = strings.Replace(updated, ed.OldText, ed.NewText, 1)
 				if len(updated) > maxEditableBytes {
-					return errorResultWithCode(ErrCodeInvalidParams, "batch_edits[%d]: %q edited content (%d bytes) exceeds editable size limit (%d bytes)", idx, cleaned, len(updated), maxEditableBytes)
+					return errorResultWithCode(toolspec.ErrCodeInvalidParams, "batch_edits[%d]: %q edited content (%d bytes) exceeds editable size limit (%d bytes)", idx, cleaned, len(updated), maxEditableBytes)
 				}
 				snippets = append(snippets, fmt.Sprintf("edit[%d] line %d: -%d/+%d chars", eIdx, startLine, len(ed.OldText), len(ed.NewText)))
 			}
@@ -713,7 +714,7 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 		}
 		if applyErr != nil {
 			rollback()
-			return errorResultWithCode(classifyWorkspaceOrPathError(applyErr), "batch_edits[%d] (%s %q) failed (rolled back): %v", idx, op.action, op.path, applyErr)
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(applyErr), "batch_edits[%d] (%s %q) failed (rolled back): %v", idx, op.action, op.path, applyErr)
 		}
 		appliedCount++
 		accessed = append(accessed, op.path)
@@ -787,7 +788,7 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 			payload["lint_hints"] = hints
 		}
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action:        "batch",
 		Engine:        "open_root",
 		Truncated:     diffTrunc,

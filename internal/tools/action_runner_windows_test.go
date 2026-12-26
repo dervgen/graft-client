@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -76,7 +77,7 @@ func TestActionRunnerWindowsShimRejection(t *testing.T) {
 			"action_id": id,
 			"dry_run":   false,
 		}, workspace.ModeExec)
-		if !res.IsError || res.Telemetry.ErrorCode != ErrCodeActionParamInvalid {
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeActionParamInvalid {
 			t.Fatalf("TC-EXT-16 shim %q (%s) must be rejected with E_ACTION_PARAM_INVALID, got %+v", s, id, res)
 		}
 	}

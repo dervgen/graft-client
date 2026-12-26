@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -112,7 +113,7 @@ type ExecutorConfig struct {
 	GlobalRulesProvider       func() *GlobalRulesSummary
 	Registry                  *workspace.Registry
 	AcquireCacheReadLock      func() func()
-	Capabilities              CapabilityPolicy
+	Capabilities              toolspec.CapabilityPolicy
 	DataDir                   string
 	ConsoleBaseURL            string
 	GomodCacheDir             string
@@ -144,7 +145,7 @@ type ImageContent struct {
 type CallResult struct {
 	Text      string
 	Images    []ImageContent
-	Telemetry CallTelemetry
+	Telemetry toolspec.CallTelemetry
 	IsError   bool
 }
 
@@ -157,7 +158,7 @@ type Executor struct {
 	tasks              *taskManager
 	leases             *LeaseStore
 	ruleTracker        *ruleDeliveryTracker
-	catalog            []ToolSpec
+	catalog            []toolspec.ToolSpec
 	cfg                ExecutorConfig
 	safeGitOutputLimit int
 	cfgMu              sync.RWMutex
@@ -214,7 +215,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 	remoteSlots := max(4, slots*2)
 	return &Executor{
 		cfg:           cfg,
-		catalog:       CatalogWithCapabilityOptions(cfg.Capabilities),
+		catalog:       toolspec.CatalogWithCapabilityOptions(cfg.Capabilities),
 		execSem:       make(chan struct{}, slots),
 		remoteExecSem: make(chan struct{}, remoteSlots),
 		bgCtx:         bgCtx,
@@ -285,7 +286,7 @@ func (e *Executor) ApplyRuntimeLimits(
 	maxMode workspace.PermissionMode,
 	maxMemBytes, maxWSBytes int64,
 	defaultTimeoutSec int,
-	caps *CapabilityPolicy,
+	caps *toolspec.CapabilityPolicy,
 	allowedCmds, profiles []string,
 	customCmds []CustomCommandSpec,
 ) {
@@ -308,7 +309,7 @@ func (e *Executor) ApplyRuntimeLimits(
 	}
 	if caps != nil {
 		e.cfg.Capabilities = *caps
-		e.catalog = CatalogWithCapabilityOptions(*caps)
+		e.catalog = toolspec.CatalogWithCapabilityOptions(*caps)
 	}
 	if allowedCmds != nil {
 		e.cfg.AllowedCommands = append([]string(nil), allowedCmds...)
@@ -339,22 +340,22 @@ func (e *Executor) KillTask(taskID string) bool {
 
 // Execute dispatches a tool call after checking global, token-scope, and workspace permission ceilings.
 func (e *Executor) Execute(ctx context.Context, name string, args map[string]any, callerCeiling workspace.PermissionMode) CallResult {
-	finalize := func(res CallResult, snap WorkspaceSnapshot) CallResult {
+	finalize := func(res CallResult, snap toolspec.WorkspaceSnapshot) CallResult {
 		if res.Telemetry.Workspace.ID == "" && snap.ID != "" {
 			res.Telemetry.Workspace = snap
 		}
 		if res.Telemetry.ErrorCode == "" {
 			if res.IsError {
-				res.Telemetry.ErrorCode = ErrCodeInternal
+				res.Telemetry.ErrorCode = toolspec.ErrCodeInternal
 			} else {
-				res.Telemetry.ErrorCode = ErrCodeOK
+				res.Telemetry.ErrorCode = toolspec.ErrCodeOK
 			}
 		}
 		if res.Telemetry.Outcome == "" {
-			res.Telemetry.Outcome = outcomeForErrorCode(res.Telemetry.ErrorCode)
+			res.Telemetry.Outcome = toolspec.OutcomeForErrorCode(res.Telemetry.ErrorCode)
 		}
 		if e.cfg.Metrics != nil {
-			if reason := SecurityDenialReason(res.Telemetry.ErrorCode); reason != "" {
+			if reason := toolspec.SecurityDenialReason(res.Telemetry.ErrorCode); reason != "" {
 				e.cfg.Metrics.SecurityDenialsTotal.Inc(reason)
 			}
 		}
@@ -365,122 +366,122 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	catalog := e.catalog
 	maxMode := e.cfg.MaxMode
 	e.cfgMu.RUnlock()
-	spec, ok := FindSpec(catalog, name)
+	spec, ok := toolspec.FindSpec(catalog, name)
 	if !ok {
-		return finalize(errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name), WorkspaceSnapshot{})
+		return finalize(errorResultWithCode(toolspec.ErrCodeUnknownTool, "unknown tool %q", name), toolspec.WorkspaceSnapshot{})
 	}
 	if !callerCeiling.Valid() {
-		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: invalid caller permission mode %q", callerCeiling), WorkspaceSnapshot{})
+		return finalize(errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: invalid caller permission mode %q", callerCeiling), toolspec.WorkspaceSnapshot{})
 	}
 	ceiling := workspace.CapMode(maxMode, callerCeiling)
 	if !ceiling.Allows(spec.RequiredMode) {
-		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: tool %q requires %q mode (server/token ceiling is %q)", name, spec.RequiredMode, ceiling), WorkspaceSnapshot{})
+		return finalize(errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: tool %q requires %q mode (server/token ceiling is %q)", name, spec.RequiredMode, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 
 	if name == "list_workspaces" {
-		return finalize(e.execListWorkspaces(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execListWorkspaces(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "fork_workspace" {
-		return finalize(e.augmentEntryAutoContext(ctx, e.execForkWorkspace(ctx, args, ceiling)), WorkspaceSnapshot{})
+		return finalize(e.augmentEntryAutoContext(ctx, e.execForkWorkspace(ctx, args, ceiling)), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_list_repos" {
-		return finalize(e.execGitHubListRepos(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execGitHubListRepos(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_clone" {
-		return finalize(e.augmentEntryAutoContext(ctx, e.execGitHubClone(ctx, args, ceiling)), WorkspaceSnapshot{})
+		return finalize(e.augmentEntryAutoContext(ctx, e.execGitHubClone(ctx, args, ceiling)), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_issue" {
-		return finalize(e.execGitHubIssue(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execGitHubIssue(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_actions" {
-		return finalize(e.execGitHubActions(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execGitHubActions(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_search" {
-		return finalize(e.execGitHubSearch(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execGitHubSearch(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_issue_manage" {
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: github_issue_manage requires write mode (ceiling is %q)", ceiling), WorkspaceSnapshot{})
+			return finalize(errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: github_issue_manage requires write mode (ceiling is %q)", ceiling), toolspec.WorkspaceSnapshot{})
 		}
-		return finalize(e.execGitHubIssueManage(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execGitHubIssueManage(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "github_release" {
-		return finalize(e.execGitHubRelease(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execGitHubRelease(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "dev_env" {
-		return finalize(e.execDevEnv(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execDevEnv(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "task_status" {
-		return finalize(e.execTaskStatus(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execTaskStatus(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "task_cancel" {
-		return finalize(e.execTaskCancel(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execTaskCancel(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "ssh_list_targets" {
-		return finalize(e.execSSHListTargets(ctx), WorkspaceSnapshot{})
+		return finalize(e.execSSHListTargets(ctx), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "ssh_run_task" {
-		return finalize(e.execSSHRunTask(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execSSHRunTask(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "ssh_exec" {
-		return finalize(e.execSSHTool(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execSSHTool(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "colab_list" {
-		return finalize(e.execColabList(ctx), WorkspaceSnapshot{})
+		return finalize(e.execColabList(ctx), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "colab_apply" {
-		return finalize(e.execColabApply(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execColabApply(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "colab_run_task" {
-		return finalize(e.execColabRunTask(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execColabRunTask(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "colab_exec" {
-		return finalize(e.execColabExecTool(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execColabExecTool(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "colab_release" {
-		return finalize(e.execColabRelease(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execColabRelease(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "fleet_manage" {
-		return finalize(e.execFleetManage(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execFleetManage(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "fleet_inspect" {
-		return finalize(e.execFleetInspect(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execFleetInspect(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "review_ledger" {
-		return finalize(e.execReviewLedger(args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execReviewLedger(args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "create_workdir" {
-		return finalize(e.execCreateWorkdir(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execCreateWorkdir(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "add_worktree" {
-		return finalize(e.augmentEntryAutoContext(ctx, e.execAddWorktree(ctx, args)), WorkspaceSnapshot{})
+		return finalize(e.augmentEntryAutoContext(ctx, e.execAddWorktree(ctx, args)), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "remove_worktree" {
-		return finalize(e.execRemoveWorktree(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execRemoveWorktree(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "delete_workdir" {
-		return finalize(e.execDeleteWorkdir(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execDeleteWorkdir(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "prune_workdirs" {
-		return finalize(e.execPruneWorkdirs(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execPruneWorkdirs(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "list_actions" {
-		return finalize(e.execListActions(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.execListActions(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
 	if name == "run_action" {
-		return finalize(e.execRunAction(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.execRunAction(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
 	}
 
 	wsID, err := requiredString(args, "workspace_id")
 	if err != nil {
-		return finalize(errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error()), WorkspaceSnapshot{})
+		return finalize(errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error()), toolspec.WorkspaceSnapshot{})
 	}
 	ws, err := e.cfg.Registry.Get(wsID)
 	if err != nil {
-		return finalize(errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error()), WorkspaceSnapshot{ID: wsID})
+		return finalize(errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error()), toolspec.WorkspaceSnapshot{ID: wsID})
 	}
 	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
-	snap := WorkspaceSnapshot{
+	snap := toolspec.WorkspaceSnapshot{
 		ID:            ws.ID,
 		Repo:          ws.Repo,
 		Branch:        ws.Branch,
@@ -489,7 +490,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		EffectiveMode: string(effectiveMode),
 	}
 	if !effectiveMode.Allows(spec.RequiredMode) {
-		return finalize(errorResultWithCode(ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow %q (%s)", ws.ID, ws.Mode, name, spec.RequiredMode), snap)
+		return finalize(errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: workspace %q mode %q does not allow %q (%s)", ws.ID, ws.Mode, name, spec.RequiredMode), snap)
 	}
 	runCmdAction := strings.TrimSpace(optionalString(args, "action", "run"))
 	if runCmdAction == "" {
@@ -520,12 +521,12 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		(name == "run_command" && runCmdAction == "run") ||
 		(name == "workspace_notes" && (notesAction == "set" || notesAction == "clear"))
 	if isReadOnlyBaseline(ws) && immutableMutating {
-		return finalize(errorResultWithCode(ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
+		return finalize(errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
 	}
 	if !isReadOnlyBaseline(ws) && immutableMutating && e.leases != nil {
 		leaseHandle := optionalString(args, "lease_handle", "")
 		if _, leaseErr := e.leases.CheckAccessWithHandle(ws.ID, SessionOwnerFromContext(ctx), leaseHandle); leaseErr != nil {
-			return finalize(errorResultWithCode(ErrCodeSessionMismatch, "%s", leaseErr.Error()), snap)
+			return finalize(errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", leaseErr.Error()), snap)
 		}
 	}
 
@@ -584,7 +585,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	case "init_workspace_env":
 		res = e.execInitWorkspaceEnv(ctx, ws, args, effectiveMode)
 	default:
-		res = errorResultWithCode(ErrCodeUnknownTool, "unknown tool %q", name)
+		res = errorResultWithCode(toolspec.ErrCodeUnknownTool, "unknown tool %q", name)
 	}
 	if !res.IsError {
 		e.cfg.Registry.Touch(ws.ID)
@@ -605,11 +606,11 @@ func (e *Executor) checkWorkspaceQuota(wsID, wsRoot string, addedBytes int64) (C
 	}
 	cur, err := workspace.DirSizeBytesChecked(wsRoot)
 	if err != nil {
-		return errorResultWithCode(ErrCodeQuotaExceeded,
+		return errorResultWithCode(toolspec.ErrCodeQuotaExceeded,
 			"workspace %q quota audit failed (unreadable path): %v", wsID, err), true
 	}
 	if cur+addedBytes > maxBytes {
-		return errorResultWithCode(ErrCodeQuotaExceeded,
+		return errorResultWithCode(toolspec.ErrCodeQuotaExceeded,
 			"workspace %q disk usage (%d bytes + %d bytes) exceeds per-workspace quota (%d bytes)",
 			wsID, cur, addedBytes, maxBytes), true
 	}
@@ -719,52 +720,52 @@ func (e *Executor) HasRunningTask(id string) bool {
 
 func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if !e.cfg.Capabilities.AllowMCPFork {
-		return errorResultWithCode(ErrCodeModeDenied, "fork_workspace is disabled by server policy")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "fork_workspace is disabled by server policy")
 	}
 	if e.cfg.Forker == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "fork_workspace is unavailable: workspace forker is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "fork_workspace is unavailable: workspace forker is not configured")
 	}
 
 	purpose, err := requiredString(args, "purpose")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	purpose = workspace.SanitizePurpose(purpose)
 	if purpose == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"purpose\" must not be empty")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"purpose\" must not be empty")
 	}
 
 	srcID := strings.TrimSpace(optionalString(args, "source_workspace_id", ""))
 	repo := strings.TrimSpace(optionalString(args, "repo", ""))
 	ref := strings.TrimSpace(optionalString(args, "ref", ""))
 	if srcID == "" && repo == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "either source_workspace_id or repo is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "either source_workspace_id or repo is required")
 	}
 
 	var mode workspace.PermissionMode
 	if rawMode := strings.TrimSpace(optionalString(args, "mode", "")); rawMode != "" {
 		parsedMode, parseErr := workspace.ParseMode(rawMode)
 		if parseErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", parseErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", parseErr.Error())
 		}
 		mode = parsedMode
 	}
 
 	roDeps, roDepsErr := parseOptionalStringSlice(args, "ro_deps")
 	if roDepsErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", roDepsErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", roDepsErr.Error())
 	}
 	fetch, fetchErr := parseOptionalBool(args, "fetch", false)
 	if fetchErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", fetchErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", fetchErr.Error())
 	}
 	forceNew, forceNewErr := parseOptionalBool(args, "force_new", false)
 	if forceNewErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", forceNewErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", forceNewErr.Error())
 	}
 	strictLease, strictErr := parseOptionalBool(args, "strict_lease", false)
 	if strictErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", strictErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", strictErr.Error())
 	}
 	caller := SessionOwnerFromContext(ctx)
 	if e.leases != nil && !caller.IsEmpty() {
@@ -774,7 +775,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 	if !forceNew && e.leases != nil && !caller.IsEmpty() {
 		reusedWS, reused, rErr := e.leases.FindReusableFork(caller, srcID, repo, ref, mode, e.cfg.Registry)
 		if rErr != nil {
-			return errorResultWithCode(ErrCodeSessionMismatch, "%s", rErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", rErr.Error())
 		}
 		if reused {
 			e.cfg.Registry.Touch(reusedWS.ID)
@@ -791,7 +792,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 				respPayload["strict_lease"] = true
 				hint += " Strict lease is active: continue passing your original lease_handle on mutating, exec, and task_cancel calls."
 			} else if strictLease {
-				return errorResultWithCode(ErrCodeSessionMismatch, "%s: session is already bound to non-strict workspace %q; pass force_new=true with strict_lease=true to create a strict-leased fork", ErrSessionMismatch, reusedWS.ID)
+				return errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s: session is already bound to non-strict workspace %q; pass force_new=true with strict_lease=true to create a strict-leased fork", ErrSessionMismatch, reusedWS.ID)
 			}
 			respPayload["pinned_hint"] = hint
 			if u := e.WorkspaceConsoleURL(reusedWS.ID, "diff"); u != "" {
@@ -800,8 +801,8 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 			if mounts := sandboxMountsPayload(reusedWS); mounts != nil {
 				respPayload["sandbox_mounts"] = mounts
 			}
-			return jsonResultWithTelemetry(respPayload, CallTelemetry{
-				Workspace: WorkspaceSnapshot{
+			return jsonResultWithTelemetry(respPayload, toolspec.CallTelemetry{
+				Workspace: toolspec.WorkspaceSnapshot{
 					ID:            reusedWS.ID,
 					Repo:          reusedWS.Repo,
 					Branch:        reusedWS.Branch,
@@ -827,7 +828,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 	})
 	if err != nil {
 		code := classifyForkError(err)
-		if code == ErrCodeMirrorNotFound {
+		if code == toolspec.ErrCodeMirrorNotFound {
 			var mirrors []string
 			if e.cfg.MirrorLister != nil {
 				mirrors = e.cfg.MirrorLister(ctx)
@@ -850,7 +851,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 		var hErr error
 		plainLeaseHandle, leaseHandleHash, hErr = generateLeaseHandle()
 		if hErr != nil {
-			return errorResultWithCode(ErrCodeInternal, "generate strict lease handle failed: %v", hErr)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "generate strict lease handle failed: %v", hErr)
 		}
 	}
 	if e.leases != nil && ws.Kind == workspace.KindSession && !ws.Immutable && (!caller.IsEmpty() || leaseHandleHash != "") {
@@ -866,7 +867,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 			if leaseHandleHash != "" {
 				// Fail closed: never leave an unprotected writable workspace registered if strict lease persistence fails.
 				_ = e.cfg.Registry.Delete(ws.ID)
-				return errorResultWithCode(ErrCodeInternal, "persist strict workspace lease failed: %v", bErr)
+				return errorResultWithCode(toolspec.ErrCodeInternal, "persist strict workspace lease failed: %v", bErr)
 			}
 			if e.cfg.Logger != nil {
 				e.cfg.Logger.Warn("failed to persist workspace session lease", "workspace_id", ws.ID, "error", bErr)
@@ -894,8 +895,8 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 	if mounts := sandboxMountsPayload(ws); mounts != nil {
 		respPayload["sandbox_mounts"] = mounts
 	}
-	return jsonResultWithTelemetry(respPayload, CallTelemetry{
-		Workspace: WorkspaceSnapshot{
+	return jsonResultWithTelemetry(respPayload, toolspec.CallTelemetry{
+		Workspace: toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,
 			Repo:          ws.Repo,
 			Branch:        ws.Branch,
@@ -908,21 +909,44 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 	})
 }
 
-func classifyForkError(err error) ErrorCode {
+func classifyForkError(err error) toolspec.ErrorCode {
 	switch {
 	case errors.Is(err, workspace.ErrNotFound):
-		return ErrCodeWSNotFound
+		return toolspec.ErrCodeWSNotFound
 	case errors.Is(err, ErrForkMirrorNotFound):
-		return ErrCodeMirrorNotFound
+		return toolspec.ErrCodeMirrorNotFound
 	case errors.Is(err, workspace.ErrInvalidID), errors.Is(err, ErrForkInvalid):
-		return ErrCodeInvalidParams
+		return toolspec.ErrCodeInvalidParams
 	case errors.Is(err, workspace.ErrPermissionDenied), errors.Is(err, ErrForkModeDenied):
-		return ErrCodeModeDenied
+		return toolspec.ErrCodeModeDenied
 	case errors.Is(err, ErrForkQuotaExceeded):
-		return ErrCodeQuotaExceeded
+		return toolspec.ErrCodeQuotaExceeded
 	case errors.Is(err, ErrForkBusy):
-		return ErrCodeBusyTask
+		return toolspec.ErrCodeBusyTask
 	default:
-		return ErrCodeInternal
+		return toolspec.ErrCodeInternal
 	}
+}
+
+func errorResultWithCode(code toolspec.ErrorCode, format string, args ...any) CallResult {
+	return CallResult{
+		Text:    fmt.Sprintf(format, args...),
+		IsError: true,
+		Telemetry: toolspec.CallTelemetry{
+			ErrorCode: code,
+			Outcome:   toolspec.OutcomeForErrorCode(code),
+		},
+	}
+}
+
+func jsonResultWithTelemetry(v any, meta toolspec.CallTelemetry) CallResult {
+	res := jsonResult(v)
+	if meta.ErrorCode == "" {
+		meta.ErrorCode = toolspec.ErrCodeOK
+	}
+	if meta.Outcome == "" {
+		meta.Outcome = "ok"
+	}
+	res.Telemetry = meta
+	return res
 }

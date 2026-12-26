@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -358,7 +359,7 @@ func TestLocalGitHubBridgeAPIAllowlistAndGuards(t *testing.T) {
 		Registry: reg,
 		GitHub:   br,
 		MaxMode:  workspace.ModeExec,
-		Capabilities: tools.CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPGitHub: true,
 		},
 	})
@@ -372,7 +373,7 @@ func TestLocalGitHubBridgeAPIAllowlistAndGuards(t *testing.T) {
 		"action":       "start",
 		"onto":         "main",
 	}, workspace.ModeExec)
-	if !cfCall.IsError || cfCall.Telemetry.ErrorCode != tools.ErrCodeRebaseConflict || !strings.Contains(cfCall.Text, "conflict.txt") {
+	if !cfCall.IsError || cfCall.Telemetry.ErrorCode != toolspec.ErrCodeRebaseConflict || !strings.Contains(cfCall.Text, "conflict.txt") {
 		t.Fatalf("expected structured conflict result from Executor, got %+v", cfCall)
 	}
 

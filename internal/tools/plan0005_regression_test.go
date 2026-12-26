@@ -10,6 +10,7 @@ import (
 
 	"github.com/dervgen/graft-client/internal/devenv"
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -92,7 +93,7 @@ func TestExecutor_InvalidCallerCeilingFailsClosed(t *testing.T) {
 	defer ex.Close()
 
 	res := ex.Execute(context.Background(), "list_workspaces", nil, workspace.PermissionMode(""))
-	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected invalid callerCeiling to fail closed with ErrCodeModeDenied, got %+v", res)
 	}
 }
@@ -120,7 +121,7 @@ func TestInitWorkspaceEnv_PrewarmRequiresExecMode(t *testing.T) {
 		Registry:     reg,
 		InitEnv:      stub,
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPInitEnv: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPInitEnv: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +133,7 @@ func TestInitWorkspaceEnv_PrewarmRequiresExecMode(t *testing.T) {
 		"workspace_id": "ws_write_only",
 		"prewarm":      true,
 	}, workspace.ModeExec)
-	if !deny.IsError || deny.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !deny.IsError || deny.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected prewarm=true on mode=write to return ErrCodeModeDenied, got %+v", deny)
 	}
 	if stub.called != 0 {
@@ -182,9 +183,9 @@ func (b *blockingSSHRemoteRunner) SyncWorkspaceToSSH(ctx context.Context, _ stri
 func TestRemoteCatalog_DeclaresSwitchWorkspace(t *testing.T) {
 	t.Parallel()
 
-	specs := append(SSHRemoteCatalog(), ColabCatalog()...)
+	specs := append(toolspec.SSHRemoteCatalog(), toolspec.ColabCatalog()...)
 	for _, name := range []string{"ssh_run_task", "colab_apply", "colab_run_task"} {
-		spec, ok := FindSpec(specs, name)
+		spec, ok := toolspec.FindSpec(specs, name)
 		if !ok {
 			t.Fatalf("missing remote tool %q in catalog", name)
 		}
@@ -223,7 +224,7 @@ func TestRemoteTaskCancelWorkspace_NoDeadlockDuringDestroy(t *testing.T) {
 	ex, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPSSH: true, AllowMCPColab: true},
 		RemoteRunner: runner,
 	})
 	if err != nil {
@@ -288,7 +289,7 @@ func TestColabApply_PopulatesWorkspaceTelemetry(t *testing.T) {
 	ex, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPColab: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPColab: true},
 		RemoteRunner: &fakeRemoteRunner{},
 	})
 	if err != nil {

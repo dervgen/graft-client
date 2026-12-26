@@ -6,11 +6,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
 func TestRunRecipeBlocksFlagAndVariableInjection(t *testing.T) {
-	execSvc, wsDir, _ := newTestSemanticExecutor(t, CapabilityPolicy{}, nil)
+	execSvc, wsDir, _ := newTestSemanticExecutor(t, toolspec.CapabilityPolicy{}, nil)
 	if err := os.WriteFile(filepath.Join(wsDir, "justfile"), []byte("check:\n\t@echo ok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestRunRecipeBlocksFlagAndVariableInjection(t *testing.T) {
 			"recipe":       "check",
 			"args":         tc.args,
 		}, workspace.ModeExec)
-		if !res.IsError || res.Telemetry.ErrorCode != ErrCodeInvalidParams {
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 			t.Fatalf("run_recipe(%s, %v) expected E_INVALID_PARAMS, got %+v", tc.runner, tc.args, res)
 		}
 	}
@@ -84,7 +85,7 @@ func TestPackagePublishEnforcesAllowedCommandsAndDockerConfirm(t *testing.T) {
 		"action":       "publish",
 		"confirm":      true,
 	}, workspace.ModeExec)
-	if !r.IsError || r.Telemetry.ErrorCode != ErrCodeCmdAllowlist {
+	if !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeCmdAllowlist {
 		t.Fatalf("expected E_CMD_ALLOWLIST for npm publish when allowed_commands=[go], got %+v", r)
 	}
 
@@ -100,7 +101,7 @@ func TestPackagePublishEnforcesAllowedCommandsAndDockerConfirm(t *testing.T) {
 		"version":      "1.0.0",
 		"confirm":      false,
 	}, workspace.ModeExec)
-	if !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected docker publish to require confirm=true even under ux_first, got %+v", r)
 	}
 
@@ -120,7 +121,7 @@ func TestPackagePublishEnforcesAllowedCommandsAndDockerConfirm(t *testing.T) {
 		"version":      "1.0.0",
 		"confirm":      true,
 	}, workspace.ModeExec)
-	if !r.IsError || r.Telemetry.ErrorCode != ErrCodeCmdAllowlist {
+	if !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeCmdAllowlist {
 		t.Fatalf("expected default docker publish to be blocked by allowed_commands, got %+v", r)
 	}
 }

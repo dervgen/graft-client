@@ -396,12 +396,45 @@ func (h *colabHandler) handleRelease(ctx context.Context, args map[string]any) (
 	if leaseID == "" {
 		return nil, errors.New("lease_id is required")
 	}
+
+	claimedInLedger := false
+	prevReapAttempts := 0
+	if h.ledger != nil {
+		if rec, exists, gErr := h.ledger.GetCloudLease(ctx, leaseID); gErr == nil && exists {
+			if rec.Status == remoterun.CloudLeaseStatusReleased {
+				return map[string]any{
+					"ok":             true,
+					"lease_id":       leaseID,
+					"released":       false,
+					"skipped_reason": "already_released",
+				}, nil
+			}
+			claimed, cErr := h.ledger.ClaimCloudLeaseForReap(ctx, leaseID, h.now().UTC())
+			if cErr != nil {
+				return nil, fmt.Errorf("claim cloud lease %q for release failed: %w", leaseID, cErr)
+			}
+			if !claimed {
+				return map[string]any{
+					"ok":             true,
+					"lease_id":       leaseID,
+					"released":       false,
+					"skipped_reason": "reap_in_progress",
+				}, nil
+			}
+			claimedInLedger = true
+			prevReapAttempts = rec.ReapAttempts
+		}
+	}
+
 	res, err := b.ReleaseColabLease(ctx, leaseID)
 	if err != nil {
+		if claimedInLedger {
+			_ = h.ledger.MarkCloudLeaseStatus(ctx, leaseID, remoterun.CloudLeaseStatusReapFailed, truncateOutput(strings.TrimSpace(err.Error()), 512), prevReapAttempts+1)
+		}
 		return nil, err
 	}
 	if h.ledger != nil {
-		_ = h.ledger.MarkCloudLeaseStatus(ctx, leaseID, remoterun.CloudLeaseStatusReleased, "", 0)
+		_ = h.ledger.MarkCloudLeaseStatus(ctx, leaseID, remoterun.CloudLeaseStatusReleased, "", prevReapAttempts)
 	}
 	return res, nil
 }

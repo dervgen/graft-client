@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -228,7 +229,7 @@ func TestColabExecRejectsInvalidPythonEnv(t *testing.T) {
 		Registry:     reg,
 		RemoteRunner: &fakeRemoteRunner{},
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPColab: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPColab: true},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -119,7 +120,7 @@ func TestExecutorParallelSessionIsolationAndIdempotentFork(t *testing.T) {
 		Forker:     forker,
 		LeaseStore: leaseStore,
 		MaxMode:    workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork: true,
 		},
 	})
@@ -155,7 +156,7 @@ func TestExecutorParallelSessionIsolationAndIdempotentFork(t *testing.T) {
 
 	// Forking an incompatible repo without force_new=true returns E_SESSION_MISMATCH.
 	resAConflict := execSvc.Execute(ctxA, "fork_workspace", map[string]any{"repo": "other", "purpose": "wrong repo"}, workspace.ModeExec)
-	if !resAConflict.IsError || resAConflict.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !resAConflict.IsError || resAConflict.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH on incompatible repo fork, got %+v", resAConflict)
 	}
 
@@ -184,7 +185,7 @@ func TestExecutorParallelSessionIsolationAndIdempotentFork(t *testing.T) {
 		"path":         "a.txt",
 		"edits":        []any{map[string]any{"old_text": "hello", "new_text": "hijacked"}},
 	}, workspace.ModeExec)
-	if !crossEdit.IsError || crossEdit.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !crossEdit.IsError || crossEdit.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH for cross-session edit, got %+v", crossEdit)
 	}
 
@@ -258,11 +259,11 @@ func TestTaskOwnerIsolationBlocksCrossSessionRemoteAndLocalAccess(t *testing.T) 
 
 	// Session B calling task_status or task_cancel with empty workspace_id must be denied!
 	statusB := execSvc.Execute(ctxB, "task_status", map[string]any{"task_id": remoteTask.id}, workspace.ModeExec)
-	if !statusB.IsError || statusB.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !statusB.IsError || statusB.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH on cross-session remote task_status, got %+v", statusB)
 	}
 	cancelB := execSvc.Execute(ctxB, "task_cancel", map[string]any{"task_id": remoteTask.id}, workspace.ModeExec)
-	if !cancelB.IsError || cancelB.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !cancelB.IsError || cancelB.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH on cross-session remote task_cancel, got %+v", cancelB)
 	}
 
@@ -307,7 +308,7 @@ func TestForkWorkspaceConcurrentSameOwnerSingleflight(t *testing.T) {
 		Forker:     forker,
 		LeaseStore: leaseStore,
 		MaxMode:    workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork: true,
 		},
 	})
@@ -379,7 +380,7 @@ func TestStrictLeaseHandleProtectsStatelessWorkspaces(t *testing.T) {
 		Forker:     forker,
 		LeaseStore: leaseStore,
 		MaxMode:    workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork: true,
 		},
 	})
@@ -443,7 +444,7 @@ func TestStrictLeaseHandleProtectsStatelessWorkspaces(t *testing.T) {
 			args["lease_handle"] = tc.handle
 		}
 		res := execSvc.Execute(context.Background(), "edit_file", args, workspace.ModeExec)
-		if !res.IsError || res.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 			t.Fatalf("%s handle: expected E_SESSION_MISMATCH, got %+v", tc.name, res)
 		}
 	}
@@ -466,7 +467,7 @@ func TestStrictLeaseHandleProtectsStatelessWorkspaces(t *testing.T) {
 	}
 	close(task.done)
 	badPoll := execSvc.Execute(context.Background(), "task_status", map[string]any{"workspace_id": wsID, "task_id": task.id}, workspace.ModeExec)
-	if !badPoll.IsError || badPoll.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !badPoll.IsError || badPoll.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH on task_status without lease_handle, got %+v", badPoll)
 	}
 	okPoll := execSvc.Execute(context.Background(), "task_status", map[string]any{"workspace_id": wsID, "task_id": task.id, "lease_handle": handle}, workspace.ModeExec)
@@ -474,7 +475,7 @@ func TestStrictLeaseHandleProtectsStatelessWorkspaces(t *testing.T) {
 		t.Fatalf("expected task_status with valid lease_handle to succeed, got %s", okPoll.Text)
 	}
 	badKill := execSvc.Execute(context.Background(), "task_cancel", map[string]any{"workspace_id": wsID, "task_id": task.id, "lease_handle": "wlh_bad"}, workspace.ModeExec)
-	if !badKill.IsError || badKill.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !badKill.IsError || badKill.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH on task_cancel with wrong lease_handle, got %+v", badKill)
 	}
 	okKill := execSvc.Execute(context.Background(), "task_cancel", map[string]any{"workspace_id": wsID, "task_id": task.id, "lease_handle": handle}, workspace.ModeExec)
@@ -517,7 +518,7 @@ func TestLeaseMixedSessionAndClientIDLockAndReuse(t *testing.T) {
 		Forker:     forker,
 		LeaseStore: leaseStore,
 		MaxMode:    workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork: true,
 		},
 	})
@@ -572,7 +573,7 @@ func TestStrictLeaseRejectsSilentDowngradeAndCleansOrphanOnBindFailure(t *testin
 		Forker:     forker,
 		LeaseStore: leaseStore,
 		MaxMode:    workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork: true,
 		},
 	})
@@ -588,7 +589,7 @@ func TestStrictLeaseRejectsSilentDowngradeAndCleansOrphanOnBindFailure(t *testin
 	}
 	// Requesting strict_lease=true without force_new=true must NOT silently reuse a non-strict workspace.
 	upgrade := execSvc.Execute(ctx, "fork_workspace", map[string]any{"repo": "demo", "purpose": "upgrade", "strict_lease": true}, workspace.ModeExec)
-	if !upgrade.IsError || upgrade.Telemetry.ErrorCode != ErrCodeSessionMismatch {
+	if !upgrade.IsError || upgrade.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
 		t.Fatalf("expected E_SESSION_MISMATCH rejecting silent strict_lease downgrade, got %+v", upgrade)
 	}
 
@@ -609,7 +610,7 @@ func TestStrictLeaseRejectsSilentDowngradeAndCleansOrphanOnBindFailure(t *testin
 		"purpose":      "orphan-check",
 		"strict_lease": true,
 	}, workspace.ModeExec)
-	if !res.IsError || res.Telemetry.ErrorCode != ErrCodeInternal {
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeInternal {
 		t.Fatalf("expected E_INTERNAL when strict lease Bind fails, got %+v", res)
 	}
 	if _, err := reg.Get("ws_sess_2"); err == nil {

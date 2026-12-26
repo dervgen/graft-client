@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -65,10 +66,10 @@ func (f *fakeGitHubBridge) PostPRComment(_ context.Context, req GitHubPostPRComm
 }
 
 func TestGitHubCatalogAndToolGuards(t *testing.T) {
-	if got := len(DefaultCatalog()); got != 28 {
+	if got := len(toolspec.DefaultCatalog()); got != 28 {
 		t.Fatalf("DefaultCatalog() len = %d, want 28", got)
 	}
-	full := CatalogWithCapabilityOptions(CapabilityPolicy{
+	full := toolspec.CatalogWithCapabilityOptions(toolspec.CapabilityPolicy{
 		AllowMCPGitHub: true,
 	})
 	if len(full) != 42 {
@@ -125,14 +126,14 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 	disabledExec, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPGitHub: false},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPGitHub: false},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer disabledExec.Close()
 	disRes := disabledExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "example-org/sample-repo"}, workspace.ModeExec)
-	if !disRes.IsError || disRes.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	if !disRes.IsError || disRes.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool when AllowMCPGitHub=false, got %+v", disRes)
 	}
 
@@ -224,7 +225,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 	execSvc, err := NewExecutor(ExecutorConfig{
 		Registry:     reg,
 		MaxMode:      workspace.ModeExec,
-		Capabilities: CapabilityPolicy{AllowMCPGitHub: true},
+		Capabilities: toolspec.CapabilityPolicy{AllowMCPGitHub: true},
 		GitHub:       bridge,
 	})
 	if err != nil {
@@ -237,7 +238,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"repo_url": "example-org/sample-repo",
 		"mode":     "exec",
 	}, workspace.ModeRead)
-	if !escRes.IsError || escRes.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !escRes.IsError || escRes.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected ErrCodeModeDenied on mode escalation, got %+v", escRes)
 	}
 
@@ -263,7 +264,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"workspace_id": "wt_base_imm",
 		"title":        "feat: blocked",
 	}, workspace.ModeExec)
-	if !immRes.IsError || immRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	if !immRes.IsError || immRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected ErrCodeBaselineImmutable on baseline submit_pr, got %+v", immRes)
 	}
 
@@ -271,7 +272,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"workspace_id": "ws_ro",
 		"title":        "feat: blocked",
 	}, workspace.ModeExec)
-	if !roSubmitRes.IsError || roSubmitRes.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if !roSubmitRes.IsError || roSubmitRes.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected ErrCodeModeDenied on read-only submit_pr, got %+v", roSubmitRes)
 	}
 
@@ -280,7 +281,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"title":        "feat: protected",
 		"branch":       "main",
 	}, workspace.ModeExec)
-	if !protRes.IsError || protRes.Telemetry.ErrorCode != ErrCodeProtectedBranch {
+	if !protRes.IsError || protRes.Telemetry.ErrorCode != toolspec.ErrCodeProtectedBranch {
 		t.Fatalf("expected ErrCodeProtectedBranch, got %+v", protRes)
 	}
 
@@ -299,7 +300,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"confirm":      true,
 		"pull_number":  42,
 	}, workspace.ModeExec)
-	if !immMergeRes.IsError || immMergeRes.Telemetry.ErrorCode != ErrCodeBaselineImmutable || bridge.mergeCalls != 0 {
+	if !immMergeRes.IsError || immMergeRes.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable || bridge.mergeCalls != 0 {
 		t.Fatalf("expected ErrCodeBaselineImmutable on immutable github_merge_pr, got mergeCalls=%d res=%+v", bridge.mergeCalls, immMergeRes)
 	}
 
@@ -309,7 +310,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"confirm":      true,
 		"pull_number":  42,
 	}, workspace.ModeExec)
-	if !roMergeRes.IsError || roMergeRes.Telemetry.ErrorCode != ErrCodeModeDenied || bridge.mergeCalls != 0 {
+	if !roMergeRes.IsError || roMergeRes.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied || bridge.mergeCalls != 0 {
 		t.Fatalf("expected ErrCodeModeDenied on read-only github_merge_pr, got mergeCalls=%d res=%+v", bridge.mergeCalls, roMergeRes)
 	}
 
@@ -318,7 +319,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"sha":          "not-a-sha",
 		"confirm":      true,
 	}, workspace.ModeExec)
-	if !badSHARes.IsError || badSHARes.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if !badSHARes.IsError || badSHARes.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected ErrCodeInvalidParams for invalid sha, got %+v", badSHARes)
 	}
 
@@ -327,7 +328,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"sha":          headSHA,
 		"confirm":      false,
 	}, workspace.ModeExec)
-	if !unconfirmedRes.IsError || unconfirmedRes.Telemetry.ErrorCode != ErrCodeConfirmRequired || bridge.mergeCalls != 0 {
+	if !unconfirmedRes.IsError || unconfirmedRes.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired || bridge.mergeCalls != 0 {
 		t.Fatalf("expected ErrCodeConfirmRequired with 0 bridge merge calls, got mergeCalls=%d res=%+v", bridge.mergeCalls, unconfirmedRes)
 	}
 
@@ -346,7 +347,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"workspace_id": "wt_base_imm",
 		"action":       "start",
 	}, workspace.ModeExec)
-	if !immRebase.IsError || immRebase.Telemetry.ErrorCode != ErrCodeBaselineImmutable || bridge.rebaseCalls != 0 {
+	if !immRebase.IsError || immRebase.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable || bridge.rebaseCalls != 0 {
 		t.Fatalf("expected ErrCodeBaselineImmutable on immutable github_rebase, got calls=%d res=%+v", bridge.rebaseCalls, immRebase)
 	}
 
@@ -354,7 +355,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"workspace_id": "ws_ro",
 		"action":       "start",
 	}, workspace.ModeExec)
-	if !roRebase.IsError || roRebase.Telemetry.ErrorCode != ErrCodeModeDenied || bridge.rebaseCalls != 0 {
+	if !roRebase.IsError || roRebase.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied || bridge.rebaseCalls != 0 {
 		t.Fatalf("expected ErrCodeModeDenied on read-only github_rebase, got calls=%d res=%+v", bridge.rebaseCalls, roRebase)
 	}
 
@@ -363,7 +364,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"action":       "start",
 		"onto":         "--exec=touch /tmp/pwn",
 	}, workspace.ModeExec)
-	if !badOnto.IsError || badOnto.Telemetry.ErrorCode != ErrCodeInvalidParams || bridge.rebaseCalls != 0 {
+	if !badOnto.IsError || badOnto.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams || bridge.rebaseCalls != 0 {
 		t.Fatalf("expected ErrCodeInvalidParams for flag-like onto, got %+v", badOnto)
 	}
 
@@ -372,7 +373,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"action":       "start",
 		"onto":         "origin/conflict",
 	}, workspace.ModeExec)
-	if !conflictRes.IsError || conflictRes.Telemetry.ErrorCode != ErrCodeRebaseConflict || !strings.Contains(conflictRes.Text, "pkg/calc.go") {
+	if !conflictRes.IsError || conflictRes.Telemetry.ErrorCode != toolspec.ErrCodeRebaseConflict || !strings.Contains(conflictRes.Text, "pkg/calc.go") {
 		t.Fatalf("expected ErrCodeRebaseConflict structured JSON error, got %+v", conflictRes)
 	}
 
@@ -380,7 +381,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"workspace_id": "ws_wr",
 		"action":       "continue",
 	}, workspace.ModeExec)
-	if !unresolvedRes.IsError || unresolvedRes.Telemetry.ErrorCode != ErrCodeConflictUnresolved {
+	if !unresolvedRes.IsError || unresolvedRes.Telemetry.ErrorCode != toolspec.ErrCodeConflictUnresolved {
 		t.Fatalf("expected ErrCodeConflictUnresolved, got %+v", unresolvedRes)
 	}
 
@@ -389,7 +390,7 @@ func TestGitHubCatalogAndToolGuards(t *testing.T) {
 		"action":       "start",
 		"onto":         "origin/main",
 	}, workspace.ModeExec)
-	if cleanRebase.IsError || cleanRebase.Telemetry.ErrorCode != ErrCodeOK || !strings.Contains(cleanRebase.Text, `"status": "clean"`) {
+	if cleanRebase.IsError || cleanRebase.Telemetry.ErrorCode != toolspec.ErrCodeOK || !strings.Contains(cleanRebase.Text, `"status": "clean"`) {
 		t.Fatalf("clean github_rebase failed: %+v", cleanRebase)
 	}
 }
@@ -410,7 +411,7 @@ func TestGitHubReadWriteCapabilitySplit(t *testing.T) {
 	roExec, err := NewExecutor(ExecutorConfig{
 		Registry: reg,
 		MaxMode:  workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPGitHub:      true,
 			AllowMCPGitHubWrite: &boolFalse,
 		},
@@ -426,17 +427,17 @@ func TestGitHubReadWriteCapabilitySplit(t *testing.T) {
 	}
 	if res := roExec.Execute(context.Background(), "github_submit_pr", map[string]any{
 		"workspace_id": "ws_wr", "title": "feat: blocked",
-	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool for disabled write tool github_submit_pr, got %+v", res)
 	}
 	if res := roExec.Execute(context.Background(), "github_merge_pr", map[string]any{
 		"workspace_id": "ws_wr", "sha": strings.Repeat("b", 40), "confirm": true,
-	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool for disabled write tool github_merge_pr, got %+v", res)
 	}
 	if res := roExec.Execute(context.Background(), "github_rebase", map[string]any{
 		"workspace_id": "ws_wr", "action": "start",
-	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	}, workspace.ModeExec); !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool for disabled write tool github_rebase, got %+v", res)
 	}
 
@@ -444,7 +445,7 @@ func TestGitHubReadWriteCapabilitySplit(t *testing.T) {
 	woExec, err := NewExecutor(ExecutorConfig{
 		Registry: reg,
 		MaxMode:  workspace.ModeExec,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPGitHub:      false,
 			AllowMCPGitHubWrite: &boolTrue,
 		},
@@ -455,7 +456,7 @@ func TestGitHubReadWriteCapabilitySplit(t *testing.T) {
 	}
 	defer woExec.Close()
 
-	if res := woExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "example-org/sample-repo"}, workspace.ModeRead); !res.IsError || res.Telemetry.ErrorCode != ErrCodeUnknownTool {
+	if res := woExec.Execute(context.Background(), "github_clone", map[string]any{"repo_url": "example-org/sample-repo"}, workspace.ModeRead); !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
 		t.Fatalf("expected ErrCodeUnknownTool for disabled read tool github_clone, got %+v", res)
 	}
 	if res := woExec.Execute(context.Background(), "github_submit_pr", map[string]any{

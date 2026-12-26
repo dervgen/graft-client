@@ -343,9 +343,7 @@ func (s *Supervisor) RestartWorker() {
 	s.status.BackoffUntilMS = 0
 	cmd := s.activeCmd
 	s.mu.Unlock()
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	killWorkerProcessGroup(cmd)
 	select {
 	case s.restartC <- struct{}{}:
 	default:
@@ -723,9 +721,7 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 				elapsed := s.now().Sub(time.Unix(0, lastPong.Load()))
 				if elapsed >= s.cfg.HangTimeout {
 					hungFlag.Store(true)
-					if cmd.Process != nil {
-						_ = cmd.Process.Kill()
-					}
+					killWorkerProcessGroup(cmd)
 					return
 				}
 			}

@@ -14,6 +14,7 @@ import (
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -159,6 +160,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		DataDir:    cfg.DataDir,
 		TrustStore: actionTrustStore,
 		Activity:   opts.Activity,
+		Registry:   reg,
 	}
 
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
@@ -205,7 +207,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 				Content:   gr.Content,
 			}
 		},
-		Capabilities: tools.CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPFork:        bridges.EffectiveCaps.AllowFork,
 			AllowMCPGitHub:      allowAnyGit,
 			AllowMCPGitHubRead:  ghRead,
@@ -394,7 +396,7 @@ func buildCloudReadinessFn(cfg Config, cloudStore *remoterun.SQLiteCloudLeaseSto
 	return func(ctx context.Context) map[string]any {
 		var gcpActive, colabActive int
 		if cloudStore != nil {
-			if leases, err := cloudStore.ListActiveCloudLeases(ctx); err == nil {
+			if leases, err := cloudStore.ListActiveCloudLeases(ctx, time.Now().UTC()); err == nil {
 				for _, l := range leases {
 					if l.Status != remoterun.CloudLeaseStatusActive {
 						continue

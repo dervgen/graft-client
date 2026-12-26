@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -125,7 +126,7 @@ func TestWave5P01RepoScriptArgsSchemaDriftRejected(t *testing.T) {
 		"params":       map[string]any{"env": "prod"},
 		"dry_run":      true,
 	}, workspace.ModeExec)
-	if !driftRes.IsError || driftRes.Telemetry.ErrorCode != ErrCodeActionHashMismatch {
+	if !driftRes.IsError || driftRes.Telemetry.ErrorCode != toolspec.ErrCodeActionHashMismatch {
 		t.Fatalf("P0-1 expected E_ACTION_HASH_MISMATCH on args_schema drift, got %+v", driftRes)
 	}
 
@@ -208,7 +209,7 @@ func TestWave5P14WindowsShimAndRunCacheHardening(t *testing.T) {
 			Interpreter: "",
 		},
 	}, map[string]any{}, true, false, false, false, 30)
-	if !shimRes.IsError || shimRes.Telemetry.ErrorCode != ErrCodeActionParamInvalid {
+	if !shimRes.IsError || shimRes.Telemetry.ErrorCode != toolspec.ErrCodeActionParamInvalid {
 		t.Fatalf("P1-4 expected E_ACTION_PARAM_INVALID for direct .bat script, got %+v", shimRes)
 	}
 

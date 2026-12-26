@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -53,19 +54,19 @@ func TestGitManageGuardrailsAndWorkflow(t *testing.T) {
 	defer ex.Close()
 
 	// Immutable baseline refused.
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_base", "action": "branch_create", "branch": "feat/x"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeBaselineImmutable {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_base", "action": "branch_create", "branch": "feat/x"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeBaselineImmutable {
 		t.Fatalf("expected E_BASELINE_IMMUTABLE, got %+v", r)
 	}
 	// Protected branch delete refused.
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "branch_delete", "branch": "main"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeProtectedBranch {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "branch_delete", "branch": "main"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeProtectedBranch {
 		t.Fatalf("expected E_PROTECTED_BRANCH, got %+v", r)
 	}
 	// Force delete without confirm refused.
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "branch_delete", "branch": "feat/tmp", "force": true}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "branch_delete", "branch": "feat/tmp", "force": true}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on force delete, got %+v", r)
 	}
 	// Hard reset without confirm refused.
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "reset", "mode": "hard"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "reset", "mode": "hard"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on reset --hard, got %+v", r)
 	}
 	// Create feature branch, stage sensitive path rejected, stage normal file + commit + tag + list.
@@ -75,10 +76,10 @@ func TestGitManageGuardrailsAndWorkflow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{".env"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeSensitivePath {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{".env"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeSensitivePath {
 		t.Fatalf("expected E_SENSITIVE_PATH for .env, got %+v", r)
 	}
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{"."}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeSensitivePath {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{"."}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeSensitivePath {
 		t.Fatalf("expected E_SENSITIVE_PATH for staging dot with untracked .env, got %+v", r)
 	}
 	_ = os.Remove(filepath.Join(repoDir, ".env"))
@@ -89,7 +90,7 @@ func TestGitManageGuardrailsAndWorkflow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "sub", "id_rsa"), []byte("KEY\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{"sub"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeSensitivePath {
+	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_gm", "action": "stage", "paths": []any{"sub"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeSensitivePath {
 		t.Fatalf("expected E_SENSITIVE_PATH for staging dir containing id_rsa, got %+v", r)
 	}
 	_ = os.RemoveAll(filepath.Join(repoDir, "sub"))
@@ -134,15 +135,15 @@ func TestPackagePublishGuardrailsAndPreflight(t *testing.T) {
 	defer ex.Close()
 
 	// Publish without confirm rejected.
-	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "go", "action": "publish", "version": "v1.0.0"}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "go", "action": "publish", "version": "v1.0.0"}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED, got %+v", r)
 	}
 	// Unsafe registry_url rejected.
-	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "npm", "action": "preflight", "registry_url": "https://user:pass@registry.example.com"}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodeInvalidParams {
+	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "npm", "action": "preflight", "registry_url": "https://user:pass@registry.example.com"}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected E_INVALID_PARAMS for userinfo registry_url, got %+v", r)
 	}
 	// Missing manifest rejected.
-	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "crates", "action": "preflight"}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodePreflightFailed {
+	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "crates", "action": "preflight"}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodePreflightFailed {
 		t.Fatalf("expected E_PREFLIGHT_FAILED for missing Cargo.toml, got %+v", r)
 	}
 	// Go preflight succeeds and reports git_clean=false (uncommitted go.mod).
@@ -160,7 +161,7 @@ func TestPackagePublishGuardrailsAndPreflight(t *testing.T) {
 	if r := ex.Execute(ctx, "git_manage", map[string]any{"workspace_id": "ws_pub", "action": "commit", "message": "manifests"}, workspace.ModeExec); r.IsError {
 		t.Fatalf("commit manifests failed: %s", r.Text)
 	}
-	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "bcr", "action": "publish", "version": "0.1.0", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodePublishDenied {
+	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "bcr", "action": "publish", "version": "0.1.0", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodePublishDenied {
 		t.Fatalf("expected E_PUBLISH_DENIED for bcr publish, got %+v", r)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"demo","version":"1.0.0"}`), 0o644); err != nil {
@@ -173,7 +174,7 @@ func TestPackagePublishGuardrailsAndPreflight(t *testing.T) {
 		t.Fatalf("commit package.json failed: %s", r.Text)
 	}
 	t.Setenv("NPM_TOKEN", "")
-	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "npm", "action": "publish", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != ErrCodePublishDenied {
+	if r := ex.Execute(ctx, "package_publish", map[string]any{"workspace_id": "ws_pub", "ecosystem": "npm", "action": "publish", "confirm": true}, workspace.ModeExec); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodePublishDenied {
 		t.Fatalf("expected E_PUBLISH_DENIED when NPM_TOKEN empty, got %+v", r)
 	}
 	// Verify cleanPublishEnv strips unrelated host secrets.
@@ -255,7 +256,7 @@ func TestDevEnvAndGitHubRFC0027DispatchAndConfirmGates(t *testing.T) {
 		MaxMode:  workspace.ModeExec,
 		DevEnv:   de,
 		GitHub:   gh,
-		Capabilities: CapabilityPolicy{
+		Capabilities: toolspec.CapabilityPolicy{
 			AllowMCPInitEnv: true,
 			AllowMCPGitHub:  true,
 		},
@@ -269,10 +270,10 @@ func TestDevEnvAndGitHubRFC0027DispatchAndConfirmGates(t *testing.T) {
 	if r := ex.Execute(ctx, "dev_env", map[string]any{"action": "list_catalog"}, workspace.ModeRead); r.IsError || !strings.Contains(r.Text, "cpp-clang-llvm") {
 		t.Fatalf("dev_env list_catalog unexpected: %+v", r)
 	}
-	if r := ex.Execute(ctx, "dev_env", map[string]any{"action": "proxy_set", "https_proxy": "https://proxy.example.com"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "dev_env", map[string]any{"action": "proxy_set", "https_proxy": "https://proxy.example.com"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on proxy_set, got %+v", r)
 	}
-	if r := ex.Execute(ctx, "dev_env", map[string]any{"action": "install", "toolchains": []any{"go"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeModeDenied {
+	if r := ex.Execute(ctx, "dev_env", map[string]any{"action": "install", "toolchains": []any{"go"}}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeModeDenied {
 		t.Fatalf("expected E_MODE_DENIED on install in write mode, got %+v", r)
 	}
 	if r := ex.Execute(ctx, "dev_env", map[string]any{"action": "doctor"}, workspace.ModeRead); r.IsError || de.lastReq.Action != "doctor" {
@@ -280,7 +281,7 @@ func TestDevEnvAndGitHubRFC0027DispatchAndConfirmGates(t *testing.T) {
 	}
 
 	// GitHub Tier C confirm gates.
-	if r := ex.Execute(ctx, "github_actions", map[string]any{"action": "dispatch_workflow", "workflow": "ci.yml", "ref": "main"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "github_actions", map[string]any{"action": "dispatch_workflow", "workflow": "ci.yml", "ref": "main"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on dispatch_workflow, got %+v", r)
 	}
 	if r := ex.Execute(ctx, "github_actions", map[string]any{"action": "list_runs", "repo_url": "dervgen/app"}, workspace.ModeRead); r.IsError || gh.lastAction != "list_runs" {
@@ -289,13 +290,13 @@ func TestDevEnvAndGitHubRFC0027DispatchAndConfirmGates(t *testing.T) {
 	if r := ex.Execute(ctx, "github_search", map[string]any{"scope": "prs", "query": "rfc0027"}, workspace.ModeRead); r.IsError {
 		t.Fatalf("github_search failed: %s", r.Text)
 	}
-	if r := ex.Execute(ctx, "github_issue_manage", map[string]any{"action": "close", "issue_number": 5}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "github_issue_manage", map[string]any{"action": "close", "issue_number": 5}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on issue close, got %+v", r)
 	}
-	if r := ex.Execute(ctx, "github_pr_manage", map[string]any{"workspace_id": "ws_wf", "action": "close", "pull_number": 9}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "github_pr_manage", map[string]any{"workspace_id": "ws_wf", "action": "close", "pull_number": 9}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on pr close, got %+v", r)
 	}
-	if r := ex.Execute(ctx, "github_pr_review", map[string]any{"workspace_id": "ws_wf", "action": "submit_review", "pull_number": 9, "event": "APPROVE"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "github_pr_review", map[string]any{"workspace_id": "ws_wf", "action": "submit_review", "pull_number": 9, "event": "APPROVE"}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on PR APPROVE, got %+v", r)
 	}
 	if r := ex.Execute(ctx, "github_pr_review", map[string]any{
@@ -307,7 +308,7 @@ func TestDevEnvAndGitHubRFC0027DispatchAndConfirmGates(t *testing.T) {
 	}, workspace.ModeWrite); r.IsError || len(gh.lastReview.Comments) != 1 {
 		t.Fatalf("github_pr_review submit_review unexpected: %+v", r)
 	}
-	if r := ex.Execute(ctx, "github_release", map[string]any{"action": "publish", "release_id": 42}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if r := ex.Execute(ctx, "github_release", map[string]any{"action": "publish", "release_id": 42}, workspace.ModeWrite); !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("expected E_CONFIRM_REQUIRED on release publish, got %+v", r)
 	}
 	if r := ex.Execute(ctx, "github_release", map[string]any{"action": "list", "repo_url": "dervgen/app"}, workspace.ModeWrite); r.IsError || gh.lastRelease.Action != "list" {

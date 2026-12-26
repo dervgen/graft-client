@@ -877,7 +877,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 					w := (effCaps.AllowGitHub && effCaps.AllowGitHubWrite) || (effCaps.AllowGitLab && effCaps.AllowGitLabWrite)
 					ghRead, ghWrite = &r, &w
 				}
-				capPol := tools.CapabilityPolicy{
+				capPol := toolspec.CapabilityPolicy{
 					AllowMCPFork:        effCaps.AllowFork,
 					AllowMCPGitHub:      allowAnyGit,
 					AllowMCPGitHubRead:  ghRead,

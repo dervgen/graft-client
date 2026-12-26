@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 	"github.com/dervgen/solum/core/netguard"
@@ -107,7 +108,7 @@ func (e *Executor) execControlledGoModDownload(
 ) CallResult {
 	cfgSnap := e.cfgSnapshot()
 	if ceiling < workspace.ModeExec || cfgSnap.MaxMode < workspace.ModeExec || ws.Mode < workspace.ModeExec {
-		return errorResultWithCode(ErrCodeModeDenied, "manage_deps(ecosystem=go, offline=false) requires exec mode")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "manage_deps(ecosystem=go, offline=false) requires exec mode")
 	}
 	profiles := cfgSnap.CommandProfiles
 	if profiles == nil {
@@ -118,7 +119,7 @@ func (e *Executor) execControlledGoModDownload(
 	}
 	if len(cfgSnap.AllowedCommands) > 0 {
 		if err := validateExplicitAllowedCommand(argv, cfgSnap.AllowedCommands); err != nil {
-			return errorResultWithCode(ErrCodeCmdAllowlist, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "%s", err.Error())
 		}
 	}
 
@@ -129,7 +130,7 @@ func (e *Executor) execControlledGoModDownload(
 	allowDirect := strings.EqualFold(lookupEnvTrim("GRAFT_GOPROXY_ALLOW_DIRECT"), "1") || strings.EqualFold(lookupEnvTrim("GRAFT_GOPROXY_ALLOW_DIRECT"), "true")
 	goProxy, pErr := validateControlledGoProxy(rawProxy, allowDirect)
 	if pErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", pErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", pErr.Error())
 	}
 	goSumDB := lookupEnvTrim("GOSUMDB")
 	if goSumDB == "" {
@@ -144,10 +145,10 @@ func (e *Executor) execControlledGoModDownload(
 		return errRes
 	}
 	if e.HasRunningTask(ws.ID) {
-		return errorResultWithCode(ErrCodeBusyTask, "workspace %q has an active command task", ws.ID)
+		return errorResultWithCode(toolspec.ErrCodeBusyTask, "workspace %q has an active command task", ws.ID)
 	}
 	if err := requireWorkspaceFile(wsRoot, "go.mod"); err != nil {
-		return errorResultWithCode(ErrCodePreflightFailed, "manage_deps(go, sync_locked) preflight failed: %s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodePreflightFailed, "manage_deps(go, sync_locked) preflight failed: %s", err.Error())
 	}
 
 	if cfgSnap.AcquireCacheReadLock != nil {
@@ -156,7 +157,7 @@ func (e *Executor) execControlledGoModDownload(
 	}
 	if g := strings.TrimSpace(cfgSnap.GomodCacheDir); g != "" {
 		if err := os.MkdirAll(g, 0o750); err != nil {
-			return errorResultWithCode(ErrCodeInternal, "prepare GOMODCACHE %q: %v", g, err)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "prepare GOMODCACHE %q: %v", g, err)
 		}
 	}
 
@@ -194,12 +195,12 @@ func (e *Executor) execControlledGoModDownload(
 	}
 	if runErr != nil {
 		if errors.Is(dlCtx.Err(), context.DeadlineExceeded) {
-			return errorResultWithCode(ErrCodeCmdTimeout, "controlled go mod download timed out after %ds", timeoutSec)
+			return errorResultWithCode(toolspec.ErrCodeCmdTimeout, "controlled go mod download timed out after %ds", timeoutSec)
 		}
 		payload["error"] = runErr.Error()
-		out := jsonResultWithTelemetry(payload, CallTelemetry{
-			ErrorCode: ErrCodeInternal,
-			Outcome:   outcomeForErrorCode(ErrCodeInternal),
+		out := jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
+			ErrorCode: toolspec.ErrCodeInternal,
+			Outcome:   toolspec.OutcomeForErrorCode(toolspec.ErrCodeInternal),
 			Action:    "manage_deps",
 			Engine:    "go_mod_sync",
 		})
@@ -207,7 +208,7 @@ func (e *Executor) execControlledGoModDownload(
 		return out
 	}
 	payload["ok"] = true
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action: "manage_deps",
 		Engine: "go_mod_sync",
 	})

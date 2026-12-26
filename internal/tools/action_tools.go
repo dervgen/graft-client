@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -73,6 +74,7 @@ type ActionTrustPin struct {
 	RepoKey            string                           `json:"repo_key,omitempty"`
 	WorkspaceRoot      string                           `json:"workspace_root"`
 	ActionID           string                           `json:"action_id"`
+	Category           string                           `json:"category,omitempty"`
 	ScriptRelPath      string                           `json:"script_relpath"`
 	Interpreter        string                           `json:"interpreter,omitempty"`
 	SHA256             string                           `json:"sha256"`
@@ -380,7 +382,7 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
 	catFilter := strings.ToLower(strings.TrimSpace(optionalString(args, "category", "")))
 	if catFilter != "" && !validActionCats[catFilter] {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid category %q", catFilter)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid category %q", catFilter)
 	}
 	includeUntrusted := optionalBool(args, "include_untrusted", true)
 
@@ -393,7 +395,7 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 		var err error
 		ws, err = e.cfg.Registry.Get(wsID)
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 		}
 		hasWS = true
 		repoPBs, _ = LoadRepoPlaybooks(ws.Root)
@@ -559,7 +561,7 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 			payload["cloud_readiness"] = cr
 		}
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{
 		Action: "list_actions",
 		Engine: "action_registry",
 	})

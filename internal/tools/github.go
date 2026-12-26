@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -287,7 +288,7 @@ type GitHubBridge interface {
 
 func (e *Executor) execGitHubListRepos(ctx context.Context, args map[string]any) CallResult {
 	if ghRead, _ := e.cfg.GitHubCapabilities(); !ghRead || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_list_repos is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_list_repos is disabled or host GitHub bridge is not configured")
 	}
 	limit := optionalInt(args, "limit", 50)
 	if limit < 1 {
@@ -309,7 +310,7 @@ func (e *Executor) execGitHubListRepos(ctx context.Context, args map[string]any)
 	return jsonResultWithTelemetry(map[string]any{
 		"repos": repos,
 		"count": len(repos),
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action: "list_repos",
 		Engine: "github",
 	})
@@ -317,12 +318,12 @@ func (e *Executor) execGitHubListRepos(ctx context.Context, args map[string]any)
 
 func (e *Executor) execGitHubClone(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if ghRead, _ := e.cfg.GitHubCapabilities(); !ghRead || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_clone is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_clone is disabled or host GitHub bridge is not configured")
 	}
 
 	repoURL, err := requiredString(args, "repo_url")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(optionalString(args, "kind", string(workspace.KindSession))))
@@ -330,7 +331,7 @@ func (e *Executor) execGitHubClone(ctx context.Context, args map[string]any, cei
 		kind = string(workspace.KindSession)
 	}
 	if kind != string(workspace.KindSession) && kind != string(workspace.KindBaseline) {
-		return errorResultWithCode(ErrCodeInvalidParams, "kind must be %q or %q", workspace.KindSession, workspace.KindBaseline)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "kind must be %q or %q", workspace.KindSession, workspace.KindBaseline)
 	}
 
 	mode := strings.TrimSpace(optionalString(args, "mode", string(workspace.ModeRead)))
@@ -339,10 +340,10 @@ func (e *Executor) execGitHubClone(ctx context.Context, args map[string]any, cei
 	}
 	parsedMode, parseErr := workspace.ParseMode(mode)
 	if parseErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", parseErr.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", parseErr.Error())
 	}
 	if !ceiling.Allows(parsedMode) {
-		return errorResultWithCode(ErrCodeModeDenied, "permission denied: requested mode %q exceeds caller/server ceiling %q", parsedMode, ceiling)
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: requested mode %q exceeds caller/server ceiling %q", parsedMode, ceiling)
 	}
 
 	purpose := strings.TrimSpace(optionalString(args, "purpose", ""))
@@ -391,8 +392,8 @@ func (e *Executor) execGitHubClone(ctx context.Context, args map[string]any, cei
 		clonePayload["console_url"] = u
 	}
 
-	return jsonResultWithTelemetry(clonePayload, CallTelemetry{
-		Workspace: WorkspaceSnapshot{
+	return jsonResultWithTelemetry(clonePayload, toolspec.CallTelemetry{
+		Workspace: toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,
 			Repo:          ws.Repo,
 			Branch:        ws.Branch,
@@ -407,12 +408,12 @@ func (e *Executor) execGitHubClone(ctx context.Context, args map[string]any, cei
 
 func (e *Executor) execGitHubPRStatus(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	if ghRead, _ := e.cfg.GitHubCapabilities(); !ghRead || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_pr_status is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_pr_status is disabled or host GitHub bridge is not configured")
 	}
 
 	pullNumber := optionalInt(args, "pull_number", 0)
 	if pullNumber < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "pull_number must be positive when specified")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "pull_number must be positive when specified")
 	}
 
 	pr, updatedWS, err := e.cfg.GitHub.PRStatus(ctx, GitHubPRStatusRequest{
@@ -432,7 +433,7 @@ func (e *Executor) execGitHubPRStatus(ctx context.Context, ws workspace.Workspac
 		"workspace_id": updatedWS.ID,
 		"branch":       updatedWS.Branch,
 		"pr":           pr,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action: "pr_status",
 		Engine: "github",
 	})
@@ -440,18 +441,18 @@ func (e *Executor) execGitHubPRStatus(ctx context.Context, ws workspace.Workspac
 
 func (e *Executor) execGitHubIssue(ctx context.Context, args map[string]any) CallResult {
 	if ghRead, _ := e.cfg.GitHubCapabilities(); !ghRead || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_issue is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_issue is disabled or host GitHub bridge is not configured")
 	}
 
 	wsID := strings.TrimSpace(optionalString(args, "workspace_id", ""))
 	if wsID != "" {
 		if err := workspace.ValidateID(wsID); err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
 	}
 	issueNumber := optionalInt(args, "issue_number", 0)
 	if issueNumber < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "issue_number must be positive when specified")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "issue_number must be positive when specified")
 	}
 
 	res, err := e.cfg.GitHub.Issues(ctx, GitHubIssuesRequest{
@@ -471,7 +472,7 @@ func (e *Executor) execGitHubIssue(ctx context.Context, args map[string]any) Cal
 	if issueNumber > 0 {
 		action = "get_issue"
 	}
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: action,
 		Engine: "github",
 	})
@@ -479,23 +480,23 @@ func (e *Executor) execGitHubIssue(ctx context.Context, args map[string]any) Cal
 
 func (e *Executor) execGitHubPRComment(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	if _, ghWrite := e.cfg.GitHubCapabilities(); !ghWrite || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_pr_comment is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_pr_comment is disabled or host GitHub bridge is not configured")
 	}
 
 	body, err := requiredString(args, "body")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if len(body) > 16<<10 {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"body\" exceeds 16384 byte limit")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"body\" exceeds 16384 byte limit")
 	}
 	pullNumber := optionalInt(args, "pull_number", 0)
 	if pullNumber < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "pull_number must be positive when specified")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "pull_number must be positive when specified")
 	}
 	inReplyTo := optionalInt(args, "in_reply_to", 0)
 	if inReplyTo < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "in_reply_to must be positive when specified")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "in_reply_to must be positive when specified")
 	}
 
 	res, err := e.cfg.GitHub.PostPRComment(ctx, GitHubPostPRCommentRequest{
@@ -510,7 +511,7 @@ func (e *Executor) execGitHubPRComment(ctx context.Context, ws workspace.Workspa
 		return errorResultWithCode(classifyGitHubError(err), "%s", err.Error())
 	}
 
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "pr_comment",
 		Engine: "github",
 	})
@@ -518,15 +519,15 @@ func (e *Executor) execGitHubPRComment(ctx context.Context, ws workspace.Workspa
 
 func (e *Executor) execGitHubSubmitPR(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	if optionalBool(args, "preflight_only", false) {
-		return errorResultWithCode(ErrCodeInvalidParams, "preflight_only=true must be handled by the MCP preflight layer and will not submit a PR")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "preflight_only=true must be handled by the MCP preflight layer and will not submit a PR")
 	}
 	if _, ghWrite := e.cfg.GitHubCapabilities(); !ghWrite || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_submit_pr is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_submit_pr is disabled or host GitHub bridge is not configured")
 	}
 
 	title, err := requiredString(args, "title")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	res, err := e.cfg.GitHub.SubmitPR(ctx, GitHubSubmitPRRequest{
@@ -548,7 +549,7 @@ func (e *Executor) execGitHubSubmitPR(ctx context.Context, ws workspace.Workspac
 		res.ConsoleURL = u
 	}
 
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "submit_pr",
 		Engine: "github",
 	})
@@ -556,21 +557,21 @@ func (e *Executor) execGitHubSubmitPR(ctx context.Context, ws workspace.Workspac
 
 func (e *Executor) execGitHubMergePR(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	if _, ghWrite := e.cfg.GitHubCapabilities(); !ghWrite || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_merge_pr is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_merge_pr is disabled or host GitHub bridge is not configured")
 	}
 
 	sha, err := requiredString(args, "sha")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	sha = strings.TrimSpace(sha)
 	if !githubSHARe.MatchString(sha) {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"sha\" must be a valid 40- or 64-character hex commit SHA from github_pr_status")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"sha\" must be a valid 40- or 64-character hex commit SHA from github_pr_status")
 	}
 
 	confirm := optionalBool(args, "confirm", false)
 	if !confirm && RequireConfirmOrWarn(ctx, "github_merge_pr (sha="+sha+")") {
-		return errorResultWithCode(ErrCodeConfirmRequired,
+		return errorResultWithCode(toolspec.ErrCodeConfirmRequired,
 			"explicit user confirmation required: present PR details, checks_summary, merge_method, and head_sha=%q to the user, then re-invoke github_merge_pr with confirm=true only after the user explicitly confirms",
 			sha,
 		)
@@ -578,7 +579,7 @@ func (e *Executor) execGitHubMergePR(ctx context.Context, ws workspace.Workspace
 
 	pullNumber := optionalInt(args, "pull_number", 0)
 	if pullNumber < 0 {
-		return errorResultWithCode(ErrCodeInvalidParams, "pull_number must be positive when specified")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "pull_number must be positive when specified")
 	}
 
 	res, err := e.cfg.GitHub.MergePR(ctx, GitHubMergePRRequest{
@@ -596,7 +597,7 @@ func (e *Executor) execGitHubMergePR(ctx context.Context, ws workspace.Workspace
 		return errorResultWithCode(classifyGitHubError(err), "%s", err.Error())
 	}
 
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "merge_pr",
 		Engine: "github",
 	})
@@ -604,27 +605,27 @@ func (e *Executor) execGitHubMergePR(ctx context.Context, ws workspace.Workspace
 
 func (e *Executor) execGitHubRebase(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	if _, ghWrite := e.cfg.GitHubCapabilities(); !ghWrite || e.cfg.GitHub == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "github_rebase is disabled or host GitHub bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "github_rebase is disabled or host GitHub bridge is not configured")
 	}
 
 	action, err := requiredString(args, "action")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
 	case "start", "continue", "abort":
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported github_rebase action %q: expected start, continue, or abort", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported github_rebase action %q: expected start, continue, or abort", action)
 	}
 
 	onto := strings.TrimSpace(optionalString(args, "onto", ""))
 	if onto != "" {
 		if action != "start" {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"onto\" is only valid with action=\"start\"")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"onto\" is only valid with action=\"start\"")
 		}
 		if !workspace.IsSafeGitRef(onto) {
-			return errorResultWithCode(ErrCodeInvalidParams, "invalid onto ref %q", onto)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid onto ref %q", onto)
 		}
 	}
 
@@ -632,7 +633,7 @@ func (e *Executor) execGitHubRebase(ctx context.Context, ws workspace.Workspace,
 	if rawFetch, exists := args["fetch"]; exists && rawFetch != nil {
 		b, ok := rawFetch.(bool)
 		if !ok {
-			return errorResultWithCode(ErrCodeInvalidParams, "parameter \"fetch\" must be a boolean")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"fetch\" must be a boolean")
 		}
 		fetchPtr = &b
 	}
@@ -649,9 +650,9 @@ func (e *Executor) execGitHubRebase(ctx context.Context, ws workspace.Workspace,
 			if u := e.WorkspaceConsoleURL(ws.ID, "rebase"); u != "" {
 				res.ConsoleURL = u
 			}
-			out := jsonResultWithTelemetry(res, CallTelemetry{
-				ErrorCode: ErrCodeRebaseConflict,
-				Outcome:   outcomeForErrorCode(ErrCodeRebaseConflict),
+			out := jsonResultWithTelemetry(res, toolspec.CallTelemetry{
+				ErrorCode: toolspec.ErrCodeRebaseConflict,
+				Outcome:   toolspec.OutcomeForErrorCode(toolspec.ErrCodeRebaseConflict),
 				Action:    "rebase_conflict",
 				Engine:    "git",
 			})
@@ -665,9 +666,9 @@ func (e *Executor) execGitHubRebase(ctx context.Context, ws workspace.Workspace,
 		res.ConsoleURL = u
 	}
 	if res.Status == "conflict" {
-		out := jsonResultWithTelemetry(res, CallTelemetry{
-			ErrorCode: ErrCodeRebaseConflict,
-			Outcome:   outcomeForErrorCode(ErrCodeRebaseConflict),
+		out := jsonResultWithTelemetry(res, toolspec.CallTelemetry{
+			ErrorCode: toolspec.ErrCodeRebaseConflict,
+			Outcome:   toolspec.OutcomeForErrorCode(toolspec.ErrCodeRebaseConflict),
 			Action:    "rebase_conflict",
 			Engine:    "git",
 		})
@@ -675,41 +676,41 @@ func (e *Executor) execGitHubRebase(ctx context.Context, ws workspace.Workspace,
 		return out
 	}
 
-	return jsonResultWithTelemetry(res, CallTelemetry{
+	return jsonResultWithTelemetry(res, toolspec.CallTelemetry{
 		Action: "rebase_" + action,
 		Engine: "git",
 	})
 }
 
-func classifyGitHubError(err error) ErrorCode {
+func classifyGitHubError(err error) toolspec.ErrorCode {
 	switch {
 	case errors.Is(err, ErrGitHubUnavailable):
-		return ErrCodeGitHubUnavailable
+		return toolspec.ErrCodeGitHubUnavailable
 	case errors.Is(err, ErrGitHubNotFound), errors.Is(err, workspace.ErrNotFound):
-		return ErrCodeNotFound
+		return toolspec.ErrCodeNotFound
 	case errors.Is(err, ErrGitHubInvalid), errors.Is(err, workspace.ErrFleetInvalid):
-		return ErrCodeInvalidParams
+		return toolspec.ErrCodeInvalidParams
 	case errors.Is(err, ErrGitHubForbidden):
-		return ErrCodeModeDenied
+		return toolspec.ErrCodeModeDenied
 	case errors.Is(err, ErrGitHubBaselineImmutable):
-		return ErrCodeBaselineImmutable
+		return toolspec.ErrCodeBaselineImmutable
 	case errors.Is(err, ErrGitHubMasterKeyRequired):
-		return ErrCodeGitHubUnavailable
+		return toolspec.ErrCodeGitHubUnavailable
 	case errors.Is(err, ErrGitHubProtectedBranch):
-		return ErrCodeProtectedBranch
+		return toolspec.ErrCodeProtectedBranch
 	case errors.Is(err, ErrGitHubQuota):
-		return ErrCodeQuotaExceeded
+		return toolspec.ErrCodeQuotaExceeded
 	case errors.Is(err, ErrGitHubBusy):
-		return ErrCodeBusyTask
+		return toolspec.ErrCodeBusyTask
 	case errors.Is(err, ErrGitHubRebaseConflict):
-		return ErrCodeRebaseConflict
+		return toolspec.ErrCodeRebaseConflict
 	case errors.Is(err, ErrGitHubRebaseInProgress):
-		return ErrCodeRebaseInProgress
+		return toolspec.ErrCodeRebaseInProgress
 	case errors.Is(err, ErrGitHubConflictUnresolved):
-		return ErrCodeConflictUnresolved
+		return toolspec.ErrCodeConflictUnresolved
 	case errors.Is(err, ErrGitHubAPI):
-		return ErrCodeGitHubAPI
+		return toolspec.ErrCodeGitHubAPI
 	default:
-		return ErrCodeInternal
+		return toolspec.ErrCodeInternal
 	}
 }

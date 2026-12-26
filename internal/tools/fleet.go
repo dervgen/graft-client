@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -64,7 +65,7 @@ type FleetBridge interface {
 
 func (e *Executor) execFleetManage(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	if !e.cfg.Capabilities.AllowMCPFleet || e.cfg.Fleets == nil {
-		return errorResultWithCode(ErrCodeModeDenied, "fleet_manage is disabled or fleet store is not configured")
+		return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet_manage is disabled or fleet store is not configured")
 	}
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "list")))
 	if action == "" {
@@ -80,37 +81,37 @@ func (e *Executor) execFleetManage(ctx context.Context, args map[string]any, cei
 		return e.execFleetSyncStatus(args)
 	case "upsert":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: fleet_manage(upsert) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: fleet_manage(upsert) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execFleetUpsert(ctx, args)
 	case "delete":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: fleet_manage(delete) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: fleet_manage(delete) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execFleetDelete(args)
 	case "import_manifest":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: fleet_manage(import_manifest) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: fleet_manage(import_manifest) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execFleetImportManifest(args)
 	case "sync":
 		if !ceiling.Allows(workspace.ModeWrite) {
-			return errorResultWithCode(ErrCodeModeDenied, "permission denied: fleet_manage(sync) requires write mode (ceiling is %q)", ceiling)
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: fleet_manage(sync) requires write mode (ceiling is %q)", ceiling)
 		}
 		ghRead, _ := e.cfg.GitHubCapabilities()
 		if !ghRead || e.cfg.Fleet == nil {
-			return errorResultWithCode(ErrCodeGitHubUnavailable, "fleet_manage(sync) requires GitHub read capability and configured host fleet bridge")
+			return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "fleet_manage(sync) requires GitHub read capability and configured host fleet bridge")
 		}
 		return e.execFleetSync(ctx, args, ceiling)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported fleet_manage action %q", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported fleet_manage action %q", action)
 	}
 }
 
 func (e *Executor) execFleetList() CallResult {
 	fleets, err := e.cfg.Fleets.List()
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "list fleets: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "list fleets: %v", err)
 	}
 	type fleetSummary struct {
 		UpdatedAt   time.Time `json:"updated_at"`
@@ -142,20 +143,20 @@ func (e *Executor) execFleetList() CallResult {
 	return jsonResultWithTelemetry(map[string]any{
 		"fleets": items,
 		"count":  len(items),
-	}, CallTelemetry{Action: "list", Engine: "fleet_store"})
+	}, toolspec.CallTelemetry{Action: "list", Engine: "fleet_store"})
 }
 
 func (e *Executor) execFleetGet(args map[string]any) CallResult {
 	fleetID, err := requiredString(args, "fleet_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	f, err := e.cfg.Fleets.Get(strings.TrimSpace(fleetID))
 	if err != nil {
 		if errors.Is(err, workspace.ErrFleetNotFound) {
-			return errorResultWithCode(ErrCodeFleetNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeFleetNotFound, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	type memberStatus struct {
 		SyncedAt time.Time `json:"synced_at,omitzero"`
@@ -192,7 +193,7 @@ func (e *Executor) execFleetGet(args map[string]any) CallResult {
 			resp["latest_sync"] = job
 		}
 	}
-	return jsonResultWithTelemetry(resp, CallTelemetry{Action: "get", Engine: "fleet_store"})
+	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{Action: "get", Engine: "fleet_store"})
 }
 
 func parseFleetReposArg(raw any) ([]workspace.FleetRepo, error) {
@@ -238,19 +239,19 @@ func parseFleetReposArg(raw any) ([]workspace.FleetRepo, error) {
 func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) CallResult {
 	fleetID, err := requiredString(args, "fleet_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	fleetID = strings.TrimSpace(fleetID)
 	if err := workspace.ValidateID(fleetID); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	excludes, err := parseOptionalStringSlice(args, "exclude_repos")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	repos, err := parseFleetReposArg(args["repos"])
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	sourceOrg := strings.TrimSpace(optionalString(args, "source_org", ""))
 	sourceQuery := strings.TrimSpace(optionalString(args, "source_query", ""))
@@ -260,7 +261,7 @@ func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) Cal
 	if len(repos) == 0 && sourceOrg != "" && resolveOrg {
 		ghRead, _ := e.cfg.GitHubCapabilities()
 		if !ghRead || e.cfg.GitHub == nil {
-			return errorResultWithCode(ErrCodeGitHubUnavailable, "resolve_org=true requires GitHub read capability and configured keyring")
+			return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "resolve_org=true requires GitHub read capability and configured keyring")
 		}
 		listed, lErr := e.cfg.GitHub.ListRepos(ctx, GitHubListReposRequest{
 			KeyID:           strings.TrimSpace(optionalString(args, "key_id", "")),
@@ -287,7 +288,7 @@ func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) Cal
 				host = "https://" + host
 			}
 			if !strings.HasPrefix(host, "https://") {
-				return errorResultWithCode(ErrCodeInvalidParams, "resolve org %q returned non-https host %q for %s", sourceOrg, r.Host, r.FullName)
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "resolve org %q returned non-https host %q for %s", sourceOrg, r.Host, r.FullName)
 			}
 			repos = append(repos, workspace.FleetRepo{
 				Repo:    r.FullName,
@@ -309,9 +310,9 @@ func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) Cal
 	})
 	if err != nil {
 		if errors.Is(err, workspace.ErrFleetInvalid) {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInternal, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -320,22 +321,22 @@ func (e *Executor) execFleetUpsert(ctx context.Context, args map[string]any) Cal
 		"saved":      true,
 		"fleet":      saved,
 		"repo_count": len(saved.Repos),
-	}, CallTelemetry{Action: "upsert", Engine: "fleet_store"})
+	}, toolspec.CallTelemetry{Action: "upsert", Engine: "fleet_store"})
 }
 
 func (e *Executor) execFleetDelete(args map[string]any) CallResult {
 	fleetID, err := requiredString(args, "fleet_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	if err := e.cfg.Fleets.Delete(strings.TrimSpace(fleetID)); err != nil {
 		if errors.Is(err, workspace.ErrFleetNotFound) {
-			return errorResultWithCode(ErrCodeFleetNotFound, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeFleetNotFound, "%s", err.Error())
 		}
 		if errors.Is(err, workspace.ErrFleetInvalid) {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInternal, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -343,50 +344,50 @@ func (e *Executor) execFleetDelete(args map[string]any) CallResult {
 	return jsonResultWithTelemetry(map[string]any{
 		"deleted":  true,
 		"fleet_id": strings.TrimSpace(fleetID),
-	}, CallTelemetry{Action: "delete", Engine: "fleet_store"})
+	}, toolspec.CallTelemetry{Action: "delete", Engine: "fleet_store"})
 }
 
 func (e *Executor) execFleetImportManifest(args map[string]any) CallResult {
 	fleetID, err := requiredString(args, "fleet_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	fleetID = strings.TrimSpace(fleetID)
 	if err := workspace.ValidateID(fleetID); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	inline := optionalString(args, "manifest_content", "")
 	relPath := strings.TrimSpace(optionalString(args, "path", ""))
 	if inline != "" && relPath != "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "specify either manifest_content or path, not both")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "specify either manifest_content or path, not both")
 	}
 
 	var raw []byte
 	if inline != "" {
 		if len(inline) > workspace.MaxFleetManifestBytes {
-			return errorResultWithCode(ErrCodeInvalidParams, "manifest_content exceeds %d bytes", workspace.MaxFleetManifestBytes)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "manifest_content exceeds %d bytes", workspace.MaxFleetManifestBytes)
 		}
 		raw = []byte(inline)
 	} else {
 		srcWSID, err := requiredString(args, "source_workspace_id")
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "source_workspace_id and path (or manifest_content) are required")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "source_workspace_id and path (or manifest_content) are required")
 		}
 		if relPath == "" {
-			return errorResultWithCode(ErrCodeInvalidParams, "path is required when manifest_content is empty")
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "path is required when manifest_content is empty")
 		}
 		ws, err := e.cfg.Registry.Get(strings.TrimSpace(srcWSID))
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 		}
 		f, err := workspace.OpenRead(ws.Root, relPath)
 		if err != nil {
-			return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 		}
 		defer func() { _ = f.Close() }()
 		raw, err = io.ReadAll(io.LimitReader(f, workspace.MaxFleetManifestBytes+1))
 		if err != nil {
-			return errorResultWithCode(ErrCodeInternal, "read manifest %q: %v", relPath, err)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "read manifest %q: %v", relPath, err)
 		}
 	}
 
@@ -397,7 +398,7 @@ func (e *Executor) execFleetImportManifest(args map[string]any) CallResult {
 		IncludePlanned:  optionalBool(args, "include_planned", false),
 	})
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	_, hasIncArchived := args["include_archived"]
@@ -429,9 +430,9 @@ func (e *Executor) execFleetImportManifest(args map[string]any) CallResult {
 	})
 	if err != nil {
 		if errors.Is(err, workspace.ErrFleetInvalid) {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 		}
-		return errorResultWithCode(ErrCodeInternal, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInternal, "%s", err.Error())
 	}
 	if e.cfg.Fleet != nil {
 		e.cfg.Fleet.RefreshMetrics()
@@ -440,23 +441,23 @@ func (e *Executor) execFleetImportManifest(args map[string]any) CallResult {
 		"imported":   true,
 		"fleet":      saved,
 		"repo_count": len(saved.Repos),
-	}, CallTelemetry{Action: "import_manifest", Engine: "fleet_store"})
+	}, toolspec.CallTelemetry{Action: "import_manifest", Engine: "fleet_store"})
 }
 
 func (e *Executor) execFleetSync(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	fleetID, err := requiredString(args, "fleet_id")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	fleetID = strings.TrimSpace(fleetID)
 	if err := workspace.ValidateID(fleetID); err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid fleet_id %q: %v", fleetID, err)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid fleet_id %q: %v", fleetID, err)
 	}
 	var reposFilter []string
 	if rawRepos, has := args["repos"]; has && rawRepos != nil {
 		items, parseErr := parseOptionalStringSlice(args, "repos")
 		if parseErr != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "%s", parseErr.Error())
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", parseErr.Error())
 		}
 		reposFilter = items
 	}
@@ -475,11 +476,11 @@ func (e *Executor) execFleetSync(ctx context.Context, args map[string]any, ceili
 	if err != nil {
 		code := classifyGitHubError(err)
 		if errors.Is(err, ErrFleetNotFound) || errors.Is(err, workspace.ErrFleetNotFound) || strings.Contains(strings.ToLower(err.Error()), "fleet not found") {
-			code = ErrCodeFleetNotFound
+			code = toolspec.ErrCodeFleetNotFound
 		}
 		return errorResultWithCode(code, "%s", err.Error())
 	}
-	return jsonResultWithTelemetry(job, CallTelemetry{
+	return jsonResultWithTelemetry(job, toolspec.CallTelemetry{
 		Action:     "sync",
 		Engine:     "fleet_sync",
 		TaskID:     job.SyncID,
@@ -490,18 +491,18 @@ func (e *Executor) execFleetSync(ctx context.Context, args map[string]any, ceili
 
 func (e *Executor) execFleetSyncStatus(args map[string]any) CallResult {
 	if e.cfg.Fleet == nil {
-		return errorResultWithCode(ErrCodeGitHubUnavailable, "host fleet bridge is not configured")
+		return errorResultWithCode(toolspec.ErrCodeGitHubUnavailable, "host fleet bridge is not configured")
 	}
 	fleetID := strings.TrimSpace(optionalString(args, "fleet_id", ""))
 	syncID := strings.TrimSpace(optionalString(args, "sync_id", ""))
 	if fleetID == "" && syncID == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "fleet_id or sync_id is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "fleet_id or sync_id is required")
 	}
 	job, ok := e.cfg.Fleet.GetSyncStatus(fleetID, syncID)
 	if !ok {
-		return errorResultWithCode(ErrCodeNotFound, "no fleet sync job found for fleet_id=%q sync_id=%q", fleetID, syncID)
+		return errorResultWithCode(toolspec.ErrCodeNotFound, "no fleet sync job found for fleet_id=%q sync_id=%q", fleetID, syncID)
 	}
-	return jsonResultWithTelemetry(job, CallTelemetry{
+	return jsonResultWithTelemetry(job, toolspec.CallTelemetry{
 		Action:     "sync_status",
 		Engine:     "fleet_sync",
 		TaskID:     job.SyncID,

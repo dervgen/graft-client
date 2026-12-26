@@ -118,6 +118,7 @@ func (h *gcpHandler) handleReap(ctx context.Context, args map[string]any) (any, 
 
 		// P0-5: Coordinate via atomic SQL CAS when the lease is tracked in local SQLite ledger.
 		claimedInLedger := false
+		prevReapAttempts := 0
 		if h.ledger != nil && lid != "" {
 			if rec, exists, gErr := h.ledger.GetCloudLease(ctx, lid); gErr == nil && exists {
 				if rec.Status == remoterun.CloudLeaseStatusReleased {
@@ -128,28 +129,36 @@ func (h *gcpHandler) handleReap(ctx context.Context, args map[string]any) (any, 
 					continue
 				}
 				claimed, cErr := h.ledger.ClaimCloudLeaseForReap(ctx, lid, h.now().UTC())
-				if cErr == nil && !claimed {
+				if cErr != nil {
+					entry["dry_run"] = false
+					entry["reaped"] = false
+					entry["skipped_reason"] = "ledger_claim_error"
+					results = append(results, entry)
+					continue
+				}
+				if !claimed {
 					entry["dry_run"] = false
 					entry["reaped"] = false
 					entry["skipped_reason"] = "reap_in_progress"
 					results = append(results, entry)
 					continue
 				}
-				claimedInLedger = cErr == nil && claimed
+				claimedInLedger = true
+				prevReapAttempts = rec.ReapAttempts
 			}
 		}
 
 		_, stderr, runErr := h.runner.Run(ctx, bin, cmdArgs...)
 		if runErr != nil {
 			if claimedInLedger {
-				_ = h.ledger.MarkCloudLeaseStatus(ctx, lid, remoterun.CloudLeaseStatusReapFailed, truncateOutput(strings.TrimSpace(runErr.Error()), 512), 1)
+				_ = h.ledger.MarkCloudLeaseStatus(ctx, lid, remoterun.CloudLeaseStatusReapFailed, truncateOutput(strings.TrimSpace(runErr.Error()), 512), prevReapAttempts+1)
 			}
 			return nil, fmt.Errorf("gcloud compute instances %s %q failed: %w (%s)", verb, it.Name, runErr, truncateOutput(strings.TrimSpace(string(stderr)), 400))
 		}
 		entry["dry_run"] = false
 		entry["reaped"] = true
 		if h.ledger != nil && lid != "" {
-			_ = h.ledger.MarkCloudLeaseStatus(ctx, lid, remoterun.CloudLeaseStatusReleased, "", 0)
+			_ = h.ledger.MarkCloudLeaseStatus(ctx, lid, remoterun.CloudLeaseStatusReleased, "", prevReapAttempts)
 		}
 		results = append(results, entry)
 	}

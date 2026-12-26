@@ -332,9 +332,7 @@ func (m *ExecWorkerManager) Restart() error {
 	if ipc != nil {
 		_ = ipc.Send(WorkerFrame{Type: "shutdown"})
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	killWorkerProcessGroup(cmd)
 	select {
 	case m.restartC <- struct{}{}:
 	default:
@@ -355,7 +353,6 @@ func (m *ExecWorkerManager) Stop(ctx context.Context) error {
 	cancel := m.cancel
 	loopDone := m.loopDone
 	ipc := m.activeIPC
-	cmd := m.activeCmd
 	m.mu.Unlock()
 
 	if ipc != nil {
@@ -374,14 +371,16 @@ func (m *ExecWorkerManager) Stop(ctx context.Context) error {
 	select {
 	case <-loopDone:
 	case <-ctx.Done():
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		m.mu.Lock()
+		curCmd := m.activeCmd
+		m.mu.Unlock()
+		killWorkerProcessGroup(curCmd)
 		<-loopDone
 	case <-timer.C:
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		m.mu.Lock()
+		curCmd := m.activeCmd
+		m.mu.Unlock()
+		killWorkerProcessGroup(curCmd)
 		<-loopDone
 	}
 
@@ -664,9 +663,7 @@ func (m *ExecWorkerManager) runExecOnce(ctx context.Context) (exitCode int, hung
 				elapsed := m.now().Sub(time.Unix(0, lastPong.Load()))
 				if elapsed >= m.cfg.HangTimeout {
 					hungFlag.Store(true)
-					if cmd.Process != nil {
-						_ = cmd.Process.Kill()
-					}
+					killWorkerProcessGroup(cmd)
 					return
 				}
 			}

@@ -6,12 +6,12 @@
 
 | 界面端 | 源码目录 | 样式来源 | 硬边界 |
 |---|---|---|---|
-| **Desktop GUI** | `desktop/src/` | `desktop/src/tokens.generated.css`（由 `protocol/design-tokens.json` 生成） | 零 `@dervgen/tecton-*` 依赖、`connect-src 'none'`、严禁未定义类名 |
-| **Chrome MV3 Side Panel** | `extensions/graft-web-plugin/sidepanel/` | `sidepanel/tokens.generated.css`（由 `protocol/design-tokens.json` 生成） | 零构建、严格 CSP `style-src 'self'`、零 RPC/Cookie 拦截 |
+| **Desktop GUI** | `desktop/src/` | `desktop/src/tokens.generated.css`（由 `graft-common/design-tokens/tokens.json` 生成） | 零 `@dervgen/tecton-*` 依赖、`connect-src 'none'`、严禁未定义类名 |
+| **Chrome MV3 Side Panel** | `extensions/graft-web-plugin/sidepanel/` | `sidepanel/tokens.generated.css`（由 `graft-common/design-tokens/tokens.json` 生成） | 零构建、严格 CSP `style-src 'self'`、零 RPC/Cookie 拦截 |
 
 ## 2. 令牌单一事实源（`UI-01` / `UI-03`）
 
-1. **禁止手动编辑**：`protocol/design-tokens.json`、`desktop/src/tokens.generated.css` 与 `extensions/graft-web-plugin/sidepanel/tokens.generated.css` 均由 `graft-common/design-tokens/gen-tokens.mjs` 同步生成，严禁直接手改。
+1. **禁止手动编辑**：`desktop/src/tokens.generated.css` 与 `extensions/graft-web-plugin/sidepanel/tokens.generated.css` 均由 `graft-common/design-tokens/gen-tokens.mjs` 从 `graft-common/design-tokens/tokens.json` 同步生成，严禁直接手改。
 2. **默认调色板锁定**：Desktop 端默认主题调色板必须为 `"indigo"`（与 Tecton Indigo 对齐，`desktop/public/theme-init.js` 与 `desktop/src/types.ts` 保持一致）；用户仍可手动切换至保留的预设调色板（如 `"teal"`），基础语义令牌必须来自 `tokens.generated.css`。
 3. **字号与圆角阶梯**：禁止零散像素圆角（如 `99px` 一律改为 `var(--radius-full)`）；Web Plugin 严格消费生成的 `--text-xs` (`11px`)、`--text-sm` (`12px`)、`--text-base` (`13px`)、`--text-stat` (`15px`)，禁止使用 `10.5px`/`11.5px`/`12.5px`/`13.5px` 等分数像素。
 

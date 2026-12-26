@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -27,25 +28,25 @@ const (
 func (e *Executor) execInspectFile(ws workspace.Workspace, args map[string]any) CallResult {
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "")))
 	if action == "" {
-		return errorResultWithCode(ErrCodeInvalidParams, "parameter \"action\" is required")
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"action\" is required")
 	}
 	relPath, err := requiredString(args, "path")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cleaned, err := workspace.ValidateRelPath(relPath, false)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 
 	root, err := os.OpenRoot(ws.Root)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "failed to open workspace root: %v", err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "failed to open workspace root: %v", err)
 	}
 	defer func() { _ = root.Close() }()
 
 	if symErr := workspace.CheckNoSymlinkPrefix(root, cleaned); symErr != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
 	}
 
 	var res CallResult
@@ -63,7 +64,7 @@ func (e *Executor) execInspectFile(ws workspace.Workspace, args map[string]any) 
 	case "yaml_query":
 		res = execInspectStructuredQuery(ws, root, cleaned, args, true)
 	default:
-		return errorResultWithCode(ErrCodeInvalidParams, "unsupported inspect_file action %q: expected stat, wc, sha256, diff_files, json_query, or yaml_query", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported inspect_file action %q: expected stat, wc, sha256, diff_files, json_query, or yaml_query", action)
 	}
 	res.Telemetry.Action = action
 	if res.Telemetry.Engine == "" {
@@ -77,41 +78,41 @@ func (e *Executor) execInspectFile(ws workspace.Workspace, args map[string]any) 
 
 func openInspectRegularFile(root *os.Root, cleaned string, maxBytes int64) (*os.File, os.FileInfo, CallResult, bool) {
 	if workspace.IsSensitivePath(cleaned) {
-		return nil, nil, errorResultWithCode(ErrCodeSensitivePath, "access to sensitive file %q is blocked", cleaned), false
+		return nil, nil, errorResultWithCode(toolspec.ErrCodeSensitivePath, "access to sensitive file %q is blocked", cleaned), false
 	}
 	info, err := root.Lstat(cleaned)
 	if err != nil {
-		return nil, nil, errorResultWithCode(classifyWorkspaceOrPathError(err), "stat %q: %v", cleaned, err), false
+		return nil, nil, errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "stat %q: %v", cleaned, err), false
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, errorResultWithCode(ErrCodePathJail, "symlinks are not allowed: %q", cleaned), false
+		return nil, nil, errorResultWithCode(toolspec.ErrCodePathJail, "symlinks are not allowed: %q", cleaned), false
 	}
 	if info.IsDir() {
-		return nil, nil, errorResultWithCode(ErrCodeInvalidParams, "path %q is a directory", cleaned), false
+		return nil, nil, errorResultWithCode(toolspec.ErrCodeInvalidParams, "path %q is a directory", cleaned), false
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nil, errorResultWithCode(ErrCodeInvalidParams, "path %q is not a regular file", cleaned), false
+		return nil, nil, errorResultWithCode(toolspec.ErrCodeInvalidParams, "path %q is not a regular file", cleaned), false
 	}
 	if maxBytes > 0 && info.Size() > maxBytes {
-		return nil, nil, errorResultWithCode(ErrCodeInvalidParams, "file %q (%d bytes) exceeds inspect limit (%d bytes)", cleaned, info.Size(), maxBytes), false
+		return nil, nil, errorResultWithCode(toolspec.ErrCodeInvalidParams, "file %q (%d bytes) exceeds inspect limit (%d bytes)", cleaned, info.Size(), maxBytes), false
 	}
 	f, err := root.Open(cleaned)
 	if err != nil {
-		return nil, nil, errorResultWithCode(classifyWorkspaceOrPathError(err), "open %q: %v", cleaned, err), false
+		return nil, nil, errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "open %q: %v", cleaned, err), false
 	}
 	return f, info, CallResult{}, true
 }
 
 func execInspectStat(ws workspace.Workspace, root *os.Root, cleaned string) CallResult {
 	if workspace.IsSensitivePath(cleaned) {
-		return errorResultWithCode(ErrCodeSensitivePath, "access to sensitive path %q is blocked", cleaned)
+		return errorResultWithCode(toolspec.ErrCodeSensitivePath, "access to sensitive path %q is blocked", cleaned)
 	}
 	info, err := root.Lstat(cleaned)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "stat %q: %v", cleaned, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "stat %q: %v", cleaned, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return errorResultWithCode(ErrCodePathJail, "symlinks are not allowed: %q", cleaned)
+		return errorResultWithCode(toolspec.ErrCodePathJail, "symlinks are not allowed: %q", cleaned)
 	}
 	kind := "other"
 	switch {
@@ -144,7 +145,7 @@ func execInspectStat(ws workspace.Workspace, root *os.Root, cleaned string) Call
 			}
 		}
 	}
-	return jsonResultWithTelemetry(payload, CallTelemetry{Action: "stat", Engine: "open_root", TotalBytes: info.Size()})
+	return jsonResultWithTelemetry(payload, toolspec.CallTelemetry{Action: "stat", Engine: "open_root", TotalBytes: info.Size()})
 }
 
 func execInspectWC(ws workspace.Workspace, root *os.Root, cleaned string) CallResult {
@@ -184,7 +185,7 @@ func execInspectWC(ws workspace.Workspace, root *os.Root, cleaned string) CallRe
 			break
 		}
 		if rErr != nil {
-			return errorResultWithCode(ErrCodeInternal, "read %q: %v", cleaned, rErr)
+			return errorResultWithCode(toolspec.ErrCodeInternal, "read %q: %v", cleaned, rErr)
 		}
 	}
 	return jsonResultWithTelemetry(map[string]any{
@@ -196,7 +197,7 @@ func execInspectWC(ws workspace.Workspace, root *os.Root, cleaned string) CallRe
 		"chars":        runeCount,
 		"binary":       isBinary,
 		"size_bytes":   info.Size(),
-	}, CallTelemetry{Action: "wc", Engine: "open_root", TotalBytes: byteCount, TotalLines: int(lines)})
+	}, toolspec.CallTelemetry{Action: "wc", Engine: "open_root", TotalBytes: byteCount, TotalLines: int(lines)})
 }
 
 func execInspectSHA256(ws workspace.Workspace, root *os.Root, cleaned string) CallResult {
@@ -209,7 +210,7 @@ func execInspectSHA256(ws workspace.Workspace, root *os.Root, cleaned string) Ca
 	h := sha256.New()
 	n, err := io.Copy(h, f)
 	if err != nil {
-		return errorResultWithCode(ErrCodeInternal, "hash %q: %v", cleaned, err)
+		return errorResultWithCode(toolspec.ErrCodeInternal, "hash %q: %v", cleaned, err)
 	}
 	return jsonResultWithTelemetry(map[string]any{
 		"workspace_id": ws.ID,
@@ -217,28 +218,28 @@ func execInspectSHA256(ws workspace.Workspace, root *os.Root, cleaned string) Ca
 		"sha256":       hex.EncodeToString(h.Sum(nil)),
 		"size_bytes":   info.Size(),
 		"bytes_hashed": n,
-	}, CallTelemetry{Action: "sha256", Engine: "open_root", TotalBytes: n})
+	}, toolspec.CallTelemetry{Action: "sha256", Engine: "open_root", TotalBytes: n})
 }
 
 func execInspectDiffFiles(ws workspace.Workspace, root *os.Root, cleanedA string, args map[string]any) CallResult {
 	compareRaw, err := requiredString(args, "compare_path")
 	if err != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "%s", err.Error())
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 	cleanedB, err := workspace.ValidateRelPath(compareRaw, false)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}
 	if symErr := workspace.CheckNoSymlinkPrefix(root, cleanedB); symErr != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(symErr), "%s", symErr.Error())
 	}
 	dataA, err := workspace.ReadFileRoot(ws.Root, cleanedA, maxEditableBytes)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "read %q: %v", cleanedA, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "read %q: %v", cleanedA, err)
 	}
 	dataB, err := workspace.ReadFileRoot(ws.Root, cleanedB, maxEditableBytes)
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "read %q: %v", cleanedB, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "read %q: %v", cleanedB, err)
 	}
 	if bytes.IndexByte(dataA, 0) >= 0 || bytes.IndexByte(dataB, 0) >= 0 {
 		identical := bytes.Equal(dataA, dataB)
@@ -248,7 +249,7 @@ func execInspectDiffFiles(ws workspace.Workspace, root *os.Root, cleanedA string
 			"compare_path": cleanedB,
 			"binary":       true,
 			"identical":    identical,
-		}, CallTelemetry{Action: "diff_files", Engine: "open_root"})
+		}, toolspec.CallTelemetry{Action: "diff_files", Engine: "open_root"})
 	}
 	if bytes.Equal(dataA, dataB) {
 		return jsonResultWithTelemetry(map[string]any{
@@ -257,7 +258,7 @@ func execInspectDiffFiles(ws workspace.Workspace, root *os.Root, cleanedA string
 			"compare_path": cleanedB,
 			"identical":    true,
 			"diff":         "",
-		}, CallTelemetry{Action: "diff_files", Engine: "open_root"})
+		}, toolspec.CallTelemetry{Action: "diff_files", Engine: "open_root"})
 	}
 	ctxLines := clampInt(optionalInt(args, "context_lines", 3), 0, 10)
 	diffText := unifiedLineDiff(cleanedA, cleanedB, string(dataA), string(dataB), ctxLines)
@@ -273,7 +274,7 @@ func execInspectDiffFiles(ws workspace.Workspace, root *os.Root, cleanedA string
 		"identical":    false,
 		"truncated":    truncated,
 		"diff":         diffText,
-	}, CallTelemetry{
+	}, toolspec.CallTelemetry{
 		Action:        "diff_files",
 		Engine:        "open_root",
 		Truncated:     truncated,
@@ -290,20 +291,20 @@ func execInspectStructuredQuery(ws workspace.Workspace, root *os.Root, cleaned s
 	defer func() { _ = f.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(f, maxInspectJSONBytes+1))
 	if err != nil {
-		return errorResultWithCode(classifyWorkspaceOrPathError(err), "read %q: %v", cleaned, err)
+		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "read %q: %v", cleaned, err)
 	}
 	if int64(len(raw)) > maxInspectJSONBytes {
-		return errorResultWithCode(ErrCodeInvalidParams, "file %q exceeds inspect limit (%d bytes)", cleaned, maxInspectJSONBytes)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "file %q exceeds inspect limit (%d bytes)", cleaned, maxInspectJSONBytes)
 	}
 	var doc any
 	if isYAML {
 		doc, err = parseMinimalYAML(string(raw))
 		if err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "parse YAML %q: %v", cleaned, err)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parse YAML %q: %v", cleaned, err)
 		}
 	} else {
 		if err := json.Unmarshal(raw, &doc); err != nil {
-			return errorResultWithCode(ErrCodeInvalidParams, "parse JSON %q: %v", cleaned, err)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parse JSON %q: %v", cleaned, err)
 		}
 	}
 	query := strings.TrimSpace(optionalString(args, "query", ""))
@@ -328,14 +329,14 @@ func execInspectStructuredQuery(ws workspace.Workspace, root *os.Root, cleaned s
 		default:
 			summary["value"] = v
 		}
-		return jsonResultWithTelemetry(summary, CallTelemetry{Action: queryAction(isYAML), Engine: "open_root"})
+		return jsonResultWithTelemetry(summary, toolspec.CallTelemetry{Action: queryAction(isYAML), Engine: "open_root"})
 	}
 	val, found, qErr := evalDotQuery(doc, query)
 	if qErr != nil {
-		return errorResultWithCode(ErrCodeInvalidParams, "invalid query %q: %v", query, qErr)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid query %q: %v", query, qErr)
 	}
 	if !found {
-		return errorResultWithCode(ErrCodeNotFound, "query %q matched no field in %q", query, cleaned)
+		return errorResultWithCode(toolspec.ErrCodeNotFound, "query %q matched no field in %q", query, cleaned)
 	}
 	encoded, _ := json.Marshal(val)
 	truncated := false
@@ -352,7 +353,7 @@ func execInspectStructuredQuery(ws workspace.Workspace, root *os.Root, cleaned s
 		"type":         jsonValueType(val),
 		"value":        resultVal,
 		"truncated":    truncated,
-	}, CallTelemetry{Action: queryAction(isYAML), Engine: "open_root", Truncated: truncated})
+	}, toolspec.CallTelemetry{Action: queryAction(isYAML), Engine: "open_root", Truncated: truncated})
 }
 
 func formatLabel(isYAML bool) string {

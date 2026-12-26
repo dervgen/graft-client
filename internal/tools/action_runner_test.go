@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
 )
@@ -170,7 +171,7 @@ func TestActionRunnerRepoScriptTrustPipeline(t *testing.T) {
 		"action_id":    "deploy-staging",
 		"params":       map[string]any{"env": "staging", "version": "v1.0.0"},
 	}, workspace.ModeExec)
-	if !untrustedRes.IsError || untrustedRes.Telemetry.ErrorCode != ErrCodeActionUntrusted {
+	if !untrustedRes.IsError || untrustedRes.Telemetry.ErrorCode != toolspec.ErrCodeActionUntrusted {
 		t.Fatalf("TC-EXT-04 expected E_ACTION_UNTRUSTED, got %+v", untrustedRes)
 	}
 	if !strings.Contains(untrustedRes.Text, "graft-agent action trust") {
@@ -234,7 +235,7 @@ func TestActionRunnerRepoScriptTrustPipeline(t *testing.T) {
 		"params":       map[string]any{"env": "prod", "version": "v1.2.3"},
 		"dry_run":      false,
 	}, workspace.ModeExec)
-	if !prodNoConfirm.IsError || prodNoConfirm.Telemetry.ErrorCode != ErrCodeConfirmRequired {
+	if !prodNoConfirm.IsError || prodNoConfirm.Telemetry.ErrorCode != toolspec.ErrCodeConfirmRequired {
 		t.Fatalf("TC-EXT-10 expected E_CONFIRM_REQUIRED for env=prod without confirm, got %+v", prodNoConfirm)
 	}
 	prodConfirmed := execSvc.Execute(context.Background(), "run_action", map[string]any{
@@ -265,7 +266,7 @@ func TestActionRunnerRepoScriptTrustPipeline(t *testing.T) {
 			"action_id":    "deploy-staging",
 			"params":       bp,
 		}, workspace.ModeExec)
-		if !r.IsError || r.Telemetry.ErrorCode != ErrCodeActionParamInvalid {
+		if !r.IsError || r.Telemetry.ErrorCode != toolspec.ErrCodeActionParamInvalid {
 			t.Fatalf("TC-EXT-09 case %d (%v): expected E_ACTION_PARAM_INVALID, got %+v", i, bp, r)
 		}
 	}
@@ -280,7 +281,7 @@ func TestActionRunnerRepoScriptTrustPipeline(t *testing.T) {
 		"action_id":    "deploy-staging",
 		"params":       map[string]any{"env": "staging", "version": "v1.2.3"},
 	}, workspace.ModeExec)
-	if !tamperRes.IsError || tamperRes.Telemetry.ErrorCode != ErrCodeActionHashMismatch {
+	if !tamperRes.IsError || tamperRes.Telemetry.ErrorCode != toolspec.ErrCodeActionHashMismatch {
 		t.Fatalf("TC-EXT-07 expected E_ACTION_HASH_MISMATCH, got %+v", tamperRes)
 	}
 
@@ -292,7 +293,7 @@ func TestActionRunnerRepoScriptTrustPipeline(t *testing.T) {
 			"action_id":    "deploy-staging",
 			"params":       map[string]any{"env": "staging", "version": "v1.2.3"},
 		}, workspace.ModeExec)
-		if !symRes.IsError || symRes.Telemetry.ErrorCode != ErrCodeActionHashMismatch {
+		if !symRes.IsError || symRes.Telemetry.ErrorCode != toolspec.ErrCodeActionHashMismatch {
 			t.Fatalf("symlink swap expected E_ACTION_HASH_MISMATCH, got %+v", symRes)
 		}
 		// Restore regular script file before testing pin revocation (TC-EXT-08).
@@ -309,7 +310,7 @@ func TestActionRunnerRepoScriptTrustPipeline(t *testing.T) {
 		"action_id":    "deploy-staging",
 		"params":       map[string]any{"env": "staging", "version": "v1.2.3"},
 	}, workspace.ModeExec)
-	if !revokedRes.IsError || revokedRes.Telemetry.ErrorCode != ErrCodeActionUntrusted {
+	if !revokedRes.IsError || revokedRes.Telemetry.ErrorCode != toolspec.ErrCodeActionUntrusted {
 		t.Fatalf("TC-EXT-08 expected E_ACTION_UNTRUSTED after revoke, got %+v", revokedRes)
 	}
 }
@@ -543,7 +544,7 @@ func TestActionRunnerAsyncCancelLargeOutputNamespaceAndRace(t *testing.T) {
 		"workspace_id": ws.ID,
 		"action_id":    "deploy",
 	}, workspace.ModeExec)
-	if !ambigRes.IsError || ambigRes.Telemetry.ErrorCode != ErrCodeActionParamInvalid || !strings.Contains(ambigRes.Text, "host:deploy") {
+	if !ambigRes.IsError || ambigRes.Telemetry.ErrorCode != toolspec.ErrCodeActionParamInvalid || !strings.Contains(ambigRes.Text, "host:deploy") {
 		t.Fatalf("TC-EXT-17 bare colliding action_id must fail with disambiguation hint: %+v", ambigRes)
 	}
 	hostRes := execSvc.Execute(context.Background(), "run_action", map[string]any{

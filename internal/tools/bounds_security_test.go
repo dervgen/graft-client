@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -41,7 +42,7 @@ func TestReadLinesWindowNearMaxIntNoOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, code, err := readLinesWindow(dir, "a.txt", 1, math.MaxInt, true, 5, 4096)
-	if err != nil || code != ErrCodeOK {
+	if err != nil || code != toolspec.ErrCodeOK {
 		t.Fatalf("readLinesWindow failed: code=%s err=%v", code, err)
 	}
 	if res.StartLine != 1 || res.LinesRead != 2 {
