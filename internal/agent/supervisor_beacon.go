@@ -336,6 +336,7 @@ func (s *Supervisor) runDegradedBeaconUntilSignal(ctx context.Context, runState 
 			RunState:        runState,
 			HealthCodes:     healthCodes,
 			WorkerStatus:    &ws,
+			UpdateStatus:    loadUpdateStatusSummary(s.cfg.StateDir, ""),
 			RecentIncidents: recent,
 		}
 		if s.cfg.ConfigPath != "" {

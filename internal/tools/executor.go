@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/redact"
 )
 
 const (
@@ -97,6 +98,8 @@ type ExecutorConfig struct {
 	Fleet                     FleetBridge
 	Forker                    WorkspaceForker
 	Workdirs                  WorkdirBridge
+	Actions                   ActionProvider
+	Redactor                  *redact.Redactor
 	Notes                     *workspace.NotesStore
 	OnTaskStateChange         func(taskID, callID, tool, status, detail string)
 	LeaseStore                *LeaseStore
@@ -460,6 +463,12 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	}
 	if name == "prune_workdirs" {
 		return finalize(e.execPruneWorkdirs(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "list_actions" {
+		return finalize(e.execListActions(ctx, args), WorkspaceSnapshot{})
+	}
+	if name == "run_action" {
+		return finalize(e.execRunAction(ctx, args, ceiling), WorkspaceSnapshot{})
 	}
 
 	wsID, err := requiredString(args, "workspace_id")

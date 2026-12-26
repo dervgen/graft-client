@@ -9,10 +9,10 @@ const matcherMod = require("../shared/matcher.js");
 const { TOOLS, cloneDefaults, normalizeSettings } = toolsMod;
 const { classifyButtonLabel, matchTools, evaluatePrompt } = matcherMod;
 
-test("tool catalog contains 51 tools split into 32 A / 16 B / 3 C with bilingual summaries", () => {
-  assert.equal(TOOLS.length, 51);
-  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 32);
-  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 16);
+test("tool catalog contains 53 tools split into 33 A / 17 B / 3 C with bilingual summaries", () => {
+  assert.equal(TOOLS.length, 53);
+  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 33);
+  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 17);
   assert.equal(TOOLS.filter((t) => t.tier === "C").length, 3);
   for (const tool of TOOLS) {
     assert.ok(tool.summaryZh && tool.summaryZh.trim().length > 0, `${tool.name} missing summaryZh`);
@@ -50,7 +50,7 @@ test("classifyButtonLabel handles bilingual buttons and rejects negative labels"
   assert.equal(classifyButtonLabel("确认"), "none");
 });
 
-test("all 51 tools match by snake_case name and by catalog Title", () => {
+test("all 53 tools match by snake_case name and by catalog Title", () => {
   for (const tool of TOOLS) {
     const byName = matchTools(`Allow graft to run ${tool.name} on workspace?`);
     assert.ok(byName.some((m) => m.name === tool.name), `expected ${tool.name} to match by name`);

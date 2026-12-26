@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
+	"github.com/dervgen/graft-common/toolspec"
 )
 
 // ColabBackend abstracts remoterun.Store operations for the bundled Colab MCP plugin.
@@ -22,16 +23,26 @@ type ColabBackend interface {
 
 // ColabOptions configures the bundled Google Colab MCP plugin server.
 type ColabOptions struct {
-	Backend ColabBackend
+	Backend     ColabBackend
+	LeaseLedger remoterun.CloudLeaseLedger
+	Now         func() time.Time
 }
 
 // NewColabServer constructs the bundled Google Colab MCP stdio server reusing local remoterun.Store.
 func NewColabServer(opts ColabOptions) *Server {
-	h := &colabHandler{backend: opts.Backend}
-	return NewServer("graft-plugin-colab", "1.0.0", []ToolDef{
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	h := &colabHandler{
+		backend: opts.Backend,
+		ledger:  opts.LeaseLedger,
+		now:     nowFn,
+	}
+	return NewServer("graft-plugin-colab", "1.1.0", []ToolDef{
 		{
 			Name:        "colab_list",
-			Description: "List host Google Colab CLI readiness, enrolled masked account pool slots, and active/recent GPU runtime leases (read-only).",
+			Description: "List host Google Colab CLI readiness, structured auth_status guidance, enrolled masked account pool slots, and active/recent GPU runtime leases (read-only).",
 			Annotations: ToolAnnotations{
 				Title:           "List Google Colab Accounts & Leases",
 				ReadOnlyHint:    boolPtr(true),
@@ -47,7 +58,7 @@ func NewColabServer(opts ColabOptions) *Server {
 		},
 		{
 			Name:        "colab_apply",
-			Description: "Allocate a Google Colab GPU runtime lease (defaults to T4; expensive tiers A100/H100/G4 require confirm=true).",
+			Description: "Allocate (or reuse an existing active) Google Colab GPU runtime lease (defaults to T4 and reuse_existing=true; expensive tiers A100/H100/G4 require confirm=true).",
 			Annotations: ToolAnnotations{
 				Title:           "Allocate Google Colab Lease",
 				ReadOnlyHint:    boolPtr(false),
@@ -58,13 +69,16 @@ func NewColabServer(opts ColabOptions) *Server {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"account_id":    map[string]any{"type": "string", "description": "Optional specific Colab account ID."},
-					"accelerator":   map[string]any{"type": "string", "description": "Accelerator tier (CPU, T4, T4 --high-mem, L4, A100, H100, G4; default T4)."},
-					"fallback_gpus": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"purpose":       map[string]any{"type": "string"},
-					"ttl":           map[string]any{"type": "string", "description": "Lease TTL (e.g. 1h, max 4h)."},
-					"idle_ttl":      map[string]any{"type": "string", "description": "Idle timeout (e.g. 15m)."},
-					"confirm":       map[string]any{"type": "boolean", "description": "Required true for A100/H100/G4 tiers."},
+					"account_id":     map[string]any{"type": "string", "description": "Optional specific Colab account ID."},
+					"accelerator":    map[string]any{"type": "string", "description": "Accelerator tier (CPU, T4, T4 --high-mem, L4, A100, H100, G4; default T4)."},
+					"fallback_gpus":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"purpose":        map[string]any{"type": "string"},
+					"workspace_id":   map[string]any{"type": "string", "description": "Optional workspace identifier for session lease reuse and tracking."},
+					"session_scope":  map[string]any{"type": "string", "description": "Optional session scope identifier for reusing an active matching lease."},
+					"reuse_existing": map[string]any{"type": "boolean", "description": "Reuse an existing active lease with matching accelerator/scope when true (default true)."},
+					"ttl":            map[string]any{"type": "string", "description": "Lease TTL (e.g. 1h, max 4h)."},
+					"idle_ttl":       map[string]any{"type": "string", "description": "Idle timeout (e.g. 15m)."},
+					"confirm":        map[string]any{"type": "boolean", "description": "Required true for A100/H100/G4 tiers."},
 				},
 			},
 			Handler: h.handleApply,
@@ -115,6 +129,8 @@ func NewColabServer(opts ColabOptions) *Server {
 
 type colabHandler struct {
 	backend ColabBackend
+	ledger  remoterun.CloudLeaseLedger
+	now     func() time.Time
 }
 
 func (h *colabHandler) requireBackend() (ColabBackend, error) {
@@ -129,7 +145,51 @@ func (h *colabHandler) handleList(_ context.Context, _ map[string]any) (any, err
 	if err != nil {
 		return nil, err
 	}
-	return b.ListColab(), nil
+	listed := b.ListColab()
+	enrolled := len(listed.Accounts)
+	expired := 0
+	healthy := 0
+	for _, acc := range listed.Accounts {
+		if strings.EqualFold(acc.Status, remoterun.StatusError) {
+			expired++
+		} else {
+			healthy++
+		}
+	}
+	authenticated := listed.ColabAvailable && healthy > 0
+	authStatus := map[string]any{
+		"cli_installed":     listed.ColabAvailable,
+		"authenticated":     authenticated,
+		"enrolled_accounts": enrolled,
+		"expired_accounts":  expired,
+	}
+	out := map[string]any{
+		"colab_available": listed.ColabAvailable,
+		"colab_binary":    listed.ColabBinary,
+		"accounts":        listed.Accounts,
+		"leases":          listed.Leases,
+		"auth_status":     authStatus,
+	}
+	if !authenticated {
+		summary := "No enrolled healthy Google Colab ADC accounts found on this graft-agent host."
+		localCmd := "gcloud auth application-default login && colab login"
+		if !listed.ColabAvailable {
+			summary = "google-colab-cli (colab) is not installed on this graft-agent host."
+			localCmd = "Install google-colab-cli (`colab`), run `colab login`, and enroll an ADC account in graft-agent."
+		} else if expired > 0 && healthy == 0 {
+			summary = "All enrolled Google Colab ADC accounts have expired credentials; re-authenticate locally."
+		}
+		actionReq := map[string]any{
+			"kind":          "local_cli_auth",
+			"summary":       summary,
+			"local_command": localCmd,
+			"verify_tool":   "ext_colab_colab_list",
+		}
+		authStatus["action_required"] = actionReq
+		out["error_code"] = string(toolspec.ErrCodeCloudAuthRequired)
+		out["action_required"] = actionReq
+	}
+	return out, nil
 }
 
 func (h *colabHandler) handleApply(ctx context.Context, args map[string]any) (any, error) {
@@ -137,16 +197,109 @@ func (h *colabHandler) handleApply(ctx context.Context, args map[string]any) (an
 	if err != nil {
 		return nil, err
 	}
+	wantAccel := strings.TrimSpace(stringArg(args, "accelerator"))
+	if wantAccel == "" {
+		wantAccel = "T4"
+	}
+	if norm, nErr := remoterun.NormalizeColabAccelerator(wantAccel); nErr == nil {
+		wantAccel = norm
+	}
+	wsID := stringArg(args, "workspace_id")
+	sessionScope := stringArg(args, "session_scope")
+	reuseExisting := boolArg(args, "reuse_existing", true)
+	now := h.now().UTC()
+
+	if reuseExisting {
+		// 1. Prefer unified SQLite cloud_leases ledger when attached.
+		if h.ledger != nil {
+			if existing, found, lErr := h.ledger.FindReusableCloudLease(ctx, remoterun.CloudProviderColab, sessionScope, wsID, wantAccel, now); lErr == nil && found {
+				_ = h.ledger.TouchCloudLease(ctx, existing.LeaseID, now, remoterun.DefaultColabIdleTTL)
+				return map[string]any{
+					"id":           existing.LeaseID,
+					"lease_id":     existing.LeaseID,
+					"session_name": existing.ResourceRef,
+					"accelerator":  existing.AcceleratorOrMachine,
+					"workspace_id": existing.WorkspaceID,
+					"status":       existing.Status,
+					"reused":       true,
+					"expires_at":   existing.TTLExpiresAt,
+				}, nil
+			}
+		}
+		// 2. Also reuse active matching lease directly from remoterun.Store.
+		listed := b.ListColab()
+		for _, lease := range listed.Leases {
+			if lease.Status != remoterun.LeaseActive {
+				continue
+			}
+			if !lease.ExpiresAt.IsZero() && !lease.ExpiresAt.After(now) {
+				continue
+			}
+			if !strings.EqualFold(lease.Accelerator, wantAccel) {
+				continue
+			}
+			if wsID != "" && lease.WorkspaceID != wsID {
+				continue
+			}
+			if h.ledger != nil {
+				_ = h.ledger.TouchCloudLease(ctx, lease.ID, now, remoterun.DefaultColabIdleTTL)
+			}
+			return map[string]any{
+				"id":            lease.ID,
+				"lease_id":      lease.ID,
+				"session_name":  lease.SessionName,
+				"account_alias": lease.AccountAlias,
+				"accelerator":   lease.Accelerator,
+				"workspace_id":  lease.WorkspaceID,
+				"status":        lease.Status,
+				"reused":        true,
+				"expires_at":    lease.ExpiresAt,
+			}, nil
+		}
+	}
+
 	in := remoterun.ApplyColabInput{
 		AccountID:    stringArg(args, "account_id"),
 		Accelerator:  stringArg(args, "accelerator"),
 		FallbackGPUs: stringSliceArg(args, "fallback_gpus"),
 		Purpose:      stringArg(args, "purpose"),
+		WorkspaceID:  wsID,
 		TTL:          stringArg(args, "ttl"),
 		IdleTTL:      stringArg(args, "idle_ttl"),
 		Confirm:      boolArg(args, "confirm", false),
 	}
-	return b.ApplyColabLease(ctx, in)
+	lease, err := b.ApplyColabLease(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if h.ledger != nil {
+		ttlExp := lease.ExpiresAt
+		if ttlExp.IsZero() {
+			ttlExp = now.Add(remoterun.DefaultColabTTL)
+		}
+		idleDur := remoterun.DefaultColabIdleTTL
+		if lease.IdleTTLSeconds > 0 {
+			idleDur = time.Duration(lease.IdleTTLSeconds) * time.Second
+		}
+		idleExp := now.Add(idleDur)
+		if idleExp.After(ttlExp) {
+			idleExp = ttlExp
+		}
+		_ = h.ledger.UpsertCloudLease(ctx, remoterun.CloudLease{
+			LeaseID:              lease.ID,
+			Provider:             remoterun.CloudProviderColab,
+			ResourceRef:          lease.SessionName,
+			OwnerSessionID:       sessionScope,
+			WorkspaceID:          lease.WorkspaceID,
+			AcceleratorOrMachine: lease.Accelerator,
+			CreatedAt:            lease.CreatedAt,
+			LastUsedAt:           now,
+			TTLExpiresAt:         ttlExp,
+			IdleExpiresAt:        idleExp,
+			Status:               remoterun.CloudLeaseStatusActive,
+		})
+	}
+	return lease, nil
 }
 
 func (h *colabHandler) handleRunTask(ctx context.Context, args map[string]any) (any, error) {
@@ -180,6 +333,9 @@ func (h *colabHandler) handleRunTask(ctx context.Context, args map[string]any) (
 	}
 	if timeoutSec > 1800 {
 		timeoutSec = 1800
+	}
+	if h.ledger != nil {
+		_ = h.ledger.TouchCloudLease(ctx, leaseID, h.now().UTC(), remoterun.DefaultColabIdleTTL)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
@@ -227,5 +383,12 @@ func (h *colabHandler) handleRelease(ctx context.Context, args map[string]any) (
 	if leaseID == "" {
 		return nil, errors.New("lease_id is required")
 	}
-	return b.ReleaseColabLease(ctx, leaseID)
+	res, err := b.ReleaseColabLease(ctx, leaseID)
+	if err != nil {
+		return nil, err
+	}
+	if h.ledger != nil {
+		_ = h.ledger.MarkCloudLeaseStatus(ctx, leaseID, remoterun.CloudLeaseStatusReleased, "", 0)
+	}
+	return res, nil
 }

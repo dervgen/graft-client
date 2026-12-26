@@ -72,6 +72,12 @@ const (
 	ErrCodeGitActionDenied           = toolspec.ErrCodeGitActionDenied
 	ErrCodeMirrorUnreachable         = toolspec.ErrCodeMirrorUnreachable
 	ErrCodePublishDenied             = toolspec.ErrCodePublishDenied
+	ErrCodeActionNotFound            = toolspec.ErrCodeActionNotFound
+	ErrCodeActionUntrusted           = toolspec.ErrCodeActionUntrusted
+	ErrCodeActionHashMismatch        = toolspec.ErrCodeActionHashMismatch
+	ErrCodeActionParamInvalid        = toolspec.ErrCodeActionParamInvalid
+	ErrCodeCloudAuthRequired         = toolspec.ErrCodeCloudAuthRequired
+	ErrCodeCloudLeaseExpired         = toolspec.ErrCodeCloudLeaseExpired
 	ErrCodeInternal                  = toolspec.ErrCodeInternal
 )
 
