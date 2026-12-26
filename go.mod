@@ -3,12 +3,12 @@ module github.com/dervgen/graft-client
 go 1.27.4
 
 require (
-	github.com/dervgen/graft-common v0.10.0
-	github.com/dervgen/solum/core v0.1.0
-	github.com/dervgen/solum/mcp v0.1.1
-	github.com/dervgen/solum/pal v0.1.0
-	github.com/dervgen/solum/sandbox v0.1.0
-	github.com/dervgen/solum/updater v0.1.0
+	github.com/dervgen/graft-common v0.10.1
+	github.com/dervgen/solum/core v0.1.5
+	github.com/dervgen/solum/mcp v0.1.2
+	github.com/dervgen/solum/pal v0.1.1
+	github.com/dervgen/solum/sandbox v0.1.1
+	github.com/dervgen/solum/updater v0.1.1
 	github.com/pion/webrtc/v4 v4.2.29
 	modernc.org/sqlite v1.64.0
 )
