@@ -57,6 +57,7 @@ type SupervisorConfig struct {
 	Commit                 string
 	Version                string
 	StateDir               string
+	ExecWorkerMode         ExecWorkerMode
 	ProcessArgs            []string
 	WorkerArgs             []string
 	WorkerSubcommand       []string
@@ -81,6 +82,7 @@ type SupervisorConfig struct {
 type Supervisor struct {
 	now               func() time.Time
 	updater           *UpdateScheduler
+	execWorker        *ExecWorkerManager
 	verifyCancel      func()
 	stderr            *RedactedStderrRing
 	activeCmd         *exec.Cmd
@@ -151,6 +153,21 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 			State:             "starting",
 			SupervisorVersion: cfg.Version,
 		},
+	}
+	if cfg.ExecWorkerMode == ExecWorkerModeIsolated && cfg.Executable != "" {
+		s.execWorker = NewExecWorkerManager(ExecWorkerConfig{
+			Executable:       cfg.Executable,
+			StateDir:         cfg.StateDir,
+			Version:          cfg.Version,
+			BinarySHA:        cfg.BinarySHA,
+			HangPingInterval: cfg.HangPingInterval,
+			HangTimeout:      cfg.HangTimeout,
+			MaxRestarts:      cfg.MaxRestarts,
+			RestartWindow:    cfg.RestartWindow,
+			Logger:           cfg.Logger,
+			Redactor:         cfg.Redactor,
+			Now:              cfg.Now,
+		})
 	}
 	if !cfg.DisableAutoUpdate && cfg.StateDir != "" {
 		effAuto := Config{AutoUpdate: cfg.AutoUpdate}.EffectiveAutoUpdate()
@@ -245,7 +262,15 @@ func (s *Supervisor) BeaconActive() bool {
 	return s.beaconOn.Load()
 }
 
-// RestartWorker clears crash-loop state and triggers an immediate worker relaunch.
+// ExecWorker returns the isolated `_worker exec` manager when --exec-worker=isolated is active.
+func (s *Supervisor) ExecWorker() *ExecWorkerManager {
+	if s == nil {
+		return nil
+	}
+	return s.execWorker
+}
+
+// RestartWorker clears crash-loop state and triggers an immediate core worker relaunch.
 func (s *Supervisor) RestartWorker() {
 	s.mu.Lock()
 	s.crashTimes = nil
@@ -259,6 +284,22 @@ func (s *Supervisor) RestartWorker() {
 	select {
 	case s.restartC <- struct{}{}:
 	default:
+	}
+}
+
+// RestartWorkerByRole restarts the specified worker role ("core" or "exec").
+func (s *Supervisor) RestartWorkerByRole(role string) error {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "", "core":
+		s.RestartWorker()
+		return nil
+	case "exec":
+		if s.execWorker == nil {
+			return errors.New("supervisor: isolated exec worker is not enabled (--exec-worker=inline)")
+		}
+		return s.execWorker.Restart()
+	default:
+		return fmt.Errorf("supervisor: unsupported worker role %q", role)
 	}
 }
 
@@ -287,6 +328,19 @@ func (s *Supervisor) recordIncident(kind, sev, errClass, summary string, detail 
 // exit code (78/79/80) halts automatic restarts (in which case degraded beacon mode keeps
 // diagnostic visibility alive until re-paired or stopped).
 func (s *Supervisor) Run(ctx context.Context) error {
+	if s.execWorker != nil {
+		if err := s.execWorker.Start(ctx); err != nil {
+			if s.cfg.Logger != nil {
+				s.cfg.Logger.Warn("supervisor: isolated exec worker failed to start; falling back to core-only supervision", "error", err)
+			}
+		} else {
+			defer func() {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), defaultExecShutdownWait)
+				defer stopCancel()
+				_ = s.execWorker.Stop(stopCtx)
+			}()
+		}
+	}
 	if s.updater != nil {
 		updCtx, updCancel := context.WithCancel(ctx)
 		defer updCancel()
@@ -540,7 +594,7 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 				s.workerState = f.RunState
 				s.mu.Unlock()
 			case "restart_req":
-				s.RestartWorker()
+				_ = s.RestartWorkerByRole(f.Role)
 			case "token_rotate_req":
 				s.handleDelegatedTokenRotate(ipc, f)
 			case "drain_ack":

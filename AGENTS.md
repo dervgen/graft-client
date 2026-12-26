@@ -28,7 +28,7 @@
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
 ### Shared Dependency
-- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.10.1`): `configspec`, `localaudit`, `metrics`, `nodelabels`, `toolspec`, `trace`, `workspace` (with generic primitives in `github.com/dervgen/solum/core`). Do not copy those packages back into `internal/`.
+- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.11.0`): `configspec`, `localaudit`, `metrics`, `nodelabels`, `toolspec`, `trace`, `workspace` (with generic primitives in `github.com/dervgen/solum/core`). Do not copy those packages back into `internal/`.
 
 ### Current Runtime Truth (Verify Before Editing Docs)
 - **Host Bridges (`internal/agent/bridges.go` `DefaultWiredBridges`)**: All 7 runtime bridges (`HasForker`, `HasGitHub`, `HasInitEnv`, `HasRemoteRunner`, `HasFleetStore`, `HasFleetSync`, `HasReviews`) are wired. `graft-agent doctor` reports `wired_bridges=7/7` dynamically and degrades `HasForker`/`HasGitHub`/`HasFleetSync` when `git` is missing or `git-hosts.enc` fails to open. Never reintroduce fake stubs for unimplemented features.

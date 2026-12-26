@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -26,9 +27,9 @@ const (
 	quotaWatermarkDenominator = 5
 )
 
-// ErrSandboxDiskLow is returned when sandbox disk free space remains below the hard threshold
-// even after attempting tiered LRU garbage collection.
-var ErrSandboxDiskLow = errors.New("workdir: sandbox disk free space below hard threshold")
+// ErrSandboxDiskLow aliases workspace.ErrSandboxDiskLow and is returned when sandbox disk
+// free space remains below the hard threshold even after attempting tiered LRU GC.
+var ErrSandboxDiskLow = workspace.ErrSandboxDiskLow
 
 // TieredGCOptions configures RFC-0026 tiered auto-GC and disk/quota watermark eviction.
 type TieredGCOptions struct {

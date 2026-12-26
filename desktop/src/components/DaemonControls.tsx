@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import type React from "react";
-import type { PendingLocalApproval } from "../env";
-import { IconRefresh, IconShield, IconWarning } from "../icons";
-import { formatTS, type AgentStatus } from "../types";
+import type { AgentIncident, DependencyHealth, PendingLocalApproval } from "../env";
+import { IconActivity, IconAlertCircle, IconCheck, IconRefresh, IconShield, IconWarning } from "../icons";
+import { formatDuration, formatTS, type AgentStatus } from "../types";
 
 // Keys match graft-client/protocol/health.go (synced byte-for-byte with graft-server/internal/protocol/health.go).
 const HEALTH_CODE_LABELS: Record<string, string> = {
@@ -29,6 +29,24 @@ const HEALTH_CODE_LABELS: Record<string, string> = {
   "auto-update-failed": "Automatic self-update failed or rolled back. Run `graft-agent update --status` for details.",
 };
 
+function depBadgeClass(status: string): string {
+  const s = status.toLowerCase();
+  if (s === "ok") return "badge badge--ok";
+  if (s === "rate_limited" || s === "degraded") return "badge badge--warn";
+  if (s === "auth_failed" || s === "crash_loop" || s === "unreachable" || s === "permission_denied") {
+    return "badge badge--danger";
+  }
+  return "badge";
+}
+
+function incidentBadgeClass(severity: string): string {
+  const s = severity.toLowerCase();
+  if (s === "error" || s === "critical") return "badge badge--danger";
+  if (s === "warn" || s === "warning") return "badge badge--warn";
+  if (s === "info") return "badge badge--ok";
+  return "badge";
+}
+
 export function HealthWarningsBanner({ warnings }: { warnings?: string[] }): React.JSX.Element | null {
   if (!warnings || warnings.length === 0) return null;
   return (
@@ -54,13 +72,17 @@ export function HealthWarningsBanner({ warnings }: { warnings?: string[] }): Rea
 export function DaemonToolbarActions({
   status,
   busy,
+  restartingWorker = false,
   onTogglePause,
   onReload,
+  onRestartWorker,
 }: {
   status: AgentStatus;
   busy: boolean;
+  restartingWorker?: boolean;
   onTogglePause: () => void;
   onReload: () => void;
+  onRestartWorker?: (role: "core" | "exec") => void;
 }): React.JSX.Element | null {
   if (!status.daemon) return null;
   const paused = Boolean(status.paused || status.state === "paused");
@@ -70,14 +92,204 @@ export function DaemonToolbarActions({
       <span className={`badge ${paused || status.state === "auth_required" ? "badge--warn" : "badge--ok"}`}>
         {stateLabel}
       </span>
-      <button type="button" className="btn" disabled={busy} onClick={onTogglePause}>
+      <button type="button" className="btn" disabled={busy || restartingWorker} onClick={onTogglePause}>
         {paused ? "Resume" : "Pause"}
       </button>
-      <button type="button" className="btn" disabled={busy} onClick={onReload}>
+      <button type="button" className="btn" disabled={busy || restartingWorker} onClick={onReload}>
         <IconRefresh className="icon-sm" />
         Reload
       </button>
+      {onRestartWorker && status.supervised ? (
+        <button
+          type="button"
+          className="btn"
+          disabled={busy || restartingWorker}
+          onClick={() => onRestartWorker("core")}
+        >
+          <IconRefresh className="icon-sm" />
+          {restartingWorker ? "Restarting..." : "Restart Worker"}
+        </button>
+      ) : null}
     </div>
+  );
+}
+
+export function DependencyHealthCard({
+  dependencies,
+}: {
+  dependencies?: Record<string, DependencyHealth>;
+}): React.JSX.Element {
+  const entries = Object.entries(dependencies ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const degradedCount = entries.filter(([, d]) => {
+    const s = (d.status || "").toLowerCase();
+    return s !== "" && s !== "ok" && s !== "not_configured" && s !== "unknown" && s !== "stopped";
+  }).length;
+
+  return (
+    <section className="card" aria-labelledby="dep-health-heading">
+      <div className="card-header">
+        <div className="card-header-copy">
+          <h2 id="dep-health-heading">Dependency Health Matrix</h2>
+          <p className="muted">
+            Live local health status for control-plane, Git hosts, MCP plugins, and local storage dependencies.
+          </p>
+        </div>
+        <span className={degradedCount > 0 ? "badge badge--warn" : "badge badge--ok"}>
+          {degradedCount > 0 ? `${degradedCount} degraded` : `${entries.length} tracked`}
+        </span>
+      </div>
+      <div className="card-body">
+        {entries.length === 0 ? (
+          <div className="empty-state">
+            <span className="empty-icon">
+              <IconCheck className="icon-lg" />
+            </span>
+            <p className="empty-title">No dependency telemetry reported yet</p>
+            <p className="empty-desc">
+              Dependency statuses populate automatically as GitHub, GitLab, plugins, and console calls run.
+            </p>
+          </div>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Dependency</th>
+                  <th>Status</th>
+                  <th>Error Class</th>
+                  <th>Failures / Quota</th>
+                  <th>Last OK / Since</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map(([key, dep]) => {
+                  const retryLabel =
+                    typeof dep.retry_after_ms === "number" && dep.retry_after_ms > 0
+                      ? `retry ${formatDuration(dep.retry_after_ms)}`
+                      : null;
+                  const rateLabel =
+                    typeof dep.rate_limit_remain === "number" ? `quota ${dep.rate_limit_remain}` : null;
+                  const failuresLabel =
+                    typeof dep.consecutive_failures === "number" && dep.consecutive_failures > 0
+                      ? `${dep.consecutive_failures} fail`
+                      : null;
+                  const meta = [failuresLabel, rateLabel, retryLabel].filter(Boolean).join(" · ") || "—";
+                  const ts = dep.status === "ok" ? dep.last_ok_at : dep.since || dep.last_ok_at;
+                  return (
+                    <tr key={key}>
+                      <td>
+                        <code className="inline-code">{key}</code>
+                      </td>
+                      <td>
+                        <span className={depBadgeClass(dep.status)}>{dep.status}</span>
+                      </td>
+                      <td className="mono">{dep.error_class || "—"}</td>
+                      <td className="mono tabular">{meta}</td>
+                      <td className="mono tabular">{ts ? formatTS(ts) : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function LocalIncidentsCard({
+  incidents,
+  loading,
+  error,
+  canRestartWorker = false,
+  restartingWorker = false,
+  onRefresh,
+  onRestartWorker,
+}: {
+  incidents: AgentIncident[];
+  loading: boolean;
+  error?: string;
+  canRestartWorker?: boolean;
+  restartingWorker?: boolean;
+  onRefresh: () => void;
+  onRestartWorker?: (role: "core" | "exec") => void;
+}): React.JSX.Element {
+  return (
+    <section className="card" aria-labelledby="incidents-heading">
+      <div className="card-header">
+        <div className="card-header-copy">
+          <h2 id="incidents-heading">Local Incidents Timeline ({incidents.length})</h2>
+          <p className="muted">
+            Redacted worker crash, hang, auth, and dependency transition records persisted locally.
+          </p>
+        </div>
+        <div className="row">
+          {canRestartWorker && onRestartWorker ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={restartingWorker}
+              onClick={() => onRestartWorker("core")}
+            >
+              <IconRefresh className="icon-sm" />
+              {restartingWorker ? "Restarting..." : "Restart Core Worker"}
+            </button>
+          ) : null}
+          <button type="button" className="btn btn-sm" disabled={loading} onClick={onRefresh}>
+            <IconRefresh className="icon-sm" />
+            {loading ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="card-body">
+          <div className="banner banner--error" role="alert">
+            <div className="banner-body">
+              <IconAlertCircle className="icon-sm" />
+              <span>{error}</span>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {incidents.length === 0 ? (
+        <div className="empty-state">
+          <span className="empty-icon">
+            <IconActivity className="icon-lg" />
+          </span>
+          <p className="empty-title">No local incidents recorded</p>
+          <p className="empty-desc">
+            Worker crashes, hang watchdog restarts, and dependency degradations will appear here.
+          </p>
+        </div>
+      ) : (
+        <ul className="flat-list">
+          {incidents.map((inc) => (
+            <li className="flat-row" key={inc.id}>
+              <div className="flat-row-main">
+                <div className="op-head">
+                  <span className={incidentBadgeClass(inc.severity)}>{inc.severity}</span>
+                  <strong>{inc.summary_code || inc.kind}</strong>
+                  <code className="inline-code">{inc.kind}</code>
+                  {inc.domain ? <span className="badge">{inc.domain}</span> : null}
+                  {inc.error_class ? <span className="badge">{inc.error_class}</span> : null}
+                  {typeof inc.repeat_count === "number" && inc.repeat_count > 1 ? (
+                    <span className="badge badge--warn">x{inc.repeat_count}</span>
+                  ) : null}
+                </div>
+                <div className="op-meta">
+                  <span>{formatTS(inc.last_occurred_at || inc.occurred_at)}</span>
+                  <span>· source={inc.source}</span>
+                  <span>· {inc.id}</span>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
