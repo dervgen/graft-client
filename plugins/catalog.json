@@ -476,6 +476,62 @@
         "*delete*": "C"
       },
       "install_hint": "Install and enable the Local REST API community plugin in Obsidian (default loopback 127.0.0.1:27124), ensure uvx (uvx.exe on Windows) is on PATH, and export OBSIDIAN_API_KEY on the agent host. Raise --max-tier B if you want note writes enabled."
+    },
+    {
+      "id": "gdrive",
+      "name": "Google Drive MCP (Bundled rclone)",
+      "category": "cloud-storage",
+      "verified_level": "bundled",
+      "transport": "stdio",
+      "description": "Bundled zero-dependency Google Drive MCP plugin backed by local rclone remotes (status, bounded ls, dry-run-first download/upload, and Tier C delete).",
+      "upstream_url": "https://github.com/dervgen/graft-client",
+      "license": "Apache-2.0",
+      "default_max_tier": "B",
+      "timeout_seconds": 120,
+      "max_tools": 8,
+      "command_candidates": ["graft-agent.exe", "graft-agent"],
+      "args_template": ["plugin-serve", "gdrive"],
+      "tool_tier_overrides": {
+        "drive_delete": "C",
+        "*delete*": "C"
+      },
+      "install_hint": "Bundled inside graft-agent. Install rclone on the agent host and configure your Google Drive remote via `rclone config` (credentials stay local and are never sent to MCP or LLM)."
+    },
+    {
+      "id": "gcp",
+      "name": "Google Cloud Compute MCP (Bundled gcloud)",
+      "category": "cloud-compute",
+      "verified_level": "bundled",
+      "transport": "stdio",
+      "description": "Bundled zero-dependency GCP Compute Engine MCP plugin backed by local gcloud CLI (instance status/list, dry-run-first start/stop, and Tier C delete).",
+      "upstream_url": "https://github.com/dervgen/graft-client",
+      "license": "Apache-2.0",
+      "default_max_tier": "B",
+      "timeout_seconds": 120,
+      "max_tools": 8,
+      "command_candidates": ["graft-agent.exe", "graft-agent"],
+      "args_template": ["plugin-serve", "gcp"],
+      "tool_tier_overrides": {
+        "gcp_delete": "C",
+        "*delete*": "C"
+      },
+      "install_hint": "Bundled inside graft-agent. Install Google Cloud CLI (`gcloud`) on the agent host and authenticate locally via `gcloud auth login`."
+    },
+    {
+      "id": "colab",
+      "name": "Google Colab GPU MCP (Bundled remoterun)",
+      "category": "cloud-gpu",
+      "verified_level": "bundled",
+      "transport": "stdio",
+      "description": "Bundled zero-dependency Google Colab multi-account GPU plugin reusing local encrypted ADC vaults, lease TTLs, allowlisted task execution, and ownership-scoped teardown.",
+      "upstream_url": "https://github.com/dervgen/graft-client",
+      "license": "Apache-2.0",
+      "default_max_tier": "B",
+      "timeout_seconds": 300,
+      "max_tools": 8,
+      "command_candidates": ["graft-agent.exe", "graft-agent"],
+      "args_template": ["plugin-serve", "colab"],
+      "install_hint": "Bundled inside graft-agent. Install google-colab-cli (`colab`) on the agent host and enroll local ADC account slot(s) in graft-agent."
     }
   ]
 }

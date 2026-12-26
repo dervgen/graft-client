@@ -75,6 +75,7 @@ type Runner struct {
 	healthyResetWindow time.Duration
 	netmonInterval     time.Duration
 	reconnectKick      chan struct{}
+	heartbeatKick      chan struct{}
 	lastFrameAt        atomic.Int64
 	rttMS              atomic.Int64
 	clockSkewMS        atomic.Int64
@@ -279,6 +280,17 @@ func (r *Runner) UpdateConfigSnapshot(cfg Config) {
 	r.mu.Lock()
 	r.cfg = cfg
 	r.mu.Unlock()
+}
+
+// TriggerHeartbeat schedules an immediate out-of-band heartbeat (e.g. after live plugin install/enable/disable).
+func (r *Runner) TriggerHeartbeat() {
+	if r == nil || r.heartbeatKick == nil {
+		return
+	}
+	select {
+	case r.heartbeatKick <- struct{}{}:
+	default:
+	}
 }
 
 // SetClock overrides the clock used by reconnect backoff, watchdogs, and netmon (for tests).
@@ -842,6 +854,7 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		healthyResetWindow: defaultHealthyResetWindow,
 		netmonInterval:     defaultNetmonInterval,
 		reconnectKick:      make(chan struct{}, 1),
+		heartbeatKick:      make(chan struct{}, 1),
 		inFlight:           make(map[string]context.CancelFunc),
 		callSem:            make(chan struct{}, max(4, slots*2)),
 		rejectSem:          make(chan struct{}, 2),
@@ -1161,6 +1174,8 @@ func (r *Runner) heartbeatLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-r.heartbeatKick:
+			r.sendHeartbeat(ctx)
 		case <-ticker.C():
 			r.sendHeartbeat(ctx)
 		}

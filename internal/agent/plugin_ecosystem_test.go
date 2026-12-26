@@ -35,6 +35,13 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 		"godot", "houdini", "forgekit", "comfyui", "context7", "postgres", "sqlite",
 		"figma", "meshy", "tripo",
 		"notion", "linear", "jira", "obsidian",
+		"gdrive", "gcp", "colab",
+	}
+	bundledIDs := map[string]bool{
+		"playwright": true,
+		"gdrive":     true,
+		"gcp":        true,
+		"colab":      true,
 	}
 	seen := make(map[string]PluginPreset, len(doc.Presets))
 	for _, p := range doc.Presets {
@@ -46,9 +53,9 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 		if cfg.Enabled {
 			t.Fatalf("preset %q must default to enabled=false", p.ID)
 		}
-		if p.ID == "playwright" {
+		if bundledIDs[p.ID] {
 			if p.VerifiedLevel != "bundled" {
-				t.Fatalf("expected playwright verified_level=bundled, got %q", p.VerifiedLevel)
+				t.Fatalf("expected %s verified_level=bundled, got %q", p.ID, p.VerifiedLevel)
 			}
 		} else if p.VerifiedLevel != "preset" {
 			t.Fatalf("expected community preset %q verified_level=preset, got %q", p.ID, p.VerifiedLevel)

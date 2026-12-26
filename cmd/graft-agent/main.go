@@ -103,7 +103,7 @@ func main() {
 	if sub == "_prewarm-netbridge" {
 		os.Exit(runPrewarmNetBridge(args))
 	}
-	if sub != "version" && sub != "--version" && sub != "_worker" && sub != "update" {
+	if sub != "version" && sub != "--version" && sub != "_worker" && sub != "update" && sub != "plugin-serve" {
 		if exe, eErr := os.Executable(); eErr == nil {
 			// Only remove "<exe>.old" after loading config successfully so a broken config
 			// after an upgrade never destroys the rollback backup before manual `--rollback`.
@@ -152,6 +152,8 @@ func main() {
 		err = cmdInternalWorker(args)
 	case "plugin":
 		err = cmdPlugin(args)
+	case "plugin-serve":
+		err = cmdPluginServe(args)
 	case "workdir":
 		err = cmdWorkdir(args)
 	case "storage":
@@ -787,13 +789,14 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	go act.RunPeriodicPrune(ctx, time.Hour)
 
 	rt, err := agent.BuildRuntime(ctx, agent.RuntimeOptions{
-		Config:   cfg,
-		Token:    tok,
-		Version:  version,
-		HasBwrap: hasBwrap,
-		Activity: act,
-		Redactor: redactor,
-		Logger:   logger,
+		Config:     cfg,
+		ConfigPath: *cfgPath,
+		Token:      tok,
+		Version:    version,
+		HasBwrap:   hasBwrap,
+		Activity:   act,
+		Redactor:   redactor,
+		Logger:     logger,
 	})
 	if err != nil {
 		return err
@@ -900,11 +903,15 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 					next.CustomCommands,
 				)
 			}
+			if rt.PluginLifecycle != nil {
+				rt.PluginLifecycle.ReconcilePlugins(ctx, next)
+			}
 			if live := dc.Runner(); live != nil {
 				runnerNext := next
 				runnerNext.Capabilities = effCaps
 				live.UpdateConfigSnapshot(runnerNext)
 				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
+				live.TriggerHeartbeat()
 			}
 			act.UpdateLoggingConfig(next.Logging)
 			if workerIPC != nil {
@@ -1166,6 +1173,19 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		localAPI.SetDaemonController(dc)
 		localAPI.SetWorkdirRuntime(rt.Bridges.Sandbox, rt.Bridges.Workdirs, rt.Bridges.StorageCaps)
 		localAPI.SetShutdownHandler(stop)
+		if rt.PluginLifecycle != nil {
+			rt.PluginLifecycle.WithConfigLock = localAPI.WithConfigLock
+			rt.PluginLifecycle.OnPluginsChanged = func(nextCfg agent.Config) {
+				dc.UpdateConfig(nextCfg)
+				if live := dc.Runner(); live != nil {
+					runnerNext := nextCfg
+					runnerNext.Capabilities = agent.EffectiveCapabilities(nextCfg.Capabilities, rt.Bridges.Wired)
+					live.UpdateConfigSnapshot(runnerNext)
+					live.TriggerHeartbeat()
+				}
+				dc.Publish("plugins_updated", map[string]any{"count": len(nextCfg.Plugins)})
+			}
+		}
 		absCfgPath, absErr := filepath.Abs(*cfgPath)
 		if absErr != nil {
 			absCfgPath = *cfgPath
