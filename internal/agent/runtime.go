@@ -155,6 +155,18 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		AllowedCommands:           effectiveAllowed,
 		CommandProfiles:           effectiveProfiles,
 		CustomCommands:            cfg.CustomCommands,
+		GlobalRulesProvider: func() *tools.GlobalRulesSummary {
+			gr, grErr := LoadGlobalRulesSummary(cfg)
+			if grErr != nil || gr == nil {
+				return nil
+			}
+			return &tools.GlobalRulesSummary{
+				Path:      gr.Path,
+				Bytes:     gr.Bytes,
+				Truncated: gr.Truncated,
+				Content:   gr.Content,
+			}
+		},
 		Capabilities: tools.CapabilityPolicy{
 			AllowMCPFork:          bridges.EffectiveCaps.AllowFork,
 			AllowMCPGitHub:        allowAnyGit,

@@ -45,6 +45,12 @@ type DirGuidanceHint struct {
 	Reason string `json:"reason"`
 }
 
+var rootInstructionBasenames = []string{
+	"AGENTS.md",
+	"GEMINI.md",
+	"CLAUDE.md",
+}
+
 var dirGuidanceBasenames = []string{
 	"GOVERNANCE.md",
 	"CONTRIBUTING.md",
@@ -134,7 +140,14 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 	var truncatedSections []string
 	var deliveredRules []string
 	var dirGuidancePaths []string
+	sessionKey, stateless := ruleSessionKey(ctx)
 	if includeRules {
+		if gr := e.loadGlobalRules(); gr != nil {
+			resp["global_rules"] = gr
+			if e.ruleTracker != nil {
+				e.ruleTracker.markGlobal(sessionKey, gr.digest())
+			}
+		}
 		rules := discoverWorkspaceRules(ws.Root, root, startDir)
 		rulesTrunc := false
 		for _, r := range rules {
@@ -150,8 +163,10 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 		}
 		resp["rules"] = rules
 		resp["rules_count"] = len(rules)
+		hasContract := false
 		if contract, ok := LoadRepoContract(ws.Root); ok {
 			resp["repo_contract_summary"] = contract.Summary()
+			hasContract = true
 		}
 		if startDir != "." {
 			guidance, paths := CollectDirGuidanceHints(ws.Root, []string{startDir}, nil)
@@ -159,6 +174,9 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 				resp["dir_guidance"] = guidance
 				dirGuidancePaths = paths
 			}
+		}
+		if e.ruleTracker != nil {
+			e.ruleTracker.record(sessionKey, ws.ID, stateless, true, includeSkills, hasContract, deliveredRules, dirGuidancePaths)
 		}
 	}
 	if includeSkills {
@@ -282,10 +300,10 @@ func discoverWorkspaceRules(wsRoot string, root *os.Root, startDir string) []rul
 		candidates = append(candidates, rel)
 	}
 
-	// Prioritize concise directory-level AGENTS.md / GEMINI.md across ancestors first,
+	// Prioritize concise directory-level AGENTS.md / GEMINI.md / CLAUDE.md across ancestors first,
 	// then load bulkier .agents/rules/*.md files.
 	for _, dir := range ancestors {
-		for _, base := range []string{"AGENTS.md", "GEMINI.md"} {
+		for _, base := range rootInstructionBasenames {
 			if dir == "." {
 				addCandidate(base)
 			} else {
@@ -844,10 +862,14 @@ func parseRuleGlobValue(val string) []string {
 	return out
 }
 
-// CollectScopedRuleHints collects undelivered ancestor AGENTS.md/GEMINI.md and glob-matched
+// CollectScopedRuleHints collects undelivered ancestor AGENTS.md/GEMINI.md/CLAUDE.md and glob-matched
 // .agents/rules/*.md excerpts for accessedPaths within a strict 4 KiB budget.
 func CollectScopedRuleHints(wsRoot string, accessedPaths []string, alreadyDelivered map[string]bool) ([]RuleHint, []string) {
-	if wsRoot == "" || len(accessedPaths) == 0 {
+	return collectScopedRuleHintsWithBudget(wsRoot, accessedPaths, alreadyDelivered, maxRuleHintsBytes)
+}
+
+func collectScopedRuleHintsWithBudget(wsRoot string, accessedPaths []string, alreadyDelivered map[string]bool, budget int) ([]RuleHint, []string) {
+	if wsRoot == "" || len(accessedPaths) == 0 || budget <= 128 {
 		return nil, nil
 	}
 	root, err := os.OpenRoot(wsRoot)
@@ -882,13 +904,13 @@ func CollectScopedRuleHints(wsRoot string, accessedPaths []string, alreadyDelive
 		candidates = append(candidates, candidateRule{path: rel, trigger: trigger, cached: cached})
 	}
 
-	// 1. Ancestor AGENTS.md / GEMINI.md and ancestor .agents/rules/*.md directories.
+	// 1. Ancestor AGENTS.md / GEMINI.md / CLAUDE.md and ancestor .agents/rules/*.md directories.
 	ancestorRuleDirs := make([]string, 0, 8)
 	seenDirs := make(map[string]bool)
 	for _, ap := range cleanAccessed {
 		dir := path.Dir(ap)
 		for _, anc := range ancestorDirs(dir) {
-			for _, base := range []string{"AGENTS.md", "GEMINI.md"} {
+			for _, base := range rootInstructionBasenames {
 				rel := base
 				if anc != "." {
 					rel = path.Join(anc, base)
@@ -953,7 +975,7 @@ func CollectScopedRuleHints(wsRoot string, accessedPaths []string, alreadyDelive
 
 	var hints []RuleHint
 	var newly []string
-	remaining := maxRuleHintsBytes
+	remaining := budget
 	for _, cand := range candidates {
 		if remaining <= 128 {
 			break
