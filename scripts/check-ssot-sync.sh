@@ -28,7 +28,17 @@ if [[ -z "${version}" ]]; then
   exit 1
 fi
 
-tool_count="$(python3 - "protocol/tools.json" <<'PY'
+tools_json="protocol/tools.json"
+if [[ ! -f "${tools_json}" ]]; then
+  common_dir="$(go list -m -f '{{.Dir}}' github.com/dervgen/graft-common 2>/dev/null || true)"
+  if [[ -n "${common_dir}" && -f "${common_dir}/protocol/tools.json" ]]; then
+    tools_json="${common_dir}/protocol/tools.json"
+  elif [[ -f "../graft-common/protocol/tools.json" ]]; then
+    tools_json="../graft-common/protocol/tools.json"
+  fi
+fi
+
+tool_count="$(python3 - "${tools_json}" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
 print(sum(1 for t in doc.get("active_tools", []) if t.get("scope") == "agent"))

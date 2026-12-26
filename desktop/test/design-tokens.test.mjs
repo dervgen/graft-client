@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -7,6 +8,27 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(desktopDir, "..");
+
+function resolveDesignTokensPath() {
+  const local = path.join(repoRoot, "protocol/design-tokens.json");
+  if (fs.existsSync(local)) return local;
+  try {
+    const commonDir = execFileSync("go", ["list", "-m", "-f", "{{.Dir}}", "github.com/dervgen/graft-common"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (commonDir) {
+      const fromMod = path.join(commonDir, "protocol/design-tokens.json");
+      if (fs.existsSync(fromMod)) return fromMod;
+    }
+  } catch {
+    // Fall back to sibling checkout.
+  }
+  const sibling = path.resolve(repoRoot, "../graft-common/protocol/design-tokens.json");
+  if (fs.existsSync(sibling)) return sibling;
+  return local;
+}
 
 function relLum(hex) {
   const n = hex.replace("#", "");
@@ -24,7 +46,7 @@ function contrast(a, b) {
 }
 
 test("desktop tokens.generated.css stays synced with protocol/design-tokens.json and meets WCAG AA", () => {
-  const tokens = JSON.parse(fs.readFileSync(path.join(repoRoot, "protocol/design-tokens.json"), "utf8"));
+  const tokens = JSON.parse(fs.readFileSync(resolveDesignTokensPath(), "utf8"));
   const g = tokens.brands.graft;
   const css = fs.readFileSync(path.join(desktopDir, "src/tokens.generated.css"), "utf8");
   const styles = fs.readFileSync(path.join(desktopDir, "src/styles.css"), "utf8");

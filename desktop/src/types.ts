@@ -1,6 +1,14 @@
-import type { AgentConfig, AutoUpdateConfig, AutoUpdateStatus, HardwareSummary, LoggingConfig, PairingSnapshot } from "./env";
+import type {
+  AgentConfig,
+  AutoUpdateConfig,
+  AutoUpdateStatus,
+  DependencyHealth,
+  HardwareSummary,
+  LoggingConfig,
+  PairingSnapshot,
+} from "./env";
 
-export type Tab = "overview" | "proposals" | "plugins" | "activity" | "resources" | "directories" | "git";
+export type Tab = "overview" | "workdirs" | "proposals" | "plugins" | "activity" | "resources" | "directories" | "git";
 export type ActivityView = "operations" | "sessions" | "commands" | "files" | "prs" | "logs";
 export type ThemePreference = "system" | "light" | "dark";
 export type ColorPalette = "indigo" | "teal" | "white" | "paper" | "sky" | "sage" | "rose";
@@ -37,6 +45,7 @@ export interface AgentStatus {
   logs_count?: number;
   git_accounts_count: number;
   daemon?: boolean;
+  supervised?: boolean;
   state?: string;
   paused?: boolean;
   last_error?: string;
@@ -46,6 +55,7 @@ export interface AgentStatus {
   policy_revision?: number;
   token_expires_at?: string;
   health_warnings?: string[];
+  dependencies?: Record<string, DependencyHealth>;
   active_calls?: number;
   pairing?: PairingSnapshot;
   tunnel_state?: string;
@@ -60,6 +70,7 @@ export interface AgentStatus {
 
 export const TAB_TITLES: Record<Tab, string> = {
   overview: "Overview — graft-agent",
+  workdirs: "Sandbox Workdirs — graft-agent",
   proposals: "Config Proposals — graft-agent",
   plugins: "MCP Plugins — graft-agent",
   activity: "Activity & Logs — graft-agent",
@@ -151,6 +162,19 @@ export function formatDuration(ms?: number): string | null {
   if (typeof ms !== "number" || Number.isNaN(ms)) return null;
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(2)}s`;
+}
+
+export function formatBytes(bytes?: number): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let val = bytes / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
 }
 
 export function normalizeConfigSnapshot(cfg: AgentConfig | null): string {

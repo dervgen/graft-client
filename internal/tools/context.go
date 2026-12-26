@@ -163,10 +163,8 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 		}
 		resp["rules"] = rules
 		resp["rules_count"] = len(rules)
-		hasContract := false
 		if contract, ok := LoadRepoContract(ws.Root); ok {
 			resp["repo_contract_summary"] = contract.Summary()
-			hasContract = true
 		}
 		if startDir != "." {
 			guidance, paths := CollectDirGuidanceHints(ws.Root, []string{startDir}, nil)
@@ -176,7 +174,7 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 			}
 		}
 		if e.ruleTracker != nil {
-			e.ruleTracker.record(sessionKey, ws.ID, stateless, true, includeSkills, hasContract, deliveredRules, dirGuidancePaths)
+			e.ruleTracker.record(sessionKey, ws.ID, stateless, true, includeSkills, true, deliveredRules, dirGuidancePaths)
 		}
 	}
 	if includeSkills {

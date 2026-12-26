@@ -2,12 +2,9 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,172 +25,6 @@ const (
 	defaultSnapshotIdleTTL = 30 * time.Minute
 	maxActiveWorkdirs      = 64
 )
-
-// Sentinel errors returned by WorkdirManager operations.
-var (
-	ErrWorkdirInvalid            = errors.New("workdir: invalid parameter")
-	ErrWorkdirNotFound           = errors.New("workdir: workdir not found")
-	ErrWorktreeNotFound          = errors.New("workdir: worktree not found")
-	ErrWorktreeDirty             = errors.New("workdir: worktree has uncommitted or unpushed changes")
-	ErrWorkdirBusy               = errors.New("workdir: workdir has active running tasks")
-	ErrWorkdirQuotaExceeded      = errors.New("workdir: active workdir quota exceeded")
-	ErrStorageBackendUnavailable = errors.New("workdir: requested storage backend is unavailable")
-)
-
-// ManagedRoMount describes one read-only repository snapshot mounted inside a Workdir.
-type ManagedRoMount struct {
-	Alias             string `json:"alias"`
-	Repo              string `json:"repo"`
-	SourceWorkspaceID string `json:"source_workspace_id,omitempty"`
-	PinnedHeadSHA     string `json:"pinned_head_sha"`
-	Root              string `json:"root"`
-}
-
-// ManagedWorktree describes one writable repository worktree attached to a Workdir.
-type ManagedWorktree struct {
-	CreatedAt         time.Time          `json:"created_at"`
-	LastUsedAt        time.Time          `json:"last_used_at,omitzero"`
-	PinnedHeadSHA     string             `json:"pinned_head_sha,omitempty"`
-	Backend           StorageBackendKind `json:"backend"`
-	SourceWorkspaceID string             `json:"source_workspace_id,omitempty"`
-	SourceGitDir      string             `json:"source_git_dir,omitempty"`
-	Branch            string             `json:"branch"`
-	BaseSHA           string             `json:"base_sha"`
-	ID                string             `json:"id"`
-	Repo              string             `json:"repo"`
-	Root              string             `json:"root"`
-	UpperDir          string             `json:"upper_dir,omitempty"`
-	WorkDir           string             `json:"work_dir,omitempty"`
-	WorkdirID         string             `json:"workdir_id"`
-	PRState           string             `json:"pr_state,omitempty"`
-	Alias             string             `json:"alias"`
-	PRNumber          int                `json:"pr_number,omitempty"`
-}
-
-// ManagedWorkdir is a multi-repository isolated sandbox session container (RFC-0026).
-type ManagedWorkdir struct {
-	CreatedAt  time.Time                  `json:"created_at"`
-	ExpiresAt  time.Time                  `json:"expires_at,omitzero"`
-	LastUsedAt time.Time                  `json:"last_used_at,omitzero"`
-	RoMounts   map[string]ManagedRoMount  `json:"ro_mounts,omitempty"`
-	Worktrees  map[string]ManagedWorktree `json:"worktrees,omitempty"`
-	Owner      tools.SessionOwner         `json:"owner,omitempty"`
-	TmpDir     string                     `json:"tmp_dir"`
-	ID         string                     `json:"id"`
-	Root       string                     `json:"root"`
-	Mode       workspace.PermissionMode   `json:"mode"`
-	Purpose    string                     `json:"purpose,omitempty"`
-	SessionID  string                     `json:"session_id,omitempty"`
-	Pinned     bool                       `json:"pinned,omitempty"`
-}
-
-// IsExpired reports whether the workdir TTL has elapsed at now.
-func (w ManagedWorkdir) IsExpired(now time.Time) bool {
-	if w.Pinned {
-		return false
-	}
-	return !w.ExpiresAt.IsZero() && !now.Before(w.ExpiresAt)
-}
-
-func (w ManagedWorkdir) activityTime() time.Time {
-	if !w.LastUsedAt.IsZero() {
-		return w.LastUsedAt
-	}
-	return w.CreatedAt
-}
-
-func cloneManagedWorkdir(wd ManagedWorkdir) ManagedWorkdir {
-	if wd.Worktrees != nil {
-		wd.Worktrees = maps.Clone(wd.Worktrees)
-	}
-	if wd.RoMounts != nil {
-		wd.RoMounts = maps.Clone(wd.RoMounts)
-	}
-	return wd
-}
-
-// WorkdirMountEntry represents a single /workspace/<Alias> mount specification for bwrap.
-type WorkdirMountEntry struct {
-	Alias           string
-	HostRoot        string
-	Backend         StorageBackendKind
-	OverlayUpperDir string
-	OverlayWorkDir  string
-	ReadOnly        bool
-}
-
-// RoMountInput requests a read-only sibling repository snapshot inside a Workdir.
-type RoMountInput struct {
-	Alias             string
-	Repo              string
-	SourceWorkspaceID string
-	SourceGitDir      string
-	SHA               string
-}
-
-// WorktreeInput requests a writable repository worktree inside a Workdir.
-type WorktreeInput struct {
-	Alias             string
-	Repo              string
-	SourceWorkspaceID string
-	SourceGitDir      string
-	SHA               string
-	Branch            string
-	Backend           StorageBackendKind
-}
-
-// CreateWorkdirRequest defines inputs for creating a new multi-repo Workdir.
-type CreateWorkdirRequest struct {
-	Owner     tools.SessionOwner
-	Purpose   string
-	Mode      workspace.PermissionMode
-	SessionID string
-	RoMounts  []RoMountInput
-	Worktrees []WorktreeInput
-	TTL       time.Duration
-	Pinned    bool
-}
-
-// WorktreeSummary pairs a ManagedWorktree with optional live git status metrics.
-type WorktreeSummary struct {
-	Status *WorktreeGitStatus `json:"status,omitempty"`
-	ManagedWorktree
-}
-
-// WorkdirSummary exposes workdir metadata and per-worktree status for listing/UI.
-type WorkdirSummary struct {
-	CreatedAt  time.Time                `json:"created_at"`
-	LastUsedAt time.Time                `json:"last_used_at,omitzero"`
-	ExpiresAt  time.Time                `json:"expires_at,omitzero"`
-	ID         string                   `json:"id"`
-	Purpose    string                   `json:"purpose,omitempty"`
-	Mode       workspace.PermissionMode `json:"mode"`
-	Worktrees  []WorktreeSummary        `json:"worktrees"`
-	RoMounts   []ManagedRoMount         `json:"ro_mounts"`
-	DiskBytes  int64                    `json:"disk_bytes"`
-	Pinned     bool                     `json:"pinned,omitempty"`
-}
-
-// PruneWorkdirsOptions controls workdir and old-snapshot garbage collection.
-type PruneWorkdirsOptions struct {
-	ExpiredOnly     bool
-	MergedOnly      bool
-	DryRun          bool
-	SnapshotIdleTTL time.Duration
-}
-
-// PruneWorkdirsResult summarizes reclaimed workdirs and old SHA snapshots.
-type PruneWorkdirsResult struct {
-	RemovedWorkdirs []string             `json:"removed_workdirs"`
-	PrunedSnapshots []HeadSnapshotRecord `json:"pruned_snapshots"`
-	ReclaimedBytes  int64                `json:"reclaimed_bytes"`
-	DryRun          bool                 `json:"dry_run"`
-}
-
-type persistedWorkdirManagerState struct {
-	Workdirs []ManagedWorkdir `json:"workdirs"`
-	Version  int              `json:"version"`
-}
 
 // WorkdirManager orchestrates RFC-0026 multi-repo Workdir and Worktree lifecycles
 // inside <DataDir>/sandbox/workdirs/ with pluggable storage backends and refcounted
@@ -345,14 +176,6 @@ func (m *WorkdirManager) saveLocked() error {
 	return nil
 }
 
-func newOpaqueHexID(prefix string) (string, error) {
-	var raw [6]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return prefix + hex.EncodeToString(raw[:]), nil
-}
-
 func (m *WorkdirManager) resolveBackend(requested StorageBackendKind) (WorktreeBackend, error) {
 	kind := requested
 	if kind == "" || kind == StorageBackendAuto {
@@ -395,45 +218,6 @@ func (m *WorkdirManager) CheckOwner(workdirID string, caller tools.SessionOwner)
 	return checkWorkdirOwner(wd, cleanCaller)
 }
 
-func checkWorkdirOwner(wd ManagedWorkdir, caller tools.SessionOwner) error {
-	cleanCaller := caller.Normalize()
-	if cleanCaller.IsEmpty() {
-		return nil
-	}
-	if !wd.Owner.IsEmpty() {
-		if wd.Owner.ConflictsWith(cleanCaller) {
-			return fmt.Errorf("%w: workdir %q is owned by another session (%s)", tools.ErrSessionMismatch, wd.ID, wd.Owner.DisplayID())
-		}
-		return nil
-	}
-	// Legacy state.json fallback when only SessionID (DisplayID) was persisted.
-	legacyID := strings.TrimSpace(wd.SessionID)
-	if legacyID == "" {
-		return nil
-	}
-	if cleanCaller.ClientSessionID == legacyID || cleanCaller.SessionID == legacyID {
-		return nil
-	}
-	return fmt.Errorf("%w: workdir %q is owned by another session (%s)", tools.ErrSessionMismatch, wd.ID, legacyID)
-}
-
-// isWorkdirVisibleToCaller strictly enforces ownership during MCP GC/prune:
-// when caller is non-empty, only workdirs explicitly owned by caller are eligible.
-func isWorkdirVisibleToCaller(wd ManagedWorkdir, caller tools.SessionOwner) bool {
-	cleanCaller := caller.Normalize()
-	if cleanCaller.IsEmpty() {
-		return true
-	}
-	if !wd.Owner.IsEmpty() {
-		return !wd.Owner.ConflictsWith(cleanCaller)
-	}
-	legacyID := strings.TrimSpace(wd.SessionID)
-	if legacyID == "" {
-		return false
-	}
-	return cleanCaller.ClientSessionID == legacyID || cleanCaller.SessionID == legacyID
-}
-
 // CreateWorkdir creates a new isolated multi-repo Workdir inside <DataDir>/sandbox/workdirs/,
 // attaches any requested read-only sibling snapshots, and materializes initial writable worktrees.
 func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirRequest) (ManagedWorkdir, error) {
@@ -468,7 +252,7 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 		return ManagedWorkdir{}, fmt.Errorf("%w: active workdir limit (%d) reached", ErrWorkdirQuotaExceeded, maxActiveWorkdirs)
 	}
 
-	wdID, err := newOpaqueHexID("wd_")
+	wdID, err := workspace.NewWorkdirID()
 	if err != nil {
 		return ManagedWorkdir{}, err
 	}
@@ -531,7 +315,7 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 
 	for _, rmIn := range req.RoMounts {
 		alias := strings.TrimSpace(rmIn.Alias)
-		if err := workspace.ValidateRoDepMountName(alias); err != nil {
+		if err := workspace.ValidateMountAlias(alias); err != nil {
 			rollback()
 			return ManagedWorkdir{}, fmt.Errorf("%w: invalid ro_mount alias %q: %w", ErrWorkdirInvalid, alias, err)
 		}
@@ -636,7 +420,7 @@ func (m *WorkdirManager) AddWorktree(ctx context.Context, workdirID string, in W
 		}
 	}()
 
-	wtID, err := newOpaqueHexID("wt_")
+	wtID, err := workspace.NewWorktreeID()
 	if err != nil {
 		return ManagedWorkdir{}, ManagedWorktree{}, err
 	}

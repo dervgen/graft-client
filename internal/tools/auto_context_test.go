@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -271,5 +272,182 @@ func TestAutoContext_EmptyRepoHasZeroOverheadAndStatelessTTL(t *testing.T) {
 	}
 	if len(p2.RuleHints) != 1 || p2.RuleHints[0].Path != "AGENTS.md" {
 		t.Fatalf("expected AGENTS.md delivered after stateless TTL expiry, got %+v", p2.RuleHints)
+	}
+}
+
+// TC-RC-07: Within a session, list_files then read_file injects compact playbooks (<= 2 KiB,
+// truncated cleanly with playbooks_truncated=true if exceeded) only on first visit, then deduplicates.
+func TestAutoContext_TCRC07_PlaybooksCompactDedupAndBudget(t *testing.T) {
+	wsDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wsDir, ".agents", "playbooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".agents", "playbooks", "deploy.md"), []byte("# Deploy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "README.md"), []byte("# Readme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 14 playbooks with long summaries so JSON playbooks[] exceeds 2 KiB and must truncate cleanly.
+	var pbs []RepoPlaybook
+	for i := 0; i < 14; i++ {
+		pbs = append(pbs, RepoPlaybook{
+			ID:       fmt.Sprintf("deploy-env-%02d", i),
+			Category: "deploy",
+			Summary:  fmt.Sprintf("Deploy service %02d via wrapper script: %s", i, strings.Repeat("details ", 20)),
+			Doc:      ".agents/playbooks/deploy.md",
+			Execution: RepoPlaybookExecution{
+				Kind:        "repo_script",
+				Script:      "scripts/deploy.sh",
+				Interpreter: "bash",
+			},
+		})
+	}
+	rawContract, err := json.Marshal(RepoContract{SchemaVersion: 2, Playbooks: pbs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".agents", "graft.json"), rawContract, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{ID: "ws_pb", Repo: "demo", Root: wsDir, Mode: workspace.ModeRead}); err != nil {
+		t.Fatal(err)
+	}
+	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := WithSessionOwner(context.Background(), SessionOwner{SessionID: "sess_pb_1", ClientSessionID: "conv_pb"})
+	res1 := execSvc.Execute(ctx, "list_files", map[string]any{"workspace_id": "ws_pb"}, workspace.ModeRead)
+	if res1.IsError {
+		t.Fatalf("list_files failed: %s", res1.Text)
+	}
+	if !res1.Telemetry.UntrustedWorkspace {
+		t.Fatal("expected UntrustedWorkspace=true when repo_contract_summary with playbooks is injected")
+	}
+
+	var p1 struct {
+		RepoContract *RepoContractSummary `json:"repo_contract_summary"`
+	}
+	if err := json.Unmarshal([]byte(res1.Text), &p1); err != nil {
+		t.Fatalf("unmarshal res1: %v", err)
+	}
+	if p1.RepoContract == nil || len(p1.RepoContract.Playbooks) == 0 {
+		t.Fatalf("expected repo_contract_summary with playbooks on first list_files, got %+v", p1.RepoContract)
+	}
+	if !p1.RepoContract.PlaybooksTruncated {
+		t.Fatalf("expected playbooks_truncated=true when compact summary exceeds 2 KiB, got %+v", p1.RepoContract)
+	}
+	if !strings.Contains(strings.ToLower(p1.RepoContract.Note), "untrusted") {
+		t.Fatalf("expected untrusted metadata notice preserved, got %q", p1.RepoContract.Note)
+	}
+	pbJSON, err := json.Marshal(p1.RepoContract.Playbooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pbJSON) > maxRepoPlaybookAutoContextBytes {
+		t.Fatalf("compact playbooks[] exceeded 2 KiB budget: got %d bytes", len(pbJSON))
+	}
+	if p1.RepoContract.Playbooks[0].Trusted {
+		t.Fatalf("expected repo_script compact entry trusted=false, got %+v", p1.RepoContract.Playbooks[0])
+	}
+
+	// Second call (read_file) in the same session must NOT re-inject repo_contract_summary.
+	res2 := execSvc.Execute(ctx, "read_file", map[string]any{"workspace_id": "ws_pb", "path": "README.md"}, workspace.ModeRead)
+	if res2.IsError {
+		t.Fatalf("read_file failed: %s", res2.Text)
+	}
+	var raw2 map[string]any
+	if err := json.Unmarshal([]byte(res2.Text), &raw2); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := raw2["repo_contract_summary"]; exists {
+		t.Fatalf("expected repo_contract_summary deduplicated on second call in same session")
+	}
+}
+
+// TC-RC-08: Separate sessions and separate workspaces track playbook injection independently without crosstalk.
+func TestAutoContext_TCRC08_PlaybooksSessionAndWorkspaceIsolation(t *testing.T) {
+	makeWS := func(playbookID string) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# "+playbookID+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(RepoContract{
+			SchemaVersion: 2,
+			Playbooks: []RepoPlaybook{{
+				ID:        playbookID,
+				Category:  "deploy",
+				Summary:   "Playbook for " + playbookID,
+				Execution: RepoPlaybookExecution{Kind: "orchestrated", Uses: []string{"run_check"}},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".agents", "graft.json"), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	wsDirA := makeWS("pb-alpha")
+	wsDirB := makeWS("pb-beta")
+
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{ID: "ws_a", Repo: "alpha", Root: wsDirA, Mode: workspace.ModeRead}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(workspace.Workspace{ID: "ws_b", Repo: "beta", Root: wsDirB, Mode: workspace.ModeRead}); err != nil {
+		t.Fatal(err)
+	}
+	execSvc, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	extractPlaybookID := func(t *testing.T, res CallResult) string {
+		t.Helper()
+		if res.IsError {
+			t.Fatalf("tool call failed: %s", res.Text)
+		}
+		var payload struct {
+			RepoContract *RepoContractSummary `json:"repo_contract_summary"`
+		}
+		if err := json.Unmarshal([]byte(res.Text), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.RepoContract == nil || len(payload.RepoContract.Playbooks) == 0 {
+			return ""
+		}
+		return payload.RepoContract.Playbooks[0].ID
+	}
+
+	ctxS1 := WithSessionOwner(context.Background(), SessionOwner{SessionID: "sess_A", ClientSessionID: "conv_A"})
+	ctxS2 := WithSessionOwner(context.Background(), SessionOwner{SessionID: "sess_B", ClientSessionID: "conv_B"})
+
+	// Session 1 visits ws_a -> gets pb-alpha.
+	if got := extractPlaybookID(t, execSvc.Execute(ctxS1, "read_file", map[string]any{"workspace_id": "ws_a", "path": "README.md"}, workspace.ModeRead)); got != "pb-alpha" {
+		t.Fatalf("sess1 ws_a: expected pb-alpha, got %q", got)
+	}
+	// Session 1 visits ws_b -> gets pb-beta (no cross-workspace suppression).
+	if got := extractPlaybookID(t, execSvc.Execute(ctxS1, "read_file", map[string]any{"workspace_id": "ws_b", "path": "README.md"}, workspace.ModeRead)); got != "pb-beta" {
+		t.Fatalf("sess1 ws_b: expected pb-beta, got %q", got)
+	}
+	// Session 2 visits ws_a -> gets pb-alpha (no cross-session suppression).
+	if got := extractPlaybookID(t, execSvc.Execute(ctxS2, "read_file", map[string]any{"workspace_id": "ws_a", "path": "README.md"}, workspace.ModeRead)); got != "pb-alpha" {
+		t.Fatalf("sess2 ws_a: expected pb-alpha, got %q", got)
+	}
+	// Session 2 re-visits ws_a -> deduplicated.
+	if got := extractPlaybookID(t, execSvc.Execute(ctxS2, "read_file", map[string]any{"workspace_id": "ws_a", "path": "README.md"}, workspace.ModeRead)); got != "" {
+		t.Fatalf("sess2 ws_a second call: expected deduplicated empty, got %q", got)
 	}
 }

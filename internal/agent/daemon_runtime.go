@@ -53,19 +53,20 @@ type localApprovalWaiter struct {
 
 // DaemonStateSnapshot captures real-time daemon runtime state for /local/v1/status.
 type DaemonStateSnapshot struct {
-	TokenExpiresAt   time.Time              `json:"token_expires_at,omitzero"`
-	AutoUpdate       *UpdateStatusSnapshot  `json:"auto_update,omitempty"`
-	LastError        string                 `json:"last_error,omitempty"`
-	BootEpoch        string                 `json:"boot_epoch,omitempty"`
-	State            string                 `json:"state"`
-	HealthSnapshot   []HealthWarning        `json:"health_snapshot,omitempty"`
-	HealthWarnings   []string               `json:"health_warnings,omitempty"`
-	PendingApprovals []PendingLocalApproval `json:"pending_approvals,omitempty"`
-	PolicyRevision   int64                  `json:"policy_revision,omitempty"`
-	ClockSkewMS      int64                  `json:"clock_skew_ms,omitempty"`
-	RTTMillis        int64                  `json:"rtt_ms,omitempty"`
-	ActiveCalls      int                    `json:"active_calls"`
-	Paused           bool                   `json:"paused"`
+	TokenExpiresAt   time.Time                            `json:"token_expires_at,omitzero"`
+	AutoUpdate       *UpdateStatusSnapshot                `json:"auto_update,omitempty"`
+	Dependencies     map[string]protocol.DependencyHealth `json:"dependencies,omitempty"`
+	LastError        string                               `json:"last_error,omitempty"`
+	BootEpoch        string                               `json:"boot_epoch,omitempty"`
+	State            string                               `json:"state"`
+	HealthSnapshot   []HealthWarning                      `json:"health_snapshot,omitempty"`
+	HealthWarnings   []string                             `json:"health_warnings,omitempty"`
+	PendingApprovals []PendingLocalApproval               `json:"pending_approvals,omitempty"`
+	PolicyRevision   int64                                `json:"policy_revision,omitempty"`
+	ClockSkewMS      int64                                `json:"clock_skew_ms,omitempty"`
+	RTTMillis        int64                                `json:"rtt_ms,omitempty"`
+	ActiveCalls      int                                  `json:"active_calls"`
+	Paused           bool                                 `json:"paused"`
 }
 
 // DaemonRuntimeInfo is persisted atomically at <stateDir>/daemon.json (0600) while daemon runs.
@@ -411,6 +412,9 @@ func (d *DaemonController) Snapshot() DaemonStateSnapshot {
 		snap.HealthWarnings = r.HealthWarnings()
 		snap.HealthSnapshot = r.HealthSnapshot()
 		snap.ActiveCalls = r.ActiveCalls()
+		if dt := r.Dependencies(); dt != nil {
+			snap.Dependencies = dt.Snapshot()
+		}
 	}
 	if snap.Paused {
 		snap.State = "paused"

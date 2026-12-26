@@ -10,31 +10,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
 
-// StorageBackendKind identifies the host-side isolation/materialization strategy
-// backing a writable worktree inside a Workdir (RFC-0026).
-type StorageBackendKind string
+// StorageBackendKind aliases the canonical graft-common/workspace StorageBackendKind.
+type StorageBackendKind = workspace.StorageBackendKind
 
 // Storage backend kinds supported by the local workspace provisioner.
 const (
 	StorageBackendAuto          StorageBackendKind = "auto"
-	StorageBackendGitWorktree   StorageBackendKind = "git_worktree"
-	StorageBackendReflinkShared StorageBackendKind = "reflink_shared"
-	StorageBackendBwrapOverlay  StorageBackendKind = "bwrap_overlay"
-	StorageBackendSharedClone   StorageBackendKind = "shared_clone"
+	StorageBackendGitWorktree                      = workspace.StorageBackendGitWorktree
+	StorageBackendReflinkShared                    = workspace.StorageBackendReflinkShared
+	StorageBackendBwrapOverlay                     = workspace.StorageBackendBwrapOverlay
+	StorageBackendSharedClone                      = workspace.StorageBackendSharedClone
 )
-
-// ValidConcrete reports whether k is a concrete (non-auto) storage backend kind.
-func (k StorageBackendKind) ValidConcrete() bool {
-	switch k {
-	case StorageBackendGitWorktree, StorageBackendReflinkShared, StorageBackendBwrapOverlay, StorageBackendSharedClone:
-		return true
-	default:
-		return false
-	}
-}
 
 // ParseStorageBackendKind parses a backend name (defaulting empty to StorageBackendAuto).
 func ParseStorageBackendKind(raw string) (StorageBackendKind, error) {
@@ -42,7 +32,7 @@ func ParseStorageBackendKind(raw string) (StorageBackendKind, error) {
 	if norm == "" || norm == StorageBackendAuto {
 		return StorageBackendAuto, nil
 	}
-	if !norm.ValidConcrete() {
+	if !norm.Valid() {
 		return "", fmt.Errorf("%w: unsupported storage backend %q", ErrWorkdirInvalid, raw)
 	}
 	return norm, nil

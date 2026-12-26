@@ -11,7 +11,9 @@ import {
 import {
   ApprovalPromptModal,
   DaemonToolbarActions,
+  DependencyHealthCard,
   HealthWarningsBanner,
+  LocalIncidentsCard,
 } from "./DaemonControls";
 import { DirectoriesTab } from "./DirectoriesTab";
 import { GitTab } from "./GitTab";
@@ -392,5 +394,96 @@ describe("Wave 3C DaemonControls", () => {
     expect(checkbox).not.toBeChecked();
     fireEvent.click(checkbox);
     expect(onChangeCfg).toHaveBeenCalledWith(expect.objectContaining({ auto_start: true }));
+  });
+
+  it("renders Restart Worker button when supervised and invokes role restart", () => {
+    const onRestartWorker = vi.fn();
+    render(
+      <DaemonToolbarActions
+        status={{
+          version: "1.13.0",
+          os: "linux",
+          arch: "amd64",
+          agent_id: "agt_1",
+          agent_name: "dev-box",
+          console_url: "https://console.example.com",
+          paired: true,
+          sandbox_tier: "linux_bwrap",
+          run_command_risk_tier: "B",
+          config_path: "/tmp/agent.json",
+          git_accounts_count: 0,
+          daemon: true,
+          supervised: true,
+          state: "online",
+          paused: false,
+        }}
+        busy={false}
+        onTogglePause={vi.fn()}
+        onReload={vi.fn()}
+        onRestartWorker={onRestartWorker}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restart Worker" }));
+    expect(onRestartWorker).toHaveBeenCalledWith("core");
+  });
+
+  it("renders DependencyHealthCard matrix and degraded count", () => {
+    render(
+      <DependencyHealthCard
+        dependencies={{
+          github: {
+            status: "rate_limited",
+            error_class: "rate_limited",
+            consecutive_failures: 2,
+            rate_limit_remain: 0,
+            retry_after_ms: 5000,
+            since: "2026-12-26T12:00:00Z",
+          },
+          "plugin:gdrive": {
+            status: "ok",
+            last_ok_at: "2026-12-26T12:05:00Z",
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText("Dependency Health Matrix")).toBeInTheDocument();
+    expect(screen.getByText("1 degraded")).toBeInTheDocument();
+    expect(screen.getByText("github")).toBeInTheDocument();
+    expect(screen.getByText("plugin:gdrive")).toBeInTheDocument();
+    expect(screen.getByText(/2 fail · quota 0 · retry 5\.00s/)).toBeInTheDocument();
+  });
+
+  it("renders LocalIncidentsCard timeline, repeat badges, and restart action", () => {
+    const onRefresh = vi.fn();
+    const onRestartWorker = vi.fn();
+    render(
+      <LocalIncidentsCard
+        incidents={[
+          {
+            id: "inc_001",
+            occurred_at: "2026-12-26T12:00:00Z",
+            last_occurred_at: "2026-12-26T12:04:00Z",
+            repeat_count: 3,
+            source: "supervisor",
+            kind: "crash",
+            severity: "error",
+            domain: "worker",
+            error_class: "worker_crashed",
+            summary_code: "worker_crashed",
+          },
+        ]}
+        loading={false}
+        canRestartWorker
+        onRefresh={onRefresh}
+        onRestartWorker={onRestartWorker}
+      />,
+    );
+    expect(screen.getByText("Local Incidents Timeline (1)")).toBeInTheDocument();
+    expect(screen.getByText("x3")).toBeInTheDocument();
+    expect(screen.getByText("inc_001", { exact: false })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Restart Core Worker" }));
+    expect(onRestartWorker).toHaveBeenCalledWith("core");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 });

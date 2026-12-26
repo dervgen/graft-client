@@ -471,24 +471,9 @@ func cmdRun(args []string) error {
 }
 
 func cmdDaemon(args []string) error {
-	processMode := "supervised"
-	filtered := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if v, ok := strings.CutPrefix(a, "--process-mode="); ok {
-			processMode = strings.ToLower(strings.TrimSpace(v))
-			continue
-		}
-		if v, ok := strings.CutPrefix(a, "-process-mode="); ok {
-			processMode = strings.ToLower(strings.TrimSpace(v))
-			continue
-		}
-		if (a == "--process-mode" || a == "-process-mode") && i+1 < len(args) {
-			processMode = strings.ToLower(strings.TrimSpace(args[i+1]))
-			i++
-			continue
-		}
-		filtered = append(filtered, a)
+	processMode, execMode, filtered, err := agent.ParseDaemonSupervisorFlags(args)
+	if err != nil {
+		return err
 	}
 	switch processMode {
 	case "single":
@@ -496,13 +481,13 @@ func cmdDaemon(args []string) error {
 		defer stop()
 		return runAgentLoopWithContext(ctx, filtered, true, nil, nil)
 	case "supervised":
-		return runDaemonSupervised(filtered)
+		return runDaemonSupervised(filtered, execMode)
 	default:
 		return fmt.Errorf("invalid --process-mode %q (expected supervised or single)", processMode)
 	}
 }
 
-func runDaemonSupervised(args []string) error {
+func runDaemonSupervised(args []string, execMode agent.ExecWorkerMode) error {
 	cfgPath := agent.DefaultConfigPath()
 	for i := 0; i < len(args); i++ {
 		if v, ok := strings.CutPrefix(args[i], "--config="); ok {
@@ -525,31 +510,35 @@ func runDaemonSupervised(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	sup := agent.NewSupervisor(agent.SupervisorConfig{
-		Executable:  exe,
-		WorkerArgs:  args,
-		ProcessArgs: os.Args,
-		ConfigPath:  cfgPath,
-		TokenFile:   cfg.TokenFile,
-		ConsoleURL:  cfg.ConsoleURL,
-		StateDir:    filepath.Join(cfg.DataDir, "state"),
-		Version:     version,
-		Commit:      commit,
-		AgentID:     cfg.AgentID,
-		AutoUpdate:  cfg.AutoUpdate,
-		Logger:      slog.Default(),
+		Executable:     exe,
+		WorkerArgs:     args,
+		ProcessArgs:    os.Args,
+		ConfigPath:     cfgPath,
+		TokenFile:      cfg.TokenFile,
+		ConsoleURL:     cfg.ConsoleURL,
+		StateDir:       filepath.Join(cfg.DataDir, "state"),
+		Version:        version,
+		Commit:         commit,
+		AgentID:        cfg.AgentID,
+		AutoUpdate:     cfg.AutoUpdate,
+		ExecWorkerMode: execMode,
+		Logger:         slog.Default(),
 	})
 	return sup.Run(ctx)
 }
 
 func cmdInternalWorker(args []string) error {
-	if len(args) == 0 || args[0] != "core" {
-		return errors.New("usage: graft-agent _worker core [daemon flags]")
+	if len(args) == 0 || (args[0] != "core" && args[0] != "exec") {
+		return errors.New("usage: graft-agent _worker <core|exec> [daemon flags]")
 	}
 	// Capture raw stdout for Framed NDJSON IPC and redirect os.Stdout to os.Stderr before any init.
 	ipcOut := os.Stdout
 	os.Stdout = os.Stderr
-	ipc := agent.NewIPCConn(os.Stdin, ipcOut)
 	exe, _ := os.Executable()
+	if args[0] == "exec" {
+		return agent.RunExecWorkerLoop(os.Stdin, ipcOut, version, exe)
+	}
+	ipc := agent.NewIPCConn(os.Stdin, ipcOut)
 	_ = ipc.Send(agent.WorkerFrame{
 		Type:            "hello",
 		ProtocolVersion: agent.IPCProtocolVersion,
@@ -1162,8 +1151,8 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 			return aErr
 		}
 		if workerIPC != nil {
-			localAPI.SetWorkerRestartHandler(func() error {
-				return workerIPC.Send(agent.WorkerFrame{Type: "restart_req"})
+			localAPI.SetWorkerRestartByRoleHandler(func(role string) error {
+				return workerIPC.Send(agent.WorkerFrame{Type: "restart_req", Role: role})
 			})
 			dc.SetUpdateControl(
 				func() error { return workerIPC.Send(agent.WorkerFrame{Type: "update_check_req"}) },

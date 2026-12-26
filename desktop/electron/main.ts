@@ -509,6 +509,58 @@ function registerIPC(): void {
   );
   handleIPC("graft:runNetcheck", () => callLocalAPI("GET", "/local/v1/netcheck"));
   handleIPC("graft:generateBugreport", () => callLocalAPI("POST", "/local/v1/bugreport"));
+  handleIPC("graft:listIncidents", (_ev, limit?: number) => {
+    const qs = new URLSearchParams();
+    if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
+      qs.set("limit", String(Math.floor(limit)));
+    }
+    const query = qs.toString();
+    return callLocalAPI("GET", `/local/v1/incidents${query ? `?${query}` : ""}`);
+  });
+  handleIPC("graft:restartWorker", (_ev, role?: string) => {
+    const safeRole = (role ?? "core").trim().toLowerCase() || "core";
+    if (safeRole !== "core" && safeRole !== "exec") {
+      throw new Error(`Unsupported worker role: ${safeRole}`);
+    }
+    return callLocalAPI("POST", `/local/v1/workers/${encodeURIComponent(safeRole)}/restart`);
+  });
+  handleIPC("graft:listWorkdirs", (_ev, includeStatus?: boolean) => {
+    const qs = new URLSearchParams();
+    if (typeof includeStatus === "boolean") {
+      qs.set("include_status", String(includeStatus));
+    }
+    const query = qs.toString();
+    return callLocalAPI("GET", `/local/v1/workdirs${query ? `?${query}` : ""}`);
+  });
+  handleIPC(
+    "graft:deleteWorkdir",
+    (_ev, id: string, opts?: { force?: boolean; keep_branches?: boolean }) => {
+      const qs = new URLSearchParams();
+      if (opts?.force) qs.set("force", "true");
+      if (opts?.keep_branches) qs.set("keep_branches", "true");
+      const query = qs.toString();
+      return callLocalAPI("DELETE", `/local/v1/workdirs/${encodeURIComponent(id)}${query ? `?${query}` : ""}`);
+    },
+  );
+  handleIPC(
+    "graft:deleteWorktree",
+    (_ev, id: string, alias: string, opts?: { force?: boolean; keep_branch?: boolean }) => {
+      const qs = new URLSearchParams();
+      if (opts?.force) qs.set("force", "true");
+      if (opts?.keep_branch) qs.set("keep_branch", "true");
+      const query = qs.toString();
+      return callLocalAPI(
+        "DELETE",
+        `/local/v1/workdirs/${encodeURIComponent(id)}/worktrees/${encodeURIComponent(alias)}${query ? `?${query}` : ""}`,
+      );
+    },
+  );
+  handleIPC(
+    "graft:pruneWorkdirs",
+    (_ev, input?: { scope?: "expired" | "merged" | "clean" | "all"; dry_run?: boolean }) =>
+      callLocalAPI("POST", "/local/v1/workdirs/prune", input ?? {}),
+  );
+  handleIPC("graft:getStorageCapabilities", () => callLocalAPI("GET", "/local/v1/storage/capabilities"));
   handleIPC("graft:startPairing", (_ev, input?: unknown) =>
     callLocalAPI("POST", "/local/v1/pair/start", input ?? {}),
   );

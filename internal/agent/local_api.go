@@ -30,31 +30,32 @@ import (
 // Electron desktop configuration UI (memory limits, directory access, GitHub/GitLab,
 // pairing/auth controls, and local operation history / logs).
 type LocalAPIServer struct {
-	serviceMgr      *ServiceManager
-	daemon          *DaemonController
-	workdirLayout   *SandboxLayout
-	hwCache         *HardwareCache
-	gitStore        *GitHostStore
-	saveConfig      func(string, Config) error
-	oauthLoginBusy  map[string]bool
-	tunnel          *TunnelManager
-	workdirMgr      *WorkdirManager
-	onShutdown      func()
-	activity        *ActivityStore
-	incidents       *IncidentStore
-	onWorkerRestart func() error
-	pairing         *PairingManager
-	serviceCfg      ServiceConfig
-	configPath      string
-	version         string
-	token           string
-	storageCaps     StorageCapabilities
-	actMu           sync.RWMutex
-	hwOnce          sync.Once
-	oauthLoginMu    sync.Mutex
-	autoStartMu     sync.Mutex
-	cfgMu           sync.Mutex
-	hasBwrap        bool
+	serviceMgr            *ServiceManager
+	daemon                *DaemonController
+	workdirLayout         *SandboxLayout
+	hwCache               *HardwareCache
+	gitStore              *GitHostStore
+	saveConfig            func(string, Config) error
+	oauthLoginBusy        map[string]bool
+	tunnel                *TunnelManager
+	workdirMgr            *WorkdirManager
+	onShutdown            func()
+	activity              *ActivityStore
+	incidents             *IncidentStore
+	onWorkerRestart       func() error
+	onWorkerRestartByRole func(role string) error
+	pairing               *PairingManager
+	serviceCfg            ServiceConfig
+	configPath            string
+	version               string
+	token                 string
+	storageCaps           StorageCapabilities
+	actMu                 sync.RWMutex
+	hwOnce                sync.Once
+	oauthLoginMu          sync.Mutex
+	autoStartMu           sync.Mutex
+	cfgMu                 sync.Mutex
+	hasBwrap              bool
 }
 
 // SetWorkdirRuntime attaches the live daemon/runtime WorkdirManager so /local/v1/workdirs*
@@ -76,11 +77,27 @@ func (s *LocalAPIServer) SetServiceControl(mgr *ServiceManager, cfg ServiceConfi
 	s.actMu.Unlock()
 }
 
-// SetWorkerRestartHandler registers a hook triggered by POST /local/v1/worker/restart.
+// SetWorkerRestartHandler registers a hook triggered by POST /local/v1/worker/restart
+// and POST /local/v1/workers/core/restart.
 func (s *LocalAPIServer) SetWorkerRestartHandler(fn func() error) {
 	s.actMu.Lock()
 	s.onWorkerRestart = fn
 	s.actMu.Unlock()
+}
+
+// SetWorkerRestartByRoleHandler registers a role-aware hook triggered by
+// POST /local/v1/workers/{role}/restart (and POST /local/v1/worker/restart for role="core").
+func (s *LocalAPIServer) SetWorkerRestartByRoleHandler(fn func(role string) error) {
+	s.actMu.Lock()
+	s.onWorkerRestartByRole = fn
+	s.actMu.Unlock()
+}
+
+func (s *LocalAPIServer) hasWorkerRestartHandler() bool {
+	s.actMu.RLock()
+	ok := s.onWorkerRestart != nil || s.onWorkerRestartByRole != nil
+	s.actMu.RUnlock()
+	return ok
 }
 
 // SetIncidentStore attaches the SQLite-backed IncidentStore serving GET /local/v1/incidents.
@@ -125,19 +142,40 @@ func (s *LocalAPIServer) handleIncidents(w http.ResponseWriter, r *http.Request)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"incidents": items})
 }
 
-func (s *LocalAPIServer) handleWorkerRestart(w http.ResponseWriter, _ *http.Request) {
+func (s *LocalAPIServer) handleWorkerRestart(w http.ResponseWriter, r *http.Request) {
+	role := strings.ToLower(strings.TrimSpace(r.PathValue("role")))
+	if role == "" {
+		role = "core"
+	}
+	if role != "core" && role != "exec" {
+		writeLocalAPIError(w, http.StatusBadRequest, "invalid_role", fmt.Sprintf("unsupported worker role %q (expected core or exec)", role))
+		return
+	}
 	s.actMu.RLock()
-	fn := s.onWorkerRestart
+	byRole := s.onWorkerRestartByRole
+	coreOnly := s.onWorkerRestart
 	s.actMu.RUnlock()
-	if fn == nil {
+	if byRole != nil {
+		if err := byRole(role); err != nil {
+			writeLocalAPIError(w, http.StatusInternalServerError, "restart_failed", err.Error())
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "role": role})
+		return
+	}
+	if coreOnly == nil {
 		writeLocalAPIError(w, http.StatusConflict, "not_supervised", "worker restart is only supported in supervised daemon mode")
 		return
 	}
-	if err := fn(); err != nil {
+	if role != "core" {
+		writeLocalAPIError(w, http.StatusConflict, "role_unavailable", fmt.Sprintf("worker role %q is not enabled in this mode", role))
+		return
+	}
+	if err := coreOnly(); err != nil {
 		writeLocalAPIError(w, http.StatusInternalServerError, "restart_failed", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "core"})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "role": role})
 }
 
 func (s *LocalAPIServer) handleUpdateCheck(w http.ResponseWriter, _ *http.Request) {
@@ -333,6 +371,7 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("GET /local/v1/netcheck", wrap(s.handleNetcheck))
 	mux.HandleFunc("GET /local/v1/incidents", wrap(s.handleIncidents))
 	mux.HandleFunc("POST /local/v1/worker/restart", wrap(s.handleWorkerRestart))
+	mux.HandleFunc("POST /local/v1/workers/{role}/restart", wrap(s.handleWorkerRestart))
 	mux.HandleFunc("POST /local/v1/update/check", wrap(s.handleUpdateCheck))
 	mux.HandleFunc("POST /local/v1/update/apply", wrap(s.handleUpdateApply))
 	mux.HandleFunc("POST /local/v1/bugreport", wrap(s.handleBugreport))
@@ -480,6 +519,7 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"git_accounts_count":    len(s.gitStore.List()),
 		"hardware_summary":      hw,
 		"effective_labels":      effLabels,
+		"supervised":            s.hasWorkerRestartHandler(),
 		"components": map[string]bool{
 			"cli":               true,
 			"electron_optional": true,
@@ -502,6 +542,9 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp["policy_revision"] = snap.PolicyRevision
 		resp["health_warnings"] = snap.HealthWarnings
 		resp["health_snapshot"] = snap.HealthSnapshot
+		if len(snap.Dependencies) > 0 {
+			resp["dependencies"] = snap.Dependencies
+		}
 		resp["active_calls"] = snap.ActiveCalls
 		resp["pending_approvals"] = snap.PendingApprovals
 		if !snap.TokenExpiresAt.IsZero() {
@@ -536,6 +579,16 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ts.TokenExpiresAt.IsZero() {
 			resp["token_expires_at"] = ts.TokenExpiresAt
+		}
+		tm.mu.Lock()
+		tr := tm.runner
+		tm.mu.Unlock()
+		if tr != nil {
+			if dt := tr.Dependencies(); dt != nil {
+				if deps := dt.Snapshot(); len(deps) > 0 {
+					resp["dependencies"] = deps
+				}
+			}
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)

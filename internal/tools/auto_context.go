@@ -449,11 +449,11 @@ func (e *Executor) augmentWorkspaceResult(ctx context.Context, ws workspace.Work
 			markSkills = true
 			skillsIndex = collectCompactSkillsIndex(ws.Root)
 		}
-		if !contractDelivered {
-			markContract = true
-			if contract, ok := LoadRepoContract(ws.Root); ok {
-				contractSummary = contract.Summary()
-			}
+	}
+	if !contractDelivered {
+		markContract = true
+		if contract, ok := LoadRepoContract(ws.Root); ok {
+			contractSummary = contract.Summary()
 		}
 	}
 

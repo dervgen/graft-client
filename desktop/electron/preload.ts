@@ -238,6 +238,92 @@ export interface ConfigProposal {
   approve_url: string;
 }
 
+export interface AgentIncident {
+  id: string;
+  occurred_at: string;
+  last_occurred_at?: string;
+  repeat_count?: number;
+  source: string;
+  kind: string;
+  severity: "info" | "warn" | "error" | string;
+  domain?: string;
+  error_class?: string;
+  summary_code?: string;
+  dedup_key?: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface WorktreeGitStatus {
+  dirty: boolean;
+  dirty_files: number;
+  unpushed_commits: number;
+  disk_bytes: number;
+}
+
+export interface ManagedRoMount {
+  alias: string;
+  repo: string;
+  source_workspace_id?: string;
+  pinned_head_sha: string;
+  root: string;
+}
+
+export interface WorktreeSummary {
+  id: string;
+  workdir_id: string;
+  alias: string;
+  repo: string;
+  branch: string;
+  base_sha: string;
+  pinned_head_sha?: string;
+  backend: string;
+  root: string;
+  pr_number?: number;
+  pr_state?: string;
+  created_at: string;
+  last_used_at?: string;
+  status?: WorktreeGitStatus;
+}
+
+export interface WorkdirSummary {
+  id: string;
+  purpose?: string;
+  mode: string;
+  pinned?: boolean;
+  created_at: string;
+  last_used_at?: string;
+  expires_at?: string;
+  disk_bytes: number;
+  worktrees: WorktreeSummary[];
+  ro_mounts: ManagedRoMount[];
+}
+
+export interface StorageCapabilities {
+  default_backend: string;
+  reflink_supported: boolean;
+  reflink_error?: string;
+  bwrap_overlay_supported: boolean;
+  bwrap_overlay_error?: string;
+  probe_duration_ms: number;
+}
+
+export interface StorageCapabilitiesResponse {
+  sandbox_root: string;
+  disk_free_bytes: number;
+  capabilities: StorageCapabilities;
+}
+
+export interface PruneWorkdirsResult {
+  removed_workdirs?: string[];
+  pruned_snapshots?: Array<{ repo: string; sha: string }>;
+  archived_patches?: string[];
+  purged_trash_files?: string[];
+  lru_evicted?: string[];
+  reclaimed_bytes: number;
+  disk_free_bytes?: number;
+  dry_run: boolean;
+}
+
 const api = {
   getStatus: () => ipcRenderer.invoke("graft:getStatus"),
   daemonUp: () => ipcRenderer.invoke("graft:daemonUp"),
@@ -258,6 +344,29 @@ const api = {
   runNetcheck: (): Promise<Record<string, unknown>> => ipcRenderer.invoke("graft:runNetcheck"),
   generateBugreport: (): Promise<{ report_id: string; content: string }> =>
     ipcRenderer.invoke("graft:generateBugreport"),
+  listIncidents: (limit?: number): Promise<{ incidents: AgentIncident[] }> =>
+    ipcRenderer.invoke("graft:listIncidents", limit),
+  restartWorker: (role?: "core" | "exec"): Promise<{ ok: boolean; role: string }> =>
+    ipcRenderer.invoke("graft:restartWorker", role ?? "core"),
+  listWorkdirs: (includeStatus = true): Promise<{ workdirs: WorkdirSummary[] }> =>
+    ipcRenderer.invoke("graft:listWorkdirs", includeStatus),
+  deleteWorkdir: (
+    id: string,
+    opts?: { force?: boolean; keep_branches?: boolean },
+  ): Promise<{ deleted: boolean; workdir: unknown }> =>
+    ipcRenderer.invoke("graft:deleteWorkdir", id, opts),
+  deleteWorktree: (
+    id: string,
+    alias: string,
+    opts?: { force?: boolean; keep_branch?: boolean },
+  ): Promise<{ removed: boolean; alias: string; worktree: unknown; workdir: unknown }> =>
+    ipcRenderer.invoke("graft:deleteWorktree", id, alias, opts),
+  pruneWorkdirs: (input?: {
+    scope?: "expired" | "merged" | "clean" | "all";
+    dry_run?: boolean;
+  }): Promise<PruneWorkdirsResult> => ipcRenderer.invoke("graft:pruneWorkdirs", input),
+  getStorageCapabilities: (): Promise<StorageCapabilitiesResponse> =>
+    ipcRenderer.invoke("graft:getStorageCapabilities"),
   startPairing: (input?: StartPairingInput): Promise<PairingSnapshot> =>
     ipcRenderer.invoke("graft:startPairing", input),
   pairWithAuthKey: (input: AuthKeyPairingInput): Promise<PairingSnapshot> =>

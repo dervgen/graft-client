@@ -36,6 +36,7 @@ type WorkerFrame struct {
 	UpdateStatus            *UpdateStatusSnapshot `json:"update_status,omitempty"`
 	UpdateConfig            *AutoUpdateConfig     `json:"update_config,omitempty"`
 	Type                    string                `json:"type"`
+	Role                    string                `json:"role,omitempty"`
 	BinarySHA256            string                `json:"binary_sha256,omitempty"`
 	WorkerVersion           string                `json:"worker_version,omitempty"`
 	RunState                string                `json:"run_state,omitempty"`
@@ -44,6 +45,8 @@ type WorkerFrame struct {
 	Error                   string                `json:"error,omitempty"`
 	ToVersion               string                `json:"to_version,omitempty"`
 	MinAgentVersion         string                `json:"min_agent_version,omitempty"`
+	TaskID                  string                `json:"task_id,omitempty"`
+	TaskIDs                 []string              `json:"task_ids,omitempty"`
 	Payload                 []byte                `json:"payload,omitempty"`
 	ActiveCalls             int                   `json:"active_calls,omitempty"`
 	RunningTasks            int                   `json:"running_tasks,omitempty"`

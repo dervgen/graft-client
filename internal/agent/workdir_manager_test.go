@@ -18,7 +18,7 @@ func TestProbeStorageCapabilities(t *testing.T) {
 		t.Fatalf("EnsureSandboxLayout: %v", err)
 	}
 	caps := ProbeStorageCapabilities(layout.Root)
-	if !caps.DefaultBackend.ValidConcrete() {
+	if !caps.DefaultBackend.Valid() {
 		t.Fatalf("expected concrete default backend, got %q", caps.DefaultBackend)
 	}
 	if _, err := os.Stat(filepath.Join(layout.Root, ".probe")); !errors.Is(err, os.ErrNotExist) {
