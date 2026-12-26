@@ -3,7 +3,7 @@
 **`graft` 开源客户端（Apache-2.0）** — 通过**仅出站 HTTPS 隧道**把你的本机开发机（Windows / macOS / Linux）安全接入 **Gemini Web（`gemini.google.com`）**，让网页端 Gemini 直接在你的权限边界内读仓、改代码、跑测试、提 PR 与调用本地 MCP 插件，同时让**源码、凭证、审计库与日志 100% 留存本机**。
 
 > - **托管控制面与在线文档**：[`https://graft.somlab.top`](https://graft.somlab.top/) · [安装指南](https://graft.somlab.top/install.html) · [最佳实践](https://graft.somlab.top/best-practices.html)
-> - **核心特点**：单二进制零 CGO（`v1.12.0`） · 零入站端口 · **51 项核心开发工具** · **22 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
+> - **核心特点**：单二进制零 CGO（`v1.12.0`） · 零入站端口 · **53 项核心开发工具** · **22 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
 
 ---
 

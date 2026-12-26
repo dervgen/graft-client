@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
@@ -27,6 +29,7 @@ type RuntimeOptions struct {
 	Version         string
 	Config          Config
 	HasBwrap        bool
+	ReapOnShutdown  bool
 }
 
 // Runtime holds all initialized stores, bridges, plugins, and the outbound Runner.
@@ -37,6 +40,9 @@ type Runtime struct {
 	PluginLifecycle *PluginLifecycleManager
 	Adapter         *ToolsExecutorAdapter
 	Runner          *Runner
+	CloudReaper     *remoterun.CloudLeaseReaper
+	cloudLeaseStore *remoterun.SQLiteCloudLeaseStore
+	reaperCancel    context.CancelFunc
 	SealingPriv     *ecdh.PrivateKey
 	StateDir        string
 	Tier            protocol.SandboxTier
@@ -44,10 +50,16 @@ type Runtime struct {
 	Bridges         RuntimeBridges
 }
 
-// Close shuts down plugins, executor resources, and runtime bridges in reverse order.
+// Close shuts down plugins, cloud reaper, executor resources, and runtime bridges in reverse order.
 func (rt *Runtime) Close() {
 	if rt == nil {
 		return
+	}
+	if rt.reaperCancel != nil {
+		rt.reaperCancel()
+	}
+	if rt.cloudLeaseStore != nil {
+		_ = rt.cloudLeaseStore.Close()
 	}
 	if rt.PluginHost != nil {
 		rt.PluginHost.Close()
@@ -125,6 +137,16 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		logger.Info("pruned orphaned workspace session leases on startup", "count", pruned)
 	}
 
+	actionTrustStore, tsErr := NewActionTrustStore(cfg.DataDir)
+	if tsErr != nil {
+		logger.Warn("failed to load trusted-actions.json; repo_script actions will remain untrusted", "error", tsErr)
+	}
+	actionBridge := &ActionBridge{
+		DataDir:    cfg.DataDir,
+		TrustStore: actionTrustStore,
+		Activity:   opts.Activity,
+	}
+
 	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
 		Registry:                  reg,
 		Notes:                     bridges.Notes,
@@ -133,6 +155,8 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		Reviews:                   bridges.Reviews,
 		Forker:                    bridges.Forker,
 		Workdirs:                  bridges.WorkdirsBridge,
+		Actions:                   actionBridge,
+		Redactor:                  redactor,
 		LeaseStore:                leaseStore,
 		MirrorLister:              bridges.MirrorLister,
 		GitHub:                    bridges.GitHub,
@@ -261,6 +285,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		runner.SetActivityStore(opts.Activity)
 	}
 	runner.SetPluginHost(pluginHost)
+	runner.SetActionDescriptorsProvider(actionBridge.SanitizedDescriptors)
 	pluginLifecycle.OnPluginsChanged = func(nextCfg Config) {
 		runnerNext := nextCfg
 		runnerNext.Capabilities = bridges.EffectiveCaps
@@ -281,6 +306,44 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
 		})
 	}
+	var (
+		cloudStore   *remoterun.SQLiteCloudLeaseStore
+		cloudReaper  *remoterun.CloudLeaseReaper
+		reaperCancel context.CancelFunc
+	)
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		if cs, csErr := remoterun.OpenSQLiteCloudLeaseStore(filepath.Join(DefaultLogsDir(cfg), auditDBFileName)); csErr != nil {
+			logger.Warn("failed to initialize SQLite cloud_leases ledger", "error", csErr)
+		} else {
+			cloudStore = cs
+			providers := map[string]remoterun.CloudReapProvider{
+				remoterun.CloudProviderGCP: remoterun.NewGCPCloudReapProvider(nil),
+			}
+			if rrStore, ok := bridges.RemoteRunner.(*remoterun.Store); ok && rrStore != nil {
+				providers[remoterun.CloudProviderColab] = remoterun.CloudReapFunc(func(rCtx context.Context, lease remoterun.CloudLease) error {
+					_, relErr := rrStore.ReleaseColabLease(rCtx, lease.LeaseID)
+					return relErr
+				})
+			}
+			cloudReaper = remoterun.NewCloudLeaseReaper(remoterun.CloudLeaseReaperConfig{
+				Ledger:         cloudStore,
+				Providers:      providers,
+				Logger:         logger,
+				ReapOnShutdown: opts.ReapOnShutdown,
+				OnHealthWarning: func(code string, active bool) {
+					if active {
+						runner.setHealthWarning(code)
+					} else {
+						runner.clearHealthWarning(code)
+					}
+				},
+			})
+			reaperCtx, rCancel := context.WithCancel(ctx)
+			reaperCancel = rCancel
+			go cloudReaper.Run(reaperCtx)
+		}
+	}
+
 	return &Runtime{
 		StateDir:        stateDir,
 		Tier:            tier,
@@ -291,6 +354,9 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		PluginLifecycle: pluginLifecycle,
 		Adapter:         adapter,
 		Runner:          runner,
+		CloudReaper:     cloudReaper,
+		cloudLeaseStore: cloudStore,
+		reaperCancel:    reaperCancel,
 		SealingPriv:     sealPriv,
 		SealingPubkey:   sealPub,
 	}, nil

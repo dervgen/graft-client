@@ -1,5 +1,5 @@
-github.com/dervgen/graft-common v0.11.0 h1:Z7SnmygBvaSldLFSLyqKtVVD/fs94lam81kS9C8JsgI=
-github.com/dervgen/graft-common v0.11.0/go.mod h1:Zg13iWhKyo5zIE/RSzkLvU9bDw2I6y0FPtIlqYQ9yl4=
+github.com/dervgen/graft-common v0.12.0 h1:7VptmrwA6YpvUyLzU+MjqokfPxLrB9oN4V99Gfhoe2g=
+github.com/dervgen/graft-common v0.12.0/go.mod h1:Zg13iWhKyo5zIE/RSzkLvU9bDw2I6y0FPtIlqYQ9yl4=
 github.com/dervgen/solum/core v0.3.0 h1:gpnLJQkZ5b2foNzd+DL/pvkwHTIdJjmfz3zJ1g9wKf8=
 github.com/dervgen/solum/core v0.3.0/go.mod h1:YJ8oDKohon4h8kAaYjwig+dnmKCnQA/TgA3Y6Z6Q7xA=
 github.com/dervgen/solum/mcp v0.3.0 h1:MVYdsoCoizFDD5+5g6pnjNdfKvthuRzrYIp28h1Eg6A=

@@ -57,13 +57,15 @@ type RepoVerifyRule struct {
 
 // RepoPlaybookArgSchema declares one typed argument in a playbook's args_schema (RFC-0030 §3.2).
 type RepoPlaybookArgSchema struct {
-	Min      *int     `json:"min,omitempty"`
-	Max      *int     `json:"max,omitempty"`
-	Type     string   `json:"type"`
-	Flag     string   `json:"flag,omitempty"`
-	Pattern  string   `json:"pattern,omitempty"`
-	Values   []string `json:"values,omitempty"`
-	Required bool     `json:"required,omitempty"`
+	Min           *int              `json:"min,omitempty"`
+	Max           *int              `json:"max,omitempty"`
+	TierOverrides map[string]string `json:"tier_overrides,omitempty"`
+	Type          string            `json:"type"`
+	Flag          string            `json:"flag,omitempty"`
+	FlagTrue      string            `json:"flag_true,omitempty"`
+	Pattern       string            `json:"pattern,omitempty"`
+	Values        []string          `json:"values,omitempty"`
+	Required      bool              `json:"required,omitempty"`
 }
 
 // RepoPlaybookExecution declares how a repository playbook is executed (untrusted declaration).
@@ -224,10 +226,25 @@ func sanitizePlaybookArgsSchema(raw map[string]RepoPlaybookArgSchema) (map[strin
 		if arg.Flag != "" && !playbookFlagPattern.MatchString(arg.Flag) {
 			return nil, false, false
 		}
+		if arg.FlagTrue != "" && !playbookFlagPattern.MatchString(arg.FlagTrue) {
+			return nil, false, false
+		}
 		cleanArg := RepoPlaybookArgSchema{
 			Type:     arg.Type,
 			Flag:     arg.Flag,
+			FlagTrue: arg.FlagTrue,
 			Required: arg.Required,
+		}
+		if len(arg.TierOverrides) > 0 {
+			cleanOv := make(map[string]string, len(arg.TierOverrides))
+			for ovVal, ovTier := range arg.TierOverrides {
+				tUpper := strings.ToUpper(strings.TrimSpace(ovTier))
+				if ovVal == "" || strings.ContainsAny(ovVal, "\x00\r\n") || (tUpper != "A" && tUpper != "B" && tUpper != "C") {
+					return nil, false, false
+				}
+				cleanOv[ovVal] = tUpper
+			}
+			cleanArg.TierOverrides = cleanOv
 		}
 		switch arg.Type {
 		case "string":

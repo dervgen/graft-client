@@ -1,13 +1,13 @@
 (function initWebAntigravityTools(root) {
   "use strict";
 
-  // Canonical 51 agent MCP tools mirrored from graft-common/toolspec/catalog.go & protocol/tools.json.
+  // Canonical 53 agent MCP tools mirrored from graft-common/toolspec/catalog.go & protocol/tools.json.
   // Tiers reflect local sandbox blast radius:
-  //   A (32): read-only inspection & isolated/local workspace operations
-  //   B (16): destructive workdir cleanup, deps/custom commands, remote tasks & external ops
+  //   A (33): read-only inspection & isolated/local workspace operations
+  //   B (17): destructive workdir cleanup, deps/custom commands, local actions, remote tasks & external ops
   //   C  (3): package publish, irreversible merges & paid GPU VM allocation
   const TOOLS = Object.freeze([
-    // Tier A — Read-only & local/isolated (32)
+    // Tier A — Read-only & local/isolated (33)
     Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", summaryZh: "列出基线工作区与能力", summaryEn: "List baseline workspaces and capabilities" }),
     Object.freeze({ name: "fork_workspace", title: "Fork Workspace", tier: "A", summaryZh: "派生隔离会话工作区", summaryEn: "Fork isolated session workspace" }),
     Object.freeze({ name: "create_workdir", title: "Create Workdir", tier: "A", summaryZh: "创建多仓隔离工作目录", summaryEn: "Create isolated multi-repo session workdir" }),
@@ -40,8 +40,9 @@
     Object.freeze({ name: "fleet_manage", title: "Manage Repo Fleets", tier: "A", summaryZh: "管理 Fleet 与基线同步", summaryEn: "Manage repo fleets and baseline sync" }),
     Object.freeze({ name: "fleet_inspect", title: "Inspect Repo Fleet", tier: "A", summaryZh: "跨仓只读总览与搜索", summaryEn: "Read-only cross-repo overview and search" }),
     Object.freeze({ name: "review_ledger", title: "Cross-Repo Review Ledger", tier: "A", summaryZh: "读写跨仓审查账本", summaryEn: "Read or update cross-repo review ledger" }),
+    Object.freeze({ name: "list_actions", title: "List Actions", tier: "A", summaryZh: "列出本机扩展与仓库 Playbook 动作", summaryEn: "List local extensions and repo playbook actions" }),
 
-    // Tier B — Destructive cleanup, deps/custom scripts, remote execution & external ops (16)
+    // Tier B — Destructive cleanup, deps/custom scripts, local actions, remote execution & external ops (17)
     Object.freeze({ name: "add_worktree", title: "Add Worktree", tier: "B", summaryZh: "向工作目录挂载可写 worktree", summaryEn: "Attach writable worktree to workdir" }),
     Object.freeze({ name: "remove_worktree", title: "Remove Worktree", tier: "B", summaryZh: "移除工作目录内的可写 worktree", summaryEn: "Remove writable worktree from workdir" }),
     Object.freeze({ name: "delete_workdir", title: "Delete Workdir", tier: "B", summaryZh: "删除整个工作目录及挂载 worktree", summaryEn: "Delete entire workdir and attached worktrees" }),
@@ -49,6 +50,7 @@
     Object.freeze({ name: "git_manage", title: "Manage Local Git", tier: "B", summaryZh: "执行受护栏约束的本地 Git 操作", summaryEn: "Run guarded host local Git operations" }),
     Object.freeze({ name: "manage_deps", title: "Manage Dependencies", tier: "B", summaryZh: "锁文件依赖检查与安全同步", summaryEn: "Verify or safely sync locked dependencies" }),
     Object.freeze({ name: "run_custom", title: "Run Custom Command", tier: "B", summaryZh: "执行 agent.json 预注册具名命令", summaryEn: "Run pre-registered custom_commands alias" }),
+    Object.freeze({ name: "run_action", title: "Run Local Action", tier: "B", summaryZh: "执行已签收的本机扩展或仓库 Playbook 动作", summaryEn: "Run a trusted local extension or repo playbook action" }),
     Object.freeze({ name: "github_submit_pr", title: "Submit GitHub PR", tier: "B", summaryZh: "推送特性分支并创建/更新 PR", summaryEn: "Push feature branch and create/update PR" }),
     Object.freeze({ name: "github_pr_comment", title: "Comment on GitHub PR", tier: "B", summaryZh: "发表或回复 PR 评论", summaryEn: "Post or reply to PR comments" }),
     Object.freeze({ name: "github_issue_manage", title: "Manage GitHub Issues", tier: "B", summaryZh: "创建、编辑、评论或开关 Issue", summaryEn: "Create, edit, comment, close, or reopen issues" }),

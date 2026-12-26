@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -21,26 +22,42 @@ func cmdPluginServe(args []string) error {
 	}
 	kind := strings.ToLower(strings.TrimSpace(args[0]))
 	fs := flag.NewFlagSet("plugin-serve", flag.ContinueOnError)
-	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json (used by colab plugin for vault data_dir)")
+	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json (used for data_dir, cloud templates, and cloud_leases ledger)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 
-	var srv *pluginsrv.Server
+	resolveDataDir := func() string {
+		if cfg, err := agent.LoadConfig(*cfgPath); err == nil && strings.TrimSpace(cfg.DataDir) != "" {
+			return cfg.DataDir
+		}
+		return agent.DefaultDataDir()
+	}
+
+	var (
+		srv         *pluginsrv.Server
+		leaseLedger *remoterun.SQLiteCloudLeaseStore
+	)
+	if kind == "gcp" || kind == "colab" {
+		if dataDir := resolveDataDir(); dataDir != "" {
+			if ls, lErr := remoterun.OpenSQLiteCloudLeaseStore(filepath.Join(dataDir, "logs", "agent.db")); lErr == nil {
+				leaseLedger = ls
+				defer func() { _ = ls.Close() }()
+			}
+		}
+	}
+
 	switch kind {
 	case "gdrive":
 		srv = pluginsrv.NewGDriveServer(pluginsrv.GDriveOptions{})
 	case "gcp":
-		srv = pluginsrv.NewGCPServer(pluginsrv.GCPOptions{})
+		srv = pluginsrv.NewGCPServer(pluginsrv.GCPOptions{
+			DataDir:     resolveDataDir(),
+			LeaseLedger: leaseLedger,
+		})
 	case "colab":
 		var backend pluginsrv.ColabBackend
-		dataDir := ""
-		if cfg, err := agent.LoadConfig(*cfgPath); err == nil && strings.TrimSpace(cfg.DataDir) != "" {
-			dataDir = cfg.DataDir
-		} else {
-			dataDir = agent.DefaultDataDir()
-		}
-		if dataDir != "" {
+		if dataDir := resolveDataDir(); dataDir != "" {
 			if st, sErr := remoterun.NewStore(remoterun.StoreConfig{
 				DataDir:          dataDir,
 				AllowAutoKeyFile: true,
@@ -48,7 +65,10 @@ func cmdPluginServe(args []string) error {
 				backend = st
 			}
 		}
-		srv = pluginsrv.NewColabServer(pluginsrv.ColabOptions{Backend: backend})
+		srv = pluginsrv.NewColabServer(pluginsrv.ColabOptions{
+			Backend:     backend,
+			LeaseLedger: leaseLedger,
+		})
 	default:
 		return fmt.Errorf("unknown bundled plugin %q (expected gdrive, gcp, or colab)", kind)
 	}

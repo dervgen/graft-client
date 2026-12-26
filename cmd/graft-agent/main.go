@@ -138,6 +138,8 @@ func main() {
 		err = cmdUpdate(args)
 	case "config":
 		err = cmdConfig(args)
+	case "action":
+		err = cmdAction(args)
 	case "proposals":
 		err = cmdProposals(args)
 	case "history":
@@ -175,7 +177,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|proposals|history|logs|plugin|workdir|storage|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|action|proposals|history|logs|plugin|workdir|storage|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -699,6 +701,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
 	logLevel := fs.String("log-level", "", "Override log level (debug|info|warn|error)")
+	reapOnShutdown := fs.Bool("reap-on-shutdown", false, "Reap active temporary cloud leases on graceful daemon shutdown")
 	var (
 		sockPath string
 		listen   string
@@ -780,14 +783,15 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	go act.RunPeriodicPrune(ctx, time.Hour)
 
 	rt, err := agent.BuildRuntime(ctx, agent.RuntimeOptions{
-		Config:     cfg,
-		ConfigPath: *cfgPath,
-		Token:      tok,
-		Version:    version,
-		HasBwrap:   hasBwrap,
-		Activity:   act,
-		Redactor:   redactor,
-		Logger:     logger,
+		Config:         cfg,
+		ConfigPath:     *cfgPath,
+		Token:          tok,
+		Version:        version,
+		HasBwrap:       hasBwrap,
+		ReapOnShutdown: *reapOnShutdown,
+		Activity:       act,
+		Redactor:       redactor,
+		Logger:         logger,
 	})
 	if err != nil {
 		return err

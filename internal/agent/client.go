@@ -91,6 +91,8 @@ type Runner struct {
 	callSem              chan struct{}
 	lastPolicy           *protocol.PolicyDocument
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
+	onServerCaps         func(map[string]any)
+	actionDescFn         func() []protocol.ActionDescriptor
 	activity             *ActivityStore
 	gitStore             *GitHostStore
 	sealingPubkey        string
@@ -185,6 +187,22 @@ func (r *Runner) SetPluginHost(host *PluginHost) {
 func (r *Runner) SetPolicySyncHandler(fn func(protocol.PolicyDocument)) {
 	r.mu.Lock()
 	r.onPolicySync = fn
+	r.mu.Unlock()
+}
+
+// SetServerCapsHandler registers an optional callback invoked whenever a heartbeat response
+// carries dynamic server_caps (e.g. canary circuit-breaker update_paused hints).
+func (r *Runner) SetServerCapsHandler(fn func(map[string]any)) {
+	r.mu.Lock()
+	r.onServerCaps = fn
+	r.mu.Unlock()
+}
+
+// SetActionDescriptorsProvider registers a callback that returns sanitized local action
+// descriptors for inclusion in agent heartbeats (RFC-0030 §5.3).
+func (r *Runner) SetActionDescriptorsProvider(fn func() []protocol.ActionDescriptor) {
+	r.mu.Lock()
+	r.actionDescFn = fn
 	r.mu.Unlock()
 }
 
@@ -1301,7 +1319,15 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		r.hwCache = NewHardwareCache()
 	}
 	hwCache := r.hwCache
+	updateStateDir := r.remoteStateDir
+	onServerCaps := r.onServerCaps
+	actionDescFn := r.actionDescFn
 	r.mu.Unlock()
+	updateStatus := loadUpdateStatusSummary(updateStateDir, cfgSnap.DataDir)
+	var actionDescs []protocol.ActionDescriptor
+	if actionDescFn != nil {
+		actionDescs = protocol.SanitizeActionDescriptors(actionDescFn())
+	}
 	hb := protocol.AgentHeartbeatRequest{
 		Name:                cfgSnap.AgentName,
 		Version:             r.version,
@@ -1312,6 +1338,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		CommandProfiles:     effectiveProfiles,
 		Plugins:             activePlugins,
 		PluginTools:         pluginTools,
+		ActionDescriptors:   actionDescs,
 		Projects:            projects,
 		Workspaces:          r.exec.Workspaces(),
 		Labels:              cfgSnap.Labels,
@@ -1329,6 +1356,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		HealthSnapshot:      r.healthSnapshotItems(),
 		Dependencies:        depSnap,
 		WorkerStatus:        workerStat,
+		UpdateStatus:        updateStatus,
 		RecentIncidents:     recentInc,
 		LocalPolicyRevision: localRev,
 		SealingPubkey:       advPub,
@@ -1387,6 +1415,17 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	if hasCfgHandlers && resp.DesiredConfigRev > 0 && resp.DesiredConfigRev > r.AppliedConfigRevision() {
 		r.pullDesiredConfig(ctx, r.AppliedConfigRevision())
+	}
+	if len(resp.ServerCaps) > 0 {
+		if paused, _ := resp.ServerCaps["update_paused"].(bool); paused && r.logger != nil {
+			pausedVer, _ := resp.ServerCaps["update_paused_version"].(string)
+			r.logger.WarnContext(ctx, "console paused automatic update rollout via canary circuit breaker",
+				"paused_version", pausedVer,
+			)
+		}
+		if onServerCaps != nil {
+			onServerCaps(maps.Clone(resp.ServerCaps))
+		}
 	}
 }
 

@@ -186,7 +186,7 @@ for (const tool of TOOLS) {
 }
 
 // 6. Zero-drift cross-check against protocol/tools.json SSOT (including risk tiers).
-const toolsSSOT = JSON.parse(fs.readFileSync(path.join(repoRoot, "protocol/tools.json"), "utf8"));
+const toolsSSOT = JSON.parse(fs.readFileSync(path.join(commonDir, "protocol/tools.json"), "utf8"));
 const ssotAgentTools = new Map(
   (toolsSSOT.active_tools || []).filter((t) => t.scope === "agent").map((t) => [t.name, t]),
 );
@@ -203,7 +203,7 @@ for (const tool of TOOLS) {
 }
 
 // 7. Zero-drift cross-check for background/console-client.js against protocol/contract.json.
-const contract = JSON.parse(fs.readFileSync(path.join(repoRoot, "protocol/contract.json"), "utf8"));
+const contract = JSON.parse(fs.readFileSync(path.join(commonDir, "protocol/contract.json"), "utf8"));
 const consoleClient = require("../background/console-client.js");
 assert.equal(
   consoleClient.PROTOCOL_VERSION,
