@@ -127,6 +127,7 @@ type ExecutorConfig struct {
 	AllowedCommands           []string
 	CommandProfiles           []string
 	CustomCommands            []CustomCommandSpec
+	GlobalRulesProvider       func() *GlobalRulesSummary
 	OnTaskStateChange         func(taskID, callID, tool, status, detail string)
 }
 
@@ -156,6 +157,7 @@ type Executor struct {
 	bgCancel           context.CancelFunc
 	tasks              *taskManager
 	leases             *LeaseStore
+	ruleTracker        *ruleDeliveryTracker
 	closeOnce          sync.Once
 	safeGitOutputLimit int
 }
@@ -196,9 +198,11 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 	if leases == nil {
 		leases, _ = NewLeaseStore("")
 	}
+	ruleTracker := newRuleDeliveryTracker()
 	cfg.Registry.RegisterEvictHook(func(wsID string) {
 		tm.CancelWorkspace(wsID)
 		_ = leases.Delete(wsID)
+		ruleTracker.evictWorkspace(wsID)
 	})
 	if cfg.Metrics != nil {
 		cfg.Metrics.ExecSlotsLimit.Set(int64(slots))
@@ -215,6 +219,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 		bgCancel:      bgCancel,
 		tasks:         tm,
 		leases:        leases,
+		ruleTracker:   ruleTracker,
 	}, nil
 }
 
@@ -374,13 +379,13 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		return finalize(e.execListWorkspaces(ctx, args), WorkspaceSnapshot{})
 	}
 	if name == "fork_workspace" {
-		return finalize(e.execForkWorkspace(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.augmentEntryAutoContext(ctx, e.execForkWorkspace(ctx, args, ceiling)), WorkspaceSnapshot{})
 	}
 	if name == "github_list_repos" {
 		return finalize(e.execGitHubListRepos(ctx, args), WorkspaceSnapshot{})
 	}
 	if name == "github_clone" {
-		return finalize(e.execGitHubClone(ctx, args, ceiling), WorkspaceSnapshot{})
+		return finalize(e.augmentEntryAutoContext(ctx, e.execGitHubClone(ctx, args, ceiling)), WorkspaceSnapshot{})
 	}
 	if name == "github_issue" {
 		return finalize(e.execGitHubIssue(ctx, args), WorkspaceSnapshot{})
@@ -446,7 +451,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		return finalize(e.execCreateWorkdir(ctx, args, ceiling), WorkspaceSnapshot{})
 	}
 	if name == "add_worktree" {
-		return finalize(e.execAddWorktree(ctx, args), WorkspaceSnapshot{})
+		return finalize(e.augmentEntryAutoContext(ctx, e.execAddWorktree(ctx, args)), WorkspaceSnapshot{})
 	}
 	if name == "remove_worktree" {
 		return finalize(e.execRemoveWorktree(ctx, args), WorkspaceSnapshot{})
@@ -575,6 +580,9 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	}
 	if !res.IsError {
 		e.cfg.Registry.Touch(ws.ID)
+		if shouldAutoAugmentWorkspaceTool(name) {
+			res = e.augmentWorkspaceResult(ctx, ws, args, res)
+		}
 	}
 	return finalize(res, snap)
 }
