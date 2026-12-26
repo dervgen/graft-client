@@ -362,6 +362,9 @@ func sanitizeRepoPlaybook(root *os.Root, raw RepoPlaybook) (RepoPlaybook, bool) 
 		if !isValidPlaybookInterpreter(raw.Execution.Interpreter) {
 			return RepoPlaybook{}, false
 		}
+		if strings.TrimSpace(raw.Execution.Interpreter) == "" && IsDisallowedWindowsShimCommand(scriptRel) {
+			return RepoPlaybook{}, false
+		}
 		exec.Script = scriptRel
 		exec.Interpreter = raw.Execution.Interpreter
 	case "host_extension":

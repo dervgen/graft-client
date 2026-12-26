@@ -35,6 +35,7 @@ const (
 type WorkerFrame struct {
 	UpdateStatus            *UpdateStatusSnapshot `json:"update_status,omitempty"`
 	UpdateConfig            *AutoUpdateConfig     `json:"update_config,omitempty"`
+	ServerCaps              map[string]any        `json:"server_caps,omitempty"`
 	Type                    string                `json:"type"`
 	Role                    string                `json:"role,omitempty"`
 	BinarySHA256            string                `json:"binary_sha256,omitempty"`

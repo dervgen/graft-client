@@ -80,32 +80,35 @@ type SupervisorConfig struct {
 // Supervisor owns agent.lock/token rotation/incidents.jsonl and supervises the `_worker core`
 // subprocess over Framed NDJSON stdin/stdout with crash-loop breaker and degraded beacon mode.
 type Supervisor struct {
-	now               func() time.Time
-	updater           *UpdateScheduler
-	execWorker        *ExecWorkerManager
-	verifyCancel      func()
-	stderr            *RedactedStderrRing
-	activeCmd         *exec.Cmd
-	beaconAcked       map[string]bool
-	swapDoneCh        chan struct{}
-	httpCli           *http.Client
-	activeIPC         *IPCConn
-	restartC          chan struct{}
-	workerExitCh      chan struct{}
-	drainWaiters      map[int64]chan WorkerFrame
-	lastErr           string
-	pinnedManifestURL string
-	workerState       string
-	restartTimes      []time.Time
-	crashTimes        []time.Time
-	status            protocol.WorkerStatus
-	cfg               SupervisorConfig
-	drainSeqGen       atomic.Int64
-	mu                sync.Mutex
-	restarting        atomic.Bool
-	beaconOn          atomic.Bool
-	versionSkew       bool
-	updateHandedOf    bool
+	now                func() time.Time
+	updater            *UpdateScheduler
+	execWorker         *ExecWorkerManager
+	verifyCancel       func()
+	stderr             *RedactedStderrRing
+	activeCmd          *exec.Cmd
+	beaconAcked        map[string]bool
+	serverCaps         map[string]any
+	swapDoneCh         chan struct{}
+	httpCli            *http.Client
+	activeIPC          *IPCConn
+	restartC           chan struct{}
+	workerExitCh       chan struct{}
+	drainWaiters       map[int64]chan WorkerFrame
+	lastErr            string
+	pinnedManifestURL  string
+	workerState        string
+	restartTimes       []time.Time
+	crashTimes         []time.Time
+	baseUpdateCfg      AutoUpdateConfig
+	status             protocol.WorkerStatus
+	cfg                SupervisorConfig
+	drainSeqGen        atomic.Int64
+	mu                 sync.Mutex
+	restarting         atomic.Bool
+	beaconOn           atomic.Bool
+	versionSkew        bool
+	updateHandedOf     bool
+	serverUpdatePaused bool
 }
 
 // NewSupervisor creates a Supervisor initialized with safe RFC-0019 defaults.
@@ -185,6 +188,8 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 		resolvedManifest := ResolveDefaultManifestURL(manifestURL, effAuto.Track)
 		if len(pubKeys) > 0 && resolvedManifest != "" {
 			s.pinnedManifestURL = manifestURL
+			s.baseUpdateCfg = effAuto
+			s.baseUpdateCfg.ManifestURL = manifestURL
 			s.updater = NewUpdateScheduler(UpdateSchedulerConfig{
 				StateDir:          cfg.StateDir,
 				ConfigPath:        cfg.ConfigPath,
@@ -260,6 +265,66 @@ func (s *Supervisor) StderrTail() string {
 // BeaconActive reports whether the supervisor is currently emitting degraded beacon heartbeats.
 func (s *Supervisor) BeaconActive() bool {
 	return s.beaconOn.Load()
+}
+
+// IsServerUpdatePaused reports whether console server_caps currently pauses automatic updates.
+func (s *Supervisor) IsServerUpdatePaused() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serverUpdatePaused
+}
+
+// ApplyServerCaps applies dynamic server_caps from console heartbeats to pause or resume
+// the local UpdateScheduler when `update_paused` is true or the local track is in `update_paused_tracks`.
+func (s *Supervisor) ApplyServerCaps(caps map[string]any) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if len(caps) == 0 {
+		s.serverCaps = nil
+	} else {
+		cp := make(map[string]any, len(caps))
+		for k, v := range caps {
+			cp[k] = v
+		}
+		s.serverCaps = cp
+	}
+	eff, paused, changed, upd := s.reconcileUpdaterLocked()
+	s.mu.Unlock()
+	if upd != nil && changed {
+		upd.SetConfig(eff)
+		if s.cfg.Logger != nil {
+			if paused {
+				s.cfg.Logger.Warn("supervisor: paused UpdateScheduler due to console server_caps", "track", eff.Track)
+			} else {
+				s.cfg.Logger.Info("supervisor: resumed UpdateScheduler after console server_caps cleared", "track", eff.Track, "mode", eff.Mode)
+			}
+		}
+	}
+}
+
+func (s *Supervisor) reconcileUpdaterLocked() (eff AutoUpdateConfig, paused, changed bool, upd *UpdateScheduler) {
+	upd = s.updater
+	eff = s.baseUpdateCfg
+	eff.ManifestURL = s.pinnedManifestURL
+	if eff.Mode == "" {
+		eff.Mode = "apply"
+	}
+	if eff.Track == "" {
+		eff.Track = "stable"
+	}
+	paused, _ = IsServerUpdatePausedForTrack(s.serverCaps, eff.Track)
+	prevPaused := s.serverUpdatePaused
+	s.serverUpdatePaused = paused
+	if paused {
+		eff.Mode = "off"
+	}
+	changed = paused != prevPaused
+	return eff, paused, changed, upd
 }
 
 // ExecWorker returns the isolated `_worker exec` manager when --exec-worker=isolated is active.
@@ -608,15 +673,15 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 					}
 				}
 			case "update_hint":
-				if s.updater != nil {
+				if s.updater != nil && !s.IsServerUpdatePaused() {
 					s.updater.NotifyHint(f.MinAgentVersion, f.RecommendedAgentVersion)
 				}
 			case "update_check_req":
-				if s.updater != nil {
+				if s.updater != nil && !s.IsServerUpdatePaused() {
 					s.updater.TriggerCheck(false)
 				}
 			case "update_apply_req":
-				if s.updater != nil {
+				if s.updater != nil && !s.IsServerUpdatePaused() {
 					s.updater.TriggerCheck(true)
 				}
 			case "update_config":
@@ -625,8 +690,16 @@ func (s *Supervisor) runWorkerOnce(ctx context.Context) (exitCode int, hung bool
 					eff.Mode = ResolveAutoUpdateMode(Config{AutoUpdate: f.UpdateConfig}, eff.Mode)
 					// Defense-in-depth: never let a worker IPC frame override the supervisor's pinned manifest URL.
 					eff.ManifestURL = s.pinnedManifestURL
-					s.updater.SetConfig(eff)
+					s.mu.Lock()
+					s.baseUpdateCfg = eff
+					reconciled, _, _, upd := s.reconcileUpdaterLocked()
+					s.mu.Unlock()
+					if upd != nil {
+						upd.SetConfig(reconciled)
+					}
 				}
+			case "server_caps":
+				s.ApplyServerCaps(f.ServerCaps)
 			}
 		}
 	})

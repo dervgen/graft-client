@@ -2,43 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type {
   AgentConfig,
-  AgentIncident,
-  CommandRunRecord,
-  ConfigProposal,
-  FileAccessRecord,
   GitAccountSummary,
-  LocalPluginSummary,
-  LogEntry,
-  OperationRecord,
   PairingSnapshot,
   PendingLocalApproval,
-  PluginPresetSummary,
   ProjectConfig,
-  PruneWorkdirsResult,
-  PullRequestRecord,
-  SessionRecord,
-  StorageCapabilitiesResponse,
-  WorkdirSummary,
 } from "./env";
-import {
-  BrandMark,
-  IconActivity,
-  IconAlertCircle,
-  IconCheck,
-  IconFolder,
-  IconInfo,
-  IconKey,
-  IconMonitor,
-  IconMoon,
-  IconOverview,
-  IconRefresh,
-  IconShield,
-  IconSliders,
-  IconSun,
-  IconTerminal,
-  IconWarning,
-  IconX,
-} from "./icons";
+import { IconAlertCircle, IconCheck, IconInfo, IconRefresh, IconWarning, IconX } from "./icons";
 import { ActivityTab } from "./components/ActivityTab";
 import { ApprovalPromptModal, HealthWarningsBanner } from "./components/DaemonControls";
 import { DirectoriesTab } from "./components/DirectoriesTab";
@@ -47,10 +16,13 @@ import { OverviewTab } from "./components/OverviewTab";
 import { PluginsTab } from "./components/PluginsTab";
 import { ProposalsTab } from "./components/ProposalsTab";
 import { ResourcesTab } from "./components/ResourcesTab";
-import { WorkdirsTab, type PruneScope } from "./components/WorkdirsTab";
+import { Sidebar } from "./components/Sidebar";
+import { WorkdirsTab } from "./components/WorkdirsTab";
+import { useActivityData } from "./hooks/useActivityData";
+import { useGitAccounts } from "./hooks/useGitAccounts";
+import { useWorkdirsAndPlugins } from "./hooks/useWorkdirsAndPlugins";
 import {
   DEFAULT_LOGGING,
-  PALETTE_OPTIONS,
   PALETTE_STORAGE_KEY,
   TAB_TITLES,
   THEME_STORAGE_KEY,
@@ -62,8 +34,6 @@ import {
   readStoredPalette,
   readStoredTheme,
   validateConfigDraft,
-  validateHostURL,
-  type ActivityView,
   type AgentStatus,
   type ColorPalette,
   type Tab,
@@ -74,17 +44,6 @@ interface BannerNotice {
   tone: "success" | "info" | "warn";
   text: string;
 }
-
-const NAV_ITEMS: Array<{ id: Tab; label: string; icon: React.JSX.Element }> = [
-  { id: "overview", label: "Overview", icon: <IconOverview /> },
-  { id: "workdirs", label: "Workdirs", icon: <IconFolder /> },
-  { id: "proposals", label: "Proposals", icon: <IconShield /> },
-  { id: "plugins", label: "MCP Plugins", icon: <IconTerminal /> },
-  { id: "activity", label: "Activity & Logs", icon: <IconActivity /> },
-  { id: "resources", label: "Resources & Logging", icon: <IconSliders /> },
-  { id: "directories", label: "Directory Access", icon: <IconFolder /> },
-  { id: "git", label: "GitHub / GitLab", icon: <IconKey /> },
-];
 
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("overview");
@@ -108,29 +67,6 @@ export function App(): React.JSX.Element {
   const [pendingApprovals, setPendingApprovals] = useState<PendingLocalApproval[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
 
-  const [incidents, setIncidents] = useState<AgentIncident[]>([]);
-  const [incidentsLoading, setIncidentsLoading] = useState(false);
-  const [incidentsError, setIncidentsError] = useState("");
-
-  const [workdirs, setWorkdirs] = useState<WorkdirSummary[]>([]);
-  const [storageCaps, setStorageCaps] = useState<StorageCapabilitiesResponse | null>(null);
-  const [workdirsLoading, setWorkdirsLoading] = useState(false);
-  const [workdirsBusyKey, setWorkdirsBusyKey] = useState<string | null>(null);
-  const [workdirsPruning, setWorkdirsPruning] = useState(false);
-  const [workdirsError, setWorkdirsError] = useState("");
-  const [lastPruneResult, setLastPruneResult] = useState<PruneWorkdirsResult | null>(null);
-
-  const [proposals, setProposals] = useState<ConfigProposal[]>([]);
-  const [proposalsShowAll, setProposalsShowAll] = useState(false);
-  const [proposalsLoading, setProposalsLoading] = useState(false);
-  const [proposalsBusyId, setProposalsBusyId] = useState<string | null>(null);
-  const [proposalsError, setProposalsError] = useState("");
-  const [plugins, setPlugins] = useState<LocalPluginSummary[]>([]);
-  const [pluginCatalog, setPluginCatalog] = useState<PluginPresetSummary[]>([]);
-  const [pluginsLoading, setPluginsLoading] = useState(false);
-  const [pluginsBusyId, setPluginsBusyId] = useState<string | null>(null);
-  const [pluginsError, setPluginsError] = useState("");
-
   const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
   const [error, setError] = useState<string>("");
@@ -139,49 +75,7 @@ export function App(): React.JSX.Element {
   const copyTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
-  const [activityView, setActivityView] = useState<ActivityView>("operations");
-  const [operations, setOperations] = useState<OperationRecord[]>([]);
-  const [opsTotal, setOpsTotal] = useState(0);
-  const [opsPath, setOpsPath] = useState("");
-  const [sessions, setSessions] = useState<SessionRecord[]>([]);
-  const [sessionsTotal, setSessionsTotal] = useState(0);
-  const [commands, setCommands] = useState<CommandRunRecord[]>([]);
-  const [commandsTotal, setCommandsTotal] = useState(0);
-  const [fileAccesses, setFileAccesses] = useState<FileAccessRecord[]>([]);
-  const [filesTotal, setFilesTotal] = useState(0);
-  const [pullRequests, setPullRequests] = useState<PullRequestRecord[]>([]);
-  const [prsTotal, setPrsTotal] = useState(0);
-  const [opsQuery, setOpsQuery] = useState("");
-  const [opsStatus, setOpsStatus] = useState("");
-  const [expandedOpId, setExpandedOpId] = useState<string | null>(null);
-  const [confirmClearOps, setConfirmClearOps] = useState(false);
-  const [clearingOps, setClearingOps] = useState(false);
-
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [logsTotal, setLogsTotal] = useState(0);
-  const [logsPath, setLogsPath] = useState("");
-  const [logLevel, setLogLevel] = useState("");
-  const [logQuery, setLogQuery] = useState("");
-  const [confirmClearLogs, setConfirmClearLogs] = useState(false);
-  const [clearingLogs, setClearingLogs] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [lastActivityAt, setLastActivityAt] = useState<number | null>(null);
-  const [loadingActivity, setLoadingActivity] = useState(false);
-
-  const [newProvider, setNewProvider] = useState<"github" | "gitlab">("github");
-  const [newHost, setNewHost] = useState("https://github.com");
-  const [newLabel, setNewLabel] = useState("");
-  const [newToken, setNewToken] = useState("");
-  const [newAllowlist, setNewAllowlist] = useState("");
-  const [showToken, setShowToken] = useState(false);
-  const [gitErrors, setGitErrors] = useState<Record<string, string>>({});
-  const [addingGit, setAddingGit] = useState(false);
-  const [busyGitId, setBusyGitId] = useState<string | null>(null);
-  const [confirmDeleteGitId, setConfirmDeleteGitId] = useState<string | null>(null);
-
   const mainRef = useRef<HTMLElement | null>(null);
-  const hostInputRef = useRef<HTMLInputElement | null>(null);
-  const tokenInputRef = useRef<HTMLInputElement | null>(null);
 
   const showNotice = useCallback((next: BannerNotice) => {
     setNotice(next);
@@ -234,38 +128,6 @@ export function App(): React.JSX.Element {
     return normalizeConfigSnapshot(cfg) !== savedCfgSnapshot;
   }, [cfg, savedCfgSnapshot]);
 
-  const loadIncidents = useCallback(async () => {
-    if (!window.graftDesktop?.listIncidents) return;
-    setIncidentsLoading(true);
-    setIncidentsError("");
-    try {
-      const res = await window.graftDesktop.listIncidents(30);
-      setIncidents(res.incidents ?? []);
-    } catch (err) {
-      setIncidentsError(errorMessage(err));
-    } finally {
-      setIncidentsLoading(false);
-    }
-  }, []);
-
-  const loadWorkdirs = useCallback(async () => {
-    if (!window.graftDesktop?.listWorkdirs || !window.graftDesktop?.getStorageCapabilities) return;
-    setWorkdirsLoading(true);
-    setWorkdirsError("");
-    try {
-      const [wdRes, capRes] = await Promise.all([
-        window.graftDesktop.listWorkdirs(true),
-        window.graftDesktop.getStorageCapabilities(),
-      ]);
-      setWorkdirs(wdRes.workdirs ?? []);
-      setStorageCaps(capRes);
-    } catch (err) {
-      setWorkdirsError(errorMessage(err));
-    } finally {
-      setWorkdirsLoading(false);
-    }
-  }, []);
-
   const loadAll = useCallback(async (isInitial = false) => {
     if (isInitial) {
       setInitialLoading(true);
@@ -303,307 +165,26 @@ export function App(): React.JSX.Element {
     }
   }, []);
 
-  const workdirsFetchedRef = useRef(false);
-  useEffect(() => {
-    if (!workdirsFetchedRef.current || tab === "workdirs") {
-      workdirsFetchedRef.current = true;
-      void loadWorkdirs();
-    }
-  }, [tab, loadWorkdirs]);
+  const reloadQuiet = useCallback(() => loadAll(false), [loadAll]);
 
-  const incidentsFetchedRef = useRef(false);
-  useEffect(() => {
-    if (!incidentsFetchedRef.current || tab === "overview") {
-      incidentsFetchedRef.current = true;
-      void loadIncidents();
-    }
-  }, [tab, loadIncidents]);
+  const activity = useActivityData({
+    tab,
+    onNotice: showNotice,
+    onError: setError,
+    onReloadAll: reloadQuiet,
+  });
 
-  const loadProposals = useCallback(
-    async (showAllOverride?: boolean) => {
-      if (!window.graftDesktop?.listConfigProposals) return;
-      const includeAll = showAllOverride ?? proposalsShowAll;
-      setProposalsLoading(true);
-      setProposalsError("");
-      try {
-        const res = await window.graftDesktop.listConfigProposals(includeAll ? undefined : "pending");
-        setProposals(res.proposals ?? []);
-      } catch (err) {
-        setProposalsError(errorMessage(err));
-      } finally {
-        setProposalsLoading(false);
-      }
-    },
-    [proposalsShowAll],
-  );
+  const wp = useWorkdirsAndPlugins({
+    tab,
+    paired: Boolean(status?.paired),
+    onNotice: showNotice,
+  });
 
-  const proposalsFetchedRef = useRef(false);
-  useEffect(() => {
-    if (!status?.paired) {
-      proposalsFetchedRef.current = false;
-      return;
-    }
-    if (!proposalsFetchedRef.current || tab === "proposals") {
-      proposalsFetchedRef.current = true;
-      void loadProposals();
-    }
-  }, [status?.paired, tab, loadProposals]);
-
-  const loadPlugins = useCallback(async () => {
-    if (!window.graftDesktop?.listPlugins) return;
-    setPluginsLoading(true);
-    setPluginsError("");
-    try {
-      const res = await window.graftDesktop.listPlugins();
-      setPlugins(res.plugins ?? []);
-      setPluginCatalog(res.catalog ?? []);
-    } catch (err) {
-      setPluginsError(errorMessage(err));
-    } finally {
-      setPluginsLoading(false);
-    }
-  }, []);
-
-  const pluginsFetchedRef = useRef(false);
-  useEffect(() => {
-    if (!pluginsFetchedRef.current || tab === "plugins") {
-      pluginsFetchedRef.current = true;
-      void loadPlugins();
-    }
-  }, [tab, loadPlugins]);
-
-  const handleDeleteWorkdir = useCallback(
-    async (id: string, opts: { force: boolean; keep_branches: boolean }) => {
-      if (!window.graftDesktop?.deleteWorkdir) return;
-      setWorkdirsBusyKey(`wd:${id}`);
-      setWorkdirsError("");
-      try {
-        await window.graftDesktop.deleteWorkdir(id, opts);
-        showNotice({ tone: "info", text: `Deleted sandbox workdir ${id}.` });
-        await loadWorkdirs();
-      } catch (err) {
-        setWorkdirsError(errorMessage(err));
-      } finally {
-        setWorkdirsBusyKey(null);
-      }
-    },
-    [loadWorkdirs, showNotice],
-  );
-
-  const handleDeleteWorktree = useCallback(
-    async (workdirId: string, alias: string, opts: { force: boolean; keep_branch: boolean }) => {
-      if (!window.graftDesktop?.deleteWorktree) return;
-      setWorkdirsBusyKey(`wt:${workdirId}:${alias}`);
-      setWorkdirsError("");
-      try {
-        await window.graftDesktop.deleteWorktree(workdirId, alias, opts);
-        showNotice({ tone: "info", text: `Removed worktree "${alias}" from ${workdirId}.` });
-        await loadWorkdirs();
-      } catch (err) {
-        setWorkdirsError(errorMessage(err));
-      } finally {
-        setWorkdirsBusyKey(null);
-      }
-    },
-    [loadWorkdirs, showNotice],
-  );
-
-  const handlePruneWorkdirs = useCallback(
-    async (scope: PruneScope, dryRun: boolean) => {
-      if (!window.graftDesktop?.pruneWorkdirs) return;
-      setWorkdirsPruning(true);
-      setWorkdirsError("");
-      try {
-        const res = await window.graftDesktop.pruneWorkdirs({ scope, dry_run: dryRun });
-        setLastPruneResult(res);
-        showNotice({
-          tone: dryRun ? "info" : "success",
-          text: dryRun
-            ? `Prune preview (${scope}): ${(res.removed_workdirs ?? []).length} workdir(s) eligible.`
-            : `Pruned (${scope}): ${(res.removed_workdirs ?? []).length} workdir(s) reclaimed.`,
-        });
-        await loadWorkdirs();
-      } catch (err) {
-        setWorkdirsError(errorMessage(err));
-      } finally {
-        setWorkdirsPruning(false);
-      }
-    },
-    [loadWorkdirs, showNotice],
-  );
-
-  const handleAddPluginPreset = useCallback(
-    async (id: string, authMode?: string) => {
-      if (!window.graftDesktop?.addPluginPreset) return;
-      setPluginsBusyId(id);
-      setPluginsError("");
-      try {
-        await window.graftDesktop.addPluginPreset(id, authMode ? { auth_mode: authMode } : undefined);
-        showNotice({ tone: "success", text: `Added MCP plugin preset "${id}" (disabled by default).` });
-        await loadPlugins();
-      } catch (err) {
-        setPluginsError(errorMessage(err));
-      } finally {
-        setPluginsBusyId(null);
-      }
-    },
-    [loadPlugins, showNotice],
-  );
-
-  const handleTogglePlugin = useCallback(
-    async (id: string, enabled: boolean) => {
-      if (!window.graftDesktop?.togglePlugin) return;
-      setPluginsBusyId(id);
-      setPluginsError("");
-      try {
-        await window.graftDesktop.togglePlugin(id, enabled);
-        showNotice({ tone: "success", text: `Plugin "${id}" ${enabled ? "enabled" : "disabled"}.` });
-        await loadPlugins();
-      } catch (err) {
-        setPluginsError(errorMessage(err));
-      } finally {
-        setPluginsBusyId(null);
-      }
-    },
-    [loadPlugins, showNotice],
-  );
-
-  const handleLoginPluginOAuth = useCallback(
-    async (id: string) => {
-      if (!window.graftDesktop?.loginPluginOAuth) return;
-      setPluginsBusyId(id);
-      setPluginsError("");
-      try {
-        await window.graftDesktop.loginPluginOAuth(id);
-        showNotice({ tone: "success", text: `OAuth 2.1 login completed for "${id}".` });
-        await loadPlugins();
-      } catch (err) {
-        setPluginsError(errorMessage(err));
-      } finally {
-        setPluginsBusyId(null);
-      }
-    },
-    [loadPlugins, showNotice],
-  );
-
-  const handleLogoutPluginOAuth = useCallback(
-    async (id: string) => {
-      if (!window.graftDesktop?.logoutPluginOAuth) return;
-      setPluginsBusyId(id);
-      setPluginsError("");
-      try {
-        await window.graftDesktop.logoutPluginOAuth(id);
-        showNotice({ tone: "info", text: `Removed local OAuth tokens for "${id}".` });
-        await loadPlugins();
-      } catch (err) {
-        setPluginsError(errorMessage(err));
-      } finally {
-        setPluginsBusyId(null);
-      }
-    },
-    [loadPlugins, showNotice],
-  );
-
-  const handleRemovePlugin = useCallback(
-    async (id: string) => {
-      if (!window.graftDesktop?.removePlugin) return;
-      setPluginsBusyId(id);
-      setPluginsError("");
-      try {
-        await window.graftDesktop.removePlugin(id);
-        showNotice({ tone: "info", text: `Removed MCP plugin "${id}".` });
-        await loadPlugins();
-      } catch (err) {
-        setPluginsError(errorMessage(err));
-      } finally {
-        setPluginsBusyId(null);
-      }
-    },
-    [loadPlugins, showNotice],
-  );
-
-  const handleDecideConfigProposal = useCallback(
-    async (id: string, decision: "approve" | "reject", operatorToken: string) => {
-      if (!window.graftDesktop?.decideConfigProposal) return;
-      setProposalsBusyId(id);
-      try {
-        const res = await window.graftDesktop.decideConfigProposal(id, decision, operatorToken);
-        showNotice({ tone: "success", text: `Proposal ${res.id} marked ${res.status}.` });
-        await loadProposals();
-      } finally {
-        setProposalsBusyId(null);
-      }
-    },
-    [loadProposals, showNotice],
-  );
-
-  const loadActivity = useCallback(async () => {
-    setLoadingActivity(true);
-    try {
-      const results = await Promise.allSettled([
-        window.graftDesktop.listOperations({
-          limit: 100,
-          ...(opsStatus ? { status: opsStatus } : {}),
-          ...(opsQuery.trim() ? { q: opsQuery.trim() } : {}),
-        }),
-        window.graftDesktop.listSessions({ limit: 100 }),
-        window.graftDesktop.listCommands({ limit: 100 }),
-        window.graftDesktop.listFiles({ limit: 100 }),
-        window.graftDesktop.listPRs({ limit: 100 }),
-        window.graftDesktop.listLogs({
-          limit: 200,
-          ...(logLevel ? { level: logLevel } : {}),
-          ...(logQuery.trim() ? { q: logQuery.trim() } : {}),
-        }),
-      ]);
-      const [opsR, sessR, cmdR, fileR, prR, logsR] = results;
-      const errs: string[] = [];
-      if (opsR.status === "fulfilled") {
-        setOperations(opsR.value.operations ?? []);
-        setOpsTotal(opsR.value.total ?? 0);
-        setOpsPath(opsR.value.path ?? "");
-      } else {
-        errs.push(`operations: ${errorMessage(opsR.reason)}`);
-      }
-      if (sessR.status === "fulfilled") {
-        setSessions(sessR.value.sessions ?? []);
-        setSessionsTotal(sessR.value.total ?? 0);
-      } else {
-        errs.push(`sessions: ${errorMessage(sessR.reason)}`);
-      }
-      if (cmdR.status === "fulfilled") {
-        setCommands(cmdR.value.commands ?? []);
-        setCommandsTotal(cmdR.value.total ?? 0);
-      } else {
-        errs.push(`commands: ${errorMessage(cmdR.reason)}`);
-      }
-      if (fileR.status === "fulfilled") {
-        setFileAccesses(fileR.value.files ?? []);
-        setFilesTotal(fileR.value.total ?? 0);
-      } else {
-        errs.push(`files: ${errorMessage(fileR.reason)}`);
-      }
-      if (prR.status === "fulfilled") {
-        setPullRequests(prR.value.pull_requests ?? []);
-        setPrsTotal(prR.value.total ?? 0);
-      } else {
-        errs.push(`prs: ${errorMessage(prR.reason)}`);
-      }
-      if (logsR.status === "fulfilled") {
-        setLogs(logsR.value.logs ?? []);
-        setLogsTotal(logsR.value.total ?? 0);
-        setLogsPath(logsR.value.path ?? "");
-      } else {
-        errs.push(`logs: ${errorMessage(logsR.reason)}`);
-      }
-      setLastActivityAt(Date.now());
-      if (errs.length > 0) {
-        setError(errs.join("; "));
-      }
-    } finally {
-      setLoadingActivity(false);
-    }
-  }, [logLevel, logQuery, opsQuery, opsStatus]);
+  const git = useGitAccounts({
+    onNotice: showNotice,
+    onError: setError,
+    onReloadAll: reloadQuiet,
+  });
 
   useEffect(() => {
     void loadAll(true);
@@ -855,7 +436,7 @@ export function App(): React.JSX.Element {
     try {
       await window.graftDesktop.restartWorker(role);
       showNotice({ tone: "info", text: `Requested ${role} worker restart.` });
-      await Promise.all([loadAll(false), loadIncidents()]);
+      await Promise.all([loadAll(false), wp.loadIncidents()]);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -880,16 +461,6 @@ export function App(): React.JSX.Element {
       setApprovalBusy(false);
     }
   };
-
-  useEffect(() => {
-    if (tab !== "activity") return;
-    void loadActivity();
-    if (!autoRefresh) return;
-    const timer = window.setInterval(() => {
-      void loadActivity();
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [autoRefresh, loadActivity, tab]);
 
   const handleCopy = useCallback(
     async (key: string, value: string) => {
@@ -1000,126 +571,15 @@ export function App(): React.JSX.Element {
     setCfg({ ...cfg, projects: nextProjects });
   };
 
-  const addGitAccount = async (ev: React.FormEvent) => {
-    ev.preventDefault();
-    const errs: Record<string, string> = {};
-    const hostErr = validateHostURL(newHost);
-    if (hostErr) errs.host = hostErr;
-    if (!newToken.trim()) errs.token = "Personal Access Token is required.";
-    if (Object.keys(errs).length > 0) {
-      setGitErrors(errs);
-      if (errs.host) hostInputRef.current?.focus();
-      else if (errs.token) tokenInputRef.current?.focus();
-      return;
-    }
-
-    setGitErrors({});
-    setError("");
-    setAddingGit(true);
-    try {
-      const allowlist = newAllowlist
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      await window.graftDesktop.addGitAccount({
-        provider: newProvider,
-        host: newHost.trim(),
-        label: newLabel.trim() || `${newProvider === "gitlab" ? "GitLab" : "GitHub"} (${new URL(newHost.trim()).hostname})`,
-        token: newToken.trim(),
-        repo_allowlist: allowlist,
-      });
-      setNewToken("");
-      setNewLabel("");
-      setNewAllowlist("");
-      setShowToken(false);
-      showNotice({ tone: "success", text: "Credential encrypted locally in git-hosts.enc." });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAddingGit(false);
-    }
-  };
-
-  const handleVerifyGit = async (acc: GitAccountSummary) => {
-    setBusyGitId(acc.id);
-    setError("");
-    try {
-      const updated = await window.graftDesktop.verifyGitAccount(acc.id);
-      if (updated.status === "verified") {
-        showNotice({ tone: "success", text: `Verified ${acc.label}${updated.username ? ` (@${updated.username})` : ""}.` });
-      } else {
-        showNotice({ tone: "warn", text: `${acc.label} status: ${updated.status}${updated.last_error ? ` — ${updated.last_error}` : ""}` });
-      }
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyGitId(null);
-    }
-  };
-
-  const handleDeleteGit = async (acc: GitAccountSummary) => {
-    setBusyGitId(acc.id);
-    setError("");
-    try {
-      await window.graftDesktop.deleteGitAccount(acc.id);
-      setConfirmDeleteGitId(null);
-      showNotice({ tone: "info", text: `Deleted local credential "${acc.label}".` });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyGitId(null);
-    }
-  };
-
-  const clearOperations = async () => {
-    setClearingOps(true);
-    setError("");
-    try {
-      await window.graftDesktop.clearOperations();
-      setConfirmClearOps(false);
-      setExpandedOpId(null);
-      showNotice({ tone: "info", text: "Operation history cleared." });
-      await Promise.all([loadActivity(), loadAll(false)]);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setClearingOps(false);
-    }
-  };
-
-  const clearLogs = async () => {
-    setClearingLogs(true);
-    setError("");
-    try {
-      await window.graftDesktop.clearLogs();
-      setConfirmClearLogs(false);
-      showNotice({ tone: "info", text: "Agent log file cleared." });
-      await Promise.all([loadActivity(), loadAll(false)]);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setClearingLogs(false);
-    }
-  };
-
-  const selectActivityView = (next: ActivityView) => {
-    setActivityView(next);
-    setConfirmClearOps(false);
-    setConfirmClearLogs(false);
-  };
-
   const switchTab = (next: Tab) => {
     setTab(next);
-    setConfirmClearOps(false);
-    setConfirmClearLogs(false);
-    setConfirmDeleteGitId(null);
+    activity.resetClearConfirms();
+    git.setConfirmDeleteGitId(null);
   };
 
   const logging = { ...DEFAULT_LOGGING, ...(cfg?.logging ?? {}) };
   const dirtyTabs = isDirty && (tab === "overview" || tab === "resources" || tab === "directories");
+  const pendingProposalsCount = wp.proposals.filter((p) => p.status === "pending").length;
 
   return (
     <div className="shell">
@@ -1134,164 +594,22 @@ export function App(): React.JSX.Element {
         Skip to main content
       </a>
 
-      <aside className="sidebar" aria-label="Workspace sidebar">
-        <div className="brand-header">
-          <BrandMark />
-          <div className="brand-copy">
-            <span className="brand-name">graft-agent</span>
-            <span className="brand-sub">Local Console</span>
-          </div>
-        </div>
-
-        <nav className="nav-list" aria-label="Primary">
-          {NAV_ITEMS.map((item) => {
-            const active = tab === item.id;
-            const pendingProposalsCount = proposals.filter((p) => p.status === "pending").length;
-            const badge =
-              item.id === "workdirs" && workdirs.length > 0
-                ? String(workdirs.length)
-                : item.id === "proposals" && pendingProposalsCount > 0
-                  ? String(pendingProposalsCount)
-                  : item.id === "git" && accounts.length > 0
-                    ? String(accounts.length)
-                    : item.id === "directories" && (cfg?.projects?.length ?? 0) > 0
-                      ? String(cfg?.projects?.length ?? 0)
-                      : null;
-            const showDirtyDot = isDirty && (item.id === "overview" || item.id === "resources" || item.id === "directories");
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="nav-btn"
-                aria-current={active ? "page" : undefined}
-                onClick={() => switchTab(item.id)}
-              >
-                <span className="nav-btn-lead">
-                  {item.icon}
-                  <span className="nav-btn-label">{item.label}</span>
-                </span>
-                {showDirtyDot ? (
-                  <>
-                    <span className="nav-dot" title="Unsaved changes" aria-hidden="true" />
-                    <span className="visually-hidden"> (unsaved changes)</span>
-                  </>
-                ) : badge ? (
-                  <span className="nav-count">{badge}</span>
-                ) : null}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="sidebar-status">
-            <span className="status-dot-label">
-              <span
-                className={`status-dot ${
-                  status?.daemon
-                    ? status.paused || status.state === "paused" || status.state === "auth_required" || status.state === "quota_exceeded"
-                      ? "status-dot--warn"
-                      : status.state === "online"
-                        ? "status-dot--ok"
-                        : "status-dot--warn"
-                    : status?.paired && (status.tunnel_state === "online" || status.external_tunnel_active)
-                      ? "status-dot--ok"
-                      : "status-dot--warn"
-                }`}
-                aria-hidden="true"
-              />
-              <span>
-                {status
-                  ? status.daemon
-                    ? status.paused || status.state === "paused"
-                      ? "Paused"
-                      : status.state === "auth_required"
-                        ? "Auth required"
-                        : status.state === "quota_exceeded"
-                          ? "Quota exceeded"
-                          : status.state === "online"
-                            ? "Online"
-                            : status.state || "Connecting"
-                    : status.paired
-                      ? status.tunnel_state === "online"
-                        ? "Online"
-                        : status.tunnel_state === "connecting" || status.tunnel_state === "starting"
-                          ? "Connecting"
-                          : status.tunnel_state === "auth_required"
-                            ? "Auth required"
-                            : status.tunnel_state === "quota_exceeded"
-                              ? "Quota exceeded"
-                              : status.tunnel_state === "error"
-                                ? "Error"
-                                : status.external_tunnel_active
-                                  ? "CLI active"
-                                  : "Disconnected"
-                      : "Unpaired"
-                  : bridgeMissing
-                    ? "Unavailable"
-                    : "Connecting"}
-              </span>
-            </span>
-            {status?.version ? <span className="mono tabular">v{status.version}</span> : null}
-          </div>
-
-          <div className="palette-bar">
-            <span className="palette-bar-label" id="sidebar-palette-label">
-              Palette
-            </span>
-            <div className="palette-swatches" role="group" aria-labelledby="sidebar-palette-label">
-              {PALETTE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className="palette-swatch"
-                  data-preview-palette={opt.id}
-                  aria-pressed={palette === opt.id}
-                  aria-label={`${opt.name} theme (${opt.desc})`}
-                  title={opt.name}
-                  onClick={() => setPalette(opt.id)}
-                >
-                  <span className="palette-swatch-dot" aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="theme-switch" role="group" aria-label="Color mode">
-            <button
-              type="button"
-              className="theme-opt"
-              aria-pressed={theme === "system"}
-              aria-label={`Follow system theme (currently ${systemDark ? "dark" : "light"})`}
-              title={`System (${systemDark ? "dark" : "light"})`}
-              onClick={() => setTheme("system")}
-            >
-              <IconMonitor className="icon-sm" />
-              <span>Auto</span>
-            </button>
-            <button
-              type="button"
-              className="theme-opt"
-              aria-pressed={theme === "light"}
-              aria-label="Light theme"
-              onClick={() => setTheme("light")}
-            >
-              <IconSun className="icon-sm" />
-              <span>Light</span>
-            </button>
-            <button
-              type="button"
-              className="theme-opt"
-              aria-pressed={theme === "dark"}
-              aria-label="Dark theme"
-              onClick={() => setTheme("dark")}
-            >
-              <IconMoon className="icon-sm" />
-              <span>Dark</span>
-            </button>
-          </div>
-        </div>
-      </aside>
+      <Sidebar
+        tab={tab}
+        theme={theme}
+        palette={palette}
+        systemDark={systemDark}
+        status={status}
+        bridgeMissing={bridgeMissing}
+        isDirty={isDirty}
+        workdirsCount={wp.workdirs.length}
+        pendingProposalsCount={pendingProposalsCount}
+        accountsCount={accounts.length}
+        projectsCount={cfg?.projects?.length ?? 0}
+        onSelectTab={switchTab}
+        onChangePalette={setPalette}
+        onChangeTheme={setTheme}
+      />
 
       <main id="main-content" ref={mainRef} tabIndex={-1} className="main">
         <div className="main-inner">
@@ -1403,9 +721,9 @@ export function App(): React.JSX.Element {
               cfg={cfg}
               cfgErrors={cfgErrors}
               pairing={pairing}
-              incidents={incidents}
-              incidentsLoading={incidentsLoading}
-              incidentsError={incidentsError}
+              incidents={wp.incidents}
+              incidentsLoading={wp.incidentsLoading}
+              incidentsError={wp.incidentsError}
               daemonBusy={daemonBusy}
               restartingWorker={restartingWorker}
               authBusy={authBusy}
@@ -1415,14 +733,14 @@ export function App(): React.JSX.Element {
               theme={theme}
               palette={palette}
               systemDark={systemDark}
-              onRefresh={() => void Promise.all([loadAll(false), loadIncidents()])}
-              onRefreshIncidents={() => void loadIncidents()}
+              onRefresh={() => void Promise.all([loadAll(false), wp.loadIncidents()])}
+              onRefreshIncidents={() => void wp.loadIncidents()}
               onToggleDaemonPause={() => void handleToggleDaemonPause()}
               onReloadDaemon={() => void handleReloadDaemon()}
               onRestartWorker={(role) => void handleRestartWorker(role)}
               onCopy={(k, v) => void handleCopy(k, v)}
               onNavigateTab={(nextTab, nextActView) => {
-                if (nextActView) setActivityView(nextActView);
+                if (nextActView) activity.setActivityView(nextActView);
                 switchTab(nextTab);
               }}
               onStartPair={() => void handleStartPair()}
@@ -1443,61 +761,61 @@ export function App(): React.JSX.Element {
 
           {!initialLoading && tab === "workdirs" ? (
             <WorkdirsTab
-              workdirs={workdirs}
-              storageCaps={storageCaps}
-              loading={workdirsLoading}
-              busyKey={workdirsBusyKey}
-              pruning={workdirsPruning}
-              error={workdirsError}
-              lastPruneResult={lastPruneResult}
-              onRefresh={() => void loadWorkdirs()}
-              onDeleteWorkdir={handleDeleteWorkdir}
-              onDeleteWorktree={handleDeleteWorktree}
-              onPrune={handlePruneWorkdirs}
+              workdirs={wp.workdirs}
+              storageCaps={wp.storageCaps}
+              loading={wp.workdirsLoading}
+              busyKey={wp.workdirsBusyKey}
+              pruning={wp.workdirsPruning}
+              error={wp.workdirsError}
+              lastPruneResult={wp.lastPruneResult}
+              onRefresh={() => void wp.loadWorkdirs()}
+              onDeleteWorkdir={wp.handleDeleteWorkdir}
+              onDeleteWorktree={wp.handleDeleteWorktree}
+              onPrune={wp.handlePruneWorkdirs}
             />
           ) : null}
 
           {!initialLoading && tab === "activity" ? (
             <ActivityTab
-              activityView={activityView}
-              operations={operations}
-              opsTotal={opsTotal}
-              opsPath={opsPath}
-              sessions={sessions}
-              sessionsTotal={sessionsTotal}
-              commands={commands}
-              commandsTotal={commandsTotal}
-              fileAccesses={fileAccesses}
-              filesTotal={filesTotal}
-              pullRequests={pullRequests}
-              prsTotal={prsTotal}
-              opsQuery={opsQuery}
-              opsStatus={opsStatus}
-              expandedOpId={expandedOpId}
-              confirmClearOps={confirmClearOps}
-              clearingOps={clearingOps}
-              logs={logs}
-              logsTotal={logsTotal}
-              logsPath={logsPath}
-              logLevel={logLevel}
-              logQuery={logQuery}
-              confirmClearLogs={confirmClearLogs}
-              clearingLogs={clearingLogs}
-              autoRefresh={autoRefresh}
-              lastActivityAt={lastActivityAt}
-              loadingActivity={loadingActivity}
-              onChangeAutoRefresh={setAutoRefresh}
-              onRefresh={() => void loadActivity()}
-              onSelectActivityView={selectActivityView}
-              onChangeOpsQuery={setOpsQuery}
-              onChangeOpsStatus={setOpsStatus}
-              onToggleExpandOp={setExpandedOpId}
-              onSetConfirmClearOps={setConfirmClearOps}
-              onConfirmClearOps={() => void clearOperations()}
-              onChangeLogQuery={setLogQuery}
-              onChangeLogLevel={setLogLevel}
-              onSetConfirmClearLogs={setConfirmClearLogs}
-              onConfirmClearLogs={() => void clearLogs()}
+              activityView={activity.activityView}
+              operations={activity.operations}
+              opsTotal={activity.opsTotal}
+              opsPath={activity.opsPath}
+              sessions={activity.sessions}
+              sessionsTotal={activity.sessionsTotal}
+              commands={activity.commands}
+              commandsTotal={activity.commandsTotal}
+              fileAccesses={activity.fileAccesses}
+              filesTotal={activity.filesTotal}
+              pullRequests={activity.pullRequests}
+              prsTotal={activity.prsTotal}
+              opsQuery={activity.opsQuery}
+              opsStatus={activity.opsStatus}
+              expandedOpId={activity.expandedOpId}
+              confirmClearOps={activity.confirmClearOps}
+              clearingOps={activity.clearingOps}
+              logs={activity.logs}
+              logsTotal={activity.logsTotal}
+              logsPath={activity.logsPath}
+              logLevel={activity.logLevel}
+              logQuery={activity.logQuery}
+              confirmClearLogs={activity.confirmClearLogs}
+              clearingLogs={activity.clearingLogs}
+              autoRefresh={activity.autoRefresh}
+              lastActivityAt={activity.lastActivityAt}
+              loadingActivity={activity.loadingActivity}
+              onChangeAutoRefresh={activity.setAutoRefresh}
+              onRefresh={() => void activity.loadActivity()}
+              onSelectActivityView={activity.selectActivityView}
+              onChangeOpsQuery={activity.setOpsQuery}
+              onChangeOpsStatus={activity.setOpsStatus}
+              onToggleExpandOp={activity.setExpandedOpId}
+              onSetConfirmClearOps={activity.setConfirmClearOps}
+              onConfirmClearOps={() => void activity.clearOperations()}
+              onChangeLogQuery={activity.setLogQuery}
+              onChangeLogLevel={activity.setLogLevel}
+              onSetConfirmClearLogs={activity.setConfirmClearLogs}
+              onConfirmClearLogs={() => void activity.clearLogs()}
             />
           ) : null}
 
@@ -1531,85 +849,63 @@ export function App(): React.JSX.Element {
 
           {!initialLoading && tab === "proposals" ? (
             <ProposalsTab
-              proposals={proposals}
+              proposals={wp.proposals}
               paired={Boolean(status?.paired)}
-              showAll={proposalsShowAll}
-              loading={proposalsLoading}
-              busyId={proposalsBusyId}
-              error={proposalsError}
+              showAll={wp.proposalsShowAll}
+              loading={wp.proposalsLoading}
+              busyId={wp.proposalsBusyId}
+              error={wp.proposalsError}
               onToggleShowAll={(next) => {
-                setProposalsShowAll(next);
-                void loadProposals(next);
+                wp.setProposalsShowAll(next);
+                void wp.loadProposals(next);
               }}
-              onRefresh={() => void loadProposals()}
+              onRefresh={() => void wp.loadProposals()}
               onOpenBrowser={(url) => void window.graftDesktop?.openExternalURL?.(url)}
-              onDecideInline={handleDecideConfigProposal}
+              onDecideInline={wp.handleDecideConfigProposal}
             />
           ) : null}
 
           {!initialLoading && tab === "plugins" ? (
             <PluginsTab
-              plugins={plugins}
-              catalog={pluginCatalog}
-              loading={pluginsLoading}
-              busyId={pluginsBusyId}
-              error={pluginsError}
-              onRefresh={() => void loadPlugins()}
-              onAddPreset={handleAddPluginPreset}
-              onTogglePlugin={handleTogglePlugin}
-              onLoginOAuth={handleLoginPluginOAuth}
-              onLogoutOAuth={handleLogoutPluginOAuth}
-              onRemovePlugin={handleRemovePlugin}
+              plugins={wp.plugins}
+              catalog={wp.pluginCatalog}
+              loading={wp.pluginsLoading}
+              busyId={wp.pluginsBusyId}
+              error={wp.pluginsError}
+              onRefresh={() => void wp.loadPlugins()}
+              onAddPreset={wp.handleAddPluginPreset}
+              onTogglePlugin={wp.handleTogglePlugin}
+              onLoginOAuth={wp.handleLoginPluginOAuth}
+              onLogoutOAuth={wp.handleLogoutPluginOAuth}
+              onRemovePlugin={wp.handleRemovePlugin}
             />
           ) : null}
 
           {!initialLoading && tab === "git" ? (
             <GitTab
               accounts={accounts}
-              newProvider={newProvider}
-              newHost={newHost}
-              newLabel={newLabel}
-              newToken={newToken}
-              newAllowlist={newAllowlist}
-              showToken={showToken}
-              gitErrors={gitErrors}
-              addingGit={addingGit}
-              busyGitId={busyGitId}
-              confirmDeleteGitId={confirmDeleteGitId}
-              hostInputRef={hostInputRef}
-              tokenInputRef={tokenInputRef}
-              onChangeProvider={(p) => {
-                setNewProvider(p);
-                setNewHost(p === "gitlab" ? "https://gitlab.com" : "https://github.com");
-                setGitErrors((prev) => {
-                  const n = { ...prev };
-                  delete n.host;
-                  return n;
-                });
-              }}
-              onChangeHost={(host) => {
-                setGitErrors((prev) => {
-                  const n = { ...prev };
-                  delete n.host;
-                  return n;
-                });
-                setNewHost(host);
-              }}
-              onChangeLabel={setNewLabel}
-              onChangeToken={(token) => {
-                setGitErrors((prev) => {
-                  const n = { ...prev };
-                  delete n.token;
-                  return n;
-                });
-                setNewToken(token);
-              }}
-              onChangeAllowlist={setNewAllowlist}
-              onToggleShowToken={() => setShowToken((v) => !v)}
-              onSubmitAdd={(e) => void addGitAccount(e)}
-              onVerify={(acc) => void handleVerifyGit(acc)}
-              onRequestDelete={setConfirmDeleteGitId}
-              onConfirmDelete={(acc) => void handleDeleteGit(acc)}
+              newProvider={git.newProvider}
+              newHost={git.newHost}
+              newLabel={git.newLabel}
+              newToken={git.newToken}
+              newAllowlist={git.newAllowlist}
+              showToken={git.showToken}
+              gitErrors={git.gitErrors}
+              addingGit={git.addingGit}
+              busyGitId={git.busyGitId}
+              confirmDeleteGitId={git.confirmDeleteGitId}
+              hostInputRef={git.hostInputRef}
+              tokenInputRef={git.tokenInputRef}
+              onChangeProvider={git.changeProvider}
+              onChangeHost={git.changeHost}
+              onChangeLabel={git.setNewLabel}
+              onChangeToken={git.changeToken}
+              onChangeAllowlist={git.setNewAllowlist}
+              onToggleShowToken={git.toggleShowToken}
+              onSubmitAdd={(e) => void git.addGitAccount(e)}
+              onVerify={(acc) => void git.handleVerifyGit(acc)}
+              onRequestDelete={git.setConfirmDeleteGitId}
+              onConfirmDelete={(acc) => void git.handleDeleteGit(acc)}
             />
           ) : null}
         </div>

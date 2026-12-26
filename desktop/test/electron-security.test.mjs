@@ -61,4 +61,30 @@ test("electron/main.ts enforces packaged dev-URL gate, IPC sender check, and fet
   assert.ok(mainTS.includes("assertAuthorizedIPC"));
   assert.ok(mainTS.includes("AbortSignal.timeout(15_000)"));
   assert.ok(mainTS.includes("isValidDaemonSocketPath(parsed.socket, process.platform)"));
+  assert.ok(mainTS.includes("validateWorkdirID(id)"));
+  assert.ok(mainTS.includes("validateWorktreeAlias(alias)"));
+  assert.ok(mainTS.includes("validatePruneScope(input?.scope)"));
+});
+
+test("validateWorkdirID, validateWorktreeAlias, and validatePruneScope enforce P1-11 bounds", () => {
+  assert.equal(sec.validateWorkdirID("wd_abc123def456"), "wd_abc123def456");
+  assert.throws(() => sec.validateWorkdirID(""));
+  assert.throws(() => sec.validateWorkdirID("ws_123"));
+  assert.throws(() => sec.validateWorkdirID("wd_../etc"));
+  assert.throws(() => sec.validateWorkdirID(null));
+
+  assert.equal(sec.validateWorktreeAlias("graft-client"), "graft-client");
+  assert.equal(sec.validateWorktreeAlias("repo_v1.2"), "repo_v1.2");
+  assert.throws(() => sec.validateWorktreeAlias(""));
+  assert.throws(() => sec.validateWorktreeAlias(".."));
+  assert.throws(() => sec.validateWorktreeAlias("a/b"));
+  assert.throws(() => sec.validateWorktreeAlias("../escape"));
+
+  assert.equal(sec.validatePruneScope(undefined), undefined);
+  assert.equal(sec.validatePruneScope("expired"), "expired");
+  assert.equal(sec.validatePruneScope("merged"), "merged");
+  assert.equal(sec.validatePruneScope("clean"), "clean");
+  assert.equal(sec.validatePruneScope("all"), "all");
+  assert.throws(() => sec.validatePruneScope("nuclear"));
+  assert.throws(() => sec.validatePruneScope(42));
 });

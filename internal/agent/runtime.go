@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/tools"
@@ -43,6 +45,7 @@ type Runtime struct {
 	CloudReaper     *remoterun.CloudLeaseReaper
 	cloudLeaseStore *remoterun.SQLiteCloudLeaseStore
 	reaperCancel    context.CancelFunc
+	reaperDone      chan struct{}
 	SealingPriv     *ecdh.PrivateKey
 	StateDir        string
 	Tier            protocol.SandboxTier
@@ -50,13 +53,24 @@ type Runtime struct {
 	Bridges         RuntimeBridges
 }
 
+const reaperShutdownWaitTimeout = 25 * time.Second
+
 // Close shuts down plugins, cloud reaper, executor resources, and runtime bridges in reverse order.
 func (rt *Runtime) Close() {
 	if rt == nil {
 		return
 	}
+	// P0-3: Cancel reaper and wait for ReapAllOnShutdown to finish before closing cloudLeaseStore and Bridges.
 	if rt.reaperCancel != nil {
 		rt.reaperCancel()
+	}
+	if rt.reaperDone != nil {
+		timer := time.NewTimer(reaperShutdownWaitTimeout)
+		select {
+		case <-rt.reaperDone:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 	if rt.cloudLeaseStore != nil {
 		_ = rt.cloudLeaseStore.Close()
@@ -310,6 +324,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		cloudStore   *remoterun.SQLiteCloudLeaseStore
 		cloudReaper  *remoterun.CloudLeaseReaper
 		reaperCancel context.CancelFunc
+		reaperDone   chan struct{}
 	)
 	if strings.TrimSpace(cfg.DataDir) != "" {
 		if cs, csErr := remoterun.OpenSQLiteCloudLeaseStore(filepath.Join(DefaultLogsDir(cfg), auditDBFileName)); csErr != nil {
@@ -340,9 +355,16 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 			})
 			reaperCtx, rCancel := context.WithCancel(ctx)
 			reaperCancel = rCancel
-			go cloudReaper.Run(reaperCtx)
+			reaperDone = make(chan struct{})
+			go func() {
+				defer close(reaperDone)
+				cloudReaper.Run(reaperCtx)
+			}()
 		}
 	}
+
+	// P1-9: Wire sanitized cloud readiness summary (gcp/colab/gdrive) with zero secrets.
+	actionBridge.CloudReadinessFn = buildCloudReadinessFn(cfg, cloudStore, bridges)
 
 	return &Runtime{
 		StateDir:        stateDir,
@@ -357,7 +379,63 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		CloudReaper:     cloudReaper,
 		cloudLeaseStore: cloudStore,
 		reaperCancel:    reaperCancel,
+		reaperDone:      reaperDone,
 		SealingPriv:     sealPriv,
 		SealingPubkey:   sealPub,
 	}, nil
+}
+
+func buildCloudReadinessFn(cfg Config, cloudStore *remoterun.SQLiteCloudLeaseStore, bridges RuntimeBridges) func(context.Context) map[string]any {
+	return func(ctx context.Context) map[string]any {
+		var gcpActive, colabActive int
+		if cloudStore != nil {
+			if leases, err := cloudStore.ListActiveCloudLeases(ctx); err == nil {
+				for _, l := range leases {
+					if l.Status != remoterun.CloudLeaseStatusActive {
+						continue
+					}
+					switch l.Provider {
+					case remoterun.CloudProviderGCP:
+						gcpActive++
+					case remoterun.CloudProviderColab:
+						colabActive++
+					}
+				}
+			}
+		}
+
+		gcpEnabled := cfg.Plugins["gcp"].Enabled
+		colabEnabled := cfg.Plugins["colab"].Enabled || bridges.EffectiveCaps.AllowColab
+		gdriveEnabled := cfg.Plugins["gdrive"].Enabled
+
+		_, gcloudErr := exec.LookPath("gcloud")
+		_, colabErr := exec.LookPath("colab")
+		_, rcloneErr := exec.LookPath("rclone")
+
+		colabEntry := map[string]any{
+			"enabled":       colabEnabled,
+			"cli_installed": colabErr == nil,
+			"active_leases": colabActive,
+			"auth_hint":     "gcloud auth application-default login && colab login",
+		}
+		if rrStore, ok := bridges.RemoteRunner.(*remoterun.Store); ok && rrStore != nil {
+			listed := rrStore.ListColab()
+			colabEntry["enrolled_accounts"] = len(listed.Accounts)
+		}
+
+		return map[string]any{
+			"gcp": map[string]any{
+				"enabled":       gcpEnabled,
+				"cli_installed": gcloudErr == nil,
+				"active_leases": gcpActive,
+				"auth_hint":     "gcloud auth login && gcloud auth application-default login",
+			},
+			"colab": colabEntry,
+			"gdrive": map[string]any{
+				"enabled":       gdriveEnabled,
+				"cli_installed": rcloneErr == nil,
+				"auth_hint":     "rclone config",
+			},
+		}
+	}
 }

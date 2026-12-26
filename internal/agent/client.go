@@ -93,6 +93,7 @@ type Runner struct {
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	onServerCaps         func(map[string]any)
 	actionDescFn         func() []protocol.ActionDescriptor
+	hadServerCaps        bool
 	activity             *ActivityStore
 	gitStore             *GitHostStore
 	sealingPubkey        string
@@ -1423,8 +1424,19 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 				"paused_version", pausedVer,
 			)
 		}
+		r.mu.Lock()
+		r.hadServerCaps = true
+		r.mu.Unlock()
 		if onServerCaps != nil {
 			onServerCaps(maps.Clone(resp.ServerCaps))
+		}
+	} else if onServerCaps != nil {
+		r.mu.Lock()
+		prevHad := r.hadServerCaps
+		r.hadServerCaps = false
+		r.mu.Unlock()
+		if prevHad {
+			onServerCaps(map[string]any{})
 		}
 	}
 }

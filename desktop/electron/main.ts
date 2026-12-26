@@ -12,6 +12,9 @@ import {
   isValidDaemonSocketPath,
   parseLoopbackOrigin,
   resolveSafeDevServerURL,
+  validatePruneScope,
+  validateWorkdirID,
+  validateWorktreeAlias,
 } from "./security";
 
 let agentProc: ChildProcessWithoutNullStreams | null = null;
@@ -535,30 +538,38 @@ function registerIPC(): void {
   handleIPC(
     "graft:deleteWorkdir",
     (_ev, id: string, opts?: { force?: boolean; keep_branches?: boolean }) => {
+      const safeID = validateWorkdirID(id);
       const qs = new URLSearchParams();
       if (opts?.force) qs.set("force", "true");
       if (opts?.keep_branches) qs.set("keep_branches", "true");
       const query = qs.toString();
-      return callLocalAPI("DELETE", `/local/v1/workdirs/${encodeURIComponent(id)}${query ? `?${query}` : ""}`);
+      return callLocalAPI("DELETE", `/local/v1/workdirs/${encodeURIComponent(safeID)}${query ? `?${query}` : ""}`);
     },
   );
   handleIPC(
     "graft:deleteWorktree",
     (_ev, id: string, alias: string, opts?: { force?: boolean; keep_branch?: boolean }) => {
+      const safeID = validateWorkdirID(id);
+      const safeAlias = validateWorktreeAlias(alias);
       const qs = new URLSearchParams();
       if (opts?.force) qs.set("force", "true");
       if (opts?.keep_branch) qs.set("keep_branch", "true");
       const query = qs.toString();
       return callLocalAPI(
         "DELETE",
-        `/local/v1/workdirs/${encodeURIComponent(id)}/worktrees/${encodeURIComponent(alias)}${query ? `?${query}` : ""}`,
+        `/local/v1/workdirs/${encodeURIComponent(safeID)}/worktrees/${encodeURIComponent(safeAlias)}${query ? `?${query}` : ""}`,
       );
     },
   );
   handleIPC(
     "graft:pruneWorkdirs",
-    (_ev, input?: { scope?: "expired" | "merged" | "clean" | "all"; dry_run?: boolean }) =>
-      callLocalAPI("POST", "/local/v1/workdirs/prune", input ?? {}),
+    (_ev, input?: { scope?: "expired" | "merged" | "clean" | "all"; dry_run?: boolean }) => {
+      const safeScope = validatePruneScope(input?.scope);
+      const payload: { scope?: "expired" | "merged" | "clean" | "all"; dry_run?: boolean } = {};
+      if (safeScope) payload.scope = safeScope;
+      if (typeof input?.dry_run === "boolean") payload.dry_run = input.dry_run;
+      return callLocalAPI("POST", "/local/v1/workdirs/prune", payload);
+    },
   );
   handleIPC("graft:getStorageCapabilities", () => callLocalAPI("GET", "/local/v1/storage/capabilities"));
   handleIPC("graft:startPairing", (_ev, input?: unknown) =>
