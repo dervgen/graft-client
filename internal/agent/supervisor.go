@@ -172,6 +172,13 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 			Now:              cfg.Now,
 		})
 	}
+	if cfg.StateDir != "" && strings.TrimSpace(cfg.Version) != "" {
+		if archived, rErr := ReconcileUpdateStateForRunningVersion(cfg.StateDir, cfg.Version); rErr != nil && cfg.Logger != nil {
+			cfg.Logger.Warn("updater: failed to reconcile stale update state on startup", "error", rErr)
+		} else if archived && cfg.Logger != nil {
+			cfg.Logger.Info("updater: archived stale update_state below running binary version", "running_version", cfg.Version)
+		}
+	}
 	if !cfg.DisableAutoUpdate && cfg.StateDir != "" {
 		effAuto := Config{AutoUpdate: cfg.AutoUpdate}.EffectiveAutoUpdate()
 		effAuto.Mode = ResolveAutoUpdateMode(Config{AutoUpdate: cfg.AutoUpdate}, effAuto.Mode)
