@@ -394,19 +394,77 @@ func classifyUpdateErrorCode(lastError, lastStatus string) string {
 	}
 }
 
+func isRunningVersionStrictlyNewer(runningVer, targetVer string) bool {
+	if _, _, ok := parseSemVer(runningVer); !ok {
+		return false
+	}
+	if _, _, ok := parseSemVer(targetVer); !ok {
+		return false
+	}
+	return CompareSemVer(runningVer, targetVer) > 0
+}
+
+// ReconcileUpdateStateForRunningVersion clears stale update target metadata when
+// the running binary has been manually upgraded strictly above the persisted target
+// version (F-10), while preserving InstallID and anti-rollback LastSeq.
+func ReconcileUpdateStateForRunningVersion(stateDir, runningVersion string) (bool, error) {
+	dir := strings.TrimSpace(stateDir)
+	rv := strings.TrimSpace(runningVersion)
+	if dir == "" || rv == "" {
+		return false, nil
+	}
+	st, err := LoadUpdateState(dir)
+	if err != nil {
+		return false, err
+	}
+	targetVer := strings.TrimSpace(st.ToVersion)
+	if targetVer == "" {
+		targetVer = strings.TrimSpace(st.LatestVersion)
+	}
+	if targetVer == "" || !isRunningVersionStrictlyNewer(rv, targetVer) {
+		return false, nil
+	}
+	st.Phase = UpdatePhaseIdle
+	st.ToVersion = ""
+	st.LatestVersion = ""
+	st.LastGoodVersion = rv
+	st.LastStatus = ""
+	st.LastError = ""
+	st.CrashCount = 0
+	st.FailedVersions = nil
+	st.BackupPath = ""
+	st.VerifyDeadline = time.Time{}
+	if err := SaveUpdateState(dir, st); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // SummarizeUpdateState builds a sanitized, metadata-only protocol.UpdateStatusSummary
 // from persistent update_state.json for heartbeat reporting (RFC-0025 §3.1).
 // Never includes file paths, raw error logs, or secrets.
 func SummarizeUpdateState(st UpdateState) *protocol.UpdateStatusSummary {
+	return SummarizeUpdateStateForVersion(st, "")
+}
+
+// SummarizeUpdateStateForVersion behaves like SummarizeUpdateState while suppressing
+// stale persisted update targets that are strictly older than runningVersion.
+func SummarizeUpdateStateForVersion(st UpdateState, runningVersion string) *protocol.UpdateStatusSummary {
 	phase := normalizeUpdatePhase(st.Phase, st.LastStatus)
 	targetVer := strings.TrimSpace(st.ToVersion)
 	if targetVer == "" {
 		targetVer = strings.TrimSpace(st.LatestVersion)
 	}
+	if targetVer != "" && phase != UpdatePhasePendingVerify && isRunningVersionStrictlyNewer(runningVersion, targetVer) {
+		return nil
+	}
 	errCode := classifyUpdateErrorCode(st.LastError, st.LastStatus)
 	failedCount := max(len(st.FailedVersions), st.CrashCount)
 
 	if phase == "" && targetVer == "" && errCode == "" && failedCount == 0 {
+		return nil
+	}
+	if phase == UpdatePhaseIdle && targetVer == "" && errCode == "" && failedCount == 0 {
 		return nil
 	}
 	if phase == "" {
@@ -420,7 +478,7 @@ func SummarizeUpdateState(st UpdateState) *protocol.UpdateStatusSummary {
 	})
 }
 
-func loadUpdateStatusSummary(stateDir, dataDir string) *protocol.UpdateStatusSummary {
+func loadUpdateStatusSummary(stateDir, dataDir, runningVersion string) *protocol.UpdateStatusSummary {
 	dir := strings.TrimSpace(stateDir)
 	if dir == "" && strings.TrimSpace(dataDir) != "" {
 		dir = filepath.Join(strings.TrimSpace(dataDir), "state")
@@ -432,7 +490,7 @@ func loadUpdateStatusSummary(stateDir, dataDir string) *protocol.UpdateStatusSum
 	if err != nil {
 		return nil
 	}
-	return SummarizeUpdateState(st)
+	return SummarizeUpdateStateForVersion(st, runningVersion)
 }
 
 func validateUpdateURL(raw string, allowLoopbackHTTP bool) (string, error) {

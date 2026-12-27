@@ -704,14 +704,13 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		}
 	}
 	if isSHA {
-		if res, err := gitx.Run(ctx, gitx.Options{
+		if _, info, err := runReadOnlyGitWithRetry(ctx, toolspec.DomainGitHub, gitx.Options{
 			Dir:         dstRoot,
 			ConfigArgs:  authCfg,
 			ExtraEnv:    authEnv,
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
 		}, "fetch", "--depth", "1", cloneURL, ref); err != nil {
-			info := toolspec.ClassifyGitStderr(toolspec.DomainGitHub, res.Stderr)
 			b.recordDepFailure(acc, info)
 			return workspace.Workspace{}, &ClassifiedHostError{
 				Err:     fmt.Errorf("%w: git fetch sha %s failed: %w", tools.ErrGitHubAPI, ref, err),
@@ -1364,14 +1363,18 @@ func (b *localGitHubBridge) Rebase(ctx context.Context, req tools.GitHubRebaseRe
 				return res, fErr
 			}
 			fetchURL := fmt.Sprintf("%s/%s/%s.git", host, owner, repo)
-			if _, fErr := gitx.Run(ctx, gitx.Options{
+			if _, info, fErr := runReadOnlyGitWithRetry(ctx, toolspec.DomainGitHub, gitx.Options{
 				Dir:         ws.Root,
 				ConfigArgs:  gitAuthConfigArgs(),
 				ExtraEnv:    gitAuthExtraEnv(host, acc.Token),
 				StdoutLimit: gitOutputLimitBytes,
 				StderrLimit: gitOutputLimitBytes,
 			}, "fetch", fetchURL, onto); fErr != nil {
-				return res, fmt.Errorf("%w: git fetch before rebase failed: %w", tools.ErrGitHubAPI, fErr)
+				b.recordDepFailure(acc, info)
+				return res, &ClassifiedHostError{
+					Err:     fmt.Errorf("%w: git fetch before rebase failed: %w", tools.ErrGitHubAPI, fErr),
+					Failure: info,
+				}
 			}
 			targetOnto = "FETCH_HEAD"
 		}
@@ -1476,7 +1479,7 @@ func (b *localGitHubBridge) fetchBaseline(ctx context.Context, wsID, ref, keyID 
 		targetRef = ws.Branch
 	}
 	if targetRef == "" {
-		if symRes, lErr := gitx.Run(ctx, gitx.Options{
+		if symRes, _, lErr := runReadOnlyGitWithRetry(ctx, toolspec.DomainGitHub, gitx.Options{
 			Dir:         ws.Root,
 			ConfigArgs:  authCfg,
 			ExtraEnv:    authEnv,
@@ -1505,15 +1508,20 @@ func (b *localGitHubBridge) fetchBaseline(ctx context.Context, wsID, ref, keyID 
 	} else {
 		fetchArgs = append(fetchArgs, "HEAD")
 	}
-	if _, err := gitx.Run(ctx, gitx.Options{
+	if _, info, err := runReadOnlyGitWithRetry(ctx, toolspec.DomainGitHub, gitx.Options{
 		Dir:         ws.Root,
 		ConfigArgs:  authCfg,
 		ExtraEnv:    authEnv,
 		StdoutLimit: gitOutputLimitBytes,
 		StderrLimit: gitOutputLimitBytes,
 	}, fetchArgs...); err != nil {
-		return prevSHA, "", ws, fmt.Errorf("%w: git fetch failed: %w", tools.ErrGitHubAPI, err)
+		b.recordDepFailure(acc, info)
+		return prevSHA, "", ws, &ClassifiedHostError{
+			Err:     fmt.Errorf("%w: git fetch failed: %w", tools.ErrGitHubAPI, err),
+			Failure: info,
+		}
 	}
+	b.recordDepSuccess(acc)
 	revExpr := "FETCH_HEAD"
 	if targetRef != "" && gitx.IsSafeBranchName(targetRef) {
 		revExpr = "refs/remotes/origin/" + targetRef

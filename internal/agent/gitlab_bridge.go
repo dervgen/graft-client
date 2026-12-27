@@ -907,8 +907,12 @@ func (b *localGitLabBridge) Rebase(ctx context.Context, req tools.GitHubRebaseRe
 		doFetch := req.Fetch == nil || *req.Fetch
 		if doFetch {
 			fetchURL := normHost + "/" + nsPath + ".git"
-			if res, gErr := gitx.Run(ctx, opts, "fetch", fetchURL, "+refs/heads/*:refs/remotes/origin/*"); gErr != nil {
-				return tools.GitHubRebaseResult{}, fmt.Errorf("%w: git fetch failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token))
+			if res, info, gErr := runReadOnlyGitWithRetry(ctx, toolspec.DomainGitLab, opts, "fetch", fetchURL, "+refs/heads/*:refs/remotes/origin/*"); gErr != nil {
+				b.recordDepFailure(acc, info)
+				return tools.GitHubRebaseResult{}, &ClassifiedHostError{
+					Err:     fmt.Errorf("%w: git fetch failed: %s", tools.ErrGitHubAPI, redactGitLabToken(truncateSnippet([]byte(res.Stderr), maxGitHubErrBytes), acc.Token)),
+					Failure: info,
+				}
 			}
 		}
 		if res, gErr := gitx.Run(ctx, opts, "rebase", onto); gErr != nil {

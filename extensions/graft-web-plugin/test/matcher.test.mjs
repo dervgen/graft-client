@@ -50,7 +50,8 @@ test("classifyButtonLabel handles bilingual buttons and rejects negative labels"
   assert.equal(classifyButtonLabel("确认"), "none");
 });
 
-test("all 53 tools match by snake_case name and by catalog Title", () => {
+test("all 54 tools match by snake_case name and by catalog Title", () => {
+  assert.equal(TOOLS.length, 54);
   for (const tool of TOOLS) {
     const byName = matchTools(`Allow graft to run ${tool.name} on workspace?`);
     assert.ok(byName.some((m) => m.name === tool.name), `expected ${tool.name} to match by name`);

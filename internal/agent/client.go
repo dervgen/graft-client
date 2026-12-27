@@ -1324,7 +1324,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	onServerCaps := r.onServerCaps
 	actionDescFn := r.actionDescFn
 	r.mu.Unlock()
-	updateStatus := loadUpdateStatusSummary(updateStateDir, cfgSnap.DataDir)
+	updateStatus := loadUpdateStatusSummary(updateStateDir, cfgSnap.DataDir, r.version)
 	var actionDescs []protocol.ActionDescriptor
 	if actionDescFn != nil {
 		actionDescs = protocol.SanitizeActionDescriptors(actionDescFn())
