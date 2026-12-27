@@ -729,6 +729,47 @@ func probeWorkspaceToolchain(wsRoot string, root *os.Root) toolchainProbe {
 		}
 	}
 
+	if _, ok := readText("pubspec.yaml"); ok {
+		probe.DetectedFiles = append(probe.DetectedFiles, "pubspec.yaml")
+		if isFlutterProject(wsRoot) {
+			addSuggested("flutter test")
+			addSuggested("flutter analyze")
+		} else {
+			addSuggested("dart test")
+			addSuggested("dart analyze")
+		}
+	}
+
+	if _, ok := readText("src-tauri/tauri.conf.json"); ok {
+		probe.DetectedFiles = append(probe.DetectedFiles, "src-tauri/tauri.conf.json")
+		addSuggested("cargo tauri build")
+	}
+
+	if xc := findFirstRootEntryWithSuffix(wsRoot, ".xcworkspace", ".xcodeproj"); xc != "" {
+		probe.DetectedFiles = append(probe.DetectedFiles, xc)
+		addSuggested("xcodebuild test")
+	} else if _, ok := readText("Package.swift"); ok {
+		probe.DetectedFiles = append(probe.DetectedFiles, "Package.swift")
+		addSuggested("swift test")
+	}
+
+	if _, err := root.Lstat("gradlew"); err == nil {
+		probe.DetectedFiles = append(probe.DetectedFiles, "gradlew")
+		if isAndroidGradleProject(wsRoot) {
+			addSuggested("./gradlew testDebugUnitTest")
+		} else {
+			addSuggested("./gradlew test")
+		}
+	}
+
+	if cs := findFirstRootEntryWithSuffix(wsRoot, ".csproj", ".fsproj", ".vbproj"); cs != "" {
+		probe.DetectedFiles = append(probe.DetectedFiles, cs)
+		addSuggested("dotnet test")
+	} else if sln := findFirstRootEntryWithSuffix(wsRoot, ".sln", ".vcxproj"); sln != "" {
+		probe.DetectedFiles = append(probe.DetectedFiles, sln)
+		addSuggested("msbuild -t:Test " + sln)
+	}
+
 	return probe
 }
 

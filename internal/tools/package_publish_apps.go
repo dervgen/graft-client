@@ -1,14 +1,15 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -77,7 +78,7 @@ var appStorePublishSpecs = map[string]appStorePublishSpec{
 		RequiredOS:     "",
 		AllowedExts:    []string{".rb", ".tar.gz", ".zip"},
 		CredEnvNames:   []string{"HOMEBREW_GITHUB_API_TOKEN"},
-		RequiredBinary: "brew",
+		RequiredBinary: "",
 	},
 }
 
@@ -119,19 +120,70 @@ func validateAppArtifactPath(wsRoot, rawPath string, allowedExts []string) (stri
 		return "", "", 0, err
 	}
 	defer func() { _ = root.Close() }()
-	st, err := root.Stat(clean)
+	if symErr := workspace.CheckNoSymlinkPrefix(root, clean); symErr != nil {
+		return "", "", 0, symErr
+	}
+	st, err := root.Lstat(clean)
 	if err != nil {
 		return "", "", 0, fmt.Errorf("artifact_path %q not found in workspace: %w", clean, err)
 	}
-	if st.IsDir() {
-		return "", "", 0, fmt.Errorf("artifact_path %q is a directory, expected regular file", clean)
+	if !st.Mode().IsRegular() {
+		return "", "", 0, fmt.Errorf("artifact_path %q must be a regular file (got mode %s)", clean, st.Mode())
 	}
-	data, err := root.ReadFile(clean)
+	f, err := root.Open(clean)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("read artifact_path %q: %w", clean, err)
+		return "", "", 0, fmt.Errorf("open artifact_path %q: %w", clean, err)
 	}
-	sum := sha256.Sum256(data)
-	return clean, hex.EncodeToString(sum[:]), st.Size(), nil
+	defer func() { _ = f.Close() }()
+	hasher := sha256.New()
+	written, err := io.Copy(hasher, f)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("hash artifact_path %q: %w", clean, err)
+	}
+	return clean, hex.EncodeToString(hasher.Sum(nil)), written, nil
+}
+
+func validateHomebrewArtifact(wsRoot, cleanArtifact string) error {
+	lower := strings.ToLower(cleanArtifact)
+	if strings.HasSuffix(lower, ".rb") {
+		raw, err := workspace.ReadFileRoot(wsRoot, cleanArtifact, maxProbeFileBytes)
+		if err != nil {
+			return fmt.Errorf("read formula %q: %w", cleanArtifact, err)
+		}
+		if bytes.IndexByte(raw, 0) >= 0 {
+			return fmt.Errorf("formula %q contains NUL bytes", cleanArtifact)
+		}
+		text := string(raw)
+		if !strings.Contains(text, "< Formula") {
+			return fmt.Errorf("formula %q is missing 'class <Name> < Formula' declaration", cleanArtifact)
+		}
+		if !strings.Contains(text, "url ") || !strings.Contains(text, "sha256 ") {
+			return fmt.Errorf("formula %q must declare both 'url' and 'sha256' stanzas", cleanArtifact)
+		}
+		return nil
+	}
+	root, err := os.OpenRoot(wsRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(cleanArtifact)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	var magic [4]byte
+	n, _ := io.ReadFull(f, magic[:])
+	if strings.HasSuffix(lower, ".tar.gz") {
+		if n < 2 || magic[0] != 0x1f || magic[1] != 0x8b {
+			return fmt.Errorf("archive %q does not have a valid gzip header", cleanArtifact)
+		}
+	} else if strings.HasSuffix(lower, ".zip") {
+		if n < 4 || magic[0] != 'P' || magic[1] != 'K' {
+			return fmt.Errorf("archive %q does not have a valid zip header", cleanArtifact)
+		}
+	}
+	return nil
 }
 
 func buildAppStoreDryRunArgv(spec appStorePublishSpec, cleanArtifact, platform string) ([]string, error) {
@@ -153,8 +205,6 @@ func buildAppStoreDryRunArgv(spec appStorePublishSpec, cleanArtifact, platform s
 		return []string{"msstore", "info"}, nil
 	case "winget":
 		return []string{"wingetcreate", "validate", cleanArtifact}, nil
-	case "homebrew":
-		return []string{"brew", "audit", "--strict", cleanArtifact}, nil
 	default:
 		return nil, fmt.Errorf("no dry_run command configured for ecosystem %q", spec.Ecosystem)
 	}
@@ -195,7 +245,15 @@ func buildAppStoreStage2Argv(spec appStorePublishSpec, cleanArtifact, platform, 
 	}
 }
 
-func (e *Executor) execAppStorePackagePublish(pubCtx context.Context, wsRoot, wdID, wsID, ecosystem, action, version, artifactPath, platform, track string, out map[string]any) CallResult {
+func (e *Executor) execAppStorePackagePublish(
+	ctx, pubCtx context.Context,
+	ws workspace.Workspace,
+	args map[string]any,
+	ceiling workspace.PermissionMode,
+	releaseLock func(),
+	wsRoot, wdID, ecosystem, action, version, artifactPath, platform, track string,
+	out map[string]any,
+) CallResult {
 	spec := appStorePublishSpecs[ecosystem]
 	if err := validateCrossPlatformParams(platform, "", ""); err != nil {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
@@ -206,6 +264,9 @@ func (e *Executor) execAppStorePackagePublish(pubCtx context.Context, wsRoot, wd
 
 	out["host_os"] = runtime.GOOS
 	out["required_os"] = spec.RequiredOS
+	if wdID != "" {
+		out["workdir_id"] = wdID
+	}
 	if platform != "" {
 		out["platform"] = platform
 	}
@@ -248,8 +309,11 @@ func (e *Executor) execAppStorePackagePublish(pubCtx context.Context, wsRoot, wd
 			extraEnv = append(extraEnv, envName+"="+val)
 		}
 	}
-	_, binErr := exec.LookPath(spec.RequiredBinary)
-	binAvailable := binErr == nil
+	binAvailable := true
+	if spec.RequiredBinary != "" {
+		_, binErr := exec.LookPath(spec.RequiredBinary)
+		binAvailable = binErr == nil
+	}
 
 	out["host_credential_envs"] = spec.CredEnvNames
 	out["host_credential_configured"] = len(missingCreds) == 0
@@ -268,6 +332,17 @@ func (e *Executor) execAppStorePackagePublish(pubCtx context.Context, wsRoot, wd
 	}
 
 	if action == "dry_run" {
+		if ecosystem == "homebrew" {
+			if hErr := validateHomebrewArtifact(wsRoot, cleanArtifact); hErr != nil {
+				return errorResultWithCode(toolspec.ErrCodePreflightFailed, "package_publish(homebrew, dry_run) validation failed: %s", hErr.Error())
+			}
+			out["validation_mode"] = "pure_go_static"
+			out["ok"] = true
+			return jsonResultWithTelemetry(out, toolspec.CallTelemetry{
+				Action: "package_publish_dry_run",
+				Engine: ecosystem,
+			})
+		}
 		dryArgv, err := buildAppStoreDryRunArgv(spec, cleanArtifact, platform)
 		if err != nil {
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
@@ -277,6 +352,16 @@ func (e *Executor) execAppStorePackagePublish(pubCtx context.Context, wsRoot, wd
 			out["verified_binary_missing"] = dryArgv[0]
 			out["ok"] = false
 			return errorResultWithCode(toolspec.ErrCodePreflightFailed, "package_publish(%s, dry_run) requires host tool %q which is not installed on %s", ecosystem, dryArgv[0], runtime.GOOS)
+		}
+		if ecosystem == "google_play" {
+			releaseLock()
+			return e.execCategorizedArgv(ctx, ws, args, ceiling, dryArgv, CategoryCheck, "package_publish_dry_run", true)
+		}
+		cfgSnap := e.cfgSnapshot()
+		if len(cfgSnap.AllowedCommands) > 0 {
+			if allowErr := validateExplicitAllowedCommand(dryArgv, cfgSnap.AllowedCommands); allowErr != nil {
+				return errorResultWithCode(toolspec.ErrCodeCmdAllowlist, "package_publish(%s, dry_run) blocked by allowed_commands: %s", ecosystem, allowErr.Error())
+			}
 		}
 		cmd := exec.CommandContext(pubCtx, dryArgv[0], dryArgv[1:]...)
 		workspace.ConfigureCommandCancellation(cmd, 3*time.Second)
@@ -364,5 +449,3 @@ func (e *Executor) execAppStorePackagePublish(pubCtx context.Context, wsRoot, wd
 		Engine: ecosystem,
 	})
 }
-
-var _ = filepath.Clean

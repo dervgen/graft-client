@@ -110,24 +110,31 @@ func EffectiveNodeLabels(cfg Config, tier protocol.SandboxTier, hw *protocol.Har
 // ProbePlatformSDKLabels detects installed cross-platform mobile/desktop SDKs on the host
 // and exposes read-only system labels under graft.somlab.top/sdk-* for multi-OS agent routing (RFC-0035).
 func ProbePlatformSDKLabels() map[string]string {
+	return probePlatformSDKLabels(runtime.GOOS, exec.LookPath)
+}
+
+func probePlatformSDKLabels(goos string, lookPath func(string) (string, error)) map[string]string {
 	labels := make(map[string]string)
-	if runtime.GOOS == "darwin" {
-		if _, err := exec.LookPath("xcodebuild"); err == nil {
+	if lookPath == nil {
+		return labels
+	}
+	if goos == "darwin" {
+		if _, err := lookPath("xcodebuild"); err == nil {
 			labels[nodelabels.Domain+"/sdk-xcode"] = "true"
 		}
 	}
-	if _, err := exec.LookPath("adb"); err == nil {
+	if _, err := lookPath("adb"); err == nil {
 		labels[nodelabels.Domain+"/sdk-android"] = "true"
-	} else if _, err := exec.LookPath("sdkmanager"); err == nil {
+	} else if _, err := lookPath("sdkmanager"); err == nil {
 		labels[nodelabels.Domain+"/sdk-android"] = "true"
 	}
-	if _, err := exec.LookPath("flutter"); err == nil {
+	if _, err := lookPath("flutter"); err == nil {
 		labels[nodelabels.Domain+"/sdk-flutter"] = "true"
 	}
-	if _, err := exec.LookPath("msbuild"); err == nil {
+	if _, err := lookPath("msbuild"); err == nil {
 		labels[nodelabels.Domain+"/sdk-msbuild"] = "true"
-	} else if runtime.GOOS == "windows" {
-		if _, err := exec.LookPath("dotnet"); err == nil {
+	} else if goos == "windows" {
+		if _, err := lookPath("dotnet"); err == nil {
 			labels[nodelabels.Domain+"/sdk-msbuild"] = "true"
 		}
 	}

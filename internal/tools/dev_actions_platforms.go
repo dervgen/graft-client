@@ -1,11 +1,46 @@
 package tools
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/dervgen/graft-common/workspace"
 )
+
+func buildToolOverrideCheckArgv(baseTool, toolOverride string, targets []string) []string {
+	switch baseTool {
+	case "golangci-lint":
+		if len(targets) > 0 && targets[0] == "run" {
+			return append([]string{toolOverride}, targets...)
+		}
+		pkgs := targets
+		if len(pkgs) == 0 {
+			pkgs = []string{"./..."}
+		}
+		return append([]string{toolOverride, "run"}, pkgs...)
+	case "ruff":
+		if len(targets) > 0 && (targets[0] == "check" || targets[0] == "format") {
+			return append([]string{toolOverride}, targets...)
+		}
+		paths := targets
+		if len(paths) == 0 {
+			paths = []string{"."}
+		}
+		return append([]string{toolOverride, "check"}, paths...)
+	case "tsc":
+		return append([]string{toolOverride, "--noEmit"}, targets...)
+	case "flutter", "dart":
+		if len(targets) > 0 && targets[0] == "analyze" {
+			return append([]string{toolOverride}, targets...)
+		}
+		return append([]string{toolOverride, "analyze"}, targets...)
+	default:
+		return append([]string{toolOverride}, targets...)
+	}
+}
 
 func validateCrossPlatformParams(platform, scheme, destination string) error {
 	if platform != "" {
@@ -29,17 +64,28 @@ func validateCrossPlatformParams(platform, scheme, destination string) error {
 }
 
 func isFlutterProject(wsRoot string) bool {
-	root, err := os.OpenRoot(wsRoot)
-	if err != nil {
+	raw, err := workspace.ReadFileRoot(wsRoot, "pubspec.yaml", maxProbeFileBytes)
+	if err != nil || bytes.IndexByte(raw, 0) >= 0 {
 		return false
 	}
-	defer func() { _ = root.Close() }()
-	raw, err := root.ReadFile("pubspec.yaml")
-	if err != nil {
-		return false
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	for scanner.Scan() {
+		rawLine := strings.TrimRight(scanner.Text(), "\r")
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if !strings.HasPrefix(rawLine, " ") && !strings.HasPrefix(rawLine, "\t") && strings.HasPrefix(trimmed, "flutter:") {
+			return true
+		}
+		if strings.HasPrefix(trimmed, "sdk:") {
+			val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "sdk:")), `"'`)
+			if val == "flutter" {
+				return true
+			}
+		}
 	}
-	text := string(raw)
-	return strings.Contains(text, "sdk: flutter") || strings.Contains(text, "\nflutter:")
+	return false
 }
 
 func findFirstRootEntryWithSuffix(wsRoot string, suffixes ...string) string {
@@ -48,9 +94,13 @@ func findFirstRootEntryWithSuffix(wsRoot string, suffixes ...string) string {
 		return ""
 	}
 	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		name := entry.Name()
+		lower := strings.ToLower(name)
 		for _, sfx := range suffixes {
-			if strings.HasSuffix(strings.ToLower(name), sfx) {
+			if strings.HasSuffix(lower, sfx) {
 				return name
 			}
 		}
@@ -149,11 +199,11 @@ func buildTestArgvWithPlatform(wsRoot, runner string, targets []string, filter s
 			if fileExistsInWS(wsRoot, "gradlew") {
 				bin = "./gradlew"
 			}
-			task := "testDebugUnitTest"
+			tasks := []string{"testDebugUnitTest"}
 			if len(targets) > 0 {
-				task = targets[0]
+				tasks = targets
 			}
-			argv := []string{bin, task}
+			argv := append([]string{bin}, tasks...)
 			if filter != "" {
 				argv = append(argv, "--tests", filter)
 			}
@@ -301,7 +351,6 @@ func buildProjectArgvWithPlatform(wsRoot, tool string, targets []string, profile
 		return argv, nil
 
 	default:
-		_ = filepath.Clean(wsRoot)
 		return buildProjectArgv(wsRoot, tool, targets, profile)
 	}
 }

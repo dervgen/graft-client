@@ -319,7 +319,7 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	}
 
 	if isAppStoreEcosystem(ecosystem) {
-		return e.execAppStorePackagePublish(pubCtx, wsRoot, wdID, ws.ID, ecosystem, action, version, artifactPath, platform, track, preflight)
+		return e.execAppStorePackagePublish(ctx, pubCtx, ws, args, ceiling, releaseLock, wsRoot, wdID, ecosystem, action, version, artifactPath, platform, track, preflight)
 	}
 
 	var manifestCheckErr error

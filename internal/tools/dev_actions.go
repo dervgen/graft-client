@@ -105,7 +105,7 @@ func (e *Executor) execRunCheck(ctx context.Context, ws workspace.Workspace, arg
 			}
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "run_check does not allow declarative recipe runner %q (variable overrides bypass recipe allowlists); use run_recipe(runner=%q, recipe=...) instead", toolOverride, recRunner)
 		}
-		argv := append([]string{toolOverride}, targets...)
+		argv := buildToolOverrideCheckArgv(baseTool, toolOverride, targets)
 		return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryCheck, "run_check", false)
 	}
 	checks, err := parseOptionalStringSlice(args, "checks")
@@ -913,10 +913,19 @@ func buildCheckCommands(wsRoot string, checks, targets []string) ([][]string, er
 			cmds = append(cmds, append([]string{"go", "vet"}, pkgs...))
 		}
 		if isAll || want["lint"] {
-			cmds = append(cmds, []string{"golangci-lint", "run", "./..."})
+			cmds = append(cmds, append([]string{"golangci-lint", "run"}, pkgs...))
 		}
 		if want["security"] {
 			cmds = append(cmds, append([]string{"govulncheck"}, pkgs...))
+		}
+	}
+	if fileExistsInWS(wsRoot, "pubspec.yaml") {
+		if isAll || want["lint"] || want["typecheck"] {
+			analyzer := "dart"
+			if isFlutterProject(wsRoot) {
+				analyzer = "flutter"
+			}
+			cmds = append(cmds, append([]string{analyzer, "analyze"}, targets...))
 		}
 	}
 	if fileExistsInWS(wsRoot, "pyproject.toml") {
