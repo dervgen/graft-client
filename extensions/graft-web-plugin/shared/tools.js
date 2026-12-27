@@ -1,10 +1,10 @@
 (function initWebAntigravityTools(root) {
   "use strict";
 
-  // Canonical 53 agent MCP tools mirrored from graft-common/toolspec/catalog.go & protocol/tools.json.
+  // Canonical 54 agent MCP tools mirrored from graft-common/toolspec/catalog.go & protocol/tools.json.
   // Tiers reflect local sandbox blast radius:
   //   A (33): read-only inspection & isolated/local workspace operations
-  //   B (17): destructive workdir cleanup, deps/custom commands, local actions, remote tasks & external ops
+  //   B (18): destructive workdir/sandbox cleanup, deps/custom commands, local actions, remote tasks & external ops
   //   C  (3): package publish, irreversible merges & paid GPU VM allocation
   const TOOLS = Object.freeze([
     // Tier A — Read-only & local/isolated (33)
@@ -42,11 +42,12 @@
     Object.freeze({ name: "review_ledger", title: "Cross-Repo Review Ledger", tier: "A", summaryZh: "读写跨仓审查账本", summaryEn: "Read or update cross-repo review ledger" }),
     Object.freeze({ name: "list_actions", title: "List Actions", tier: "A", summaryZh: "列出本机扩展与仓库 Playbook 动作", summaryEn: "List local extensions and repo playbook actions" }),
 
-    // Tier B — Destructive cleanup, deps/custom scripts, local actions, remote execution & external ops (17)
+    // Tier B — Destructive cleanup, deps/custom scripts, local actions, remote execution & external ops (18)
     Object.freeze({ name: "add_worktree", title: "Add Worktree", tier: "B", summaryZh: "向工作目录挂载可写 worktree", summaryEn: "Attach writable worktree to workdir" }),
     Object.freeze({ name: "remove_worktree", title: "Remove Worktree", tier: "B", summaryZh: "移除工作目录内的可写 worktree", summaryEn: "Remove writable worktree from workdir" }),
     Object.freeze({ name: "delete_workdir", title: "Delete Workdir", tier: "B", summaryZh: "删除整个工作目录及挂载 worktree", summaryEn: "Delete entire workdir and attached worktrees" }),
     Object.freeze({ name: "prune_workdirs", title: "Prune Workdirs", tier: "B", summaryZh: "清理过期或已合入工作目录", summaryEn: "Prune expired or merged workdirs" }),
+    Object.freeze({ name: "sandbox_manage", title: "Manage Sandbox & Workspaces", tier: "B", summaryZh: "维护沙箱工作区（列出/清理/限制/置顶/GC）", summaryEn: "Maintain sandbox workspaces (list, cleanup, limits, pin, GC)" }),
     Object.freeze({ name: "git_manage", title: "Manage Local Git", tier: "B", summaryZh: "执行受护栏约束的本地 Git 操作", summaryEn: "Run guarded host local Git operations" }),
     Object.freeze({ name: "manage_deps", title: "Manage Dependencies", tier: "B", summaryZh: "锁文件依赖检查与安全同步", summaryEn: "Verify or safely sync locked dependencies" }),
     Object.freeze({ name: "run_custom", title: "Run Custom Command", tier: "B", summaryZh: "执行 agent.json 预注册具名命令", summaryEn: "Run pre-registered custom_commands alias" }),

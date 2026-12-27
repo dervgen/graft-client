@@ -42,9 +42,13 @@ type localGitLabBridge struct {
 	deps          *DependencyTracker
 	safeClient    *http.Client
 	loopClient    *http.Client
+	onPRMerged    func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
+	preflightGC   func(ctx context.Context)
 	now           func() time.Time
 	dataDir       string
 	maxWorkspaces int
+	defaultTTL    time.Duration
+	limitMu       sync.RWMutex
 	cloneMu       sync.Mutex
 }
 
@@ -56,8 +60,64 @@ func newLocalGitLabBridge(dataDir string, reg *workspace.Registry, store *GitHos
 		safeClient:    netguard.NewSafeHTTPClient(20 * time.Second),
 		loopClient:    newLoopbackOnlyHTTPClient(20 * time.Second),
 		maxWorkspaces: maxGitHubWorkspaces,
+		defaultTTL:    defaultCloneTTL,
 		now:           func() time.Time { return time.Now().UTC() },
 	}
+}
+
+func (b *localGitLabBridge) SetLimits(maxWorkspaces int, defaultTTL time.Duration) {
+	if b == nil {
+		return
+	}
+	b.limitMu.Lock()
+	if maxWorkspaces > 0 {
+		b.maxWorkspaces = maxWorkspaces
+	}
+	if defaultTTL > 0 {
+		b.defaultTTL = defaultTTL
+	}
+	b.limitMu.Unlock()
+}
+
+func (b *localGitLabBridge) SetPreflightGC(fn func(ctx context.Context)) {
+	if b == nil {
+		return
+	}
+	b.limitMu.Lock()
+	b.preflightGC = fn
+	b.limitMu.Unlock()
+}
+
+func (b *localGitLabBridge) limitsSnapshot() (int, time.Duration, func(ctx context.Context)) {
+	b.limitMu.RLock()
+	maxWS := b.maxWorkspaces
+	ttl := b.defaultTTL
+	gcFn := b.preflightGC
+	b.limitMu.RUnlock()
+	if ttl <= 0 {
+		ttl = defaultCloneTTL
+	}
+	return maxWS, ttl, gcFn
+}
+
+// CheckPRMerged queries GitLab for whether the MR linked to ws has been merged.
+func (b *localGitLabBridge) CheckPRMerged(ctx context.Context, ws workspace.Workspace) (bool, error) {
+	if b == nil || ws.PRNumber <= 0 {
+		return false, nil
+	}
+	_, acc, nsPath, err := b.resolveWorkspaceAndAccount(ws.ID, ws.RepoURL, ws.BoundKeyID)
+	if err != nil {
+		return false, err
+	}
+	var mr struct {
+		State string `json:"state"`
+	}
+	if _, err := b.doAPI(ctx, acc, http.MethodGet,
+		fmt.Sprintf("/projects/%s/merge_requests/%d", url.PathEscape(nsPath), ws.PRNumber),
+		nil, &mr); err != nil {
+		return false, err
+	}
+	return strings.EqualFold(mr.State, "merged"), nil
 }
 
 func redactGitLabToken(s, token string) string {
@@ -441,7 +501,8 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	if req.CallerMaxMode.Valid() && !req.CallerMaxMode.Allows(mode) {
 		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds caller ceiling %q", tools.ErrGitHubForbidden, mode, req.CallerMaxMode)
 	}
-	ttl := defaultCloneTTL
+	maxWS, defaultTTL, preflightGC := b.limitsSnapshot()
+	ttl := defaultTTL
 	if rawTTL := strings.TrimSpace(req.TTL); rawTTL != "" {
 		d, pErr := time.ParseDuration(rawTTL)
 		if pErr != nil || d <= 0 || d > maxCloneTTL {
@@ -450,10 +511,14 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		ttl = d
 	}
 
+	if maxWS > 0 && preflightGC != nil && b.registry.CountActive() >= (maxWS*4)/5 {
+		preflightGC(ctx)
+	}
+
 	b.cloneMu.Lock()
 	defer b.cloneMu.Unlock()
-	if b.registry.CountActive() >= b.maxWorkspaces {
-		return workspace.Workspace{}, tools.ErrGitHubQuota
+	if maxWS > 0 && b.registry.CountActive() >= maxWS {
+		return workspace.Workspace{}, fmt.Errorf("%w: active workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrGitHubQuota, maxWS)
 	}
 	var idBytes [6]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
@@ -766,12 +831,33 @@ func (b *localGitLabBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 	if sha == "" {
 		sha = merged.SquashCommitSHA
 	}
+	isMerged := strings.EqualFold(merged.State, "merged")
+	if isMerged && ws.ID != "" && b.registry != nil {
+		unlock := b.registry.Lock(ws.ID)
+		if latest, gErr := b.registry.Get(ws.ID); gErr == nil {
+			latest.PRState = "merged"
+			if rErr := b.registry.Register(latest); rErr == nil {
+				ws = latest
+			}
+		}
+		unlock()
+	}
+	var cleanedWorkspaces []string
+	if isMerged && b.onPRMerged != nil {
+		branch := ws.PRHeadBranch
+		if branch == "" {
+			branch = ws.Branch
+		}
+		cleanedWorkspaces = b.onPRMerged(ctx, ws.ID, nsPath, branch, req.PullNumber)
+	}
 	return tools.GitHubMergePRResult{
-		Merged:        merged.State == "merged",
-		SHA:           sha,
-		Message:       "merge request merged via GitLab API v4",
-		BranchDeleted: merged.State == "merged" && merged.ShouldRemoveBranch,
-		Workspace:     ws,
+		Merged:            isMerged,
+		SHA:               sha,
+		Message:           "merge request merged via GitLab API v4",
+		BranchDeleted:     isMerged && merged.ShouldRemoveBranch,
+		WorkspaceCleaned:  len(cleanedWorkspaces) > 0,
+		CleanedWorkspaces: cleanedWorkspaces,
+		Workspace:         ws,
 	}, nil
 }
 

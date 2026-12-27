@@ -563,6 +563,7 @@ type TunnelManager struct {
 	buildRuntimeFn func(context.Context, RuntimeOptions) (*Runtime, error)
 	workdirMgr     *WorkdirManager
 	workdirLayout  *SandboxLayout
+	sandboxMgr     *SandboxManager
 	runner         *Runner
 	lastError      string
 	version        string
@@ -584,6 +585,16 @@ func (tm *TunnelManager) WorkdirRuntime() (*SandboxLayout, *WorkdirManager, Stor
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	return tm.workdirLayout, tm.workdirMgr, tm.storageCaps
+}
+
+// SandboxRuntime returns the live SandboxManager owned by the active in-process tunnel, if running.
+func (tm *TunnelManager) SandboxRuntime() *SandboxManager {
+	if tm == nil {
+		return nil
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	return tm.sandboxMgr
 }
 
 // NewTunnelManager creates a TunnelManager for standalone `ui-api` sessions.
@@ -674,6 +685,7 @@ func (tm *TunnelManager) Start() error {
 			tm.runner = nil
 			tm.workdirLayout = nil
 			tm.workdirMgr = nil
+			tm.sandboxMgr = nil
 			tm.storageCaps = StorageCapabilities{}
 			tm.cancel = nil
 			tm.done = nil
@@ -794,6 +806,7 @@ func (tm *TunnelManager) Start() error {
 	tm.runner = rt.Runner
 	tm.workdirLayout = rt.Bridges.Sandbox
 	tm.workdirMgr = rt.Bridges.Workdirs
+	tm.sandboxMgr = rt.Bridges.SandboxManager
 	tm.storageCaps = rt.Bridges.StorageCaps
 	tm.mu.Unlock()
 

@@ -171,6 +171,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		Reviews:                   bridges.Reviews,
 		Forker:                    bridges.Forker,
 		Workdirs:                  bridges.WorkdirsBridge,
+		Sandbox:                   bridges.SandboxBridge,
 		Actions:                   actionBridge,
 		Redactor:                  redactor,
 		LeaseStore:                leaseStore,
@@ -225,6 +226,11 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	if bridges.Workdirs != nil {
 		bridges.Workdirs.SetRunningTaskChecker(execSvc.HasRunningTask)
+	}
+	if bridges.SandboxManager != nil {
+		bridges.SandboxManager.SetRunningTaskChecker(execSvc.HasRunningTask)
+		bridges.SandboxManager.StartAutoGC(ctx)
+	} else if bridges.Workdirs != nil {
 		bridges.Workdirs.StartAutoGC(ctx, defaultAutoGCInterval, execSvc.HasRunningTask)
 	}
 
@@ -313,6 +319,37 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		runnerNext.Capabilities = bridges.EffectiveCaps
 		runner.UpdateConfigSnapshot(runnerNext)
 		runner.TriggerHeartbeat()
+	}
+	if bridges.SandboxManager != nil {
+		cfgPath := strings.TrimSpace(opts.ConfigPath)
+		bridges.SandboxManager.SetApplyLimitsHandler(func(nextRes ResourceConfig) (ResourceConfig, error) {
+			if cfgPath != "" {
+				curCfg, lErr := LoadConfig(cfgPath)
+				if lErr != nil {
+					return ResourceConfig{}, lErr
+				}
+				curCfg.Resources.MaxWorkspaces = nextRes.MaxWorkspaces
+				curCfg.Resources.MaxWorkdirs = nextRes.MaxWorkdirs
+				curCfg.Resources.WorkspaceTTLHours = nextRes.WorkspaceTTLHours
+				curCfg.Resources.WorkspaceIdleTTLHours = nextRes.WorkspaceIdleTTLHours
+				curCfg.Resources.AutoGCIntervalMinutes = nextRes.AutoGCIntervalMinutes
+				curCfg.Resources.AutoCleanupMergedPR = nextRes.AutoCleanupMergedPR
+				if vErr := ValidateConfig(curCfg); vErr != nil {
+					return ResourceConfig{}, vErr
+				}
+				if sErr := SaveConfig(cfgPath, curCfg); sErr != nil {
+					return ResourceConfig{}, sErr
+				}
+				bridges.ApplyResourceLimits(curCfg.Resources)
+				runnerNext := curCfg
+				runnerNext.Capabilities = bridges.EffectiveCaps
+				runner.UpdateConfigSnapshot(runnerNext)
+				runner.TriggerHeartbeat()
+				return curCfg.Resources, nil
+			}
+			bridges.ApplyResourceLimits(nextRes)
+			return nextRes, nil
+		})
 	}
 	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
 	sealPriv, sealPub, sealErr := LoadOrCreateSealingKey(stateDir)

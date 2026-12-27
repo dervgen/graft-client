@@ -142,13 +142,19 @@ func EnforcementMap(hasBwrap bool) map[string]string {
 		tmpfs = "bwrap_tmpfs"
 	}
 	return map[string]string{
-		"max_memory_mb":           mem,
-		"tmpfs_mb":                tmpfs,
-		"max_disk_gb":             "post_command_check",
-		"command_timeout_seconds": "enforced",
-		"max_exec_concurrency":    "enforced",
-		"allowed_roots":           "host_path_jail",
-		"allowed_commands":        "enforced",
+		"max_memory_mb":            mem,
+		"tmpfs_mb":                 tmpfs,
+		"max_disk_gb":              "post_command_check",
+		"command_timeout_seconds":  "enforced",
+		"max_workspaces":           "enforced",
+		"max_workdirs":             "enforced",
+		"workspace_ttl_hours":      "enforced",
+		"workspace_idle_ttl_hours": "enforced",
+		"auto_gc_interval_minutes": "enforced",
+		"auto_cleanup_merged_pr":   "enforced",
+		"max_exec_concurrency":     "enforced",
+		"allowed_roots":            "host_path_jail",
+		"allowed_commands":         "enforced",
 	}
 }
 

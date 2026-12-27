@@ -162,4 +162,112 @@ describe("WorkdirsTab", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("sandbox disk low");
     expect(screen.getByText("No active sandbox workdirs")).toBeInTheDocument();
   });
+
+  it("renders sandbox capacity, auto-GC cleanup controls, and managed workspace actions", () => {
+    const onCleanupSandbox = vi.fn(async () => undefined);
+    const onDeleteSandboxWorkspace = vi.fn(async () => undefined);
+    const onPinSandboxWorkspace = vi.fn(async () => undefined);
+    const onExtendSandboxTTL = vi.fn(async () => undefined);
+    const onPurgeSandboxTrash = vi.fn(async () => undefined);
+
+    render(
+      <WorkdirsTab
+        workdirs={[]}
+        storageCaps={sampleCaps}
+        sandboxStatus={{
+          limits: {
+            max_workspaces: 128,
+            max_workdirs: 128,
+            workspace_ttl_hours: 24,
+            workspace_idle_ttl_hours: 12,
+            auto_gc_interval_minutes: 10,
+            auto_cleanup_merged_pr: true,
+          },
+          workspaces_active: 14,
+          workspaces_sessions: 4,
+          workspaces_baselines: 10,
+          workspaces_expired: 1,
+          workspaces_merged: 2,
+          workspaces_pinned: 1,
+          workdirs_active: 0,
+          workdirs_expired: 0,
+          orphaned_dir_count: 1,
+          trash_file_count: 2,
+          workspace_utilization_pct: 10.9,
+          workdir_utilization_pct: 0,
+          workspaces_bytes: 500 * 1024 * 1024,
+          sandbox_bytes: 0,
+          trash_bytes: 64 * 1024,
+          disk_free_bytes: 24 * 1024 * 1024 * 1024,
+          soft_disk_free_bytes: 10 * 1024 * 1024 * 1024,
+          hard_disk_free_bytes: 2 * 1024 * 1024 * 1024,
+        }}
+        sandboxWorkspaces={[
+          {
+            id: "ws_sess001",
+            kind: "session",
+            repo: "dervgen/graft-client",
+            branch: "feat/sandbox-gc",
+            mode: "exec",
+            pr_number: 42,
+            pr_state: "merged",
+            pinned: false,
+            expired: false,
+            idle_hours: 1.5,
+            created_at: "2026-12-27T08:00:00Z",
+            last_used_at: "2026-12-27T09:00:00Z",
+          },
+          {
+            id: "ws_base001",
+            kind: "baseline",
+            repo: "dervgen/graft-common",
+            immutable: true,
+            created_at: "2026-12-26T08:00:00Z",
+            last_used_at: "2026-12-27T08:00:00Z",
+          },
+        ]}
+        loading={false}
+        busyKey={null}
+        pruning={false}
+        error=""
+        lastPruneResult={null}
+        onRefresh={vi.fn()}
+        onDeleteWorkdir={vi.fn(async () => undefined)}
+        onDeleteWorktree={vi.fn(async () => undefined)}
+        onPrune={vi.fn(async () => undefined)}
+        onCleanupSandbox={onCleanupSandbox}
+        onDeleteSandboxWorkspace={onDeleteSandboxWorkspace}
+        onPinSandboxWorkspace={onPinSandboxWorkspace}
+        onExtendSandboxTTL={onExtendSandboxTTL}
+        onPurgeSandboxTrash={onPurgeSandboxTrash}
+      />,
+    );
+
+    expect(screen.getByText("Sandbox Capacity & Auto-GC")).toBeInTheDocument();
+    expect(screen.getByText("14 / 128 workspaces (11%)")).toBeInTheDocument();
+    expect(screen.getByText("ws_sess001")).toBeInTheDocument();
+    expect(screen.getByText("PR #42 (merged)")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Sandbox cleanup scope"), { target: { value: "merged" } });
+    fireEvent.click(screen.getByLabelText("Check remote PR"));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Cleanup" }));
+    expect(onCleanupSandbox).toHaveBeenCalledWith({ scope: "merged", check_remote_pr: true, dry_run: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Clean Sandbox" }));
+    expect(onCleanupSandbox).toHaveBeenCalledWith({ scope: "merged", check_remote_pr: true, dry_run: false });
+
+    fireEvent.click(screen.getByRole("button", { name: "Purge Trash (2)" }));
+    expect(onPurgeSandboxTrash).toHaveBeenCalledWith(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin workspace ws_sess001" }));
+    expect(onPinSandboxWorkspace).toHaveBeenCalledWith("ws_sess001", true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Extend TTL for workspace ws_sess001" }));
+    expect(onExtendSandboxTTL).toHaveBeenCalledWith("ws_sess001", 24);
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete workspace ws_sess001" }));
+    fireEvent.click(screen.getByLabelText("Force"));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Delete" }));
+    expect(onDeleteSandboxWorkspace).toHaveBeenCalledWith("ws_sess001", { force: true, keep_branches: false });
+  });
 });

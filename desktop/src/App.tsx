@@ -763,6 +763,9 @@ export function App(): React.JSX.Element {
             <WorkdirsTab
               workdirs={wp.workdirs}
               storageCaps={wp.storageCaps}
+              sandboxStatus={wp.sandboxStatus}
+              sandboxWorkspaces={wp.sandboxWorkspaces}
+              lastSandboxCleanup={wp.lastSandboxCleanup}
               loading={wp.workdirsLoading}
               busyKey={wp.workdirsBusyKey}
               pruning={wp.workdirsPruning}
@@ -772,6 +775,11 @@ export function App(): React.JSX.Element {
               onDeleteWorkdir={wp.handleDeleteWorkdir}
               onDeleteWorktree={wp.handleDeleteWorktree}
               onPrune={wp.handlePruneWorkdirs}
+              onCleanupSandbox={wp.handleCleanupSandbox}
+              onDeleteSandboxWorkspace={wp.handleDeleteSandboxWorkspace}
+              onPinSandboxWorkspace={wp.handlePinSandboxWorkspace}
+              onExtendSandboxTTL={wp.handleExtendSandboxTTL}
+              onPurgeSandboxTrash={wp.handlePurgeSandboxTrash}
             />
           ) : null}
 

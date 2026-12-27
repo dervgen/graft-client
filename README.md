@@ -3,7 +3,7 @@
 **Open-source `graft` client (Apache-2.0)** — securely connects your local development machine (Windows / macOS / Linux) to **Gemini Web (`gemini.google.com`)** over an **outbound-only HTTPS tunnel**, allowing Gemini Web to read repositories, edit code, run tests, open PRs, and invoke local MCP plugins strictly within your permission boundaries while keeping **source code, credentials, audit databases, and logs 100% local**.
 
 > - **Hosted Control Plane & Online Docs**: [`https://graft.somlab.top`](https://graft.somlab.top/) · [Install Guide](https://graft.somlab.top/install.html) · [Best Practices](https://graft.somlab.top/best-practices.html) · [Contributing](CONTRIBUTING.md)
-> - **Key Highlights**: Single zero-CGO binary (`v1.13.1`) · Zero inbound ports · **53 core development tools** · **23 open-source MCP presets** (all off by default) · Automatic injection of `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index` (Antigravity-grade context experience)
+> - **Key Highlights**: Single zero-CGO binary (`v1.13.1`) · Zero inbound ports · **54 core development tools** · **23 open-source MCP presets** (all off by default) · Automatic injection of `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index` (Antigravity-grade context experience)
 
 ---
 
@@ -176,6 +176,7 @@ graft-agent service install && graft-agent service status
 | Diagnostics & Troubleshooting | `graft-agent doctor` · `graft-agent status --verify` · `graft-agent netcheck` · `graft-agent bugreport` |
 | Local Audit & Logs | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` |
 | Credential Rotation & Updates | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
+| **Sandbox Workspace Maintenance & Auto-GC** | MCP `sandbox_manage` (status/list/cleanup/delete/pin/extend_ttl/gc_now/limits/trash); local CLI `graft-agent sandbox <status\|list\|cleanup\|delete\|pin\|unpin\|extend-ttl\|limits\|trash>` (default 128 workspace/workdir limits, scheduled Auto-GC, post-merge cleanup; see [docs/sandbox-maintenance.md](docs/sandbox-maintenance.md)) |
 | **Local Actions & Playbooks (RFC-0030)** | MCP `list_actions` / `run_action` to discover and run host extensions, `orchestrated` playbooks, and SHA-256 trust-pinned repo scripts; local CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` |
 | **23 open-source MCP presets** (optional, all off by default) | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>` (see [docs/plugins.md](docs/plugins.md)) |
 | **Electron Desktop UI** (optional) | `cd desktop && pnpm install --frozen-lockfile && pnpm run check && pnpm run build`, then `graft-agent ui` |
@@ -189,6 +190,7 @@ graft-agent service install && graft-agent service status
 - [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md) — Official Antigravity install and verification Skill
 - [AGENTS.md](AGENTS.md) — Repository architecture, security boundaries, and AI agent guidelines
 - [docs/plugins.md](docs/plugins.md) — 23 MCP plugin presets and bundled `gdrive`/`gcp`/`colab`/`playwright` + `stitch` plugin guide
+- [docs/sandbox-maintenance.md](docs/sandbox-maintenance.md) — Unified workspace/workdir quotas (default 128), 6-tier Auto-GC, post-merge cleanup, CLI, LocalAPI, and Desktop UI guide
 - [Online Best Practices](https://graft.somlab.top/best-practices.html) — Environment requirements, `agent.json` templates, dual safeguards, and error code reference
 - **Support & Sponsorship**: Afdian <https://afdian.com/a/graft> · Feedback: [Issues](https://github.com/dervgen/graft-client/issues) / [Discussions](https://github.com/dervgen/graft-client/discussions)
 - **License**: Apache-2.0 — see [LICENSE](LICENSE)

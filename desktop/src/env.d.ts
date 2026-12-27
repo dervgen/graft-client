@@ -30,6 +30,12 @@ export interface ResourceConfig {
   tmpfs_mb: number;
   max_disk_gb: number;
   command_timeout_seconds: number;
+  max_workspaces?: number;
+  max_workdirs?: number;
+  workspace_ttl_hours?: number;
+  workspace_idle_ttl_hours?: number;
+  auto_gc_interval_minutes?: number;
+  auto_cleanup_merged_pr?: boolean;
 }
 
 export interface LoggingConfig {
@@ -407,6 +413,110 @@ export interface PruneWorkdirsResult {
   dry_run: boolean;
 }
 
+export interface SandboxLimitsView {
+  max_workspaces: number;
+  max_workdirs: number;
+  workspace_ttl_hours: number;
+  workspace_idle_ttl_hours: number;
+  auto_gc_interval_minutes: number;
+  auto_cleanup_merged_pr: boolean;
+}
+
+export interface SandboxStatusResult {
+  limits: SandboxLimitsView;
+  workspaces_active: number;
+  workspaces_sessions: number;
+  workspaces_baselines: number;
+  workspaces_expired: number;
+  workspaces_merged: number;
+  workspaces_pinned: number;
+  workdirs_active: number;
+  workdirs_expired: number;
+  orphaned_dir_count: number;
+  trash_file_count: number;
+  workspace_utilization_pct: number;
+  workdir_utilization_pct: number;
+  workspaces_bytes: number;
+  sandbox_bytes: number;
+  trash_bytes: number;
+  disk_free_bytes: number;
+  soft_disk_free_bytes: number;
+  hard_disk_free_bytes: number;
+  last_gc_at?: string;
+  next_gc_at?: string;
+  last_gc_reclaimed_bytes?: number;
+  last_gc_removed?: number;
+  storage_capabilities?: StorageCapabilities;
+}
+
+export interface SandboxWorkspaceItem {
+  id: string;
+  kind: "session" | "baseline" | string;
+  repo?: string;
+  branch?: string;
+  mode?: string;
+  provider?: string;
+  immutable?: boolean;
+  pinned?: boolean;
+  pr_number?: number;
+  pr_state?: string;
+  pr_url?: string;
+  created_at: string;
+  last_used_at: string;
+  expires_at?: string;
+  expired?: boolean;
+  idle_hours?: number;
+  dirty?: boolean;
+  dirty_files?: number;
+  unpushed_commits?: number;
+  disk_bytes?: number;
+  running?: boolean;
+}
+
+export interface SandboxWorkspaceListResult {
+  workspaces: SandboxWorkspaceItem[];
+  count: number;
+  total_matched: number;
+  offset: number;
+  has_more: boolean;
+  active_sessions: number;
+  active_baselines: number;
+  max_workspaces: number;
+  workdirs?: WorkdirSummary[];
+  workdirs_count: number;
+  max_workdirs: number;
+  orphaned_dirs?: string[];
+}
+
+export interface SandboxCleanupResult {
+  scope: string;
+  dry_run: boolean;
+  removed_workspaces?: string[];
+  removed_workdirs?: string[];
+  removed_orphans?: string[];
+  archived_patches?: string[];
+  purged_trash_files?: string[];
+  skipped?: Array<{ id: string; reason: string }>;
+  reclaimed_bytes: number;
+  disk_free_bytes?: number;
+  active_workspaces_after: number;
+  active_workdirs_after: number;
+  max_workspaces: number;
+  max_workdirs: number;
+}
+
+export interface SandboxTrashFile {
+  name: string;
+  size_bytes: number;
+  modified_at: string;
+}
+
+export interface SandboxTrashListResult {
+  files: SandboxTrashFile[];
+  count: number;
+  total_bytes: number;
+}
+
 export interface GraftDesktopAPI {
   getStatus: () => Promise<unknown>;
   daemonUp?: () => Promise<unknown>;
@@ -441,6 +551,40 @@ export interface GraftDesktopAPI {
     dry_run?: boolean;
   }) => Promise<PruneWorkdirsResult>;
   getStorageCapabilities?: () => Promise<StorageCapabilitiesResponse>;
+  getSandboxStatus?: () => Promise<SandboxStatusResult>;
+  listSandboxWorkspaces?: (params?: {
+    kind?: string;
+    repo?: string;
+    state?: string;
+    include_status?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => Promise<SandboxWorkspaceListResult>;
+  cleanupSandbox?: (input?: {
+    scope?: string;
+    workspace_ids?: string[];
+    repo?: string;
+    older_than_hours?: number;
+    check_remote_pr?: boolean;
+    force?: boolean;
+    keep_branches?: boolean;
+    dry_run?: boolean;
+  }) => Promise<SandboxCleanupResult>;
+  deleteSandboxWorkspace?: (
+    id: string,
+    opts?: { force?: boolean; keep_branches?: boolean; dry_run?: boolean },
+  ) => Promise<SandboxCleanupResult>;
+  pinSandboxWorkspace?: (id: string, pinned: boolean) => Promise<{ ok: boolean; id: string; pinned: boolean }>;
+  extendSandboxTTL?: (
+    id: string,
+    ttlHours: number,
+  ) => Promise<{ ok: boolean; id: string; ttl_hours: number; expires_at?: string }>;
+  getSandboxLimits?: () => Promise<SandboxLimitsView>;
+  setSandboxLimits?: (patch: Partial<SandboxLimitsView>) => Promise<SandboxLimitsView>;
+  listSandboxTrash?: () => Promise<SandboxTrashListResult>;
+  purgeSandboxTrash?: (
+    dryRun?: boolean,
+  ) => Promise<{ purged_files: string[]; count: number; reclaimed_bytes: number; dry_run: boolean }>;
   onDaemonEvent?: (cb: (payload: DaemonEventPayload) => void) => () => void;
   startPairing?: (input?: StartPairingInput) => Promise<PairingSnapshot>;
   pairWithAuthKey?: (input: AuthKeyPairingInput) => Promise<PairingSnapshot>;

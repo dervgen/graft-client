@@ -1,6 +1,6 @@
 import type React from "react";
 import type { AgentConfig } from "../env";
-import { DEFAULT_AUTO_UPDATE } from "../types";
+import { DEFAULT_AUTO_UPDATE, DEFAULT_SANDBOX_RESOURCES } from "../types";
 
 const MODE_OPTIONS: Array<{
   value: AgentConfig["max_mode"];
@@ -227,6 +227,176 @@ export function ResourcesTab({
               ) : (
                 <p id="hint-timeout" className="field-hint">Range: 5–3,600 seconds (default 120).</p>
               )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="res-sandbox-gc-heading">
+        <div className="card-header">
+          <div className="card-header-copy">
+            <h2 id="res-sandbox-gc-heading">Workspace Quotas &amp; Auto-GC</h2>
+            <p className="muted">
+              Control maximum active workspaces/workdirs, idle/absolute TTLs, scheduled garbage collection, and post-merge cleanup.
+            </p>
+          </div>
+        </div>
+        <div className="card-body">
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="res-max-ws" className="field-label">Max Active Workspaces</label>
+              <input
+                id="res-max-ws"
+                type="number"
+                min={1}
+                max={512}
+                value={cfg.resources.max_workspaces ?? DEFAULT_SANDBOX_RESOURCES.max_workspaces}
+                aria-invalid={cfgErrors.max_workspaces ? "true" : undefined}
+                aria-describedby={cfgErrors.max_workspaces ? "err-max-ws" : "hint-max-ws"}
+                onChange={(e) => {
+                  onClearError("max_workspaces");
+                  onChangeCfg({
+                    ...cfg,
+                    resources: { ...cfg.resources, max_workspaces: Number(e.target.value) },
+                  });
+                }}
+              />
+              {cfgErrors.max_workspaces ? (
+                <p id="err-max-ws" className="field-error">{cfgErrors.max_workspaces}</p>
+              ) : (
+                <p id="hint-max-ws" className="field-hint">Range: 1–512 (default 128). Applies to baselines + session workspaces.</p>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="res-max-wd" className="field-label">Max Multi-Repo Workdirs</label>
+              <input
+                id="res-max-wd"
+                type="number"
+                min={1}
+                max={512}
+                value={cfg.resources.max_workdirs ?? DEFAULT_SANDBOX_RESOURCES.max_workdirs}
+                aria-invalid={cfgErrors.max_workdirs ? "true" : undefined}
+                aria-describedby={cfgErrors.max_workdirs ? "err-max-wd" : "hint-max-wd"}
+                onChange={(e) => {
+                  onClearError("max_workdirs");
+                  onChangeCfg({
+                    ...cfg,
+                    resources: { ...cfg.resources, max_workdirs: Number(e.target.value) },
+                  });
+                }}
+              />
+              {cfgErrors.max_workdirs ? (
+                <p id="err-max-wd" className="field-error">{cfgErrors.max_workdirs}</p>
+              ) : (
+                <p id="hint-max-wd" className="field-hint">Range: 1–512 (default 128). Applies to RFC-0026 sandbox workdirs.</p>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="res-ws-ttl" className="field-label">Workspace TTL</label>
+              <div className="input-unit-wrap">
+                <input
+                  id="res-ws-ttl"
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={cfg.resources.workspace_ttl_hours ?? DEFAULT_SANDBOX_RESOURCES.workspace_ttl_hours}
+                  aria-invalid={cfgErrors.workspace_ttl_hours ? "true" : undefined}
+                  aria-describedby={cfgErrors.workspace_ttl_hours ? "err-ws-ttl" : "hint-ws-ttl"}
+                  onChange={(e) => {
+                    onClearError("workspace_ttl_hours");
+                    onChangeCfg({
+                      ...cfg,
+                      resources: { ...cfg.resources, workspace_ttl_hours: Number(e.target.value) },
+                    });
+                  }}
+                />
+                <span className="input-unit" aria-hidden="true">hr</span>
+              </div>
+              {cfgErrors.workspace_ttl_hours ? (
+                <p id="err-ws-ttl" className="field-error">{cfgErrors.workspace_ttl_hours}</p>
+              ) : (
+                <p id="hint-ws-ttl" className="field-hint">Range: 1–720 hours (default 24). Dirty workspaces are archived to trash before removal.</p>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="res-ws-idle-ttl" className="field-label">Clean Idle TTL</label>
+              <div className="input-unit-wrap">
+                <input
+                  id="res-ws-idle-ttl"
+                  type="number"
+                  min={1}
+                  max={720}
+                  value={cfg.resources.workspace_idle_ttl_hours ?? DEFAULT_SANDBOX_RESOURCES.workspace_idle_ttl_hours}
+                  aria-invalid={cfgErrors.workspace_idle_ttl_hours ? "true" : undefined}
+                  aria-describedby={cfgErrors.workspace_idle_ttl_hours ? "err-ws-idle-ttl" : "hint-ws-idle-ttl"}
+                  onChange={(e) => {
+                    onClearError("workspace_idle_ttl_hours");
+                    onChangeCfg({
+                      ...cfg,
+                      resources: { ...cfg.resources, workspace_idle_ttl_hours: Number(e.target.value) },
+                    });
+                  }}
+                />
+                <span className="input-unit" aria-hidden="true">hr</span>
+              </div>
+              {cfgErrors.workspace_idle_ttl_hours ? (
+                <p id="err-ws-idle-ttl" className="field-error">{cfgErrors.workspace_idle_ttl_hours}</p>
+              ) : (
+                <p id="hint-ws-idle-ttl" className="field-hint">Range: 1–720 hours (default 12). Evicts clean unpinned idle workspaces early.</p>
+              )}
+            </div>
+
+            <div className="field grid-span-2">
+              <label htmlFor="res-gc-interval" className="field-label">Auto-GC Sweep Interval</label>
+              <div className="input-unit-wrap">
+                <input
+                  id="res-gc-interval"
+                  type="number"
+                  min={1}
+                  max={1440}
+                  value={cfg.resources.auto_gc_interval_minutes ?? DEFAULT_SANDBOX_RESOURCES.auto_gc_interval_minutes}
+                  aria-invalid={cfgErrors.auto_gc_interval_minutes ? "true" : undefined}
+                  aria-describedby={cfgErrors.auto_gc_interval_minutes ? "err-gc-interval" : "hint-gc-interval"}
+                  onChange={(e) => {
+                    onClearError("auto_gc_interval_minutes");
+                    onChangeCfg({
+                      ...cfg,
+                      resources: { ...cfg.resources, auto_gc_interval_minutes: Number(e.target.value) },
+                    });
+                  }}
+                />
+                <span className="input-unit" aria-hidden="true">min</span>
+              </div>
+              {cfgErrors.auto_gc_interval_minutes ? (
+                <p id="err-gc-interval" className="field-error">{cfgErrors.auto_gc_interval_minutes}</p>
+              ) : (
+                <p id="hint-gc-interval" className="field-hint">Range: 1–1,440 minutes (default 10). Hot-reloaded without daemon restart.</p>
+              )}
+            </div>
+
+            <div className="field grid-span-2">
+              <label className="radio-card" htmlFor="res-auto-cleanup-merged">
+                <input
+                  id="res-auto-cleanup-merged"
+                  type="checkbox"
+                  checked={cfg.resources.auto_cleanup_merged_pr ?? DEFAULT_SANDBOX_RESOURCES.auto_cleanup_merged_pr}
+                  onChange={(e) =>
+                    onChangeCfg({
+                      ...cfg,
+                      resources: { ...cfg.resources, auto_cleanup_merged_pr: e.target.checked },
+                    })
+                  }
+                />
+                <span className="radio-card-copy">
+                  <span className="radio-card-title">Auto-clean workspaces after PR/branch merge</span>
+                  <span className="radio-card-desc">
+                    Automatically remove clean, unpinned workspaces and worktrees immediately after PR merge or once Auto-GC detects the branch is merged.
+                  </span>
+                </span>
+              </label>
             </div>
           </div>
         </div>

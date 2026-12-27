@@ -9,10 +9,10 @@ const matcherMod = require("../shared/matcher.js");
 const { TOOLS, cloneDefaults, normalizeSettings } = toolsMod;
 const { classifyButtonLabel, matchTools, evaluatePrompt } = matcherMod;
 
-test("tool catalog contains 53 tools split into 33 A / 17 B / 3 C with bilingual summaries", () => {
-  assert.equal(TOOLS.length, 53);
+test("tool catalog contains 54 tools split into 33 A / 18 B / 3 C with bilingual summaries", () => {
+  assert.equal(TOOLS.length, 54);
   assert.equal(TOOLS.filter((t) => t.tier === "A").length, 33);
-  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 17);
+  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 18);
   assert.equal(TOOLS.filter((t) => t.tier === "C").length, 3);
   for (const tool of TOOLS) {
     assert.ok(tool.summaryZh && tool.summaryZh.trim().length > 0, `${tool.name} missing summaryZh`);

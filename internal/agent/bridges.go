@@ -141,6 +141,7 @@ type RuntimeBridges struct {
 	DevEnv                   tools.DevEnvBridge
 	InitEnv                  tools.InitEnvBridge
 	WorkdirsBridge           tools.WorkdirBridge
+	SandboxBridge            tools.SandboxBridge
 	GitLab                   tools.GitHubBridge
 	GitHub                   tools.GitHubBridge
 	Fleet                    tools.FleetBridge
@@ -148,9 +149,11 @@ type RuntimeBridges struct {
 	Reviews                  *workspace.ReviewStore
 	MirrorLister             func(ctx context.Context) []string
 	Sandbox                  *SandboxLayout
+	SandboxManager           *SandboxManager
 	Fleets                   *workspace.FleetStore
 	GitHosts                 *GitHostStore
 	Workdirs                 *WorkdirManager
+	forkerLocal              *localWorkspaceForker
 	glLocal                  *localGitLabBridge
 	closeFn                  func()
 	ManagedToolchainProvider func() (bindDirs []string, pathDirs []string)
@@ -175,6 +178,33 @@ func (rb *RuntimeBridges) SetDependencyTracker(dt *DependencyTracker) {
 	}
 	if rb.glLocal != nil {
 		rb.glLocal.deps = dt
+	}
+}
+
+// ApplyResourceLimits live-updates workspace/workdir quotas, default TTLs, and auto-GC settings
+// across all wired runtime bridges without requiring a process restart.
+func (rb *RuntimeBridges) ApplyResourceLimits(res ResourceConfig) {
+	if rb == nil {
+		return
+	}
+	norm := normalizeResourcePolicy(res)
+	maxWS := norm.EffectiveMaxWorkspaces()
+	maxWD := norm.EffectiveMaxWorkdirs()
+	wsTTL := norm.EffectiveWorkspaceTTL()
+	if rb.forkerLocal != nil {
+		rb.forkerLocal.SetLimits(maxWS, wsTTL)
+	}
+	if rb.ghLocal != nil {
+		rb.ghLocal.SetLimits(maxWS, wsTTL)
+	}
+	if rb.glLocal != nil {
+		rb.glLocal.SetLimits(maxWS, wsTTL)
+	}
+	if rb.Workdirs != nil {
+		rb.Workdirs.SetLimits(maxWD, wsTTL)
+	}
+	if rb.SandboxManager != nil {
+		rb.SandboxManager.UpdatePolicy(norm)
 	}
 }
 
@@ -516,10 +546,53 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if forker != nil && ghLocal != nil {
 		forker.fetchFn = ghLocal.fetchBaseline
 	}
-	if workdirs != nil && ghLocal != nil {
-		ghLocal.onPRMerged = func(ctx context.Context, repo, branch string, prNumber int) {
-			_, _ = workdirs.CleanupMergedWorktree(ctx, repo, branch, prNumber, nil)
+	var sandboxMgr *SandboxManager
+	var sandboxBridge tools.SandboxBridge
+	if reg != nil || workdirs != nil {
+		sandboxMgr = NewSandboxManager(cfg.DataDir, reg, workdirs, sandboxLayout, storageCaps, cfg.Resources, logger)
+		sandboxBridge = sandboxMgr
+		if ghLocal != nil || glLocal != nil {
+			sandboxMgr.SetPRMergedChecker(func(ctx context.Context, ws workspace.Workspace) (bool, error) {
+				if strings.HasPrefix(ws.ID, "gl_") && glLocal != nil {
+					return glLocal.CheckPRMerged(ctx, ws)
+				}
+				if ghLocal != nil {
+					return ghLocal.CheckPRMerged(ctx, ws)
+				}
+				if glLocal != nil {
+					return glLocal.CheckPRMerged(ctx, ws)
+				}
+				return false, nil
+			})
 		}
+		if forker != nil {
+			forker.SetPreflightGC(sandboxMgr.PreflightGC)
+		}
+		if ghLocal != nil {
+			ghLocal.SetPreflightGC(sandboxMgr.PreflightGC)
+			ghLocal.onPRMerged = func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string {
+				return sandboxMgr.CleanupMergedPR(ctx, workspaceID, repo, branch, prNumber)
+			}
+		}
+		if glLocal != nil {
+			glLocal.SetPreflightGC(sandboxMgr.PreflightGC)
+			glLocal.onPRMerged = func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string {
+				return sandboxMgr.CleanupMergedPR(ctx, workspaceID, repo, branch, prNumber)
+			}
+		}
+	}
+	initRes := normalizeResourcePolicy(cfg.Resources)
+	if forker != nil {
+		forker.SetLimits(initRes.EffectiveMaxWorkspaces(), initRes.EffectiveWorkspaceTTL())
+	}
+	if ghLocal != nil {
+		ghLocal.SetLimits(initRes.EffectiveMaxWorkspaces(), initRes.EffectiveWorkspaceTTL())
+	}
+	if glLocal != nil {
+		glLocal.SetLimits(initRes.EffectiveMaxWorkspaces(), initRes.EffectiveWorkspaceTTL())
+	}
+	if workdirs != nil {
+		workdirs.SetLimits(initRes.EffectiveMaxWorkdirs(), initRes.EffectiveWorkspaceTTL())
 	}
 	var rrStore *remoterun.Store
 	if cfg.DataDir != "" {
@@ -576,6 +649,8 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	}
 	return RuntimeBridges{
 		Sandbox:                  sandboxLayout,
+		SandboxManager:           sandboxMgr,
+		SandboxBridge:            sandboxBridge,
 		HeadSnapshots:            headSnapshots,
 		StorageCaps:              storageCaps,
 		Workdirs:                 workdirs,
@@ -585,6 +660,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		Fleet:                    fleetIface,
 		Reviews:                  reviews,
 		Forker:                   forkerIface,
+		forkerLocal:              forker,
 		MirrorLister:             mirrorLister,
 		GitHub:                   ghBridge,
 		GitLab:                   glBridge,

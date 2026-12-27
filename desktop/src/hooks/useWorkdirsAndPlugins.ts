@@ -5,10 +5,13 @@ import type {
   LocalPluginSummary,
   PluginPresetSummary,
   PruneWorkdirsResult,
+  SandboxCleanupResult,
+  SandboxStatusResult,
+  SandboxWorkspaceItem,
   StorageCapabilitiesResponse,
   WorkdirSummary,
 } from "../env";
-import type { PruneScope } from "../components/WorkdirsTab";
+import type { PruneScope, SandboxCleanupScope } from "../components/WorkdirsTab";
 import { errorMessage, type Tab } from "../types";
 
 export interface UseWorkdirsAndPluginsOptions {
@@ -24,6 +27,9 @@ export function useWorkdirsAndPlugins({ tab, paired, onNotice }: UseWorkdirsAndP
 
   const [workdirs, setWorkdirs] = useState<WorkdirSummary[]>([]);
   const [storageCaps, setStorageCaps] = useState<StorageCapabilitiesResponse | null>(null);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatusResult | null>(null);
+  const [sandboxWorkspaces, setSandboxWorkspaces] = useState<SandboxWorkspaceItem[]>([]);
+  const [lastSandboxCleanup, setLastSandboxCleanup] = useState<SandboxCleanupResult | null>(null);
   const [workdirsLoading, setWorkdirsLoading] = useState(false);
   const [workdirsBusyKey, setWorkdirsBusyKey] = useState<string | null>(null);
   const [workdirsPruning, setWorkdirsPruning] = useState(false);
@@ -61,12 +67,18 @@ export function useWorkdirsAndPlugins({ tab, paired, onNotice }: UseWorkdirsAndP
     setWorkdirsLoading(true);
     setWorkdirsError("");
     try {
-      const [wdRes, capRes] = await Promise.all([
+      const [wdRes, capRes, sbStatus, sbList] = await Promise.all([
         window.graftDesktop.listWorkdirs(true),
         window.graftDesktop.getStorageCapabilities(),
+        window.graftDesktop.getSandboxStatus ? window.graftDesktop.getSandboxStatus().catch(() => null) : Promise.resolve(null),
+        window.graftDesktop.listSandboxWorkspaces
+          ? window.graftDesktop.listSandboxWorkspaces({ include_status: false, limit: 200 }).catch(() => null)
+          : Promise.resolve(null),
       ]);
       setWorkdirs(wdRes.workdirs ?? []);
       setStorageCaps(capRes);
+      if (sbStatus) setSandboxStatus(sbStatus);
+      if (sbList) setSandboxWorkspaces(sbList.workspaces ?? []);
     } catch (err) {
       setWorkdirsError(errorMessage(err));
     } finally {
@@ -203,6 +215,111 @@ export function useWorkdirsAndPlugins({ tab, paired, onNotice }: UseWorkdirsAndP
     [loadWorkdirs, onNotice],
   );
 
+  const handleCleanupSandbox = useCallback(
+    async (opts: { scope: SandboxCleanupScope; check_remote_pr: boolean; dry_run: boolean }) => {
+      if (!window.graftDesktop?.cleanupSandbox) return;
+      setWorkdirsPruning(true);
+      setWorkdirsError("");
+      try {
+        const res = await window.graftDesktop.cleanupSandbox(opts);
+        setLastSandboxCleanup(res);
+        const totalRemoved =
+          (res.removed_workspaces ?? []).length +
+          (res.removed_workdirs ?? []).length +
+          (res.removed_orphans ?? []).length;
+        onNotice({
+          tone: opts.dry_run ? "info" : "success",
+          text: opts.dry_run
+            ? `Sandbox cleanup preview (${opts.scope}): ${totalRemoved} item(s) eligible.`
+            : `Sandbox cleanup (${opts.scope}): ${totalRemoved} item(s) removed.`,
+        });
+        await loadWorkdirs();
+      } catch (err) {
+        setWorkdirsError(errorMessage(err));
+      } finally {
+        setWorkdirsPruning(false);
+      }
+    },
+    [loadWorkdirs, onNotice],
+  );
+
+  const handleDeleteSandboxWorkspace = useCallback(
+    async (id: string, opts: { force: boolean; keep_branches: boolean }) => {
+      if (!window.graftDesktop?.deleteSandboxWorkspace) return;
+      setWorkdirsBusyKey(`ws:${id}`);
+      setWorkdirsError("");
+      try {
+        await window.graftDesktop.deleteSandboxWorkspace(id, opts);
+        onNotice({ tone: "info", text: `Deleted workspace ${id}.` });
+        await loadWorkdirs();
+      } catch (err) {
+        setWorkdirsError(errorMessage(err));
+      } finally {
+        setWorkdirsBusyKey(null);
+      }
+    },
+    [loadWorkdirs, onNotice],
+  );
+
+  const handlePinSandboxWorkspace = useCallback(
+    async (id: string, pinned: boolean) => {
+      if (!window.graftDesktop?.pinSandboxWorkspace) return;
+      setWorkdirsBusyKey(`pin:${id}`);
+      setWorkdirsError("");
+      try {
+        await window.graftDesktop.pinSandboxWorkspace(id, pinned);
+        onNotice({ tone: "success", text: pinned ? `Pinned workspace ${id}.` : `Unpinned workspace ${id}.` });
+        await loadWorkdirs();
+      } catch (err) {
+        setWorkdirsError(errorMessage(err));
+      } finally {
+        setWorkdirsBusyKey(null);
+      }
+    },
+    [loadWorkdirs, onNotice],
+  );
+
+  const handleExtendSandboxTTL = useCallback(
+    async (id: string, ttlHours: number) => {
+      if (!window.graftDesktop?.extendSandboxTTL) return;
+      setWorkdirsBusyKey(`ttl:${id}`);
+      setWorkdirsError("");
+      try {
+        await window.graftDesktop.extendSandboxTTL(id, ttlHours);
+        onNotice({ tone: "success", text: `Extended TTL for ${id} by ${ttlHours}h.` });
+        await loadWorkdirs();
+      } catch (err) {
+        setWorkdirsError(errorMessage(err));
+      } finally {
+        setWorkdirsBusyKey(null);
+      }
+    },
+    [loadWorkdirs, onNotice],
+  );
+
+  const handlePurgeSandboxTrash = useCallback(
+    async (dryRun: boolean) => {
+      if (!window.graftDesktop?.purgeSandboxTrash) return;
+      setWorkdirsPruning(true);
+      setWorkdirsError("");
+      try {
+        const res = await window.graftDesktop.purgeSandboxTrash(dryRun);
+        onNotice({
+          tone: dryRun ? "info" : "success",
+          text: dryRun
+            ? `Trash preview: ${res.count} archived patch(es) eligible.`
+            : `Purged ${res.count} archived patch(es) from trash.`,
+        });
+        await loadWorkdirs();
+      } catch (err) {
+        setWorkdirsError(errorMessage(err));
+      } finally {
+        setWorkdirsPruning(false);
+      }
+    },
+    [loadWorkdirs, onNotice],
+  );
+
   const handleAddPluginPreset = useCallback(
     async (id: string, authMode?: string) => {
       if (!window.graftDesktop?.addPluginPreset) return;
@@ -315,6 +432,9 @@ export function useWorkdirsAndPlugins({ tab, paired, onNotice }: UseWorkdirsAndP
     loadIncidents,
     workdirs,
     storageCaps,
+    sandboxStatus,
+    sandboxWorkspaces,
+    lastSandboxCleanup,
     workdirsLoading,
     workdirsBusyKey,
     workdirsPruning,
@@ -324,6 +444,11 @@ export function useWorkdirsAndPlugins({ tab, paired, onNotice }: UseWorkdirsAndP
     handleDeleteWorkdir,
     handleDeleteWorktree,
     handlePruneWorkdirs,
+    handleCleanupSandbox,
+    handleDeleteSandboxWorkspace,
+    handlePinSandboxWorkspace,
+    handleExtendSandboxTTL,
+    handlePurgeSandboxTrash,
     proposals,
     proposalsShowAll,
     setProposalsShowAll,

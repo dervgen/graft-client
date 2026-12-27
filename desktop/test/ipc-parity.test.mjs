@@ -23,11 +23,15 @@ test("every IPC route in electron main modules matches a registered LocalAPIServ
   const goAPI = fs.readFileSync(path.join(repoRoot, "internal/agent/local_api.go"), "utf8");
 
   const registered = new Set();
-  for (const m of goAPI.matchAll(/mux\.HandleFunc\("(GET|POST|PUT|DELETE)\s+(\/local\/v1\/[^"]+)"/g)) {
+  for (const m of goAPI.matchAll(/mux\.HandleFunc\("(GET|POST|PUT|PATCH|DELETE)\s+(\/local\/v1\/[^"]+)"/g)) {
     const normalized = m[2].replaceAll(/\{[^}]+\}/g, ":param");
     registered.add(`${m[1]} ${normalized}`);
   }
   assert.ok(registered.has("POST /local/v1/shutdown"), "local_api.go must register POST /local/v1/shutdown");
+  assert.ok(registered.has("GET /local/v1/sandbox/status"), "local_api.go must register GET /local/v1/sandbox/status");
+  assert.ok(registered.has("GET /local/v1/sandbox/workspaces"), "local_api.go must register GET /local/v1/sandbox/workspaces");
+  assert.ok(registered.has("POST /local/v1/sandbox/cleanup"), "local_api.go must register POST /local/v1/sandbox/cleanup");
+  assert.ok(registered.has("PATCH /local/v1/sandbox/limits"), "local_api.go must register PATCH /local/v1/sandbox/limits");
   assert.ok(registered.has("GET /local/v1/sessions"), "local_api.go must register GET /local/v1/sessions");
   assert.ok(registered.has("GET /local/v1/commands"), "local_api.go must register GET /local/v1/commands");
   assert.ok(registered.has("GET /local/v1/files"), "local_api.go must register GET /local/v1/files");
@@ -41,7 +45,7 @@ test("every IPC route in electron main modules matches a registered LocalAPIServ
   assert.ok(registered.has("POST /local/v1/tunnel/start"), "local_api.go must register POST /local/v1/tunnel/start");
   assert.ok(registered.has("POST /local/v1/tunnel/stop"), "local_api.go must register POST /local/v1/tunnel/stop");
 
-  const calls = [...electronTS.matchAll(/callLocalAPI\("(GET|POST|PUT|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
+  const calls = [...electronTS.matchAll(/callLocalAPI\("(GET|POST|PUT|PATCH|DELETE)",\s*[`"'](\/local\/v1\/[^`"'\r\n]+)/g)];
   assert.ok(calls.length >= 15, `expected at least 15 local API calls in electron modules, found ${calls.length}`);
   for (const c of calls) {
     const method = c[1];

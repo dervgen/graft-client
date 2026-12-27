@@ -99,6 +99,7 @@ type ExecutorConfig struct {
 	Fleet                     FleetBridge
 	Forker                    WorkspaceForker
 	Workdirs                  WorkdirBridge
+	Sandbox                   SandboxBridge
 	Actions                   ActionProvider
 	Redactor                  *redact.Redactor
 	Notes                     *workspace.NotesStore
@@ -465,6 +466,9 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if name == "prune_workdirs" {
 		return finalize(e.execPruneWorkdirs(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
+	if name == "sandbox_manage" {
+		return finalize(e.execSandboxManage(ctx, args, ceiling), toolspec.WorkspaceSnapshot{})
+	}
 	if name == "list_actions" {
 		return finalize(e.execListActions(ctx, args), toolspec.WorkspaceSnapshot{})
 	}
@@ -681,6 +685,11 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 		"active_session_count": sessionCount,
 		"mirrors":              mirrors,
 		"capabilities":         e.cfg.Capabilities.ToMap(),
+	}
+	if e.cfg.Sandbox != nil {
+		if lim := e.cfg.Sandbox.MaxWorkspaces(); lim > 0 {
+			payload["workspace_limit"] = lim
+		}
 	}
 	if optionalBool(args, "include_workdirs", false) && e.cfg.Workdirs != nil {
 		if lister, ok := e.cfg.Workdirs.(WorkdirLister); ok {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/nodelabels"
@@ -26,12 +27,84 @@ type ProjectConfig struct {
 	CheckoutStrategy string `json:"checkout_strategy,omitempty"` // "clone" (default) | "direct"
 }
 
-// ResourceConfig bounds memory, disk, and execution limits for local sandboxes.
+// ResourceConfig bounds memory, disk, workspace quota, and auto-GC limits for local sandboxes.
 type ResourceConfig struct {
-	MaxMemoryMB           int `json:"max_memory_mb"`
-	TmpfsMB               int `json:"tmpfs_mb"`
-	MaxDiskGB             int `json:"max_disk_gb"`
-	CommandTimeoutSeconds int `json:"command_timeout_seconds"`
+	AutoCleanupMergedPR   *bool `json:"auto_cleanup_merged_pr,omitempty"`
+	MaxMemoryMB           int   `json:"max_memory_mb"`
+	TmpfsMB               int   `json:"tmpfs_mb"`
+	MaxDiskGB             int   `json:"max_disk_gb"`
+	CommandTimeoutSeconds int   `json:"command_timeout_seconds"`
+	MaxWorkspaces         int   `json:"max_workspaces,omitempty"`
+	MaxWorkdirs           int   `json:"max_workdirs,omitempty"`
+	WorkspaceTTLHours     int   `json:"workspace_ttl_hours,omitempty"`
+	WorkspaceIdleTTLHours int   `json:"workspace_idle_ttl_hours,omitempty"`
+	AutoGCIntervalMinutes int   `json:"auto_gc_interval_minutes,omitempty"`
+}
+
+// Default and bounded workspace capacity and auto-GC settings.
+const (
+	DefaultMaxWorkspaces         = 128
+	MinMaxWorkspaces             = 1
+	MaxAllowedWorkspaces         = 512
+	DefaultMaxWorkdirs           = 128
+	MinMaxWorkdirs               = 1
+	MaxAllowedWorkdirs           = 512
+	DefaultWorkspaceTTLHours     = 24
+	MinWorkspaceTTLHours         = 1
+	MaxWorkspaceTTLHours         = 720
+	DefaultWorkspaceIdleTTLHours = 12
+	MinWorkspaceIdleTTLHours     = 1
+	MaxWorkspaceIdleTTLHours     = 720
+	DefaultAutoGCIntervalMinutes = 10
+	MinAutoGCIntervalMinutes     = 1
+	MaxAutoGCIntervalMinutes     = 1440
+)
+
+// EffectiveMaxWorkspaces returns the configured workspace cap, defaulting to 128.
+func (r ResourceConfig) EffectiveMaxWorkspaces() int {
+	if r.MaxWorkspaces > 0 {
+		return r.MaxWorkspaces
+	}
+	return DefaultMaxWorkspaces
+}
+
+// EffectiveMaxWorkdirs returns the configured RFC-0026 workdir cap, defaulting to 128.
+func (r ResourceConfig) EffectiveMaxWorkdirs() int {
+	if r.MaxWorkdirs > 0 {
+		return r.MaxWorkdirs
+	}
+	return DefaultMaxWorkdirs
+}
+
+// EffectiveWorkspaceTTL returns the default session workspace/workdir TTL (default 24h).
+func (r ResourceConfig) EffectiveWorkspaceTTL() time.Duration {
+	if r.WorkspaceTTLHours > 0 {
+		return time.Duration(r.WorkspaceTTLHours) * time.Hour
+	}
+	return time.Duration(DefaultWorkspaceTTLHours) * time.Hour
+}
+
+// EffectiveWorkspaceIdleTTL returns the idle inactivity threshold before auto-GC reclaims
+// clean session workspaces (default 12h).
+func (r ResourceConfig) EffectiveWorkspaceIdleTTL() time.Duration {
+	if r.WorkspaceIdleTTLHours > 0 {
+		return time.Duration(r.WorkspaceIdleTTLHours) * time.Hour
+	}
+	return time.Duration(DefaultWorkspaceIdleTTLHours) * time.Hour
+}
+
+// EffectiveAutoGCInterval returns the background sandbox auto-GC cadence (default 10m).
+func (r ResourceConfig) EffectiveAutoGCInterval() time.Duration {
+	if r.AutoGCIntervalMinutes > 0 {
+		return time.Duration(r.AutoGCIntervalMinutes) * time.Minute
+	}
+	return time.Duration(DefaultAutoGCIntervalMinutes) * time.Minute
+}
+
+// EffectiveAutoCleanupMergedPR reports whether merged PRs/branches trigger automatic cleanup
+// of clean session workspaces and worktrees (default true).
+func (r ResourceConfig) EffectiveAutoCleanupMergedPR() bool {
+	return r.AutoCleanupMergedPR == nil || *r.AutoCleanupMergedPR
 }
 
 // Default and maximum local retention days for session/operation/log records.
@@ -129,6 +202,7 @@ func DefaultConfig() Config {
 	if host == "" {
 		host = runtime.GOOS + "-agent"
 	}
+	autoCleanupMerged := true
 	return Config{
 		AgentName:          host,
 		DataDir:            DefaultDataDir(),
@@ -139,6 +213,12 @@ func DefaultConfig() Config {
 			TmpfsMB:               512,
 			MaxDiskGB:             20,
 			CommandTimeoutSeconds: 120,
+			MaxWorkspaces:         DefaultMaxWorkspaces,
+			MaxWorkdirs:           DefaultMaxWorkdirs,
+			WorkspaceTTLHours:     DefaultWorkspaceTTLHours,
+			WorkspaceIdleTTLHours: DefaultWorkspaceIdleTTLHours,
+			AutoGCIntervalMinutes: DefaultAutoGCIntervalMinutes,
+			AutoCleanupMergedPR:   &autoCleanupMerged,
 		},
 		Logging: LoggingConfig{
 			RetentionDays: DefaultLogRetentionDays,
@@ -259,6 +339,25 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.Resources.MaxDiskGB <= 0 {
 		cfg.Resources.MaxDiskGB = 20
 	}
+	if cfg.Resources.MaxWorkspaces == 0 {
+		cfg.Resources.MaxWorkspaces = DefaultMaxWorkspaces
+	}
+	if cfg.Resources.MaxWorkdirs == 0 {
+		cfg.Resources.MaxWorkdirs = DefaultMaxWorkdirs
+	}
+	if cfg.Resources.WorkspaceTTLHours == 0 {
+		cfg.Resources.WorkspaceTTLHours = DefaultWorkspaceTTLHours
+	}
+	if cfg.Resources.WorkspaceIdleTTLHours == 0 {
+		cfg.Resources.WorkspaceIdleTTLHours = DefaultWorkspaceIdleTTLHours
+	}
+	if cfg.Resources.AutoGCIntervalMinutes == 0 {
+		cfg.Resources.AutoGCIntervalMinutes = DefaultAutoGCIntervalMinutes
+	}
+	if cfg.Resources.AutoCleanupMergedPR == nil {
+		defaultAuto := true
+		cfg.Resources.AutoCleanupMergedPR = &defaultAuto
+	}
 	if cfg.Logging.RetentionDays <= 0 {
 		cfg.Logging.RetentionDays = DefaultLogRetentionDays
 	} else if cfg.Logging.RetentionDays > MaxLogRetentionDays {
@@ -331,6 +430,21 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.Resources.CommandTimeoutSeconds < 5 || cfg.Resources.CommandTimeoutSeconds > 3600 {
 		return fmt.Errorf("agent: resources.command_timeout_seconds must be between 5 and 3600 (got %d)", cfg.Resources.CommandTimeoutSeconds)
+	}
+	if cfg.Resources.MaxWorkspaces != 0 && (cfg.Resources.MaxWorkspaces < MinMaxWorkspaces || cfg.Resources.MaxWorkspaces > MaxAllowedWorkspaces) {
+		return fmt.Errorf("agent: resources.max_workspaces must be between %d and %d (got %d)", MinMaxWorkspaces, MaxAllowedWorkspaces, cfg.Resources.MaxWorkspaces)
+	}
+	if cfg.Resources.MaxWorkdirs != 0 && (cfg.Resources.MaxWorkdirs < MinMaxWorkdirs || cfg.Resources.MaxWorkdirs > MaxAllowedWorkdirs) {
+		return fmt.Errorf("agent: resources.max_workdirs must be between %d and %d (got %d)", MinMaxWorkdirs, MaxAllowedWorkdirs, cfg.Resources.MaxWorkdirs)
+	}
+	if cfg.Resources.WorkspaceTTLHours != 0 && (cfg.Resources.WorkspaceTTLHours < MinWorkspaceTTLHours || cfg.Resources.WorkspaceTTLHours > MaxWorkspaceTTLHours) {
+		return fmt.Errorf("agent: resources.workspace_ttl_hours must be between %d and %d (got %d)", MinWorkspaceTTLHours, MaxWorkspaceTTLHours, cfg.Resources.WorkspaceTTLHours)
+	}
+	if cfg.Resources.WorkspaceIdleTTLHours != 0 && (cfg.Resources.WorkspaceIdleTTLHours < MinWorkspaceIdleTTLHours || cfg.Resources.WorkspaceIdleTTLHours > MaxWorkspaceIdleTTLHours) {
+		return fmt.Errorf("agent: resources.workspace_idle_ttl_hours must be between %d and %d (got %d)", MinWorkspaceIdleTTLHours, MaxWorkspaceIdleTTLHours, cfg.Resources.WorkspaceIdleTTLHours)
+	}
+	if cfg.Resources.AutoGCIntervalMinutes != 0 && (cfg.Resources.AutoGCIntervalMinutes < MinAutoGCIntervalMinutes || cfg.Resources.AutoGCIntervalMinutes > MaxAutoGCIntervalMinutes) {
+		return fmt.Errorf("agent: resources.auto_gc_interval_minutes must be between %d and %d (got %d)", MinAutoGCIntervalMinutes, MaxAutoGCIntervalMinutes, cfg.Resources.AutoGCIntervalMinutes)
 	}
 	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < protocol.MinLogRetentionDays || cfg.Logging.RetentionDays > MaxLogRetentionDays) {
 		return fmt.Errorf("agent: logging.retention_days must be between %d and %d (got %d)", protocol.MinLogRetentionDays, MaxLogRetentionDays, cfg.Logging.RetentionDays)

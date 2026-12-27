@@ -192,7 +192,7 @@ func (m *WorkdirManager) RunTieredGC(
 	if diskErr == nil {
 		res.DiskFreeBytes = diskFree
 	}
-	quotaLimit := (maxActiveWorkdirs * quotaWatermarkNumerator) / quotaWatermarkDenominator
+	quotaLimit := (m.MaxWorkdirs() * quotaWatermarkNumerator) / quotaWatermarkDenominator
 	needsLRU := len(remaining) >= quotaLimit || (diskErr == nil && diskFree < softDisk)
 	if needsLRU {
 		candidates := make([]ManagedWorkdir, 0, len(remaining))
@@ -294,7 +294,7 @@ func (m *WorkdirManager) CheckDiskAndQuotaPreflight(ctx context.Context, hasRunn
 	m.mu.RUnlock()
 
 	diskFree, diskErr := diskFn(m.layout.Root)
-	quotaLimit := (maxActiveWorkdirs * quotaWatermarkNumerator) / quotaWatermarkDenominator
+	quotaLimit := (m.MaxWorkdirs() * quotaWatermarkNumerator) / quotaWatermarkDenominator
 	if activeCount >= quotaLimit || (diskErr == nil && diskFree < softDisk) {
 		hostCtx := tools.WithSessionOwner(ctx, tools.SessionOwner{})
 		_, _ = m.RunTieredGC(hostCtx, now, TieredGCOptions{
@@ -388,7 +388,7 @@ func (m *WorkdirManager) archiveWorktreePatchIfDirty(ctx context.Context, workdi
 		Dir:         wt.Root,
 		StdoutLimit: 8 << 20,
 		StderrLimit: 64 << 10,
-	}, "diff", "HEAD")
+	}, "diff", "--no-ext-diff", "HEAD")
 	if err != nil || strings.TrimSpace(diffRes.Stdout) == "" {
 		return "", false
 	}

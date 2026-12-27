@@ -89,4 +89,21 @@ test("validateWorkdirID, validateWorktreeAlias, and validatePruneScope enforce P
   assert.equal(sec.validatePruneScope("all"), "all");
   assert.throws(() => sec.validatePruneScope("nuclear"));
   assert.throws(() => sec.validatePruneScope(42));
+
+  assert.equal(sec.validateSandboxWorkspaceID("ws_abc123"), "ws_abc123");
+  assert.equal(sec.validateSandboxWorkspaceID("gl_xyz999"), "gl_xyz999");
+  assert.equal(sec.validateSandboxWorkspaceID("wd_abc123def456"), "wd_abc123def456");
+  assert.equal(sec.validateSandboxWorkspaceID("my-project_1"), "my-project_1");
+  assert.throws(() => sec.validateSandboxWorkspaceID(""));
+  assert.throws(() => sec.validateSandboxWorkspaceID("../escape"));
+  assert.throws(() => sec.validateSandboxWorkspaceID("ws_../etc"));
+  assert.throws(() => sec.validateSandboxWorkspaceID(null));
+
+  assert.equal(sec.validateSandboxCleanupScope(undefined), undefined);
+  assert.equal(sec.validateSandboxCleanupScope("auto"), "auto");
+  assert.equal(sec.validateSandboxCleanupScope("merged"), "merged");
+  assert.equal(sec.validateSandboxCleanupScope("orphans"), "orphans");
+  assert.equal(sec.validateSandboxCleanupScope("explicit"), "explicit");
+  assert.throws(() => sec.validateSandboxCleanupScope("destroy-everything"));
+  assert.throws(() => sec.validateSandboxCleanupScope(123));
 });

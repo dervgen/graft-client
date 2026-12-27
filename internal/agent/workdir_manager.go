@@ -23,7 +23,7 @@ const (
 	workdirStateVersion    = 1
 	defaultWorkdirTTL      = 24 * time.Hour
 	defaultSnapshotIdleTTL = 30 * time.Minute
-	maxActiveWorkdirs      = 64
+	maxActiveWorkdirs      = DefaultMaxWorkdirs
 )
 
 // WorkdirManager orchestrates RFC-0026 multi-repo Workdir and Worktree lifecycles
@@ -42,7 +42,51 @@ type WorkdirManager struct {
 	caps            StorageCapabilities
 	softDiskBytes   uint64
 	hardDiskBytes   uint64
+	maxWorkdirs     int
+	defaultTTL      time.Duration
 	mu              sync.RWMutex
+}
+
+// SetLimits dynamically updates the active workdir quota and default workdir TTL.
+func (m *WorkdirManager) SetLimits(maxWorkdirs int, defaultTTL time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if maxWorkdirs > 0 {
+		m.maxWorkdirs = maxWorkdirs
+	}
+	if defaultTTL > 0 {
+		m.defaultTTL = defaultTTL
+	}
+	m.mu.Unlock()
+}
+
+// MaxWorkdirs returns the active workdir capacity limit (defaulting to DefaultMaxWorkdirs).
+func (m *WorkdirManager) MaxWorkdirs() int {
+	if m == nil {
+		return maxActiveWorkdirs
+	}
+	m.mu.RLock()
+	limit := m.maxWorkdirs
+	m.mu.RUnlock()
+	if limit <= 0 {
+		return maxActiveWorkdirs
+	}
+	return limit
+}
+
+func (m *WorkdirManager) effectiveDefaultTTL() time.Duration {
+	if m == nil {
+		return defaultWorkdirTTL
+	}
+	m.mu.RLock()
+	ttl := m.defaultTTL
+	m.mu.RUnlock()
+	if ttl <= 0 {
+		return defaultWorkdirTTL
+	}
+	return ttl
 }
 
 // SetRunningTaskChecker registers a live callback used by preflight checks,
@@ -236,9 +280,10 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 	}
 	ttl := req.TTL
 	if ttl <= 0 {
-		ttl = defaultWorkdirTTL
+		ttl = m.effectiveDefaultTTL()
 	}
 
+	limit := m.MaxWorkdirs()
 	m.mu.RLock()
 	activeCount := 0
 	now := m.now().UTC()
@@ -248,8 +293,8 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 		}
 	}
 	m.mu.RUnlock()
-	if activeCount >= maxActiveWorkdirs {
-		return ManagedWorkdir{}, fmt.Errorf("%w: active workdir limit (%d) reached", ErrWorkdirQuotaExceeded, maxActiveWorkdirs)
+	if activeCount >= limit {
+		return ManagedWorkdir{}, fmt.Errorf("%w: active workdir limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workdirs", ErrWorkdirQuotaExceeded, limit)
 	}
 
 	wdID, err := workspace.NewWorkdirID()
@@ -517,6 +562,66 @@ func (m *WorkdirManager) GetWorkdir(id string) (ManagedWorkdir, error) {
 	return cloneManagedWorkdir(wd), nil
 }
 
+// SetPinned updates auto-GC protection for workdirID and persists state atomically.
+func (m *WorkdirManager) SetPinned(workdirID string, pinned bool) (ManagedWorkdir, error) {
+	if m == nil {
+		return ManagedWorkdir{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	wd, ok := m.workdirs[workdirID]
+	if !ok {
+		return ManagedWorkdir{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	prev := cloneManagedWorkdir(wd)
+	wd = cloneManagedWorkdir(wd)
+	wd.Pinned = pinned
+	wd.LastUsedAt = m.now().UTC()
+	m.workdirs[workdirID] = wd
+	if err := m.saveLocked(); err != nil {
+		m.workdirs[workdirID] = prev
+		return ManagedWorkdir{}, err
+	}
+	return cloneManagedWorkdir(wd), nil
+}
+
+// ExtendTTL updates ExpiresAt and LastUsedAt for workdirID and persists state atomically.
+func (m *WorkdirManager) ExtendTTL(workdirID string, expiresAt time.Time) (ManagedWorkdir, error) {
+	if m == nil {
+		return ManagedWorkdir{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	wd, ok := m.workdirs[workdirID]
+	if !ok {
+		return ManagedWorkdir{}, fmt.Errorf("%w: %q", ErrWorkdirNotFound, workdirID)
+	}
+	prev := cloneManagedWorkdir(wd)
+	wd = cloneManagedWorkdir(wd)
+	wd.ExpiresAt = expiresAt.UTC()
+	wd.LastUsedAt = m.now().UTC()
+	m.workdirs[workdirID] = wd
+	if err := m.saveLocked(); err != nil {
+		m.workdirs[workdirID] = prev
+		return ManagedWorkdir{}, err
+	}
+	return cloneManagedWorkdir(wd), nil
+}
+
+// ListAllWorkdirs returns all workdirs (including expired entries) sorted by ID.
+func (m *WorkdirManager) ListAllWorkdirs(ctx context.Context, includeStatus bool) []WorkdirSummary {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	list := make([]ManagedWorkdir, 0, len(m.workdirs))
+	for _, wd := range m.workdirs {
+		list = append(list, cloneManagedWorkdir(wd))
+	}
+	m.mu.RUnlock()
+	return m.buildWorkdirSummaries(ctx, list, includeStatus)
+}
+
 // ListWorkdirs returns active workdirs sorted by ID, optionally attaching live git status.
 func (m *WorkdirManager) ListWorkdirs(ctx context.Context, includeStatus bool) []WorkdirSummary {
 	if m == nil {
@@ -531,7 +636,10 @@ func (m *WorkdirManager) ListWorkdirs(ctx context.Context, includeStatus bool) [
 		}
 	}
 	m.mu.RUnlock()
+	return m.buildWorkdirSummaries(ctx, list, includeStatus)
+}
 
+func (m *WorkdirManager) buildWorkdirSummaries(ctx context.Context, list []ManagedWorkdir, includeStatus bool) []WorkdirSummary {
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].ID < list[j].ID
 	})

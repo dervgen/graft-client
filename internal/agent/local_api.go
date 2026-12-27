@@ -31,6 +31,7 @@ type LocalAPIServer struct {
 	oauthLoginBusy        map[string]bool
 	tunnel                *TunnelManager
 	workdirMgr            *WorkdirManager
+	sandboxMgr            *SandboxManager
 	onShutdown            func()
 	activity              *ActivityStore
 	incidents             *IncidentStore
@@ -303,6 +304,16 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("DELETE /local/v1/workdirs/{id}/worktrees/{alias}", wrap(s.handleDeleteWorktree))
 	mux.HandleFunc("POST /local/v1/workdirs/prune", wrap(s.handlePruneWorkdirs))
 	mux.HandleFunc("GET /local/v1/storage/capabilities", wrap(s.handleStorageCapabilities))
+	mux.HandleFunc("GET /local/v1/sandbox/status", wrap(s.handleSandboxStatus))
+	mux.HandleFunc("GET /local/v1/sandbox/workspaces", wrap(s.handleSandboxList))
+	mux.HandleFunc("POST /local/v1/sandbox/cleanup", wrap(s.handleSandboxCleanup))
+	mux.HandleFunc("DELETE /local/v1/sandbox/workspaces/{id}", wrap(s.handleSandboxDeleteWorkspace))
+	mux.HandleFunc("POST /local/v1/sandbox/workspaces/{id}/pin", wrap(s.handleSandboxPinWorkspace))
+	mux.HandleFunc("POST /local/v1/sandbox/workspaces/{id}/ttl", wrap(s.handleSandboxExtendTTL))
+	mux.HandleFunc("GET /local/v1/sandbox/limits", wrap(s.handleSandboxGetLimits))
+	mux.HandleFunc("PATCH /local/v1/sandbox/limits", wrap(s.handleSandboxSetLimits))
+	mux.HandleFunc("GET /local/v1/sandbox/trash", wrap(s.handleSandboxListTrash))
+	mux.HandleFunc("POST /local/v1/sandbox/trash/purge", wrap(s.handleSandboxPurgeTrash))
 	mux.HandleFunc("POST /local/v1/shutdown", wrap(s.handleShutdown))
 	return mux
 }
