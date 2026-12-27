@@ -25,7 +25,8 @@ Run the repository checks before opening or updating a pull request:
 ```bash
 just hygiene      # Open-source hygiene check (zero internal domains/secrets/leaked paths)
 just ssot-check   # Verify protocol/tools.json and design-tokens parity with graft-common
-just check        # Full fmt, vet, lint, and race-tested unit suite
+just check        # Core Go gate: ssot-check, fmt-check, vet, lint, test-race, build-all, hygiene
+just check-all    # Full repo gate: check + desktop-check, ext-check, playwright-test
 ```
 
 ## Submitting a Community MCP Plugin Preset
