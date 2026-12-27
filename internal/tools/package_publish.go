@@ -230,9 +230,10 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"ecosystem\" is required")
 	}
 	switch ecosystem {
-	case "go", "npm", "pnpm", "bcr", "pypi", "crates", "docker":
+	case "go", "npm", "pnpm", "bcr", "pypi", "crates", "docker",
+		"appstore", "testflight", "macos_notarize", "google_play", "msstore", "winget", "homebrew":
 	default:
-		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported ecosystem %q (expected go, npm, pnpm, bcr, pypi, crates, or docker)", ecosystem)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported ecosystem %q", ecosystem)
 	}
 
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "dry_run")))
@@ -273,10 +274,13 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	}
 	provenance := optionalBool(args, "provenance", false)
 	confirm := optionalBool(args, "confirm", false)
+	artifactPath := strings.TrimSpace(optionalString(args, "artifact_path", ""))
+	platform := strings.ToLower(strings.TrimSpace(optionalString(args, "platform", "")))
+	track := strings.ToLower(strings.TrimSpace(optionalString(args, "track", "")))
 
 	if action == "publish" && !confirm {
-		// Unsandboxed host Docker builds always require explicit confirmation even under ux_first.
-		if ecosystem == "docker" || RequireConfirmOrWarn(ctx, "package_publish(ecosystem="+ecosystem+", action=publish)") {
+		// Unsandboxed host Docker builds and OS/App Store uploads always require explicit confirmation even under ux_first.
+		if ecosystem == "docker" || isAppStoreEcosystem(ecosystem) || RequireConfirmOrWarn(ctx, "package_publish(ecosystem="+ecosystem+", action=publish)") {
 			return errorResultWithCode(toolspec.ErrCodeConfirmRequired, "package_publish(ecosystem=%q, action='publish') requires confirm=true (Tier C)", ecosystem)
 		}
 	}
@@ -312,6 +316,10 @@ func (e *Executor) execPackagePublish(ctx context.Context, ws workspace.Workspac
 	}
 	if wdID != "" {
 		preflight["workdir_id"] = wdID
+	}
+
+	if isAppStoreEcosystem(ecosystem) {
+		return e.execAppStorePackagePublish(pubCtx, wsRoot, wdID, ws.ID, ecosystem, action, version, artifactPath, platform, track, preflight)
 	}
 
 	var manifestCheckErr error
