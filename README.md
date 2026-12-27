@@ -2,7 +2,7 @@
 
 **Open-source `graft` client (Apache-2.0)** — securely connects your local development machine (Windows / macOS / Linux) to **Gemini Web (`gemini.google.com`)** over an **outbound-only HTTPS tunnel**, allowing Gemini Web to read repositories, edit code, run tests, open PRs, and invoke local MCP plugins strictly within your permission boundaries while keeping **source code, credentials, audit databases, and logs 100% local**.
 
-> - **Hosted Control Plane & Online Docs**: [`https://graft.somlab.top`](https://graft.somlab.top/) · [Install Guide](https://graft.somlab.top/install.html) · [Best Practices](https://graft.somlab.top/best-practices.html)
+> - **Hosted Control Plane & Online Docs**: [`https://graft.somlab.top`](https://graft.somlab.top/) · [Install Guide](https://graft.somlab.top/install.html) · [Best Practices](https://graft.somlab.top/best-practices.html) · [Contributing](CONTRIBUTING.md)
 > - **Key Highlights**: Single zero-CGO binary (`v1.13.1`) · Zero inbound ports · **53 core development tools** · **23 open-source MCP presets** (all off by default) · Automatic injection of `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index` (Antigravity-grade context experience)
 
 ---
