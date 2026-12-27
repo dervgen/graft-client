@@ -41,9 +41,6 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`minimum_chrome_version:
 1. Clone or download [`dervgen/graft-client`](https://github.com/dervgen/graft-client).
 2. Open `chrome://extensions` in Chrome -> enable **Developer mode** -> click **Load unpacked** -> select `extensions/graft-web-plugin`.
 
-### Upgrading from Legacy `dervgen-graft-auto-allow`
-The legacy `extensions/dervgen-graft-auto-allow` Popup extension was replaced in PR #158 by `web-antigravity` (now `graft-web-plugin`). Remove or disable the old extension in `chrome://extensions` before loading `extensions/graft-web-plugin`, then reload all open Gemini tabs so two extensions do not contend on the same dialog.
-
 > **Important**: Reload any Gemini tabs that were already open before installing or reloading the extension so `page-bridge.js` and `content.js` attach; the Side Panel shows a warning badge if a tab is unmounted.
 
 ## Troubleshooting & Diagnostics
