@@ -25,6 +25,7 @@ coverage.txt
 # Local runtime state & workspaces
 /.graft/
 /data/
+/.gotmp-*/
 *.db
 *.db-wal
 *.db-shm

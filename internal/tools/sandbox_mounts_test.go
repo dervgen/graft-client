@@ -210,13 +210,24 @@ func TestResolveToolchainPlanHandlesSymlinksSDKsVenvsAndBlocksSecrets(t *testing
 	}
 }
 
-func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
+func skipIfBwrapNamespacesUnavailable(t *testing.T) string {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("linux-only bwrap integration test")
 	}
-	if _, err := exec.LookPath("bwrap"); err != nil {
-		t.Skip("bwrap not installed")
+	p, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skipf("bwrap not installed: %v", err)
 	}
+	probe := exec.Command(p, "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true")
+	if out, err := probe.CombinedOutput(); err != nil {
+		t.Skipf("bwrap userns unavailable in this container: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return p
+}
+
+func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
+	skipIfBwrapNamespacesUnavailable(t)
 
 	wsDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(wsDir, "go.mod"), []byte("module example.com/bwraptoolchain\n\ngo 1.24.0\n"), 0o644); err != nil {
@@ -566,13 +577,7 @@ func TestUsrLocalGoRoBindArgsSkipsSymlinkAndMissingOnLinux(t *testing.T) {
 }
 
 func TestBwrapSandboxInjectsUserAndOSRelease(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("linux-only bwrap integration test")
-	}
-	bwrapBin, err := exec.LookPath("bwrap")
-	if err != nil {
-		t.Skip("bwrap not installed")
-	}
+	bwrapBin := skipIfBwrapNamespacesUnavailable(t)
 	omitSize := !workspace.BwrapSupportsTmpfsSize(bwrapBin)
 	wsDir := t.TempDir()
 	args, err := BuildBwrapArgsWithOptions(SandboxOptions{

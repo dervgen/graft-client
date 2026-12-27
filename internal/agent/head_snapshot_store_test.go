@@ -51,6 +51,21 @@ func trimSpace(s string) string {
 	return s
 }
 
+func makeSnapshotsWritableOnCleanup(t *testing.T, layout *SandboxLayout) {
+	t.Helper()
+	t.Cleanup(func() {
+		if layout == nil || layout.HeadsDir == "" {
+			return
+		}
+		_ = filepath.WalkDir(layout.HeadsDir, func(path string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(path, 0o700) //nolint:gosec // test cleanup restoring owner write bit on 0555 snapshot dirs before TempDir RemoveAll
+			}
+			return nil
+		})
+	})
+}
+
 func TestSandboxLayoutCreationAndValidation(t *testing.T) {
 	dataDir := t.TempDir()
 	layout, err := EnsureSandboxLayout(dataDir)
@@ -93,6 +108,7 @@ func TestHeadSnapshotStoreImmutableRefreshAndRefCountGC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureSandboxLayout: %v", err)
 	}
+	makeSnapshotsWritableOnCleanup(t, layout)
 	store, err := NewHeadSnapshotStore(layout)
 	if err != nil {
 		t.Fatalf("NewHeadSnapshotStore: %v", err)
@@ -208,6 +224,7 @@ func TestHeadSnapshotStoreConcurrentAccessAndSortedLocks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureSandboxLayout: %v", err)
 	}
+	makeSnapshotsWritableOnCleanup(t, layout)
 	store, err := NewHeadSnapshotStore(layout)
 	if err != nil {
 		t.Fatalf("NewHeadSnapshotStore: %v", err)

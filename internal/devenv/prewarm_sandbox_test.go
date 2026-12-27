@@ -111,6 +111,9 @@ func TestPrewarm_RealBwrapBlocksStateAndSecrets(t *testing.T) {
 	if err != nil {
 		t.Skip("bwrap unavailable on host")
 	}
+	if out, err := exec.Command(bwrapPath, "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true").CombinedOutput(); err != nil {
+		t.Skipf("bwrap userns/pidns unavailable in this container: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
 
 	dataDir := t.TempDir()
 	wsDir := filepath.Join(dataDir, "workspaces", "ws_real_bwrap")

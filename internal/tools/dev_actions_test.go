@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,5 +280,85 @@ func TestTaskCancelIsolationAndAction(t *testing.T) {
 	}, workspace.ModeExec)
 	if okRes.IsError || !strings.Contains(okRes.Text, `"killed"`) {
 		t.Fatalf("task_cancel failed: %+v", okRes)
+	}
+}
+
+func TestLegacyExecDeprecationTelemetryAndWarnings(t *testing.T) {
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	if err := reg.Register(workspace.Workspace{
+		ID:        "ws_dev",
+		Repo:      "demo",
+		Branch:    "feat/legacy",
+		Root:      t.TempDir(),
+		Mode:      workspace.ModeExec,
+		Kind:      workspace.KindSession,
+		CreatedAt: now,
+		ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("register workspace: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	execMetrics := NewExecutorMetrics()
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry: reg,
+		MaxMode:  workspace.ModeExec,
+		Capabilities: toolspec.CapabilityPolicy{
+			AllowMCPSSH:   true,
+			AllowMCPColab: true,
+		},
+		Logger:           logger,
+		Metrics:          execMetrics,
+		UnsafeNoSandbox:  true,
+		IsLoopbackListen: true,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	t.Cleanup(execSvc.Close)
+
+	for _, tc := range []struct {
+		tool    string
+		surface string
+		args    map[string]any
+	}{
+		{
+			tool:    "run_command",
+			surface: "legacy_run_command",
+			args:    map[string]any{"workspace_id": "ws_dev", "action": "invalid"},
+		},
+		{
+			tool:    "ssh_exec",
+			surface: "legacy_ssh_exec",
+			args:    map[string]any{"target_id": "t1", "argv": []any{"uname"}},
+		},
+		{
+			tool:    "colab_exec",
+			surface: "legacy_colab_exec",
+			args:    map[string]any{"lease_id": "l1", "argv": []any{"python3"}},
+		},
+	} {
+		ctx, warnCol := WithExecutionPolicy(context.Background(), &ExecutionPolicy{Posture: "ux_first"})
+		res := execSvc.Execute(ctx, tc.tool, tc.args, workspace.ModeExec)
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodeUnknownTool {
+			t.Fatalf("%s result = %+v, want E_UNKNOWN_TOOL", tc.tool, res)
+		}
+		warnings := warnCol.Snapshot()
+		if len(warnings) != 1 || warnings[0].Code != "W_DEPRECATED_LEGACY_EXEC" {
+			t.Fatalf("%s policy warnings = %+v, want W_DEPRECATED_LEGACY_EXEC", tc.tool, warnings)
+		}
+		var metricsBuf bytes.Buffer
+		if err := execMetrics.Registry.RenderText(&metricsBuf); err != nil {
+			t.Fatalf("RenderText: %v", err)
+		}
+		wantLine := `graft_deprecated_compat_hits_total{surface="` + tc.surface + `"} 1`
+		if !strings.Contains(metricsBuf.String(), wantLine) {
+			t.Fatalf("metrics missing %q in:\n%s", wantLine, metricsBuf.String())
+		}
+	}
+	if !strings.Contains(logBuf.String(), `"deprecated_since":"v1.15"`) || !strings.Contains(logBuf.String(), `"removal_version":"v2.0"`) {
+		t.Fatalf("expected runtime deprecation warnings in logs, got: %s", logBuf.String())
 	}
 }

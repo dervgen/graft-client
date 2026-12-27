@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
@@ -366,7 +367,29 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	e.cfgMu.RLock()
 	catalog := e.catalog
 	maxMode := e.cfg.MaxMode
+	logger := e.cfg.Logger
+	execMetrics := e.cfg.Metrics
 	e.cfgMu.RUnlock()
+	if repl, legacy := legacyExecReplacement(name); legacy {
+		if execMetrics != nil && execMetrics.DeprecatedCompatHitsTotal != nil {
+			execMetrics.DeprecatedCompatHitsTotal.Inc("legacy_" + name)
+		}
+		if logger != nil {
+			logger.WarnContext(ctx, "deprecated legacy command alias invoked; migrate to structured execution tools before removal",
+				"tool", name,
+				"replacement", repl,
+				"deprecated_since", "v1.15",
+				"removal_version", "v2.0",
+			)
+		}
+		RecordPolicyWarning(ctx, configspec.PolicyWarning{
+			Code:        "W_DEPRECATED_LEGACY_EXEC",
+			Severity:    "low",
+			Category:    "deprecation",
+			Message:     fmt.Sprintf("Tool %q is deprecated since v1.15 and scheduled for removal in v2.0.", name),
+			Remediation: fmt.Sprintf("Migrate to %s.", repl),
+		})
+	}
 	spec, ok := toolspec.FindSpec(catalog, name)
 	if !ok {
 		return finalize(errorResultWithCode(toolspec.ErrCodeUnknownTool, "unknown tool %q", name), toolspec.WorkspaceSnapshot{})
@@ -945,6 +968,19 @@ func errorResultWithCode(code toolspec.ErrorCode, format string, args ...any) Ca
 			ErrorCode: code,
 			Outcome:   toolspec.OutcomeForErrorCode(code),
 		},
+	}
+}
+
+func legacyExecReplacement(name string) (string, bool) {
+	switch name {
+	case "run_command":
+		return "run_tests, run_check, build_project, format_code, run_recipe, manage_deps, or run_custom", true
+	case "ssh_exec":
+		return "ssh_run_task", true
+	case "colab_exec":
+		return "colab_run_task", true
+	default:
+		return "", false
 	}
 }
 
