@@ -4,7 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createPlaywrightServer, truncateUTF8 } from "../server.mjs";
+import { createPlaywrightServer, resolveViewportSpec, truncateUTF8 } from "../server.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverPath = path.resolve(here, "../server.mjs");
@@ -57,7 +57,7 @@ test("playwright stdio server handles initialize, tools/list, policy blocks, and
 
     const list = await srv.send("tools/list", {});
     const names = list.result.tools.map((t) => t.name);
-    for (const want of ["navigate", "snapshot", "interact", "screenshot", "console", "close"]) {
+    for (const want of ["navigate", "resize", "snapshot", "interact", "screenshot", "console", "close"]) {
       assert.ok(names.includes(want), `missing tool ${want}`);
     }
     assert.ok(!names.includes("auth_open"), "retired auth_open stub must not be advertised in tools/list");
@@ -397,4 +397,84 @@ test("route handler uses pinnedFetch for DNS-resolved domains and never falls ba
   assert.equal(routeFetchCalls, 0);
   assert.equal(fulfilled, null);
   assert.equal(aborted, "blockedbyclient");
+});
+
+test("resolveViewportSpec and non-reloading viewport switching on navigate, resize, and screenshot", async () => {
+  assert.deepEqual(resolveViewportSpec({}), { ok: true, viewport: null });
+  assert.deepEqual(resolveViewportSpec({ device: "desktop" }), { ok: true, viewport: { width: 1440, height: 900 } });
+  assert.deepEqual(resolveViewportSpec({ device: "tablet" }), { ok: true, viewport: { width: 768, height: 1024 } });
+  assert.deepEqual(resolveViewportSpec({ device: "mobile" }), { ok: true, viewport: { width: 390, height: 844 } });
+  assert.deepEqual(resolveViewportSpec({ device: "mobile", viewport: { width: 1280, height: 720 } }), {
+    ok: true,
+    viewport: { width: 1280, height: 720 },
+  });
+  assert.equal(resolveViewportSpec({ device: "watch" }).ok, false);
+  assert.equal(resolveViewportSpec({ viewport: [] }).ok, false);
+  assert.equal(resolveViewportSpec({ viewport: { width: 200, height: 800 } }).ok, false);
+  assert.equal(resolveViewportSpec({ viewport: { width: 1280, height: 3000 } }).ok, false);
+  assert.equal(resolveViewportSpec({ viewport: { width: 800.5, height: 600 } }).ok, false);
+
+  let currentURL = "about:blank";
+  const events = [];
+  const fakePage = {
+    url: () => currentURL,
+    title: async () => "Responsive UI",
+    setViewportSize: async (vp) => {
+      events.push(["viewport", vp.width, vp.height]);
+    },
+    goto: async (u) => {
+      events.push(["goto", u]);
+      currentURL = u;
+    },
+    on: () => {},
+    screenshot: async () => {
+      events.push(["screenshot"]);
+      return Buffer.alloc(64, 1);
+    },
+  };
+  const fakeContext = {
+    route: async () => {},
+    newPage: async () => fakePage,
+    close: async () => {},
+  };
+  const fakeBrowser = {
+    isConnected: () => true,
+    on: () => {},
+    newContext: async () => fakeContext,
+    close: async () => {},
+  };
+
+  const srv = createPlaywrightServer({
+    policy: { allow_hosts: ["127.0.0.1"] },
+    loadPlaywright: async () => ({ chromium: { launch: async () => fakeBrowser } }),
+  });
+
+  // resize before navigate must fail closed without an active page.
+  assert.equal((await srv.handleToolCall("resize", { device: "mobile" })).isError, true);
+
+  // Invalid viewport on navigate rejected before goto.
+  assert.equal((await srv.handleToolCall("navigate", { url: "http://127.0.0.1:8080/ui", device: "invalid" })).isError, true);
+  assert.equal(events.length, 0);
+
+  // Navigate with desktop preset sets viewport then navigates.
+  const nav = await srv.handleToolCall("navigate", { url: "http://127.0.0.1:8080/ui", device: "desktop" });
+  assert.equal(nav.isError, undefined);
+  assert.deepEqual(JSON.parse(nav.content[0].text).viewport, { width: 1440, height: 900 });
+
+  // In-place resize to mobile does not reload (no second goto).
+  assert.equal((await srv.handleToolCall("resize", {})).isError, true);
+  const resized = await srv.handleToolCall("resize", { device: "mobile" });
+  assert.equal(resized.isError, undefined);
+  assert.deepEqual(JSON.parse(resized.content[0].text), { viewport: { width: 390, height: 844 } });
+
+  // Screenshot with explicit viewport resizes in place before capture without goto.
+  const shot = await srv.handleToolCall("screenshot", { type: "jpeg", viewport: { width: 1024, height: 768 } });
+  assert.equal(shot.isError, undefined);
+  assert.deepEqual(events, [
+    ["viewport", 1440, 900],
+    ["goto", "http://127.0.0.1:8080/ui"],
+    ["viewport", 390, 844],
+    ["viewport", 1024, 768],
+    ["screenshot"],
+  ]);
 });

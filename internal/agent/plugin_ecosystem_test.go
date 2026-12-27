@@ -34,9 +34,12 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	want := []string{
 		"playwright", "chrome-devtools", "blender", "unity", "unreal",
 		"godot", "houdini", "forgekit", "comfyui", "context7", "postgres", "sqlite",
-		"figma", "meshy", "tripo",
+		"figma", "stitch", "meshy", "tripo",
 		"notion", "linear", "jira", "obsidian",
 		"gdrive", "gcp", "colab",
+	}
+	if len(doc.Presets) != len(want) {
+		t.Fatalf("expected %d curated presets, got %d", len(want), len(doc.Presets))
 	}
 	bundledIDs := map[string]bool{
 		"playwright": true,
@@ -73,8 +76,19 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	if got := seen["figma"].DefaultMaxTier; got != "A" {
 		t.Fatalf("figma preset must default to read-only Tier A, got %q", got)
 	}
+	if _, hasRetiredAuthOpen := seen["playwright"].ToolTierOverrides["auth_open"]; hasRetiredAuthOpen {
+		t.Fatal("playwright preset must not carry retired auth_open override")
+	}
 	if seen["figma"].SecretEnv["FIGMA_API_KEY"] != "FIGMA_API_KEY" {
 		t.Fatalf("figma preset must wire FIGMA_API_KEY via secret_env")
+	}
+	if p := seen["stitch"]; p.Category != "design" || p.Transport != TransportStreamableHTTP || p.DefaultMaxTier != "B" || p.DefaultURL != "https://stitch.googleapis.com/mcp" || p.SecretHeaderEnv["X-Goog-Api-Key"] != "STITCH_API_KEY" || p.ToolTierOverrides["*delete*"] != "C" || p.ToolTierOverrides["*remove*"] != "C" || len(p.AllowedOrigins) != 1 || p.AllowedOrigins[0] != "https://stitch.googleapis.com" {
+		t.Fatalf("stitch preset mismatch: %+v", p)
+	} else {
+		scfg := BuildPluginConfigFromPreset(p)
+		if scfg.Command != "" || scfg.URL != "https://stitch.googleapis.com/mcp" || scfg.SecretHeaderEnv["X-Goog-Api-Key"] != "STITCH_API_KEY" {
+			t.Fatalf("stitch BuildPluginConfigFromPreset mismatch: %+v", scfg)
+		}
 	}
 	if seen["meshy"].SecretEnv["MESHY_API_KEY"] != "MESHY_API_KEY" || seen["meshy"].ToolTierOverrides["*delete*"] != "C" {
 		t.Fatalf("meshy preset must wire MESHY_API_KEY via secret_env and clamp *delete* to Tier C")
@@ -359,5 +373,163 @@ func TestProbePluginBridge(t *testing.T) {
 	_ = ln.Close()
 	if err := ProbePluginBridge(context.Background(), &PluginBridgeConfig{Protocol: "tcp", Host: "127.0.0.1", Port: port}); err == nil {
 		t.Fatal("expected closed bridge port to fail probe")
+	}
+}
+
+func TestStitchPresetHTTPAuthRedactionTierClampAndDependencyHealth(t *testing.T) {
+	preset, found, err := FindPluginPreset("stitch")
+	if err != nil || !found {
+		t.Fatalf("FindPluginPreset(stitch): found=%v err=%v", found, err)
+	}
+
+	const stitchKeyVal = "stitch_mock_header_val_9876543210"
+	var modeMu sync.Mutex
+	httpStatus := http.StatusOK
+	var gotKeyHeader string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		modeMu.Lock()
+		st := httpStatus
+		gotKeyHeader = r.Header.Get("X-Goog-Api-Key")
+		modeMu.Unlock()
+		if st != http.StatusOK {
+			http.Error(w, "auth rejected echo="+stitchKeyVal, st)
+			return
+		}
+		var req struct {
+			ID     *int64         `json:"id"`
+			Params map[string]any `json:"params"`
+			Method string         `json:"method"`
+		}
+		if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+			http.Error(w, decErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": pluginProtocolVersion},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "list_projects", "description": "List Stitch projects", "annotations": map[string]any{"readOnlyHint": true}},
+						{"name": "generate_screen_from_text", "description": "Generate UI screen"},
+						{"name": "extract_design_context", "description": "Extract design tokens", "annotations": map[string]any{"readOnlyHint": true}},
+						{"name": "delete_project", "description": "Delete Stitch project"},
+					},
+				},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": "screen ok key=" + stitchKeyVal},
+					},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	cfg := BuildPluginConfigFromPreset(preset)
+	cfg.Enabled = true
+	cfg.URL = srv.URL + "/mcp"
+	cfg.AllowedOrigins = []string{srv.URL}
+
+	red := redact.NewRedactor()
+	deps := NewDependencyTracker(nil)
+	host := NewPluginHost(red)
+	host.SetDependencyTracker(deps)
+	defer host.Close()
+
+	// 1. Missing STITCH_API_KEY fails closed with actionable env var error.
+	t.Setenv("STITCH_API_KEY", "")
+	if _, sErr := host.Start(context.Background(), "stitch", cfg); sErr == nil || !strings.Contains(sErr.Error(), "STITCH_API_KEY") {
+		t.Fatalf("expected missing STITCH_API_KEY error, got %v", sErr)
+	}
+
+	// 2. With STITCH_API_KEY set, Tier B ceiling filters/clamps delete_project to Tier C (hidden under MaxTier=B) while exposing design tools.
+	t.Setenv("STITCH_API_KEY", stitchKeyVal)
+	descs, err := host.Start(context.Background(), "stitch", cfg)
+	if err != nil {
+		t.Fatalf("host.Start(stitch): %v", err)
+	}
+	modeMu.Lock()
+	seenHdr := gotKeyHeader
+	modeMu.Unlock()
+	if seenHdr != stitchKeyVal {
+		t.Fatalf("expected X-Goog-Api-Key injected, got %q", seenHdr)
+	}
+	var names []string
+	for _, d := range descs {
+		names = append(names, d.Name)
+		if strings.Contains(d.Name, "delete") {
+			t.Fatalf("Tier C delete tool must not be exposed when MaxTier=B: %+v", d)
+		}
+	}
+	for _, wantTool := range []string{"ext_stitch_list_projects", "ext_stitch_generate_screen_from_text", "ext_stitch_extract_design_context"} {
+		if !strings.Contains(strings.Join(names, ","), wantTool) {
+			t.Fatalf("expected %s exposed, got %v", wantTool, names)
+		}
+	}
+
+	// 3. Tool output redacts echoed STITCH_API_KEY and marks DependencyTracker ok.
+	res := host.Call(context.Background(), "ext_stitch_list_projects", nil)
+	if res.IsError || strings.Contains(res.Text, stitchKeyVal) {
+		t.Fatalf("expected successful redacted call, got %+v", res)
+	}
+	if snap := deps.Snapshot(); snap["plugin:stitch"].Status != "ok" {
+		t.Fatalf("expected plugin:stitch status=ok, got %+v", snap["plugin:stitch"])
+	}
+
+	// 4. HTTP 401 and 403 report auth_failed / permission_denied to DependencyTracker and redact echoed key.
+	modeMu.Lock()
+	httpStatus = http.StatusUnauthorized
+	modeMu.Unlock()
+	res401 := host.Call(context.Background(), "ext_stitch_list_projects", nil)
+	if !res401.IsError || strings.Contains(res401.Text, stitchKeyVal) {
+		t.Fatalf("expected redacted 401 error, got %+v", res401)
+	}
+	if snap := deps.Snapshot(); snap["plugin:stitch"].Status != "auth_failed" {
+		t.Fatalf("expected plugin:stitch status=auth_failed on 401, got %+v", snap["plugin:stitch"])
+	}
+
+	modeMu.Lock()
+	httpStatus = http.StatusForbidden
+	modeMu.Unlock()
+	res403 := host.Call(context.Background(), "ext_stitch_list_projects", nil)
+	if !res403.IsError || strings.Contains(res403.Text, stitchKeyVal) {
+		t.Fatalf("expected redacted 403 error, got %+v", res403)
+	}
+	if snap := deps.Snapshot(); snap["plugin:stitch"].Status != "permission_denied" {
+		t.Fatalf("expected plugin:stitch status=permission_denied on 403, got %+v", snap["plugin:stitch"])
+	}
+
+	// 5. Recovery to 200 restores DependencyTracker to ok.
+	modeMu.Lock()
+	httpStatus = http.StatusOK
+	modeMu.Unlock()
+	if rec := host.Call(context.Background(), "ext_stitch_list_projects", nil); rec.IsError {
+		t.Fatalf("expected recovery call ok, got %+v", rec)
+	}
+	if snap := deps.Snapshot(); snap["plugin:stitch"].Status != "ok" {
+		t.Fatalf("expected plugin:stitch status=ok after recovery, got %+v", snap["plugin:stitch"])
 	}
 }

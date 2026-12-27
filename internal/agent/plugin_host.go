@@ -293,6 +293,7 @@ type PluginHost struct {
 	plugins    map[string]*pluginSession
 	byTool     map[string]*pluginSession
 	toolSpec   map[string]PluginToolDescriptor
+	dataDir    string
 	closeWG    sync.WaitGroup
 	mu         sync.RWMutex
 }
@@ -324,6 +325,16 @@ func (h *PluginHost) SetDependencyTracker(deps *DependencyTracker) {
 	}
 	h.mu.Lock()
 	h.deps = deps
+	h.mu.Unlock()
+}
+
+// SetDataDir configures the agent DataDir used to materialize bundled plugin scripts (e.g. playwright).
+func (h *PluginHost) SetDataDir(dataDir string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.dataDir = strings.TrimSpace(dataDir)
 	h.mu.Unlock()
 }
 
@@ -617,6 +628,14 @@ func (h *PluginHost) startWithExtraEnv(ctx context.Context, id string, cfg Plugi
 		}
 		tr = hc
 	} else {
+		h.mu.RLock()
+		dataDir := h.dataDir
+		h.mu.RUnlock()
+		resolvedCfg, bErr := ResolveBundledPlaywrightConfig(id, cfg, dataDir)
+		if bErr != nil {
+			return nil, fmt.Errorf("plugin_host: %w", bErr)
+		}
+		cfg = resolvedCfg
 		cmdName := strings.TrimSpace(cfg.Command)
 		if IsUnsafeWindowsShim(cmdName) {
 			return nil, fmt.Errorf("plugin_host: plugin %q command %q uses unsafe Windows script shim", id, cmdName)

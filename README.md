@@ -3,7 +3,7 @@
 **`graft` 开源客户端（Apache-2.0）** — 通过**仅出站 HTTPS 隧道**把你的本机开发机（Windows / macOS / Linux）安全接入 **Gemini Web（`gemini.google.com`）**，让网页端 Gemini 直接在你的权限边界内读仓、改代码、跑测试、提 PR 与调用本地 MCP 插件，同时让**源码、凭证、审计库与日志 100% 留存本机**。
 
 > - **托管控制面与在线文档**：[`https://graft.somlab.top`](https://graft.somlab.top/) · [安装指南](https://graft.somlab.top/install.html) · [最佳实践](https://graft.somlab.top/best-practices.html)
-> - **核心特点**：单二进制零 CGO（`v1.13.0`） · 零入站端口 · **53 项核心开发工具** · **22 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
+> - **核心特点**：单二进制零 CGO（`v1.13.0`） · 零入站端口 · **53 项核心开发工具** · **23 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
 
 ---
 
@@ -16,7 +16,7 @@ flowchart LR
   subgraph Local["开发者本机 (源码 · 密钥 · SQLite 审计库 100% 本地)"]
     Agent["graft-agent (CLI, 必需)\n单二进制零 CGO · 仅出站 HTTPS"]
     Rules["~/.graft-agent/AGENTS.md\n仓库 AGENTS.md / .agents/rules\n(首跳 & 路径自动去重注入)"]
-    Opt["可选组件\ndesktop/ Electron UI · 22 项 MCP 插件"]
+    Opt["可选组件\ndesktop/ Electron UI · 23 项 MCP 插件"]
   end
   Ext["可选 Chrome MV3 侧边栏\nextensions/graft-web-plugin\n(零 RPC 拦截 · 四档确认)"]
 
@@ -178,7 +178,7 @@ graft-agent service install && graft-agent service status
 | 本地审计与日志 | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` |
 | 凭证轮换与升级 | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
 | **本地 Action 与 Playbook（RFC-0030）** | MCP `list_actions` / `run_action` 发现与执行本机扩展、`orchestrated` 编排和 SHA-256 信任钉住的仓库脚本；本机 CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` 管理信任与校验 |
-| **22 项开源 MCP 预设**（可选，默认全关） | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>`（详见 [docs/plugins.md](docs/plugins.md)） |
+| **23 项开源 MCP 预设**（可选，默认全关） | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>`（详见 [docs/plugins.md](docs/plugins.md)） |
 | **Chrome MV3 侧边栏**（可选） | `chrome://extensions` 加载 `extensions/graft-web-plugin`（四档确认 + 防休眠，零 RPC 拦截，详见 [README](extensions/graft-web-plugin/README.md)） |
 | **Electron 桌面端**（可选） | `cd desktop && pnpm install --frozen-lockfile && pnpm run check && pnpm run build`，随后 `graft-agent ui` |
 | 开发者全量校验 | `just check` · `just check-all`（含桌面端、Chrome 扩展与 Playwright 插件测试） |
@@ -190,7 +190,7 @@ graft-agent service install && graft-agent service status
 - [PLAYBOOK.md](PLAYBOOK.md) — 零外部服务器隔离演示（`demo_mock_console.go`）与排错手册
 - [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md) — Antigravity 官方安装与验证 Skill
 - [AGENTS.md](AGENTS.md) — 仓库架构、安全红线与 AI Agent 开发规范
-- [docs/plugins.md](docs/plugins.md) — 22 项 MCP 插件预设与内置 `gdrive`/`gcp`/`colab` 插件指南
+- [docs/plugins.md](docs/plugins.md) — 23 项 MCP 插件预设与内置 `gdrive`/`gcp`/`colab`/`playwright` 及 `stitch` 插件指南
 - [在线最佳实践](https://graft.somlab.top/best-practices.html) — 环境要求、`agent.json` 模板、双重保障与错误码速查
 - **支持与赞助**：爱发电 <https://afdian.com/a/graft> · 问题反馈：[Issues](https://github.com/dervgen/graft-client/issues) / [Discussions](https://github.com/dervgen/graft-client/discussions)
 - **许可证**：Apache-2.0 — 见 [LICENSE](LICENSE)

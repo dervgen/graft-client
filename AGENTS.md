@@ -22,7 +22,7 @@
 | `internal/remoterun/` | Remote SSH target execution (pinned `known_hosts` + DNS IP pinning + staging atomic sync) and Google Colab lease/pool runner (`GRAFT_EXIT_CODE_<runID>` sentinel) + unified SQLite `cloud_leases` reaper |
 | `desktop/` | Optional hardened Electron + React 19 local GUI (IPC -> loopback `graft-agent ui-api` with stdin Bearer token; strict CSP `connect-src 'none'`) |
 | `extensions/graft-web-plugin/` | Optional zero-build Chrome MV3 Side Panel (`Review`/`Ask`/`Auto`/`Turbo`, 53-tool A/B/C mapping: A=33, B=17, C=3, bilingual `zh-CN`/`en`) |
-| `plugins/` | `catalog.json` (22 open-source MCP presets, default disabled; incl. bundled `gdrive`/`gcp`/`colab`/`playwright`) + bundled optional `plugins/playwright/` stdio plugin (design guide: [docs/plugins.md](docs/plugins.md)) |
+| `plugins/` | `catalog.json` (23 open-source MCP presets, default disabled; incl. bundled `gdrive`/`gcp`/`colab`/`playwright` and remote `stitch`) + bundled optional `plugins/playwright/` stdio plugin (`embed.go` auto-materialized into `<DataDir>/plugins/playwright`; design guide: [docs/plugins.md](docs/plugins.md)) |
 | `scripts/` | `demo_mock_console.go` (loopback-only zero-server E2E demo), `sign_release.go` (offline Ed25519 keygen/sign/verify for `UpdateManifest`), and `check-oss-hygiene.sh` |
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 

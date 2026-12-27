@@ -11,10 +11,10 @@ default:
     @just --list
 
 fmt:
-    gofmt -s -w cmd internal scripts
+    gofmt -s -w cmd internal plugins scripts
 
 fmt-check:
-    test -z "$(gofmt -s -l cmd internal scripts)"
+    test -z "$(gofmt -s -l cmd internal plugins scripts)"
 
 vet:
     go vet ./...
