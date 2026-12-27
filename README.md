@@ -1,101 +1,99 @@
 # graft-client
 
-**`graft` 开源客户端（Apache-2.0）** — 通过**仅出站 HTTPS 隧道**把你的本机开发机（Windows / macOS / Linux）安全接入 **Gemini Web（`gemini.google.com`）**，让网页端 Gemini 直接在你的权限边界内读仓、改代码、跑测试、提 PR 与调用本地 MCP 插件，同时让**源码、凭证、审计库与日志 100% 留存本机**。
+**Open-source `graft` client (Apache-2.0)** — securely connects your local development machine (Windows / macOS / Linux) to **Gemini Web (`gemini.google.com`)** over an **outbound-only HTTPS tunnel**, allowing Gemini Web to read repositories, edit code, run tests, open PRs, and invoke local MCP plugins strictly within your permission boundaries while keeping **source code, credentials, audit databases, and logs 100% local**.
 
-> - **托管控制面与在线文档**：[`https://graft.somlab.top`](https://graft.somlab.top/) · [安装指南](https://graft.somlab.top/install.html) · [最佳实践](https://graft.somlab.top/best-practices.html)
-> - **核心特点**：单二进制零 CGO（`v1.13.1`） · 零入站端口 · **53 项核心开发工具** · **23 项开源 MCP 预设**（默认全关） · 自动注入 `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index`（逼近 Antigravity 体验）
+> - **Hosted Control Plane & Online Docs**: [`https://graft.somlab.top`](https://graft.somlab.top/) · [Install Guide](https://graft.somlab.top/install.html) · [Best Practices](https://graft.somlab.top/best-practices.html)
+> - **Key Highlights**: Single zero-CGO binary (`v1.13.1`) · Zero inbound ports · **53 core development tools** · **23 open-source MCP presets** (all off by default) · Automatic injection of `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index` (Antigravity-grade context experience)
 
 ---
 
-## 1. 工作原理（30 秒看懂）
+## 1. How It Works (30-Second Overview)
 
 ```mermaid
 flowchart LR
-  Web["Gemini Web\n(gemini.google.com)\nCustom MCP + graft-dev Skill + Saved Info"]
-  Console["graft-console\n(graft.somlab.top)\nOAuth 2.1 · 控制面 · 零源码落盘"]
-  subgraph Local["开发者本机 (源码 · 密钥 · SQLite 审计库 100% 本地)"]
-    Agent["graft-agent (CLI, 必需)\n单二进制零 CGO · 仅出站 HTTPS"]
-    Rules["~/.graft-agent/AGENTS.md\n仓库 AGENTS.md / .agents/rules\n(首跳 & 路径自动去重注入)"]
-    Opt["可选组件\ndesktop/ Electron UI · 23 项 MCP 插件"]
+  Web["Gemini Web — Task Mode (Recommended)\n(gemini.google.com)\nCustom MCP + graft-dev Skill + Saved Info"]
+  Console["graft-console\n(graft.somlab.top)\nOAuth 2.1 · Control Plane · Zero Source Storage"]
+  subgraph Local["Developer Machine (Source · Secrets · SQLite Audit DB 100% Local)"]
+    Agent["graft-agent (CLI, Required)\nSingle Zero-CGO Binary · Outbound-Only HTTPS"]
+    Rules["~/.graft-agent/AGENTS.md\nRepo AGENTS.md / .agents/rules\n(First-Hop & Path Deduplicated Injection)"]
+    Opt["Optional Components\ndesktop/ Electron UI · 23 MCP Plugins"]
   end
-  Ext["可选 Chrome MV3 侧边栏\nextensions/graft-web-plugin\n(零 RPC 拦截 · 四档确认)"]
 
   Web -- "Streamable HTTP (/mcp/dev/v1)" --> Console
-  Agent -- "仅出站 HTTPS (SSE + POST)" --> Console
+  Agent -- "Outbound-Only HTTPS (SSE + POST)" --> Console
   Agent --> Rules
-  Agent -. "按需拉起" .-> Opt
-  Ext -. "本地弹窗辅助" .-> Web
+  Agent -. "On-Demand Spawn" .-> Opt
 ```
 
-- **本地优先安全**：`agent.json`、`agent.token`、`git-hosts.enc`（AES-256-GCM）、SSH 私钥、代码与 `logs/agent.db`（SQLite WAL）仅存本机，永不上传控制面。
-- **接近 Antigravity 的自动上下文机制（双重保障）**：
-  - **系统层**：本机 `~/.graft-agent/AGENTS.md`（Windows：`%APPDATA%\graft-agent\AGENTS.md`）实时热读免重启；进入工作区或读写文件时，自动按会话去重注入 `global_rules`、根目录与祖先 `AGENTS.md`/`GEMINI.md`/`CLAUDE.md`、`always_on`/`glob` `.agents/rules/*.md`、`dir_guidance` 与 `.agents/skills` 索引。
-  - **Gemini Web 侧**：搭配 `graft-dev` Skill 与 **Saved Info（个人全局指令）**，即使跳过 `workspace_context` 也能稳定遵守项目规范。
+- **Recommended Usage — Gemini Web Task Mode (Zero Browser Extension Needed)**: Switch Gemini Web to **Task mode** (instead of Chat mode) when running Graft workflows. Task mode natively drives multi-step MCP execution, progress tracking, and tool chaining without needing any Chrome extension.
+- **Local-First Security**: `agent.json`, `agent.token`, `git-hosts.enc` (AES-256-GCM), SSH private keys, source code, and `logs/agent.db` (SQLite WAL) remain strictly on your local machine and are never uploaded to the control plane.
+- **Antigravity-Grade Automatic Context (Dual Safeguard)**:
+  - **System Layer**: Local `~/.graft-agent/AGENTS.md` (Windows: `%APPDATA%\graft-agent\AGENTS.md`) is hot-read without restarting; on workspace entry or file access, `graft-agent` automatically injects deduplicated `global_rules`, root and ancestor `AGENTS.md`/`GEMINI.md`/`CLAUDE.md`, `always_on`/`glob` `.agents/rules/*.md`, `dir_guidance`, and the `.agents/skills` index.
+  - **Gemini Web Layer**: Paired with the `graft-dev` Skill and **Saved Info (personal global instructions)** so project guidelines are honored reliably even if `workspace_context` is skipped.
 
 ---
 
-## 2. Playbook：使用 Antigravity + Playwright 一键完成 Web Gemini 完整配置（推荐）
+## 2. Playbook: One-Shot Gemini Web Setup with Antigravity + Playwright (Recommended)
 
-本 Playbook 面向 **Antigravity（搭配 Playwright / 内置浏览器能力）** 设计：由 Agent 自动完成**本机 `graft-agent` 安装、全局 `AGENTS.md` 初始化、与控制面配对、下载 `graft-dev-skill.zip`，并驱动浏览器完成 `gemini.google.com` 的 Custom MCP + Skill + Saved Info 全套配置与冒烟验证**。
+This playbook is designed for **Antigravity (with Playwright or its built-in browser)**: the agent automatically handles **local `graft-agent` installation, global `AGENTS.md` initialization, control-plane pairing, downloading `graft-dev-skill.zip`, and driving the browser to configure Custom MCP + Skill + Saved Info on `gemini.google.com` followed by an end-to-end smoke check**.
 
-### 前置与人机安全边界（重要）
+### Prerequisites & Human-in-the-Loop Security Boundary (Important)
 
-1. **人机分段，绝不绕过鉴权**：凡涉及 **Google 账号登录、OIDC 登录、OAuth 2.1 授权批准、二次验证或 CAPTCHA**，Antigravity + Playwright 必须暂停并提示你直接在浏览器窗口亲手完成，严禁代填密码、抓取 Cookie 或绕过人机校验。
-2. **Playwright 浏览器模式建议**：Google 登录会拒绝裸无痕 Playwright Chromium。请优先使用 **Antigravity 内置 Browser**，或在 Playwright 中连接已登录的本机 Chrome Persistent Profile / `--remote-debugging-port`（绝不把登录态目录提交到 Git）。
+1. **Human Handoff — Never Bypass Authentication**: Whenever **Google account sign-in, OIDC login, OAuth 2.1 consent approval, 2FA, or CAPTCHA** appears, Antigravity + Playwright must pause and ask you to complete it directly in the browser window. Never auto-fill passwords, scrape cookies, or bypass human verification.
+2. **Recommended Playwright Browser Mode**: Google Sign-In blocks bare ephemeral Playwright Chromium profiles. Prefer **Antigravity's built-in Browser**, or connect Playwright to a signed-in local Chrome Persistent Profile / `--remote-debugging-port` (never commit browser profile directories to Git).
 
-### 直接复制给 Antigravity 的完整 Playbook 提示词
+### Copy-Paste Playbook Prompt for Antigravity
 
-将下面整段提示词发给 **Antigravity**（按需替换 `<工作区根目录>` 与 `<机器名>`）：
+Send the following prompt to **Antigravity** (replacing `<workspace-root>` and `<machine-name>` as needed):
 
 ```text
-请帮我使用本地终端 + Playwright（或内置浏览器）完成 graft-client 安装与 Web Gemini（gemini.google.com）的完整配置。
-目标配置：
-- 控制台地址：https://graft.somlab.top
-- MCP 端点：https://graft.somlab.top/mcp/dev/v1
-- 允许根目录：<工作区根目录，例如 H:\dev 或 ~/dev>
-- 机器名称：<机器名，例如 my-dev-box>
-- 可选组件：按需开启 [ ] Chrome 侧边栏插件  [ ] Electron 桌面端
+Please use my local terminal + Playwright (or built-in browser) to install graft-client and complete the full Gemini Web (gemini.google.com) setup.
+Target configuration:
+- Console URL: https://graft.somlab.top
+- MCP Endpoint: https://graft.somlab.top/mcp/dev/v1
+- Allowed Root: <workspace-root, e.g. H:\dev or ~/dev>
+- Machine Name: <machine-name, e.g. my-dev-box>
+- Optional Components: enable as checked [ ] Electron Desktop UI
 
-请严格按以下 5 个阶段执行，遇到登录/OAuth 授权/验证码时一律暂停等我手动确认，严禁代填密码、读 Cookie 或回显任何 token/密钥：
+Follow these 5 phases strictly. Pause and ask me to act whenever login, OAuth consent, or CAPTCHA appears. Never auto-fill passwords, read cookies, or echo any token/secret:
 
-【Phase 1：安装本机 graft-agent 并初始化全局 AGENTS.md】
-1. 识别当前 OS 与架构，下载并校验 SHA256SUMS 安装 graft-agent v1.13.1（或在本仓 CGO_ENABLED=0 编译 ./bin/graft-agent），运行 `graft-agent version` 与 `graft-agent doctor`。
-2. 配置允许根目录与默认安全上限：
-   `graft-agent config set --add-allowed-root "<工作区根目录>" --max-mode write`（如为 Linux 且已装 bwrap，可设为 `--max-mode exec`）。
-3. 检查用户全局规则文件（Windows `%APPDATA%\graft-agent\AGENTS.md`，macOS/Linux `~/.graft-agent/AGENTS.md`）；若不存在，写入 README 中的默认精简模板（UTF-8 无 BOM + LF，≤ 2 KiB，不含任何密钥），并再次运行 `graft-agent doctor` 确认 `global_rules=... (loaded ...)`。
+[Phase 1: Install Local graft-agent & Initialize Global AGENTS.md]
+1. Detect the current OS and architecture, download and verify SHA256SUMS for graft-agent v1.13.1 (or build ./bin/graft-agent with CGO_ENABLED=0 from this repo), and run `graft-agent version` and `graft-agent doctor`.
+2. Configure the allowed root and default safety ceiling:
+   `graft-agent config set --add-allowed-root "<workspace-root>" --max-mode write` (on Linux with bwrap installed, you may set `--max-mode exec`).
+3. Check the user global rules file (Windows `%APPDATA%\graft-agent\AGENTS.md`, macOS/Linux `~/.graft-agent/AGENTS.md`); if absent, write the compact default template from README.md (UTF-8 without BOM + LF, <= 2 KiB, zero secrets), and re-run `graft-agent doctor` to confirm `global_rules=... (loaded ...)`.
 
-【Phase 2：设备配对 + 导出 graft-dev-skill.zip】
-4. 执行 `graft-agent login --console https://graft.somlab.top --name "<机器名>"`，获取终端输出的配对码 `XXXX-XXXX` 与确认 URL `https://graft.somlab.top/console/pair?code=XXXX-XXXX`。
-5. 使用 Playwright / 浏览器打开该配对 URL：
-   - 若跳转到 OIDC/社交登录页，暂停让我手动登录并批准配对；
-   - 我确认后，点击/核验配对成功，并验证 `graft-agent status --verify` 返回 `paired: true`。
-6. 在已登录的控制台页面（`/console/` → Onboarding → Gemini Skill）下载 `graft-dev-skill.zip` 到临时目录（记录本地绝对路径供 Phase 3 上传）。
-7. 安装或启动后台隧道：`graft-agent service install`（或先以后台 `graft-agent daemon` 启动并验证在线状态）。
+[Phase 2: Device Pairing + Export graft-dev-skill.zip]
+4. Run `graft-agent login --console https://graft.somlab.top --name "<machine-name>"` and capture the pairing code `XXXX-XXXX` and confirmation URL `https://graft.somlab.top/console/pair?code=...`.
+5. Open that pairing URL in Playwright / browser:
+   - If redirected to an OIDC/social login page, pause so I can sign in and approve pairing manually;
+   - After I confirm, verify pairing succeeded and confirm `graft-agent status --verify` returns `paired: true`.
+6. From the authenticated console page (`/console/` -> Onboarding -> Gemini Skill), download `graft-dev-skill.zip` to a temp directory (record its absolute local path for Phase 3).
+7. Install or start the background tunnel: `graft-agent service install` (or start `graft-agent daemon` in the background and verify online status).
 
-【Phase 3：用 Playwright / 浏览器完成 Gemini Web 三件套配置】
-8. 打开 `https://gemini.google.com`（若未登录 Google 账号，暂停等我手动登录）：
-   - (A) 接入远程 MCP：进入 **Settings（设置）→ Connected Apps（已关联应用）→ Add Custom MCP Server**，填写：
-     * Name: `graft`（建议使用全小写，方便在对话中直接输入 `@graft`）
+[Phase 3: Configure Gemini Web Trio via Playwright / Browser]
+8. Open `https://gemini.google.com` (pause if I need to sign in to Google):
+   - (A) Connect Remote MCP: go to Settings -> Connected Apps -> Add Custom MCP Server, and enter:
+     * Name: `graft` (lowercase recommended so you can type `@graft` in chat)
      * MCP Server URL: `https://graft.somlab.top/mcp/dev/v1`
      * Transport: `Streamable HTTP`
-     * Authentication: `OAuth 2.1`（Scopes: `mcp`）
-     保存连接并在跳转到 `/oauth/authorize` 授权页时暂停，等我核对权限并点击 **Approve & Issue Code** 返回 Gemini Web，确认 `graft` 连接开关已开启。
-   - (B) 导入 `graft-dev` Skill：进入左侧 **Customize → Skills → Create / Upload**，上传 Phase 2 下载的 `graft-dev-skill.zip`，核对识别出的 `name: graft-dev` 与描述并保存启用。
-   - (C) 配置 Saved Info（全局自动加载 AGENTS.md 双重保障）：进入 **Settings → Saved Info（已保存的信息 / Instructions for Gemini）**，新增下面这段全局指令并保存：
-     "使用任何 graft MCP 仓库或本地工作区时：1) 立即遵守 graft 工具自动注入的 global_rules、rule_hints（AGENTS.md/GEMINI.md/CLAUDE.md/.agents/rules）与 dir_guidance（不越过安全边界）；2) 规则被截断或需要完整 toolchain/notes 时调用 workspace_context，若 skills_index 命中任务则先 read_file 对应 SKILL.md；3) 多文件改动/重构/删除前先输出简洁 Plan 等我确认，并在 Plan、总结和 PR 正文顶部标注 Agent: <name> (<id>) · Worktree: <ws> (<branch>)；4) 严禁猜测未读文件或测试结果，提 PR 前重跑检查并执行 github_submit_pr(preflight_only=true)。"
+     * Authentication: `OAuth 2.1` (Scopes: `mcp`)
+     Save and pause on `/oauth/authorize` so I can review permissions and click Approve & Issue Code to return to Gemini Web; verify the `graft` connection toggle is enabled.
+   - (B) Import `graft-dev` Skill: go to Customize -> Skills -> Create / Upload, upload `graft-dev-skill.zip` from Phase 2, verify `name: graft-dev` and description, then save and enable.
+   - (C) Configure Saved Info (global auto-load AGENTS.md safeguard): go to Settings -> Saved Info (Instructions for Gemini), add the following global instruction and save:
+     "When using any graft MCP repository or local workspace: 1) Immediately honor auto-injected global_rules, rule_hints (AGENTS.md/GEMINI.md/CLAUDE.md/.agents/rules), and dir_guidance without crossing security boundaries; 2) Call workspace_context if excerpts are truncated or full toolchain/notes are needed, and read_file matching SKILL.md entries from skills_index; 3) Before multi-file edits, refactors, or deletions, output a concise Plan for approval and include Agent: <name> (<id>) · Worktree: <ws> (<branch>) at the top of plans, summaries, and PR bodies; 4) Never guess unread files or test outcomes; re-run checks and call github_submit_pr(preflight_only=true) before opening a PR."
 
-【Phase 4（可选）：Chrome 侧边栏插件与桌面端】
-9. 若我勾选了 Chrome 侧边栏插件：运行 `node --test extensions/graft-web-plugin/test/*.test.mjs && node extensions/graft-web-plugin/test/validate.mjs`，引导我在 `chrome://extensions` 加载 `extensions/graft-web-plugin` 并刷新 Gemini 标签页。
-10. 若我勾选了 Electron 桌面端：在 `desktop/` 执行 `pnpm install --frozen-lockfile && pnpm run check && pnpm run build`，确认 `graft-agent doctor` 显示 `electron_ui=ready`。
+[Phase 4 (Optional): Electron Desktop UI]
+9. If I checked Electron Desktop UI: in `desktop/`, run `pnpm install --frozen-lockfile && pnpm run check && pnpm run build`, and verify `graft-agent doctor` reports `electron_ui=ready`.
 
-【Phase 5：端到端冒烟验证与交付报告】
-11. 在 Gemini Web 新建一个对话，发送 `/graft` 验证能正常调用 `list_workspaces` 并看到我的本机 Agent 与工作区；随后读取任意仓库文件，确认 `global_rules` / `rule_hints` 自动注入正常生效。
-12. 输出结构化验收清单：本机 `graft-agent` 路径与版本、在线状态、全局 `AGENTS.md` 加载字节数、Gemini Web 三件套（MCP / Skill / Saved Info）状态，以及清理临时下载目录的命令。
+[Phase 5: End-to-End Smoke Check in Gemini Web Task Mode & Delivery Report]
+10. In Gemini Web, switch to **Task mode** (recommended; zero Chrome extension needed), send `/graft` to verify `list_workspaces` runs and shows my local agent and workspaces; read any repository file to confirm `global_rules` / `rule_hints` auto-injection works.
+11. Output a structured verification checklist: local `graft-agent` path and version, online status, loaded `global_rules` byte count, Gemini Web trio status (MCP / Skill / Saved Info + Task Mode), and the cleanup command for the temp download directory.
 ```
 
-### 配套模板：本机全局规则（`~/.graft-agent/AGENTS.md` / `%APPDATA%\graft-agent\AGENTS.md`）
+### Companion Template: Local Global Rules (`~/.graft-agent/AGENTS.md` / `%APPDATA%\graft-agent\AGENTS.md`)
 
-修改后**无需重启 `graft-agent`**，下次工具调用按内容摘要自动热生效（上限 `2 KiB`，严禁放任何密钥）：
+Changes take effect **without restarting `graft-agent`** via content-hash hot reload on the next tool call (`2 KiB` limit; never place secrets here):
 
 ```markdown
 # Global Agent Rules (`~/.graft-agent/AGENTS.md`)
@@ -106,17 +104,17 @@ flowchart LR
 4. **Verify Before PR**: Never cite unread files or unverified commands. Re-run lint/format/test checks after the final edit round and call `github_submit_pr(preflight_only=true)` before opening a PR.
 ```
 
-> 仅需在隔离临时目录完成零服务器演示或离线自检时，可直接让 Antigravity 执行内置技能 [`skills/graft-client-install/SKILL.md`](skills/graft-client-install/SKILL.md) 或参考 [`PLAYBOOK.md`](PLAYBOOK.md)。
+> For a zero-server isolated demo or offline self-check in a temporary directory, ask Antigravity to execute the bundled skill [`skills/graft-client-install/SKILL.md`](skills/graft-client-install/SKILL.md) or follow [`PLAYBOOK.md`](PLAYBOOK.md).
 
 ---
 
-## 3. 手动 3 步快速上手（不依赖 Antigravity）
+## 3. Manual 3-Step Quick Start (Without Antigravity)
 
-### Step 1：安装预编译 `graft-agent`（`v1.13.1`，运行时零依赖）
+### Step 1: Install Prebuilt `graft-agent` (`v1.13.1`, Zero Runtime Dependencies)
 
-也可从 [GitHub Releases `v1.13.1`](https://github.com/dervgen/graft-client/releases/tag/v1.13.1) 下载，或源码编译 `CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent`（需 Go `1.27.4+`）。
+You can also download from [GitHub Releases `v1.13.1`](https://github.com/dervgen/graft-client/releases/tag/v1.13.1), or build from source with `CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent` (requires Go `1.27.4+`).
 
-- **macOS (`bash`)**：
+- **macOS (`bash`)**:
   ```bash
   ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
   PKG="graft-agent-1.13.1-darwin-${ARCH}.tar.gz"
@@ -127,7 +125,7 @@ flowchart LR
   install -d ~/.local/bin && install -m 0755 ./graft-agent ~/.local/bin/graft-agent
   graft-agent version && graft-agent doctor
   ```
-- **Linux (`bash`)**：
+- **Linux (`bash`)**:
   ```bash
   ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
   PKG="graft-agent-1.13.1-linux-${ARCH}.tar.gz"
@@ -137,7 +135,7 @@ flowchart LR
   tar -xzf "${PKG}" && sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
   graft-agent version && graft-agent doctor
   ```
-- **Windows (`pwsh`)**：
+- **Windows (`pwsh`)**:
   ```powershell
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
   $pkg  = "graft-agent-1.13.1-windows-$arch.zip"
@@ -152,45 +150,45 @@ flowchart LR
   & (Join-Path $dst "graft-agent.exe") version; & (Join-Path $dst "graft-agent.exe") doctor
   ```
 
-### Step 2：配置目录、配对并常驻后台
+### Step 2: Configure Roots, Pair & Run as a Background Service
 
 ```bash
 graft-agent config set --add-allowed-root /path/to/your/workspaces --max-mode write
 graft-agent login --console https://graft.somlab.top --name my-dev-box --open
-# 前台调试运行：graft-agent run
-# 或安装为用户级后台服务（Linux 无头机先执行 sudo loginctl enable-linger "$USER"）：
+# Foreground debug run: graft-agent run
+# Or install as a user background service (on headless Linux, run sudo loginctl enable-linger "$USER" first):
 graft-agent service install && graft-agent service status
 ```
 
-### Step 3：在 Gemini Web 完成三件套配置
+### Step 3: Complete the Gemini Web Trio & Switch to Task Mode (Recommended)
 
-1. **Connected Apps → Custom MCP**：添加 `https://graft.somlab.top/mcp/dev/v1`（`Streamable HTTP` + `OAuth 2.1`）并完成授权。
-2. **Customize → Skills**：从控制台下载并上传 `graft-dev-skill.zip`。
-3. **Settings → Saved Info**：粘贴上方第 2 节中的全局引导语，在任意对话输入 `/graft` 即可开始。
+1. **Connected Apps -> Custom MCP**: Add `https://graft.somlab.top/mcp/dev/v1` (`Streamable HTTP` + `OAuth 2.1`) and approve OAuth consent.
+2. **Customize -> Skills**: Download `graft-dev-skill.zip` from the console and upload it.
+3. **Settings -> Saved Info**: Paste the global instruction from Section 2.
+4. **Use Task Mode**: Select **Task** above the Gemini Web prompt box (no Chrome extension needed), then type `@graft` or `/graft` to begin.
 
 ---
 
-## 4. 常用命令与可选组件速查
+## 4. Common Commands & Optional Components Reference
 
-| 场景 | 命令 / 入口 |
+| Use Case | Command / Entry Point |
 |---|---|
-| 诊断与排错 | `graft-agent doctor` · `graft-agent status --verify` · `graft-agent netcheck` · `graft-agent bugreport` |
-| 本地审计与日志 | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` |
-| 凭证轮换与升级 | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
-| **本地 Action 与 Playbook（RFC-0030）** | MCP `list_actions` / `run_action` 发现与执行本机扩展、`orchestrated` 编排和 SHA-256 信任钉住的仓库脚本；本机 CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` 管理信任与校验 |
-| **23 项开源 MCP 预设**（可选，默认全关） | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>`（详见 [docs/plugins.md](docs/plugins.md)） |
-| **Chrome MV3 侧边栏**（可选） | `chrome://extensions` 加载 `extensions/graft-web-plugin`（四档确认 + 防休眠，零 RPC 拦截，详见 [README](extensions/graft-web-plugin/README.md)） |
-| **Electron 桌面端**（可选） | `cd desktop && pnpm install --frozen-lockfile && pnpm run check && pnpm run build`，随后 `graft-agent ui` |
-| 开发者全量校验 | `just check` · `just check-all`（含桌面端、Chrome 扩展与 Playwright 插件测试） |
+| Diagnostics & Troubleshooting | `graft-agent doctor` · `graft-agent status --verify` · `graft-agent netcheck` · `graft-agent bugreport` |
+| Local Audit & Logs | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` |
+| Credential Rotation & Updates | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
+| **Local Actions & Playbooks (RFC-0030)** | MCP `list_actions` / `run_action` to discover and run host extensions, `orchestrated` playbooks, and SHA-256 trust-pinned repo scripts; local CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` |
+| **23 open-source MCP presets** (optional, all off by default) | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>` (see [docs/plugins.md](docs/plugins.md)) |
+| **Electron Desktop UI** (optional) | `cd desktop && pnpm install --frozen-lockfile && pnpm run check && pnpm run build`, then `graft-agent ui` |
+| Full Developer Verification | `just check` · `just check-all` (includes Desktop and Playwright plugin tests) |
 
 ---
 
-## 5. 文档导航、赞助与许可
+## 5. Documentation, Sponsorship & License
 
-- [PLAYBOOK.md](PLAYBOOK.md) — 零外部服务器隔离演示（`demo_mock_console.go`）与排错手册
-- [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md) — Antigravity 官方安装与验证 Skill
-- [AGENTS.md](AGENTS.md) — 仓库架构、安全红线与 AI Agent 开发规范
-- [docs/plugins.md](docs/plugins.md) — 23 项 MCP 插件预设与内置 `gdrive`/`gcp`/`colab`/`playwright` 及 `stitch` 插件指南
-- [在线最佳实践](https://graft.somlab.top/best-practices.html) — 环境要求、`agent.json` 模板、双重保障与错误码速查
-- **支持与赞助**：爱发电 <https://afdian.com/a/graft> · 问题反馈：[Issues](https://github.com/dervgen/graft-client/issues) / [Discussions](https://github.com/dervgen/graft-client/discussions)
-- **许可证**：Apache-2.0 — 见 [LICENSE](LICENSE)
+- [PLAYBOOK.md](PLAYBOOK.md) — Zero-server isolated local demo (`demo_mock_console.go`) and troubleshooting guide
+- [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md) — Official Antigravity install and verification Skill
+- [AGENTS.md](AGENTS.md) — Repository architecture, security boundaries, and AI agent guidelines
+- [docs/plugins.md](docs/plugins.md) — 23 MCP plugin presets and bundled `gdrive`/`gcp`/`colab`/`playwright` + `stitch` plugin guide
+- [Online Best Practices](https://graft.somlab.top/best-practices.html) — Environment requirements, `agent.json` templates, dual safeguards, and error code reference
+- **Support & Sponsorship**: Afdian <https://afdian.com/a/graft> · Feedback: [Issues](https://github.com/dervgen/graft-client/issues) / [Discussions](https://github.com/dervgen/graft-client/discussions)
+- **License**: Apache-2.0 — see [LICENSE](LICENSE)
