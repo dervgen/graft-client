@@ -312,6 +312,13 @@ func cmdPluginAdd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if found && strings.EqualFold(preset.ID, "playwright") && len(extraArgs) == 0 {
+		entryPath, mErr := agent.MaterializeBundledPlaywright(cfg.DataDir)
+		if mErr != nil {
+			return mErr
+		}
+		pcfg.Args = []string{entryPath}
+	}
 	if cfg.Plugins == nil {
 		cfg.Plugins = make(map[string]agent.PluginConfig)
 	}
@@ -559,6 +566,17 @@ func diagnosePluginWithDataDir(id string, pcfg agent.PluginConfig, dataDir strin
 			if strings.Contains(a, "<path-to-") {
 				entry.OK = false
 				entry.Issues = append(entry.Issues, fmt.Sprintf("placeholder arg %q must be replaced with real path", a))
+			}
+		}
+		if strings.EqualFold(id, "playwright") {
+			pr := agent.ProbePlaywrightReadiness(dataDir, pcfg)
+			if !pr.EntryExists {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("entrypoint %q is not materialized yet (re-add or start playwright plugin to materialize)", pr.EntryPath))
+			}
+			if !pr.PackageInstalled {
+				entry.OK = false
+				entry.Issues = append(entry.Issues, fmt.Sprintf("playwright package is not installed; run `%s`", pr.InstallCommand))
 			}
 		}
 	}

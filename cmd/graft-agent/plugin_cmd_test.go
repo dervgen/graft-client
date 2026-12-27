@@ -214,3 +214,49 @@ func TestPluginOAuthCLIStatusDoctorAndLogoutNoTokenLeak(t *testing.T) {
 		t.Fatalf("expected doctor to fail after logout, got %+v", docAfterLogout)
 	}
 }
+
+func TestPluginAddAndDoctorStitchAndBundledPlaywright(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "agent.json")
+	dataDir := filepath.Join(tmp, "data")
+
+	cfg := agent.DefaultConfig()
+	cfg.DataDir = dataDir
+	if err := agent.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	if err := cmdPluginAdd([]string{"stitch", "--config", cfgPath}); err != nil {
+		t.Fatalf("cmdPluginAdd(stitch): %v", err)
+	}
+	if err := cmdPluginAdd([]string{"playwright", "--config", cfgPath}); err != nil {
+		t.Fatalf("cmdPluginAdd(playwright): %v", err)
+	}
+
+	loaded, err := agent.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	// Stitch doctor checks STITCH_API_KEY without leaking secret value.
+	t.Setenv("STITCH_API_KEY", "")
+	stitchMiss := diagnosePluginWithDataDir("stitch", loaded.Plugins["stitch"], dataDir)
+	if stitchMiss.OK || !strings.Contains(strings.Join(stitchMiss.Issues, "\n"), "STITCH_API_KEY") {
+		t.Fatalf("expected stitch doctor to flag missing STITCH_API_KEY, got %+v", stitchMiss)
+	}
+	t.Setenv("STITCH_API_KEY", "stitch_test_val_1234567890")
+	stitchOK := diagnosePluginWithDataDir("stitch", loaded.Plugins["stitch"], dataDir)
+	if !stitchOK.OK || len(stitchOK.Issues) != 0 {
+		t.Fatalf("expected stitch doctor OK when STITCH_API_KEY set, got %+v", stitchOK)
+	}
+
+	// Playwright add materialized server.mjs under dataDir and doctor flags missing npm package with exact path.
+	wantEntry := filepath.Join(dataDir, "plugins", "playwright", "server.mjs")
+	if len(loaded.Plugins["playwright"].Args) != 1 || loaded.Plugins["playwright"].Args[0] != wantEntry {
+		t.Fatalf("expected playwright args=[%s], got %+v", wantEntry, loaded.Plugins["playwright"].Args)
+	}
+	pwMiss := diagnosePluginWithDataDir("playwright", loaded.Plugins["playwright"], dataDir)
+	if pwMiss.OK || !strings.Contains(strings.Join(pwMiss.Issues, "\n"), "npm install playwright") {
+		t.Fatalf("expected playwright doctor to report npm install hint, got %+v", pwMiss)
+	}
+}

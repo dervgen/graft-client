@@ -4,10 +4,11 @@ Standalone optional MCP stdio plugin for `graft-agent`, keeping the core Go `gra
 
 ## Capabilities
 
-- `navigate` — allowlisted HTTP(S) origins only (`localhost` / `127.0.0.1` by default)
+- `navigate` — allowlisted HTTP(S) origins only (`localhost` / `127.0.0.1` / `[::1]` by default; supports optional `viewport` / `device` presets)
+- `resize` — in-place viewport switching (`desktop` `1440x900`, `tablet` `768x1024`, `mobile` `390x844`, or explicit `320..3840 × 320..2160`) without reloading DOM state
 - `snapshot` — compact ARIA accessibility tree (preferred over screenshots to save tokens)
 - `interact` — `click` / `fill` / `select` / `press` (supports `credential_ref` env var injection so passwords stay out of LLM prompts)
-- `screenshot` — isolated page or selector capture capped at `max_image_bytes` (default `1.5 MiB`, hard ceiling `2 MiB`)
+- `screenshot` — isolated page or selector capture (with optional in-place `viewport` / `device` resize) capped at `max_image_bytes` (default `1.5 MiB`, hard ceiling `2 MiB`)
 - `console` — redacted console errors
 - `close` — tears down browser context and ephemeral profile
 

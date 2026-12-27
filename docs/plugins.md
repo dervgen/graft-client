@@ -8,7 +8,7 @@
 
 核心研发工具（文件读写、构建、测试、Git/PR）面向本地隔离工作区；而 **云存储（Google Drive）**、**云主机管控（GCP Compute）**、**外部 GPU 算力（Google Colab）** 以及 **协作平台（Notion / Linear / Jira / Obsidian）** 属于高敏感外部能力：
 
-1. **最小默认暴露面（Opt-in）**：全部 22 项预设默认未安装、默认 `enabled: false`。未显式安装并启用前，Agent 不启动任何插件子进程，也不向控制面或模型暴露任何 `ext_*` 工具。
+1. **最小默认暴露面（Opt-in）**：全部 23 项预设默认未安装、默认 `enabled: false`。未显式安装并启用前，Agent 不启动任何插件子进程，也不向控制面或模型暴露任何 `ext_*` 工具。
 2. **零外部运行时依赖的内置插件（Bundled Go Plugins）**：核心敏感云插件（`gdrive` / `gcp` / `colab`）以 `graft-agent plugin-serve <id>` 内置零 CGO Go stdio MCP 服务交付，无需安装 Node/Python 包装器，直接复用本机既有 `rclone`、`gcloud`、`colab` CLI 与 `graft-client` 本地加密 Vault。
 3. **仅在 `/mcp/v1` 开放生命周期管理**：插件目录检索（`catalog`）、状态查询（`list`）、安装（`install`）、启用（`enable`）、禁用（`disable`）与卸载（`uninstall`）由 `/mcp/v1` 专属工具 `plugin_manage` 闭环承载，支持零重启热启停与即时心跳推送 `notifications/tools/list_changed`。
 
@@ -73,12 +73,20 @@ sequenceDiagram
   - `colab_run_task`（Tier B）：在租约内执行白名单命令，采用 `4 MiB` **保留尾部**的 `tailBuffer` 防止超长日志丢弃末尾 `GRAFT_EXIT_CODE_<runID>` 哨兵。
   - `colab_release`（Tier B）：按归属精准释放租约，绝不误停浏览器个人会话。
 
-### 3.4 精选目录总览（22 项预设）
+### 3.4 UI 设计与浏览器视觉验收（`stitch` + `playwright`）
+- **`stitch`（Google Stitch 官方远程 MCP）**：
+  - **传输与鉴权**：零依赖 `streamable_http` 连接 `https://stitch.googleapis.com/mcp`，通过 `secret_header_env` 读取宿主机 `STITCH_API_KEY` 注入 `X-Goog-Api-Key`（密钥仅留宿主机内存并自动注册 `Redactor` 脱敏，`*delete*`/`*remove*` 强制锁定 Tier C；`401`/`403` 自动上报 `DependencyTracker` `plugin:stitch`）。
+  - **令牌转译边界**：从 Stitch 获取的设计与 HTML 落地业务仓库前，必须遵守 `graft-common/design-tokens/STANDARDS.md`（`UI-01..UI-08`），剥离裸 `#hex`、内联 `style` 与外链字体，统一消费仓库语义令牌。
+- **`playwright`（内置隔离浏览器验收插件）**：
+  - **独立二进制自动物化**：`plugins/playwright/{server.mjs,policy.mjs,package.json}` 通过 `plugins/playwright/embed.go` 内嵌至二进制；安装或启动时按 SHA-256 幂等原子释放至 `<DataDir>/plugins/playwright/`（`0700`/`0600`，保留已有 `node_modules/`），可通过 `graft-agent plugin doctor playwright` 或 `/mcp/v1` `plugin_manage(action="list")` 查看本机 `node` 与 `playwright` 包就绪诊断。
+  - **免刷新视口与域名白名单**：`navigate`、`resize`、`screenshot` 均支持 `device`（`desktop` `1440x900` / `tablet` `768x1024` / `mobile` `390x844`）或显式 `viewport` 免刷新切换视口；默认 `DEFAULT_ALLOWED_ORIGINS` 仅放行本机回环（`http://127.0.0.1:*`、`http://localhost:*`、`http://[::1]:*`），如需验收非回环预发域名，可在 `agent.json` 的 `plugins.playwright.config.allowed_origins` 显式添加（`gemini.google.com` 与云元数据地址永久禁止）。
+
+### 3.5 精选目录总览（23 项预设）
 - **内置 Bundled（4 项）**：`gdrive`、`gcp`、`colab`、`playwright`
 - **协作与知识（4 项）**：`notion`、`linear`、`jira`、`obsidian`
 - **浏览器与文档（2 项）**：`chrome-devtools`、`context7`
 - **数据库（2 项）**：`postgres`、`sqlite`
-- **3D / 游戏引擎 / 设计 / AIGC（10 项）**：`forgekit`、`blender`、`unity`、`unreal`、`godot`、`houdini`、`figma`、`comfyui`、`meshy`、`tripo`
+- **3D / 游戏引擎 / 设计 / AIGC（11 项）**：`forgekit`、`blender`、`unity`、`unreal`、`godot`、`houdini`、`figma`、`stitch`、`comfyui`、`meshy`、`tripo`
 
 > 完整定义位于 `plugins/catalog.json`（与 `internal/agent/plugin_catalog.json` 保持字节一致，由 `scripts/check-ssot-sync.sh` 和 `TestPluginCatalogSyncAndPresets` 强制校验）。
 

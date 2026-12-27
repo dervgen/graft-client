@@ -6,8 +6,9 @@ import dns from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import path from "node:path";
 import readline from "node:readline";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   DEFAULT_MAX_IMAGE_BYTES,
   checkImageBudget,
@@ -17,16 +18,46 @@ import {
   validateTargetURL,
 } from "./policy.mjs";
 
+const VIEWPORT_SCHEMA_PROPS = {
+  viewport: {
+    type: "object",
+    properties: {
+      width: { type: "integer", minimum: 320, maximum: 3840 },
+      height: { type: "integer", minimum: 320, maximum: 2160 },
+    },
+    required: ["width", "height"],
+  },
+  device: {
+    type: "string",
+    enum: ["desktop", "tablet", "mobile"],
+    description: "Optional viewport preset: desktop (1440x900), tablet (768x1024), or mobile (390x844).",
+  },
+};
+
 export const TOOL_SPECS = [
   {
     name: "navigate",
-    description: "Navigate isolated browser context to an allowlisted origin (gemini.google.com and cloud metadata are permanently blocked).",
+    description: "Navigate isolated browser context to an allowlisted origin with optional viewport/device sizing (gemini.google.com and cloud metadata are permanently blocked).",
     riskTier: "A",
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       type: "object",
-      properties: { url: { type: "string" }, wait_until: { type: "string", enum: ["load", "domcontentloaded", "networkidle"] } },
+      properties: {
+        url: { type: "string" },
+        wait_until: { type: "string", enum: ["load", "domcontentloaded", "networkidle"] },
+        ...VIEWPORT_SCHEMA_PROPS,
+      },
       required: ["url"],
+    },
+  },
+  {
+    name: "resize",
+    description: "Resize the active isolated page viewport in place without reloading DOM state (supports desktop/tablet/mobile presets or explicit 320..3840 x 320..2160 dimensions).",
+    riskTier: "A",
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    inputSchema: {
+      type: "object",
+      properties: { ...VIEWPORT_SCHEMA_PROPS },
     },
   },
   {
@@ -54,7 +85,7 @@ export const TOOL_SPECS = [
   },
   {
     name: "screenshot",
-    description: "Capture JPEG/PNG screenshot of the isolated page or selector, enforced under max_image_bytes (default 1.5 MiB, hard max 2 MiB).",
+    description: "Capture JPEG/PNG screenshot of the isolated page or selector (optionally switching viewport/device in place first), enforced under max_image_bytes (default 1.5 MiB, hard max 2 MiB).",
     riskTier: "A",
     annotations: { readOnlyHint: true, destructiveHint: false },
     inputSchema: {
@@ -63,6 +94,7 @@ export const TOOL_SPECS = [
         selector: { type: "string" },
         full_page: { type: "boolean" },
         type: { type: "string", enum: ["jpeg", "png"] },
+        ...VIEWPORT_SCHEMA_PROPS,
       },
     },
   },
@@ -86,6 +118,53 @@ const DEFAULT_ACTION_TIMEOUT_MS = 30000;
 const MAX_CONSOLE_ERRORS = 200;
 const MAX_SNAPSHOT_BYTES = 512 * 1024;
 const MAX_PINNED_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const VIEWPORT_MIN_WIDTH = 320;
+export const VIEWPORT_MAX_WIDTH = 3840;
+export const VIEWPORT_MIN_HEIGHT = 320;
+export const VIEWPORT_MAX_HEIGHT = 2160;
+export const DEVICE_VIEWPORTS = Object.freeze({
+  desktop: Object.freeze({ width: 1440, height: 900 }),
+  tablet: Object.freeze({ width: 768, height: 1024 }),
+  mobile: Object.freeze({ width: 390, height: 844 }),
+});
+
+export function resolveViewportSpec(args = {}) {
+  const hasDevice = args.device !== undefined && args.device !== null && args.device !== "";
+  const hasViewport = args.viewport !== undefined && args.viewport !== null;
+  if (!hasDevice && !hasViewport) {
+    return { ok: true, viewport: null };
+  }
+  let resolved = null;
+  if (hasDevice) {
+    const key = String(args.device).trim().toLowerCase();
+    const preset = Object.hasOwn(DEVICE_VIEWPORTS, key) ? DEVICE_VIEWPORTS[key] : null;
+    if (!preset) {
+      return { ok: false, reason: "unsupported device preset (expected desktop, tablet, or mobile)" };
+    }
+    resolved = { width: preset.width, height: preset.height };
+  }
+  if (hasViewport) {
+    if (typeof args.viewport !== "object" || Array.isArray(args.viewport)) {
+      return { ok: false, reason: "viewport must be an object with integer width and height" };
+    }
+    const { width, height } = args.viewport;
+    if (
+      !Number.isInteger(width) ||
+      !Number.isInteger(height) ||
+      width < VIEWPORT_MIN_WIDTH ||
+      width > VIEWPORT_MAX_WIDTH ||
+      height < VIEWPORT_MIN_HEIGHT ||
+      height > VIEWPORT_MAX_HEIGHT
+    ) {
+      return {
+        ok: false,
+        reason: `viewport width must be ${VIEWPORT_MIN_WIDTH}..${VIEWPORT_MAX_WIDTH} and height must be ${VIEWPORT_MIN_HEIGHT}..${VIEWPORT_MAX_HEIGHT}`,
+      };
+    }
+    resolved = { width, height };
+  }
+  return { ok: true, viewport: resolved };
+}
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
   "keep-alive",
@@ -283,7 +362,8 @@ export function createPlaywrightServer({
       try {
         playwrightMod = await loadPlaywright();
       } catch {
-        throw new Error("playwright package is not installed. Run `npm install playwright && npx playwright install chromium` inside plugins/playwright/.");
+        const pluginDir = path.dirname(fileURLToPath(import.meta.url));
+        throw new Error(`playwright package is not installed. Run \`npm install playwright && npx playwright install chromium\` inside ${pluginDir}.`);
       }
     }
     if (browser && !isBrowserConnected()) {
@@ -399,9 +479,17 @@ export function createPlaywrightServer({
     const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
     switch (name) {
       case "navigate": {
+        const vpCheck = resolveViewportSpec(args);
+        if (!vpCheck.ok) return errText(`invalid viewport: ${vpCheck.reason}`);
         const check = await resolveAndValidateTargetURL(args.url, policy, lookupAll);
         if (!check.ok) return errText(`navigation blocked: ${check.reason}`);
         const p = await ensureBrowser(true);
+        if (vpCheck.viewport) {
+          if (typeof p.setViewportSize !== "function") {
+            return errText("viewport resizing is unavailable on active browser page");
+          }
+          await p.setViewportSize(vpCheck.viewport);
+        }
         await p.goto(check.url, { waitUntil: args.wait_until || "domcontentloaded" });
         const finalCheck = validateTargetURL(p.url(), policy);
         if (!finalCheck.ok) {
@@ -410,7 +498,21 @@ export function createPlaywrightServer({
           } catch { /* ignore reset errors */ }
           return errText(`navigation blocked after redirect: ${finalCheck.reason}`);
         }
-        return okText(JSON.stringify({ url: redact(p.url()), title: redact(await p.title()) }));
+        const navOut = { url: redact(p.url()), title: redact(await p.title()) };
+        if (vpCheck.viewport) navOut.viewport = vpCheck.viewport;
+        return okText(JSON.stringify(navOut));
+      }
+      case "resize": {
+        const guard = ensureActivePageAllowed();
+        if (guard) return guard;
+        const vpCheck = resolveViewportSpec(args);
+        if (!vpCheck.ok) return errText(`invalid viewport: ${vpCheck.reason}`);
+        if (!vpCheck.viewport) return errText("invalid viewport: specify viewport {width, height} or device (desktop, tablet, mobile)");
+        if (typeof page.setViewportSize !== "function") {
+          return errText("viewport resizing is unavailable on active browser page");
+        }
+        await page.setViewportSize(vpCheck.viewport);
+        return okText(JSON.stringify({ viewport: vpCheck.viewport }));
       }
       case "snapshot": {
         const guard = ensureActivePageAllowed();
@@ -444,6 +546,14 @@ export function createPlaywrightServer({
       case "screenshot": {
         const guard = ensureActivePageAllowed();
         if (guard) return guard;
+        const vpCheck = resolveViewportSpec(args);
+        if (!vpCheck.ok) return errText(`invalid viewport: ${vpCheck.reason}`);
+        if (vpCheck.viewport) {
+          if (typeof page.setViewportSize !== "function") {
+            return errText("viewport resizing is unavailable on active browser page");
+          }
+          await page.setViewportSize(vpCheck.viewport);
+        }
         const imgType = args.type === "png" ? "png" : "jpeg";
         const opts = { type: imgType, fullPage: Boolean(args.full_page) };
         if (imgType === "jpeg") opts.quality = 80;

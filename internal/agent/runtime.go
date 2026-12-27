@@ -229,6 +229,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 
 	pluginHost := NewPluginHost(redactor)
+	pluginHost.SetDataDir(cfg.DataDir)
 	if oauthStore, oaErr := NewPluginOAuthStore(cfg.DataDir, redactor); oaErr != nil {
 		logger.Warn("failed to initialize plugin OAuth store", "error", oaErr)
 	} else {

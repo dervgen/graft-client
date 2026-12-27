@@ -460,7 +460,15 @@ func (c *pluginHTTPClient) doPost(ctx context.Context, payload []byte) (*http.Re
 			return nil, fmt.Errorf("plugin_http: %w (HTTP 401 after refresh); run 'graft-agent plugin login %s' on your agent machine to re-authenticate", ErrPluginOAuthExpired, c.id)
 		}
 	}
-	if c.authMode == PluginAuthOAuth2 && c.deps != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if c.authMode != PluginAuthOAuth2 && resp.StatusCode == http.StatusUnauthorized {
+		c.recordAuthFailure(fmt.Sprintf("Upstream returned HTTP 401 for plugin %q; verify configured host secret header credentials.", c.id))
+	} else if resp.StatusCode == http.StatusForbidden && c.deps != nil {
+		c.deps.RecordFailure("plugin:"+c.id, toolspec.FailureInfo{
+			ErrorClass: toolspec.ErrClassPermissionDenied,
+			Hint:       fmt.Sprintf("Upstream returned HTTP 403 for plugin %q; verify API access and credentials.", c.id),
+		})
+	}
+	if c.deps != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		c.deps.RecordSuccess("plugin:" + c.id)
 	}
 	return resp, nil

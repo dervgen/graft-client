@@ -223,6 +223,18 @@ func (m *PluginLifecycleManager) handleCatalog(args map[string]any) protocol.Cal
 		if len(p.SecretEnv) > 0 {
 			entry["secret_env_keys"] = slices.Sorted(maps.Keys(p.SecretEnv))
 		}
+		if len(p.SecretHeaderEnv) > 0 {
+			hdrEnvKeys := make([]string, 0, len(p.SecretHeaderEnv))
+			for _, hostKey := range p.SecretHeaderEnv {
+				if hk := strings.TrimSpace(hostKey); hk != "" && !slices.Contains(hdrEnvKeys, hk) {
+					hdrEnvKeys = append(hdrEnvKeys, hk)
+				}
+			}
+			slices.Sort(hdrEnvKeys)
+			if len(hdrEnvKeys) > 0 {
+				entry["secret_header_env_keys"] = hdrEnvKeys
+			}
+		}
 		if p.AuthMode != "" {
 			entry["auth_mode"] = p.AuthMode
 		}
@@ -280,6 +292,9 @@ func (m *PluginLifecycleManager) handleList() protocol.CallResult {
 			item["category"] = p.Category
 			item["verified_level"] = p.VerifiedLevel
 			item["install_hint"] = p.InstallHint
+		}
+		if lid == playwrightPluginID {
+			item["readiness"] = ProbePlaywrightReadiness(cfg.DataDir, pcfg)
 		}
 		plugins = append(plugins, item)
 	}
@@ -398,6 +413,17 @@ func (m *PluginLifecycleManager) handleInstall(ctx context.Context, args map[str
 			alreadyInstalled = true
 			return
 		}
+		if id == playwrightPluginID && preset.VerifiedLevel == "bundled" {
+			entryPath, mErr := MaterializeBundledPlaywright(cfg.DataDir)
+			if mErr != nil {
+				saveErr = mErr
+				return
+			}
+			pcfg.Args = []string{entryPath}
+			if m.PluginHost != nil {
+				m.PluginHost.SetDataDir(cfg.DataDir)
+			}
+		}
 		cfg.Plugins[id] = pcfg
 		if vErr := ValidateConfig(cfg); vErr != nil {
 			saveErr = vErr
@@ -450,6 +476,9 @@ func (m *PluginLifecycleManager) handleInstall(ctx context.Context, args map[str
 	}
 	if startErrMsg != "" {
 		resp["start_error"] = startErrMsg
+	}
+	if id == playwrightPluginID {
+		resp["readiness"] = ProbePlaywrightReadiness(updatedCfg.DataDir, pcfg)
 	}
 	return pluginManageJSON(resp, "install", false, "")
 }
@@ -514,6 +543,7 @@ func (m *PluginLifecycleManager) handleToggle(ctx context.Context, args map[stri
 	var startErrMsg string
 	var exposedTools []string
 	if m.PluginHost != nil {
+		m.PluginHost.SetDataDir(updatedCfg.DataDir)
 		if enable {
 			m.PluginHost.Stop(id)
 			descs, sErr := m.PluginHost.Start(ctx, id, pcfg)

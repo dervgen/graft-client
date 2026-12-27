@@ -7,7 +7,7 @@
       "category": "browser",
       "verified_level": "bundled",
       "transport": "stdio",
-      "description": "Bundled isolated Playwright plugin with ARIA snapshots, <=2 MiB screenshots, credential_ref injection, and permanent Gemini/metadata blocklist.",
+      "description": "Bundled isolated Playwright plugin with ARIA snapshots, desktop/mobile viewport switching, <=2 MiB screenshots, credential_ref injection, and permanent Gemini/metadata blocklist.",
       "upstream_url": "https://github.com/dervgen/graft-client/tree/main/plugins/playwright",
       "license": "Apache-2.0",
       "default_max_tier": "B",
@@ -15,10 +15,7 @@
       "max_tools": 16,
       "command_candidates": ["node.exe", "node"],
       "args_template": ["plugins/playwright/server.mjs"],
-      "tool_tier_overrides": {
-        "auth_open": "C"
-      },
-      "install_hint": "cd plugins/playwright && npm install playwright && npx playwright install chromium"
+      "install_hint": "Bundled scripts auto-materialize into <DataDir>/plugins/playwright on install/start; install Node.js and run `cd <DataDir>/plugins/playwright && npm install playwright && npx playwright install chromium` on the agent host."
     },
     {
       "id": "chrome-devtools",
@@ -317,6 +314,30 @@
         "FIGMA_API_KEY": "FIGMA_API_KEY"
       },
       "install_hint": "Install figma-developer-mcp locally and pass dist/bin.js via --arg (avoid npx.cmd shim on Windows). Export FIGMA_API_KEY (read-only file_content:read PAT) on the agent host; never commit it into agent.json. Note: official remote https://mcp.figma.com/mcp uses interactive OAuth."
+    },
+    {
+      "id": "stitch",
+      "name": "Google Stitch MCP (https://stitch.googleapis.com/mcp)",
+      "category": "design",
+      "verified_level": "preset",
+      "transport": "streamable_http",
+      "description": "Connect to Google Stitch remote MCP over Streamable HTTP to list/create projects, generate or edit UI screens and variants, and sync DESIGN.md design systems.",
+      "upstream_url": "https://stitch.withgoogle.com/docs/mcp/setup",
+      "license": "Proprietary",
+      "default_max_tier": "B",
+      "timeout_seconds": 90,
+      "max_tools": 16,
+      "default_url": "https://stitch.googleapis.com/mcp",
+      "allowed_origins": ["https://stitch.googleapis.com"],
+      "secret_header_env": {
+        "X-Goog-Api-Key": "STITCH_API_KEY"
+      },
+      "recommended_include": ["*list_*", "*get_*", "*fetch_*", "*extract_*", "*create_*", "*generate_*", "*edit_*", "*update_*", "*apply_*", "*upload_*", "*download_*"],
+      "tool_tier_overrides": {
+        "*delete*": "C",
+        "*remove*": "C"
+      },
+      "install_hint": "Create an API key in Stitch Settings (https://stitch.withgoogle.com) and export STITCH_API_KEY on the agent host (never commit it into agent.json). Then enable via `graft-agent plugin add stitch --enable` or `/mcp/v1` `plugin_manage`."
     },
     {
       "id": "meshy",
