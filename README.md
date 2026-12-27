@@ -11,22 +11,21 @@
 
 ```mermaid
 flowchart LR
-  Web["Gemini Web\n(gemini.google.com)\nCustom MCP + graft-dev Skill + Saved Info"]
+  Web["Gemini Web — Task Mode (Recommended)\n(gemini.google.com)\nCustom MCP + graft-dev Skill + Saved Info"]
   Console["graft-console\n(graft.somlab.top)\nOAuth 2.1 · Control Plane · Zero Source Storage"]
   subgraph Local["Developer Machine (Source · Secrets · SQLite Audit DB 100% Local)"]
     Agent["graft-agent (CLI, Required)\nSingle Zero-CGO Binary · Outbound-Only HTTPS"]
     Rules["~/.graft-agent/AGENTS.md\nRepo AGENTS.md / .agents/rules\n(First-Hop & Path Deduplicated Injection)"]
     Opt["Optional Components\ndesktop/ Electron UI · 23 MCP Plugins"]
   end
-  Ext["Optional Chrome MV3 Side Panel\nextensions/graft-web-plugin\n(Zero RPC Hooks · 4-Tier Confirmation)"]
 
   Web -- "Streamable HTTP (/mcp/dev/v1)" --> Console
   Agent -- "Outbound-Only HTTPS (SSE + POST)" --> Console
   Agent --> Rules
   Agent -. "On-Demand Spawn" .-> Opt
-  Ext -. "Local Dialog Assistant" .-> Web
 ```
 
+- **Recommended Usage — Gemini Web Task Mode (Zero Browser Extension Needed)**: Switch Gemini Web to **Task mode** (instead of Chat mode) when running Graft workflows. Task mode natively drives multi-step MCP execution, progress tracking, and tool chaining without needing any Chrome extension.
 - **Local-First Security**: `agent.json`, `agent.token`, `git-hosts.enc` (AES-256-GCM), SSH private keys, source code, and `logs/agent.db` (SQLite WAL) remain strictly on your local machine and are never uploaded to the control plane.
 - **Antigravity-Grade Automatic Context (Dual Safeguard)**:
   - **System Layer**: Local `~/.graft-agent/AGENTS.md` (Windows: `%APPDATA%\graft-agent\AGENTS.md`) is hot-read without restarting; on workspace entry or file access, `graft-agent` automatically injects deduplicated `global_rules`, root and ancestor `AGENTS.md`/`GEMINI.md`/`CLAUDE.md`, `always_on`/`glob` `.agents/rules/*.md`, `dir_guidance`, and the `.agents/skills` index.
@@ -54,7 +53,7 @@ Target configuration:
 - MCP Endpoint: https://graft.somlab.top/mcp/dev/v1
 - Allowed Root: <workspace-root, e.g. H:\dev or ~/dev>
 - Machine Name: <machine-name, e.g. my-dev-box>
-- Optional Components: enable as checked [ ] Chrome Side Panel Extension  [ ] Electron Desktop UI
+- Optional Components: enable as checked [ ] Electron Desktop UI
 
 Follow these 5 phases strictly. Pause and ask me to act whenever login, OAuth consent, or CAPTCHA appears. Never auto-fill passwords, read cookies, or echo any token/secret:
 
@@ -84,13 +83,12 @@ Follow these 5 phases strictly. Pause and ask me to act whenever login, OAuth co
    - (C) Configure Saved Info (global auto-load AGENTS.md safeguard): go to Settings -> Saved Info (Instructions for Gemini), add the following global instruction and save:
      "When using any graft MCP repository or local workspace: 1) Immediately honor auto-injected global_rules, rule_hints (AGENTS.md/GEMINI.md/CLAUDE.md/.agents/rules), and dir_guidance without crossing security boundaries; 2) Call workspace_context if excerpts are truncated or full toolchain/notes are needed, and read_file matching SKILL.md entries from skills_index; 3) Before multi-file edits, refactors, or deletions, output a concise Plan for approval and include Agent: <name> (<id>) · Worktree: <ws> (<branch>) at the top of plans, summaries, and PR bodies; 4) Never guess unread files or test outcomes; re-run checks and call github_submit_pr(preflight_only=true) before opening a PR."
 
-[Phase 4 (Optional): Chrome Side Panel Extension & Electron Desktop]
-9. If I checked Chrome Side Panel Extension: run `node --test extensions/graft-web-plugin/test/*.test.mjs && node extensions/graft-web-plugin/test/validate.mjs`, guide me to load `extensions/graft-web-plugin` at `chrome://extensions`, and reload Gemini tabs.
-10. If I checked Electron Desktop UI: in `desktop/`, run `pnpm install --frozen-lockfile && pnpm run check && pnpm run build`, and verify `graft-agent doctor` reports `electron_ui=ready`.
+[Phase 4 (Optional): Electron Desktop UI]
+9. If I checked Electron Desktop UI: in `desktop/`, run `pnpm install --frozen-lockfile && pnpm run check && pnpm run build`, and verify `graft-agent doctor` reports `electron_ui=ready`.
 
-[Phase 5: End-to-End Smoke Check & Delivery Report]
-11. Start a new Gemini Web chat, send `/graft` to verify `list_workspaces` runs and shows my local agent and workspaces; read any repository file to confirm `global_rules` / `rule_hints` auto-injection works.
-12. Output a structured verification checklist: local `graft-agent` path and version, online status, loaded `global_rules` byte count, Gemini Web trio status (MCP / Skill / Saved Info), and the cleanup command for the temp download directory.
+[Phase 5: End-to-End Smoke Check in Gemini Web Task Mode & Delivery Report]
+10. In Gemini Web, switch to **Task mode** (recommended; zero Chrome extension needed), send `/graft` to verify `list_workspaces` runs and shows my local agent and workspaces; read any repository file to confirm `global_rules` / `rule_hints` auto-injection works.
+11. Output a structured verification checklist: local `graft-agent` path and version, online status, loaded `global_rules` byte count, Gemini Web trio status (MCP / Skill / Saved Info + Task Mode), and the cleanup command for the temp download directory.
 ```
 
 ### Companion Template: Local Global Rules (`~/.graft-agent/AGENTS.md` / `%APPDATA%\graft-agent\AGENTS.md`)
@@ -162,11 +160,12 @@ graft-agent login --console https://graft.somlab.top --name my-dev-box --open
 graft-agent service install && graft-agent service status
 ```
 
-### Step 3: Complete the Gemini Web Trio
+### Step 3: Complete the Gemini Web Trio & Switch to Task Mode (Recommended)
 
 1. **Connected Apps -> Custom MCP**: Add `https://graft.somlab.top/mcp/dev/v1` (`Streamable HTTP` + `OAuth 2.1`) and approve OAuth consent.
 2. **Customize -> Skills**: Download `graft-dev-skill.zip` from the console and upload it.
-3. **Settings -> Saved Info**: Paste the global instruction from Section 2, then type `/graft` in any chat to begin.
+3. **Settings -> Saved Info**: Paste the global instruction from Section 2.
+4. **Use Task Mode**: Select **Task** above the Gemini Web prompt box (no Chrome extension needed), then type `@graft` or `/graft` to begin.
 
 ---
 
@@ -179,9 +178,8 @@ graft-agent service install && graft-agent service status
 | Credential Rotation & Updates | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
 | **Local Actions & Playbooks (RFC-0030)** | MCP `list_actions` / `run_action` to discover and run host extensions, `orchestrated` playbooks, and SHA-256 trust-pinned repo scripts; local CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` |
 | **23 open-source MCP presets** (optional, all off by default) | `graft-agent plugin catalog` · `graft-agent plugin add/enable/doctor <id>` (see [docs/plugins.md](docs/plugins.md)) |
-| **Chrome MV3 Side Panel** (optional) | Load `extensions/graft-web-plugin` at `chrome://extensions` (4-tier confirmation + keepalive, zero RPC hooks; see [README](extensions/graft-web-plugin/README.md)) |
 | **Electron Desktop UI** (optional) | `cd desktop && pnpm install --frozen-lockfile && pnpm run check && pnpm run build`, then `graft-agent ui` |
-| Full Developer Verification | `just check` · `just check-all` (includes Desktop, Chrome extension, and Playwright plugin tests) |
+| Full Developer Verification | `just check` · `just check-all` (includes Desktop and Playwright plugin tests) |
 
 ---
 

@@ -37,13 +37,11 @@ flowchart LR
     UIAPI["graft-agent ui-api\n127.0.0.1:0 + stdin Bearer"]
     Electron["desktop/ Electron UI (Optional)\nZero-Tecton · CSP connect-src 'none'"]
   end
-  Plugin["graft-web-plugin (Optional)\nChrome MV3 Side Panel"]
 
   CLI -- "Outbound-Only HTTPS\nSSE + POST" --> Console
   CLI -- "Read/Write + Redact" --> Files
   UIAPI -- "Read/Write + Redact" --> Files
   Electron -- "Electron IPC\nLoopback Bearer" --> UIAPI
-  Plugin -. "Local-Only Side Panel\nZero RPC / No Direct Console" .-> Electron
 ```
 
 ---
@@ -54,7 +52,8 @@ flowchart LR
 |---|---|---|---|
 | **`graft-agent` CLI** | **Required** | Go `1.27.4+` (build-time); **zero runtime dependencies** | Full support for pairing, tunnel, config management, operation history, and log inspection |
 | **Electron Desktop (`desktop/`)** | Optional | Node `22+`, `pnpm` | Local visual settings + encrypted Git credentials + live **Activity & Logs** viewer |
-| **`graft-web-plugin`** | Optional | Chrome `114+` | Gemini Web side panel confirmation & monitoring extension (zero build step) |
+
+> **Recommended Gemini Web Mode**: Use **Task mode** in Gemini Web (`gemini.google.com`) for all multi-step Graft workflows — no Chrome extension is required.
 
 Optional environment check:
 
@@ -112,11 +111,6 @@ cd ..
 ```
 
 Afterwards, re-run `./bin/graft-agent doctor` (Windows: `.\bin\graft-agent.exe doctor`); you should see `electron_ui=ready (...)`.
-
-### Option C: Load Optional Chrome Side Panel Extension
-
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select `graft-client/extensions/graft-web-plugin`.
 
 ---
 
