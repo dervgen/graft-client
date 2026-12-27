@@ -1,69 +1,69 @@
-# graft-client 安装与端到端演示 Playbook（Antigravity Ready）
+# graft-client Installation & End-to-End Demo Playbook (Antigravity Ready)
 
-本手册专为 **开发者** 与 **Antigravity AI Agent** 设计，确保能够在 **Windows (`pwsh`) / macOS / Linux** 上完成：
-1. **CLI-only 独立安装与配置**（零 Node/Electron 依赖即可完整运行）
-2. **可选 Electron 桌面端构建与安全自检**（查看配置、加密凭证与本地操作记录/日志）
-3. **零外部服务器依赖的端到端本地演示**（使用内置 `scripts/demo_mock_console.go` 完成配对 → 出站隧道 → 下发工具调用 → 本地执行与脱敏 → 操作记录与日志落盘 → CLI & Electron 回读）
-4. **连接真实 `graft-server` 与双维配额套餐说明**（Free: 1 agent / 1 MCP session / 7 天 / 不限量；Starter: 2 / 2；Pro: 5 / 5；Ultra: 不限量）
+This playbook is designed for **developers** and **Antigravity AI Agents** to run cleanly across **Windows (`pwsh`) / macOS / Linux**:
+1. **Standalone CLI-only installation and configuration** (zero Node/Electron dependencies required)
+2. **Optional Electron Desktop build and security self-check** (inspect config, encrypted credentials, and local operations/logs)
+3. **Zero-external-server end-to-end local demo** (using built-in `scripts/demo_mock_console.go` for pairing -> outbound tunnel -> tool call dispatch -> local execution & redaction -> operation history & log persistence -> CLI & Electron readback)
+4. **Connecting to a real `graft-server` & dual-dimension quota plan overview** (Free: 1 agent / 7 days / unlimited calls; Starter: 2 agents; Pro: 5 agents; Ultra: unlimited)
 
 ---
 
-## 0. 给 Antigravity 的一键执行指令（直接复制粘贴）
+## 0. One-Shot Prompt for Antigravity (Copy & Paste)
 
-将下面这段提示词直接发给 Antigravity 即可自动完成安装、验证与端到端演示：
+Send the following prompt directly to Antigravity to automate installation, verification, and the local end-to-end demo:
 
 ```text
-请严格按照 graft-client/PLAYBOOK.md 完成以下安装、验证与本地端到端演示（使用隔离临时目录，不要修改我的个人 ~/.graft-agent 配置）：
-1. 检查 Go（>= 1.27.4）与可选 Node/pnpm 环境，构建 ./bin/graft-agent（Windows 为 .\bin\graft-agent.exe）。
-2. 运行 graft-agent version、graft-agent doctor 和基础测试（go test -count=1 ./internal/tools/... ./internal/agent/... && node desktop/test/check-no-tecton.mjs）。
-3. 使用临时目录作为 demo 配置与数据目录，通过 graft-agent config set 验证纯 CLI 配置能力（max_mode=read、log_level=info、payload_mode=preview）。
-4. 启动 scripts/demo_mock_console.go（127.0.0.1 回环端口、--auto-approve），执行 graft-agent login 配对并运行 graft-agent run 接收演示调用（list_workspaces 成功 + list_files 缺工作区错误演示），完成后停止后台进程。
-5. 运行 graft-agent status --json、graft-agent history --limit 20 和 graft-agent logs --lines 50 验证本地操作记录与日志已正确落盘且无明文 token 泄露。
-6. 启动一次回环 graft-agent ui-api（随机 token 经 stdin 传入），验证 GET /local/v1/status、/local/v1/operations、/local/v1/logs 返回 200 且包含本次演示记录。
-7. 如果已安装 pnpm 且我需要桌面端，继续在 desktop/ 执行 pnpm install && pnpm run check && pnpm run build，并用 GRAFT_AGENT_CONFIG 指向演示配置启动 graft-agent ui 展示 Activity & Logs 页面；否则明确报告 CLI-only 演示已全部通过。
-8. 最后输出每一步的真实执行结果与清理临时目录的命令。
+Follow graft-client/PLAYBOOK.md strictly to complete installation, verification, and the isolated local end-to-end demo (use an isolated temporary directory; do NOT modify my personal ~/.graft-agent config):
+1. Check Go (>= 1.27.4) and optional Node/pnpm, then build ./bin/graft-agent (.\bin\graft-agent.exe on Windows).
+2. Run graft-agent version, graft-agent doctor, and baseline tests (go test -count=1 ./internal/tools/... ./internal/agent/... && node desktop/test/check-no-tecton.mjs).
+3. Use a temporary directory for demo config and data, and verify pure CLI configuration via graft-agent config set (max_mode=read, log_level=info, payload_mode=preview).
+4. Start scripts/demo_mock_console.go (127.0.0.1 loopback port, --auto-approve), pair with graft-agent login, and run graft-agent run to execute the demo calls (list_workspaces success + list_files missing-workspace error), then stop background processes.
+5. Run graft-agent status --json, graft-agent history --limit 20, and graft-agent logs --lines 50 to confirm local operation history and logs are persisted with zero plaintext token leaks.
+6. Start a loopback graft-agent ui-api (passing a random token via stdin) and verify GET /local/v1/status, /local/v1/operations, and /local/v1/logs return 200 with the demo records.
+7. If pnpm is installed and I want the desktop UI, run pnpm install && pnpm run check && pnpm run build in desktop/, then launch graft-agent ui with GRAFT_AGENT_CONFIG pointing to the demo config to view Activity & Logs; otherwise report that the CLI-only demo passed in full.
+8. Report actual command outcomes for each step and provide the cleanup command for the temporary directory.
 ```
 
 ---
 
-## 1. 架构总览
+## 1. Architecture Overview
 
 ```mermaid
 flowchart LR
-  Console["graft-console\n(或 demo_mock_console.go)"]
-  subgraph Local["开发者本机 (100% 核心安全数据留存本地)"]
-    CLI["graft-agent CLI (必需，可独立运行)\nlogin / run / config / history / logs / ui"]
+  Console["graft-console\n(or demo_mock_console.go)"]
+  subgraph Local["Developer Machine (100% Core Security Data Stays Local)"]
+    CLI["graft-agent CLI (Required, Standalone)\nlogin / run / config / history / logs / ui"]
     Files[("~/.graft-agent\nagent.json · agent.token\ngit-hosts.enc\nlogs/agent.db (WAL)\nlogs/operations.jsonl (compat)\nlogs/agent.log")]
     UIAPI["graft-agent ui-api\n127.0.0.1:0 + stdin Bearer"]
-    Electron["desktop/ Electron UI (可选)\nZero-Tecton · CSP connect-src 'none'"]
+    Electron["desktop/ Electron UI (Optional)\nZero-Tecton · CSP connect-src 'none'"]
   end
-  Plugin["graft-web-plugin (可选)\nChrome MV3 Side Panel"]
+  Plugin["graft-web-plugin (Optional)\nChrome MV3 Side Panel"]
 
-  CLI -- "仅出站 HTTPS\nSSE + POST" --> Console
-  CLI -- "读写 + 脱敏" --> Files
-  UIAPI -- "读写 + 脱敏" --> Files
-  Electron -- "Electron IPC\n回环 Bearer" --> UIAPI
-  Plugin -. "纯本地 Side Panel\n零 RPC / 不直连 Console" .-> Electron
+  CLI -- "Outbound-Only HTTPS\nSSE + POST" --> Console
+  CLI -- "Read/Write + Redact" --> Files
+  UIAPI -- "Read/Write + Redact" --> Files
+  Electron -- "Electron IPC\nLoopback Bearer" --> UIAPI
+  Plugin -. "Local-Only Side Panel\nZero RPC / No Direct Console" .-> Electron
 ```
 
 ---
 
-## 2. 环境要求与组件矩阵
+## 2. Requirements & Component Matrix
 
-| 组件 | 必需？ | 依赖 | 说明 |
+| Component | Required? | Dependencies | Notes |
 |---|---|---|---|
-| **`graft-agent` CLI** | **必需** | Go `1.27.4+`（编译期）；**运行时零依赖** | 完整支持配对、隧道、配置管理、操作记录与日志查看 |
-| **Electron Desktop (`desktop/`)** | 可选 | Node `22+`、`pnpm` | 本地可视化配置 + 加密 Git 凭证 + **Activity & Logs** 实时查看 |
-| **`graft-web-plugin`** | 可选 | Chrome `114+` | Gemini Web 侧边栏确认与监控插件（零构建依赖） |
+| **`graft-agent` CLI** | **Required** | Go `1.27.4+` (build-time); **zero runtime dependencies** | Full support for pairing, tunnel, config management, operation history, and log inspection |
+| **Electron Desktop (`desktop/`)** | Optional | Node `22+`, `pnpm` | Local visual settings + encrypted Git credentials + live **Activity & Logs** viewer |
+| **`graft-web-plugin`** | Optional | Chrome `114+` | Gemini Web side panel confirmation & monitoring extension (zero build step) |
 
-可选自检命令：
+Optional environment check:
 
-- **Windows (`pwsh`)**：
+- **Windows (`pwsh`)**:
   ```powershell
   go version
   node -v; pnpm -v
   ```
-- **macOS / Linux (`bash`)**：
+- **macOS / Linux (`bash`)**:
   ```bash
   go version
   node -v; pnpm -v
@@ -71,11 +71,11 @@ flowchart LR
 
 ---
 
-## 3. 安装步骤
+## 3. Installation
 
-### 方式 A：CLI-only 独立安装（推荐最小部署）
+### Option A: Standalone CLI-Only Install (Recommended Minimal Setup)
 
-- **Windows (`pwsh`)**：
+- **Windows (`pwsh`)**:
   ```powershell
   cd graft-client
   New-Item -ItemType Directory -Force -Path .\bin | Out-Null
@@ -83,7 +83,7 @@ flowchart LR
   .\bin\graft-agent.exe version
   .\bin\graft-agent.exe doctor
   ```
-- **macOS / Linux (`bash`)**：
+- **macOS / Linux (`bash`)**:
   ```bash
   cd graft-client
   mkdir -p ./bin
@@ -92,42 +92,42 @@ flowchart LR
   ./bin/graft-agent doctor
   ```
 
-**预期输出（关键字段）**：
-- `sandbox_tier=...`（仅 Linux 且检测到 `bwrap` 时上报 `linux_bwrap`；macOS、Windows 或未装 `bwrap` 的 Linux 如实上报 `unsandboxed_trusted`）
-- `wired_bridges=7/7 (...)`（当 `git` 可用且 `git-hosts.enc` 正常时 `unwired_capabilities=none`）
-- `logs_dir=...`、`audit_db=.../agent.db`、`operations_file=.../operations.jsonl`、`log_file=.../agent.log`
-- 未装 Electron 时显示 `electron_ui=not installed (CLI-only mode fully supported)` — 这是正常状态。
+**Expected Output (Key Fields)**:
+- `sandbox_tier=...` (reports `linux_bwrap` only on Linux when `bwrap` is detected; macOS, Windows, and Linux without `bwrap` honestly report `unsandboxed_trusted`)
+- `wired_bridges=7/7 (...)` (`unwired_capabilities=none` when `git` is available and `git-hosts.enc` is healthy)
+- `logs_dir=...`, `audit_db=.../agent.db`, `operations_file=.../operations.jsonl`, `log_file=.../agent.log`
+- Without Electron installed, `electron_ui=not installed (CLI-only mode fully supported)` — this is normal.
 
-### 方式 B：加装可选 Electron 桌面端
+### Option B: Add Optional Electron Desktop UI
 
 ```bash
 cd graft-client/desktop
 pnpm install
-# pnpm v10 默认跳过 install script；若未生成 electron 运行时二进制，可执行：
+# pnpm v10 skips install scripts by default; if the electron binary was not downloaded, run:
 # node node_modules/electron/install.js
-pnpm run typecheck # 严格检查 Renderer 与 Electron Main/Preload
-pnpm run check     # 必须输出: desktop-check OK: zero Tecton, hardened Electron + CSP verified.
-pnpm run build     # 生成 dist/ 和 dist-electron/
+pnpm run typecheck # Strict checks for Renderer and Electron Main/Preload
+pnpm run check     # Must output: desktop-check OK: zero Tecton, hardened Electron + CSP verified.
+pnpm run build     # Builds dist/ and dist-electron/
 cd ..
 ```
 
-安装完成后再运行 `./bin/graft-agent doctor`（Windows `.\bin\graft-agent.exe doctor`），应看到 `electron_ui=ready (...)`。
+Afterwards, re-run `./bin/graft-agent doctor` (Windows: `.\bin\graft-agent.exe doctor`); you should see `electron_ui=ready (...)`.
 
-### 方式 C：加载可选 Chrome 侧边栏插件
+### Option C: Load Optional Chrome Side Panel Extension
 
-1. 打开 `chrome://extensions`，开启 **开发者模式 / Developer mode**。
-2. 点击 **加载已解压的扩展程序 / Load unpacked**，选择 `graft-client/extensions/graft-web-plugin`。
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select `graft-client/extensions/graft-web-plugin`.
 
 ---
 
-## 4. 零外部服务器端到端本地演示
+## 4. Zero-Server End-to-End Local Demo
 
-使用内置 `scripts/demo_mock_console.go` 启动一个仅绑定 `127.0.0.1` 的模拟控制台，**全程隔离在临时目录**，不会污染真实配置。
+Uses the built-in `scripts/demo_mock_console.go` to launch a loopback-only (`127.0.0.1`) mock console inside an **isolated temporary directory** without touching your real configuration.
 
 ### Windows (`pwsh`)
 
 ```powershell
-# 0. 准备隔离临时目录与配置文件路径
+# 0. Prepare isolated temp directory and config paths
 $demoRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("graft-demo-" + [System.Guid]::NewGuid().ToString("N").Substring(0,8))
 New-Item -ItemType Directory -Force -Path $demoRoot | Out-Null
 $demoCfg  = Join-Path $demoRoot "agent.json"
@@ -135,7 +135,7 @@ $demoData = Join-Path $demoRoot "data"
 $demoTok  = Join-Path $demoRoot "agent.token"
 $bin      = Resolve-Path ".\bin\graft-agent.exe"
 
-# 1. 初始化隔离 agent.json 并验证纯 CLI 配置命令（UTF-8 无 BOM，兼容 pwsh 7 与 PowerShell 5.1）
+# 1. Initialize isolated agent.json and test CLI config commands (UTF-8 no-BOM, pwsh 7 & PowerShell 5.1 compatible)
 $demoJson = @{
   agent_name = "demo-local-agent"
   data_dir   = $demoData
@@ -147,7 +147,7 @@ $demoJson = @{
 & $bin config set --config $demoCfg --max-memory-mb 2048 --log-level info --log-retention-days 3 --log-payload-mode preview
 & $bin config show --config $demoCfg
 
-# 2. 编译并启动回环模拟 graft-console（直接执行二进制避免 go run 残留子进程）
+# 2. Build and start loopback mock graft-console (run compiled binary to avoid stray go run child processes)
 $mockBin  = Join-Path $demoRoot "demo_mock_console.exe"
 go build -o $mockBin ./scripts/demo_mock_console.go
 $mockLog  = Join-Path $demoRoot "mock.log"
@@ -158,21 +158,21 @@ for ($i = 0; $i -lt 20; $i++) {
 }
 Get-Content $mockLog
 
-# 3. 配对（auto-approve 会自动通过；加 --open 可自动打开浏览器）
+# 3. Pair (--auto-approve approves automatically; add --open to launch browser)
 & $bin login --config $demoCfg --console http://127.0.0.1:18790 --name demo-local-agent
 
-# 4. 启动出站隧道执行演示调用（mock console 下发 2 个调用后自动退出）
+# 4. Run outbound tunnel for demo calls (mock console exits after dispatching 2 calls)
 $agentProc = Start-Process -FilePath $bin -ArgumentList "run","--config",$demoCfg -PassThru -NoNewWindow
 $mockProc.WaitForExit(15000) | Out-Null
 Start-Sleep -Seconds 1
 if (-not $agentProc.HasExited) { Stop-Process -Id $agentProc.Id -Force }
 
-# 5. 纯 CLI 查看状态、操作记录与日志（无需 Electron）
+# 5. Inspect status, operations, and logs via CLI (no Electron required)
 & $bin status  --config $demoCfg --json
 & $bin history --config $demoCfg --limit 20
 & $bin logs    --config $demoCfg --lines 50
 
-# 6. 验证回环 ui-api（模拟 Electron IPC 后端；兼容 pwsh 7 与 PowerShell 5.1）
+# 6. Verify loopback ui-api (simulates Electron IPC backend; pwsh 7 & PowerShell 5.1 compatible)
 $tokBytes = New-Object byte[] 24
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 $rng.GetBytes($tokBytes)
@@ -189,12 +189,12 @@ Invoke-RestMethod -Uri "http://$addr/local/v1/operations" -Headers $hdr | Conver
 Invoke-RestMethod -Uri "http://$addr/local/v1/logs"       -Headers $hdr | ConvertTo-Json -Depth 4
 $uiProc.Kill()
 
-# 7. （可选）启动 Electron 桌面端可视化查看本次演示记录与日志，或直接在桌面端 Account & Tunnel Session 卡片完成登录/连接/轮换/登出
-# （交互演示配对时可给 demo_mock_console 加 --stay 保持常驻）
+# 7. (Optional) Launch Electron Desktop UI to inspect demo records and logs, or manage login/connect/rotate/logout in Account & Tunnel Session
+# (Pass --stay to demo_mock_console to keep it running for interactive pairing demos)
 # $env:GRAFT_AGENT_CONFIG = $demoCfg
 # & $bin ui --config $demoCfg
 
-# 8. 清理临时目录
+# 8. Clean up temporary directory
 # Remove-Item -Recurse -Force $demoRoot
 ```
 
@@ -206,7 +206,7 @@ DEMO_ROOT="$(mktemp -d -t graft-demo-XXXXXX)"
 DEMO_CFG="${DEMO_ROOT}/agent.json"
 BIN="./bin/graft-agent"
 
-# 1. 初始化隔离配置并用纯 CLI 修改
+# 1. Initialize isolated config and update via CLI
 cat > "${DEMO_CFG}" <<EOF
 {
   "agent_name": "demo-local-agent",
@@ -218,7 +218,7 @@ EOF
 "${BIN}" config set --config "${DEMO_CFG}" --max-memory-mb 2048 --log-level info --log-retention-days 3 --log-payload-mode preview
 "${BIN}" config show --config "${DEMO_CFG}"
 
-# 2. 编译并启动回环模拟 graft-console
+# 2. Build and start loopback mock graft-console
 MOCK_BIN="${DEMO_ROOT}/demo_mock_console"
 go build -o "${MOCK_BIN}" ./scripts/demo_mock_console.go
 "${MOCK_BIN}" --listen 127.0.0.1:18790 --auto-approve > "${DEMO_ROOT}/mock.log" 2>&1 &
@@ -229,10 +229,10 @@ for _ in $(seq 1 20); do
 done
 cat "${DEMO_ROOT}/mock.log"
 
-# 3. 配对
+# 3. Pair
 "${BIN}" login --config "${DEMO_CFG}" --console http://127.0.0.1:18790 --name demo-local-agent
 
-# 4. 运行 agent 接收演示工具调用（mock 完成 2 次调用后自动退出）
+# 4. Run agent to execute demo tool calls (mock exits after 2 calls)
 "${BIN}" run --config "${DEMO_CFG}" > "${DEMO_ROOT}/agent.out" 2>&1 &
 AGENT_PID=$!
 wait "${MOCK_PID}" || true
@@ -240,75 +240,75 @@ sleep 1
 kill "${AGENT_PID}" 2>/dev/null || true
 wait "${AGENT_PID}" 2>/dev/null || true
 
-# 5. CLI 查看状态、操作记录与日志
+# 5. Inspect status, operations, and logs via CLI
 "${BIN}" status  --config "${DEMO_CFG}" --json
 "${BIN}" history --config "${DEMO_CFG}" --limit 20
 "${BIN}" logs    --config "${DEMO_CFG}" --lines 50
 
-# 6. 可选：启动 Electron 桌面端查看 Activity & Logs
+# 6. Optional: launch Electron Desktop UI to inspect Activity & Logs
 # "${BIN}" ui --config "${DEMO_CFG}"
 
-# 7. 清理临时目录
+# 7. Clean up temporary directory
 # rm -rf "${DEMO_ROOT}"
 ```
 
-### 预期演示验收标准
+### Expected Demo Acceptance Criteria
 
-| 检查点 | 预期结果 |
+| Checkpoint | Expected Result |
 |---|---|
-| `mock.log` | 含 `PAIR_APPROVED device_id=agt_000000000001`、`AGENT_CONNECTED`、`RESULT call_id=call_0000000000000001`、`RESULT call_id=call_0000000000000002`、`DEMO_COMPLETE results=2` |
-| `graft-agent status --json` | `paired: true`、`operations_count >= 5`（`config_update`, `pair`, `agent_start`, 2× `tool_call`, `agent_stop`）、`logs_count >= 3` |
-| `graft-agent history` | 能看到 `tool_call:list_workspaces`（`completed`）和 `tool_call:list_files`（`error`），以及 `pair` / `config_update` |
-| `graft-agent logs` | 能看到 `starting graft-agent`、`connected to graft-console`、`tool call finished` |
-| 脱敏检查 | `agent.db`（及兼容 `operations.jsonl`）与 `agent.log` 中**绝对不含**明文 `gagt1_demo_local_token_not_for_production` |
-| `ui-api` | `/local/v1/status`、`/local/v1/operations`、`/local/v1/logs` 携带 Bearer 返回 `200`，不带令牌返回 `401` |
+| `mock.log` | Contains `PAIR_APPROVED device_id=agt_000000000001`, `AGENT_CONNECTED`, `RESULT call_id=call_0000000000000001`, `RESULT call_id=call_0000000000000002`, `DEMO_COMPLETE results=2` |
+| `graft-agent status --json` | `paired: true`, `operations_count >= 5` (`config_update`, `pair`, `agent_start`, 2x `tool_call`, `agent_stop`), `logs_count >= 3` |
+| `graft-agent history` | Shows `tool_call:list_workspaces` (`completed`), `tool_call:list_files` (`error`), plus `pair` / `config_update` |
+| `graft-agent logs` | Shows `starting graft-agent`, `connected to graft-console`, `tool call finished` |
+| Redaction Check | `agent.db` (and legacy `operations.jsonl`) and `agent.log` contain **zero** plaintext `gagt1_*` tokens |
+| `ui-api` | `/local/v1/status`, `/local/v1/operations`, `/local/v1/logs` return `200` with Bearer token and `401` without it |
 
 ---
 
-## 5. 连接真实 `graft-server` 与 Session 服务策略
+## 5. Connecting to a Real `graft-server` & Session Policy
 
-1. 在服务端个人门户（`/console/app`）登录 OIDC 账号。
-2. 本机执行（可加 `--open` 自动打开浏览器；无头环境可用 `--auth-key-file <path>` 或通过 `--token-stdin` 传入既有 `gagt1_*` 令牌；也可以直接启动可选 `graft-agent ui` 在 **Account & Tunnel Session** 卡片完成配对、连接/断开、轮换与登出）：
+1. Sign in to your personal portal (`/console/app`) with OIDC.
+2. On your local machine (add `--open` to open the browser automatically; for headless setups use `--auth-key-file <path>` or pipe an existing `gagt1_*` token via `--token-stdin`; or launch optional `graft-agent ui` and manage pairing/connect/disconnect/rotate/logout in the **Account & Tunnel Session** card):
    ```bash
    ./bin/graft-agent login --console https://<your-graft-server> --name my-laptop
    ```
-   将终端打印的 `XXXX-XXXX` 配对码填入个人门户 **Allow Pairing** 并点击 **Allow Access**。
-3. 启动 `./bin/graft-agent run`（或 `graft-agent daemon`），并在需要时通过 `./bin/graft-agent status --verify`、`./bin/graft-agent history`、`./bin/graft-agent logs --follow` 或 `./bin/graft-agent logout` 管理连接与本地审计记录。
-4. （可选）在个人门户 **Task Records**（`/console/app?tab=tasks`）通过端到端加密 WebRTC DataChannel（`graft-tasks-v1`）直接查看本地 `agent.db`、`agent.log`、主机名与进程资源快照；服务端不保存任何任务副本，执行 `history --clear` 或 `logs --clear` 后记录即永久消失并实时清空已打开的查看页。如需禁止远程查看，可在 `agent.json` 中设置 `"allow_remote_view": false`（支持热重载）。
+   Enter the printed `XXXX-XXXX` pairing code under **Allow Pairing** in the personal portal and click **Allow Access**.
+3. Start `./bin/graft-agent run` (or `graft-agent daemon`), and manage connections and local audit history with `./bin/graft-agent status --verify`, `./bin/graft-agent history`, `./bin/graft-agent logs --follow`, or `./bin/graft-agent logout`.
+4. (Optional) View local `agent.db`, `agent.log`, hostname, and process resource snapshots directly from **Task Records** (`/console/app?tab=tasks`) over an end-to-end encrypted WebRTC DataChannel (`graft-tasks-v1`). The server stores zero copies of task records; running `history --clear` or `logs --clear` permanently deletes them and clears open viewer pages in real time. To disable remote viewing, set `"allow_remote_view": false` in `agent.json` (hot-reloaded).
 
-### Agent 配额与 MCP 并发策略速查
+### Agent Quotas & MCP Concurrency Policy
 
-| 套餐 | 最大 Agent 数（已配对 / 在线） | 传输 `Mcp-Session-Id`（`max_sessions`） | 在途 MCP 请求并发（`max_concurrent_calls`） | 月费 | 有效期 | 调用量 |
+| Plan | Max Agents (Paired / Online) | Transport `Mcp-Session-Id` (`max_sessions`) | In-Flight MCP Calls (`max_concurrent_calls`) | Monthly Price | Validity | Call Volume |
 |---|---|---|---|---|---|---|
-| **Free** | **1** / **1** | **不限**（`0`） | **暂不设限**（`0`） | $0 | **7 天**（自首次建号/启用起算） | **不限量** |
-| **Starter** | **2** / **2** | **不限**（`0`） | **暂不设限**（`0`） | $4.9 | 按订阅周期 | **不限量** |
-| **Pro** | **5** / **5** | **不限**（`0`） | **暂不设限**（`0`） | $9.9 | 按订阅周期 | **不限量** |
-| **Ultra**（隐藏 / 未来不限） | **不限量** | **不限**（`0`） | **暂不设限**（`0`） | 按内部方案 | 按订阅周期 | **不限量** |
+| **Free** | **1** / **1** | **Unlimited** (`0`) | **Unlimited** (`0`) | $0 | **7 days** (from initial account creation/activation) | **Unlimited** |
+| **Starter** | **2** / **2** | **Unlimited** (`0`) | **Unlimited** (`0`) | $4.9 | Subscription period | **Unlimited** |
+| **Pro** | **5** / **5** | **Unlimited** (`0`) | **Unlimited** (`0`) | $9.9 | Subscription period | **Unlimited** |
+| **Ultra** (hidden / unlimited) | **Unlimited** | **Unlimited** (`0`) | **Unlimited** (`0`) | Internal plan | Subscription period | **Unlimited** |
 
-超过套餐 Agent 上限或 Free 7 天试用到期时，`graft-console` 会拒绝新的接入并返回升级提示（不影响本机已存 `agent.db` 操作记录、日志与配置）。传输层 `Mcp-Session-Id` 与在途工具请求并发默认均不设商业上限；如需查看或清理历史会话，仍可使用 `list_sessions(status="active")`、`close_session` 或控制台 `/console/app`（及 `?tab=sessions`）。
+When your paired/online agent limit is reached or the 7-day Free trial expires, `graft-console` rejects new connections with an upgrade prompt (without affecting local `agent.db` records, logs, or config). Transport-level `Mcp-Session-Id` and in-flight tool concurrency have no commercial cap by default; to inspect or close old sessions, use `list_sessions(status="active")`, `close_session`, or the console `/console/app` (`?tab=sessions`).
 
 ---
 
-## 6. 故障排查
+## 6. Troubleshooting
 
-| 现象 | 排查方式 |
+| Symptom | Resolution |
 |---|---|
-| `graft-agent ui` 提示 Electron 未安装 | 正常现象：CLI-only 可完全独立运行；如需 GUI，在 `desktop/` 执行 `pnpm install && pnpm run build` |
-| `graft-agent history` 为空 | 运行 `graft-agent doctor` 核对 `agent.db`（兼容旧 `operations.jsonl`）路径；确认 `run` 时使用相同的 `--config` |
-| 日志过多占用空间 | 通过 `graft-agent config set --log-retention-days 3 --log-max-file-mb 5 --log-payload-mode metadata` 调整策略（上限 3 天），或执行 `graft-agent logs --clear` / `history --clear` |
-| `ui-api` 返回 `refusing non-loopback bind` | 安全限制：`ui-api` 仅允许绑定 `127.0.0.1` 或 `localhost` |
-| `login` 报错 `non-loopback http://` | 远程控制台必须使用 `https://`；`http://` 仅放行回环演示地址 |
-| Windows 测试 `sandbox_profiles_test` | 确保运行最新代码（已统一使用 POSIX `path.Clean` 生成 macOS SBPL 路径） |
+| `graft-agent ui` says Electron is not installed | Expected in CLI-only mode; to enable the GUI, run `pnpm install && pnpm run build` inside `desktop/`. |
+| `graft-agent history` is empty | Run `graft-agent doctor` to verify the `agent.db` (and compat `operations.jsonl`) path; ensure `run` uses the same `--config`. |
+| Logs consuming too much disk | Tune retention via `graft-agent config set --log-retention-days 3 --log-max-file-mb 5 --log-payload-mode metadata` (max 3 days), or run `graft-agent logs --clear` / `history --clear`. |
+| `ui-api` returns `refusing non-loopback bind` | Security invariant: `ui-api` only binds to `127.0.0.1` or `localhost`. |
+| `login` errors with `non-loopback http://` | Remote consoles must use `https://`; `http://` is permitted only for loopback demos. |
+| Windows `sandbox_profiles_test` failures | Pull latest code (macOS SBPL paths are normalized consistently with POSIX `path.Clean`). |
 
 ---
 
-## 7. 使用 Antigravity 联调本地 `stdio` 插件（可选）
+## 7. Local `stdio` Plugin Integration Testing with Antigravity (Optional)
 
-可将 **Antigravity** 作为快速联调客户端，先单独验证本机 MCP `stdio` 插件（如 `plugins/playwright`）的工具描述与报错边界，再接入目标远程 Web 客户端做最终完整验收（Antigravity 与远程 Web 客户端在 OAuth 回调域名、指令注入与确认弹窗粒度上存在差异，联调通过后仍须在目标 Web 客户端实测一次）。
+You can use **Antigravity** as a fast local integration client to validate standalone MCP `stdio` plugins (such as `plugins/playwright`) for tool schemas and error boundaries before running final end-to-end verification in the target remote Web client (Antigravity and remote Web clients differ in OAuth callback hosts, instruction injection, and confirmation dialog granularity, so always verify once in the target Web client).
 
-### 7.1 在 `~/.gemini/config/mcp_config.json` 直连 `plugins/playwright`
+### 7.1 Direct Connection to `plugins/playwright` in `~/.gemini/config/mcp_config.json`
 
-> **Windows 注意**：请直接指向 `node.exe` 与 JS 入口文件，避免使用 `.cmd` / `.bat` shim；所有诊断日志必须写入 `stderr`，禁止污染 `stdout` JSON-RPC 流。
+> **Windows Note**: Point directly to `node.exe` and the `.mjs` entrypoint rather than `.cmd` / `.bat` shims; write all diagnostic logs to `stderr` so `stdout` JSON-RPC framing stays clean.
 
 ```json
 {
@@ -322,11 +322,11 @@ wait "${AGENT_PID}" 2>/dev/null || true
 }
 ```
 
-Windows 示例可将 `"command"` 设为 `"node.exe"` 并将入口路径改为绝对路径（如 `"C:/path/to/graft-client/plugins/playwright/server.mjs"`）。
+On Windows, set `"command"` to `"node.exe"` and use an absolute path (for example `"C:/path/to/graft-client/plugins/playwright/server.mjs"`).
 
-### 7.2 联调验证要点
+### 7.2 Verification Checklist
 
-1. 先运行插件自带单测（`cd plugins/playwright && npm test`）确认策略护栏绿灯。
-2. 在 Antigravity 中确认工具列表可正常加载，调用 `navigate` 访问本地 `http://127.0.0.1:<port>` 测试页并通过 `snapshot` / `screenshot` 检查回传体积（`<= 2 MiB`）。
-3. 反向验证：对受限域名与云元数据地址（详见 `plugins/playwright/README.md`）必须被策略硬拦截。
-4. 联调结束后从 `~/.gemini/config/mcp_config.json` 移除临时条目，避免常驻拉起浏览器子进程。
+1. Run the plugin's own unit tests first (`cd plugins/playwright && npm test`) to confirm policy guardrails pass.
+2. Confirm the tool list loads in Antigravity, invoke `navigate` against a local `http://127.0.0.1:<port>` test page, and verify `snapshot` / `screenshot` payload size (`<= 2 MiB`).
+3. Negative check: verify restricted domains and cloud metadata endpoints (see `plugins/playwright/README.md`) are hard-blocked by policy.
+4. Remove the temporary entry from `~/.gemini/config/mcp_config.json` after testing to avoid keeping a background browser child process alive.

@@ -60,11 +60,11 @@ PY
 check_contains "AGENTS.md" "(\`${graft_common_ver}\`)" "AGENTS graft-common version"
 check_contains "AGENTS.md" "${tool_count}-tool local executor" "AGENTS tool count"
 check_contains "AGENTS.md" "${preset_count} open-source MCP presets" "AGENTS preset count"
-check_contains "README.md" "${tool_count} 项核心开发工具" "README tool count"
-check_contains "README.md" "${preset_count} 项开源 MCP 预设" "README preset count"
+check_contains "README.md" "${tool_count} core development tools" "README tool count"
+check_contains "README.md" "${preset_count} open-source MCP presets" "README preset count"
 check_contains "README.md" "v${version}" "README release version"
 check_contains "desktop/package.json" "\"version\": \"${version}\"" "desktop/package.json version"
-check_contains "extensions/graft-web-plugin/README.md" "${tool_count} 个工具" "extension README tool count"
+check_contains "extensions/graft-web-plugin/README.md" "${tool_count} tools" "extension README tool count"
 check_contains "skills/graft-client-install/SKILL.md" "v${version}" "install skill version"
 
 if ! cmp -s "plugins/catalog.json" "internal/agent/plugin_catalog.json"; then
