@@ -63,6 +63,9 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 	race := optionalBool(args, "race", false)
 	verbose := optionalBool(args, "verbose", false)
 	failFast := optionalBool(args, "fail_fast", false)
+	platform := strings.ToLower(strings.TrimSpace(optionalString(args, "platform", "")))
+	scheme := strings.TrimSpace(optionalString(args, "scheme", ""))
+	destination := strings.TrimSpace(optionalString(args, "destination", ""))
 
 	if runner == "auto" {
 		runner = autoDetectTestRunner(ws.Root)
@@ -70,7 +73,7 @@ func (e *Executor) execRunTests(ctx context.Context, ws workspace.Workspace, arg
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "could not auto-detect test runner in workspace %q; specify runner explicitly or use run_recipe", ws.ID)
 		}
 	}
-	argv, bErr := buildTestArgv(ws.Root, runner, targets, filter, race, verbose, failFast)
+	argv, bErr := buildTestArgvWithPlatform(ws.Root, runner, targets, filter, race, verbose, failFast, platform, scheme, destination)
 	if bErr != nil {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", bErr.Error())
 	}
@@ -179,13 +182,16 @@ func (e *Executor) execBuildProject(ctx context.Context, ws workspace.Workspace,
 	if err != nil {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
+	platform := strings.ToLower(strings.TrimSpace(optionalString(args, "platform", "")))
+	scheme := strings.TrimSpace(optionalString(args, "scheme", ""))
+	destination := strings.TrimSpace(optionalString(args, "destination", ""))
 	if tool == "auto" {
 		tool = autoDetectBuildTool(ws.Root)
 		if tool == "" {
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "could not auto-detect build tool in workspace %q; specify tool explicitly or use run_recipe", ws.ID)
 		}
 	}
-	argv, bErr := buildProjectArgv(ws.Root, tool, targets, profile)
+	argv, bErr := buildProjectArgvWithPlatform(ws.Root, tool, targets, profile, platform, scheme, destination)
 	if bErr != nil {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", bErr.Error())
 	}
@@ -670,9 +676,18 @@ func autoDetectTestRunner(wsRoot string) string {
 	case fileExistsInWS(wsRoot, "mvnw"):
 		return "maven"
 	case fileExistsInWS(wsRoot, "pubspec.yaml"):
+		if isFlutterProject(wsRoot) {
+			return "flutter"
+		}
 		return "dart"
+	case hasXcodeProject(wsRoot):
+		return "xcodebuild"
 	case fileExistsInWS(wsRoot, "Package.swift"):
 		return "swift"
+	case hasDotnetProject(wsRoot):
+		return "dotnet"
+	case hasMSBuildProject(wsRoot):
+		return "msbuild"
 	case fileExistsInWS(wsRoot, "build.zig"):
 		return "zig"
 	case fileExistsInWS(wsRoot, "mix.exs"):
@@ -1032,10 +1047,20 @@ func autoDetectBuildTool(wsRoot string) string {
 		return "gradle"
 	case fileExistsInWS(wsRoot, "mvnw"):
 		return "maven"
+	case fileExistsInWS(wsRoot, "src-tauri/tauri.conf.json"):
+		return "tauri"
+	case fileExistsInWS(wsRoot, "pubspec.yaml") && isFlutterProject(wsRoot):
+		return "flutter"
+	case hasXcodeProject(wsRoot):
+		return "xcodebuild"
 	case fileExistsInWS(wsRoot, "package.json"):
 		return "tsc"
 	case fileExistsInWS(wsRoot, "Package.swift"):
 		return "swift"
+	case hasDotnetProject(wsRoot):
+		return "dotnet"
+	case hasMSBuildProject(wsRoot):
+		return "msbuild"
 	case fileExistsInWS(wsRoot, "build.zig"):
 		return "zig"
 	default:

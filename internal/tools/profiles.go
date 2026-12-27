@@ -129,9 +129,30 @@ func BuiltinCommandProfiles() []CommandProfile {
 		},
 		{
 			ID:           "modern-sys",
-			Description:  "Zig, Swift, Dart/Flutter, and Elixir toolchains.",
+			Description:  "Zig, Swift, Dart/Flutter, Tauri, and Elixir toolchains.",
 			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck},
-			Commands:     []string{"zig", "swift", "dart", "flutter", "mix"},
+			Commands:     []string{"zig", "swift", "dart", "flutter", "tauri", "cargo-tauri", "mix"},
+			NetworkClass: "offline",
+		},
+		{
+			ID:           "apple",
+			Description:  "Apple iOS and macOS build, test, signing, and packaging tools (macOS hosts).",
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck},
+			Commands:     []string{"xcodebuild", "xcrun", "agvtool", "codesign", "productbuild", "pkgbuild", "hdiutil", "lipo", "pod", "xcodegen", "tuist"},
+			NetworkClass: "offline",
+		},
+		{
+			ID:           "android",
+			Description:  "Android SDK build, signing, verification, and bundle tools.",
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDiag},
+			Commands:     []string{"adb", "aapt2", "apksigner", "zipalign", "bundletool", "sdkmanager", "avdmanager"},
+			NetworkClass: "offline",
+		},
+		{
+			ID:           "windows-native",
+			Description:  "Windows native packaging, MSIX/WiX, signing, and Winget tools (Windows hosts).",
+			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck},
+			Commands:     []string{"signtool", "msix", "makeappx", "makemsix", "wix", "candle", "light", "wingetcreate", "nuget"},
 			NetworkClass: "offline",
 		},
 		{
