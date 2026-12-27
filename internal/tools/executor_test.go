@@ -563,12 +563,7 @@ func TestPermissionReCheckUnderWorkspaceLock(t *testing.T) {
 }
 
 func TestLinuxBwrapIsolatesSiblingsAndNetwork(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("linux bwrap integration test skipped on non-Linux host")
-	}
-	if _, err := exec.LookPath("bwrap"); err != nil {
-		t.Skipf("bwrap not installed: %v", err)
-	}
+	skipIfBwrapNamespacesUnavailable(t)
 
 	baseDir := t.TempDir()
 	wsDir := filepath.Join(baseDir, "ws_target")

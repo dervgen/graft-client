@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dervgen/graft-client/internal/sandbox"
@@ -22,9 +23,32 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 	return runSandboxedCommandWithWorkdir(ctx, cfg, wsRoot, primaryMount, roDeps, nil, argv, outBuf)
 }
 
+var (
+	bwrapUsableOnce sync.Once
+	bwrapUsablePath string
+	bwrapUsableOK   bool
+)
+
+func bwrapNamespacesUsable(bwrapPath string) bool {
+	bwrapUsableOnce.Do(func() {
+		bwrapUsablePath = bwrapPath
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		probe := exec.CommandContext(ctx, bwrapPath, "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true")
+		bwrapUsableOK = probe.Run() == nil
+	})
+	if bwrapPath != bwrapUsablePath {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		probe := exec.CommandContext(ctx, bwrapPath, "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true")
+		return probe.Run() == nil
+	}
+	return bwrapUsableOK
+}
+
 func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsRoot, primaryMount string, roDeps []ReadOnlyDepMount, workdirSpec *WorkdirSandboxSpec, argv []string, outBuf *taskOutputBuffer) (commandExecResult, error) {
 	bwrapPath, lookErr := exec.LookPath("bwrap")
-	if lookErr == nil {
+	if lookErr == nil && (!cfg.UnsafeNoSandbox || !cfg.IsLoopbackListen || bwrapNamespacesUsable(bwrapPath)) {
 		if cfg.AcquireCacheReadLock != nil {
 			releaseCache := cfg.AcquireCacheReadLock()
 			defer releaseCache()

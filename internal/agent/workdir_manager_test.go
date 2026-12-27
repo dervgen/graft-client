@@ -35,6 +35,7 @@ func TestWorkdirManagerMultiRepoLifecycleAndRoUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureSandboxLayout: %v", err)
 	}
+	makeSnapshotsWritableOnCleanup(t, layout)
 	snaps, err := NewHeadSnapshotStore(layout)
 	if err != nil {
 		t.Fatalf("NewHeadSnapshotStore: %v", err)
@@ -183,6 +184,7 @@ func TestWorkdirManagerSessionOwnerIsolationAndLegacyFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureSandboxLayout: %v", err)
 	}
+	makeSnapshotsWritableOnCleanup(t, layout)
 	snaps, err := NewHeadSnapshotStore(layout)
 	if err != nil {
 		t.Fatalf("NewHeadSnapshotStore: %v", err)
