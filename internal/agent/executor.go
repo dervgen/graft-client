@@ -3,11 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"sync"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/mcpscope"
 	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/redact"
@@ -22,6 +24,7 @@ type ToolsExecutorAdapter struct {
 	PluginHost      *PluginHost
 	PluginLifecycle *PluginLifecycleManager
 	Incidents       *IncidentStore
+	MCPScopes       *protocol.AgentMCPScopePolicy
 	ApprovalHandler func(ctx context.Context, req protocol.CallRequest, rule *PermissionRule) bool
 	SandboxKind     protocol.SandboxTier
 	Permissions     []PermissionRule
@@ -65,6 +68,21 @@ func (a *ToolsExecutorAdapter) getPermissions() []PermissionRule {
 	return out
 }
 
+// SetMCPScopes safely replaces the active local per-agent MCP scope policy at runtime.
+// Passing nil or an empty policy restores default unrestricted execution (all scopes allowed).
+func (a *ToolsExecutorAdapter) SetMCPScopes(pol *protocol.AgentMCPScopePolicy) {
+	a.permMu.Lock()
+	a.MCPScopes = pol.Clone()
+	a.permMu.Unlock()
+}
+
+func (a *ToolsExecutorAdapter) getMCPScopes() *protocol.AgentMCPScopePolicy {
+	a.permMu.RLock()
+	out := a.MCPScopes.Clone()
+	a.permMu.RUnlock()
+	return out
+}
+
 // DetectDefaultSandboxTier reports the real OS containment tier implemented on this host.
 // Currently only Linux with bubblewrap provides kernel-enforced isolation; macOS/Windows/unknown
 // OSes report unsandboxed_trusted honestly until native Seatbelt/JobObject runners exist.
@@ -87,6 +105,19 @@ func (a *ToolsExecutorAdapter) Execute(ctx context.Context, req protocol.CallReq
 	}
 	if emitChunk != nil {
 		emitChunk("status", "executing "+req.Tool)
+	}
+	if pol := a.getMCPScopes(); pol != nil && !pol.IsUnrestricted() {
+		if allowed, missingScope := mcpscope.AgentAllowsToolCall(pol, req.Tool, req.Arguments); !allowed {
+			return protocol.CallResult{
+				Text:      fmt.Sprintf("permission denied: local agent MCP scope policy blocks %s (missing scope %s)", req.Tool, missingScope),
+				IsError:   true,
+				ErrorCode: protocol.ErrCodeScopeDenied,
+				Telemetry: protocol.CallTelemetry{
+					ErrorCode: string(protocol.ErrCodeScopeDenied),
+					Outcome:   "scope_denied",
+				},
+			}
+		}
 	}
 	if perms := a.getPermissions(); len(perms) > 0 {
 		eff, rule := EvaluateToolPermissions(perms, req.Tool, req.Arguments, EffectAllow)

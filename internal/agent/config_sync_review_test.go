@@ -140,18 +140,18 @@ func TestApplySealedSecretRunnerKindsGated(t *testing.T) {
 	}
 
 	evSSH := seal("ssh_key", "stki_ssh1", map[string]any{"name": "box"}, map[string]any{"private_key_pem": "dummy"})
-	if err := ApplySealedSecret(context.Background(), evSSH, Config{Capabilities: protocol.AgentCapabilities{AllowRemoteConfig: true}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "allow_ssh=false") {
+	if err := ApplySealedSecret(context.Background(), evSSH, Config{Capabilities: CapabilitiesConfig{AgentCapabilities: protocol.AgentCapabilities{AllowRemoteConfig: true}}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "allow_ssh=false") {
 		t.Fatalf("expected allow_ssh=false gate error, got %v", err)
 	}
-	if err := ApplySealedSecret(context.Background(), evSSH, Config{Capabilities: protocol.AgentCapabilities{AllowRemoteConfig: true, AllowSSH: true}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "remote runner store unavailable") {
+	if err := ApplySealedSecret(context.Background(), evSSH, Config{Capabilities: CapabilitiesConfig{AgentCapabilities: protocol.AgentCapabilities{AllowRemoteConfig: true, AllowSSH: true}}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "remote runner store unavailable") {
 		t.Fatalf("expected nil rrStore error for ssh_key, got %v", err)
 	}
 
 	evColab := seal("colab_adc", "stki_colab1", map[string]any{"alias": "c1"}, map[string]any{"credentials_json": "{}"})
-	if err := ApplySealedSecret(context.Background(), evColab, Config{Capabilities: protocol.AgentCapabilities{AllowRemoteConfig: true}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "allow_colab=false") {
+	if err := ApplySealedSecret(context.Background(), evColab, Config{Capabilities: CapabilitiesConfig{AgentCapabilities: protocol.AgentCapabilities{AllowRemoteConfig: true}}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "allow_colab=false") {
 		t.Fatalf("expected allow_colab=false gate error, got %v", err)
 	}
-	if err := ApplySealedSecret(context.Background(), evColab, Config{Capabilities: protocol.AgentCapabilities{AllowRemoteConfig: true, AllowColab: true}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "remote runner store unavailable") {
+	if err := ApplySealedSecret(context.Background(), evColab, Config{Capabilities: CapabilitiesConfig{AgentCapabilities: protocol.AgentCapabilities{AllowRemoteConfig: true, AllowColab: true}}}, priv, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "remote runner store unavailable") {
 		t.Fatalf("expected nil rrStore error for colab_adc, got %v", err)
 	}
 }
