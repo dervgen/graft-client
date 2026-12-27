@@ -66,14 +66,14 @@ func (f *fakeGitHubBridge) PostPRComment(_ context.Context, req GitHubPostPRComm
 }
 
 func TestGitHubCatalogAndToolGuards(t *testing.T) {
-	if got := len(toolspec.DefaultCatalog()); got != 28 {
-		t.Fatalf("DefaultCatalog() len = %d, want 28", got)
+	if got := len(toolspec.DefaultCatalog()); got != 29 {
+		t.Fatalf("DefaultCatalog() len = %d, want 29", got)
 	}
 	full := toolspec.CatalogWithCapabilityOptions(toolspec.CapabilityPolicy{
 		AllowMCPGitHub: true,
 	})
-	if len(full) != 42 {
-		t.Fatalf("CatalogWithCapabilityOptions len = %d, want 42", len(full))
+	if len(full) != 43 {
+		t.Fatalf("CatalogWithCapabilityOptions len = %d, want 43", len(full))
 	}
 	for _, spec := range full {
 		if spec.Annotations.Title == "" || spec.Annotations.ReadOnlyHint == nil || spec.Annotations.DestructiveHint == nil {

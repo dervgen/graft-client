@@ -5,6 +5,8 @@ import {
   isAllowedIPCSenderURL,
   isSafeExternalURL,
   validatePruneScope,
+  validateSandboxCleanupScope,
+  validateSandboxWorkspaceID,
   validateWorkdirID,
   validateWorktreeAlias,
 } from "./security";
@@ -121,6 +123,103 @@ export function registerIPC(deps: IPCDependencies): void {
     },
   );
   handleIPC("graft:getStorageCapabilities", () => callLocalAPI("GET", "/local/v1/storage/capabilities"));
+  handleIPC("graft:getSandboxStatus", () => callLocalAPI("GET", "/local/v1/sandbox/status"));
+  handleIPC(
+    "graft:listSandboxWorkspaces",
+    (
+      _ev,
+      params?: {
+        kind?: string;
+        repo?: string;
+        state?: string;
+        include_status?: boolean;
+        limit?: number;
+        offset?: number;
+      },
+    ) => {
+      const qs = new URLSearchParams();
+      if (params?.kind && params.kind.trim()) qs.set("kind", params.kind.trim());
+      if (params?.repo && params.repo.trim()) qs.set("repo", params.repo.trim());
+      if (params?.state && params.state.trim()) qs.set("state", params.state.trim());
+      if (typeof params?.include_status === "boolean") qs.set("include_status", String(params.include_status));
+      if (typeof params?.limit === "number" && Number.isFinite(params.limit) && params.limit > 0) {
+        qs.set("limit", String(Math.floor(params.limit)));
+      }
+      if (typeof params?.offset === "number" && Number.isFinite(params.offset) && params.offset >= 0) {
+        qs.set("offset", String(Math.floor(params.offset)));
+      }
+      const query = qs.toString();
+      return callLocalAPI("GET", `/local/v1/sandbox/workspaces${query ? `?${query}` : ""}`);
+    },
+  );
+  handleIPC(
+    "graft:cleanupSandbox",
+    (
+      _ev,
+      input?: {
+        scope?: string;
+        workspace_ids?: string[];
+        repo?: string;
+        older_than_hours?: number;
+        check_remote_pr?: boolean;
+        force?: boolean;
+        keep_branches?: boolean;
+        dry_run?: boolean;
+      },
+    ) => {
+      const safeScope = validateSandboxCleanupScope(input?.scope);
+      const payload: Record<string, unknown> = {};
+      if (safeScope) payload.scope = safeScope;
+      if (Array.isArray(input?.workspace_ids) && input.workspace_ids.length > 0) {
+        payload.workspace_ids = input.workspace_ids.map((id) => validateSandboxWorkspaceID(id));
+      }
+      if (typeof input?.repo === "string" && input.repo.trim()) payload.repo = input.repo.trim();
+      if (typeof input?.older_than_hours === "number" && Number.isFinite(input.older_than_hours) && input.older_than_hours > 0) {
+        payload.older_than_hours = Math.floor(input.older_than_hours);
+      }
+      if (typeof input?.check_remote_pr === "boolean") payload.check_remote_pr = input.check_remote_pr;
+      if (typeof input?.force === "boolean") payload.force = input.force;
+      if (typeof input?.keep_branches === "boolean") payload.keep_branches = input.keep_branches;
+      if (typeof input?.dry_run === "boolean") payload.dry_run = input.dry_run;
+      return callLocalAPI("POST", "/local/v1/sandbox/cleanup", payload);
+    },
+  );
+  handleIPC(
+    "graft:deleteSandboxWorkspace",
+    (_ev, id: string, opts?: { force?: boolean; keep_branches?: boolean; dry_run?: boolean }) => {
+      const safeID = validateSandboxWorkspaceID(id);
+      const qs = new URLSearchParams();
+      if (opts?.force) qs.set("force", "true");
+      if (opts?.keep_branches) qs.set("keep_branches", "true");
+      if (opts?.dry_run) qs.set("dry_run", "true");
+      const query = qs.toString();
+      return callLocalAPI(
+        "DELETE",
+        `/local/v1/sandbox/workspaces/${encodeURIComponent(safeID)}${query ? `?${query}` : ""}`,
+      );
+    },
+  );
+  handleIPC("graft:pinSandboxWorkspace", (_ev, id: string, pinned: boolean) => {
+    const safeID = validateSandboxWorkspaceID(id);
+    return callLocalAPI("POST", `/local/v1/sandbox/workspaces/${encodeURIComponent(safeID)}/pin`, {
+      pinned: Boolean(pinned),
+    });
+  });
+  handleIPC("graft:extendSandboxTTL", (_ev, id: string, ttlHours: number) => {
+    const safeID = validateSandboxWorkspaceID(id);
+    const safeHours = Number.isFinite(ttlHours) ? Math.floor(ttlHours) : 24;
+    return callLocalAPI("POST", `/local/v1/sandbox/workspaces/${encodeURIComponent(safeID)}/ttl`, {
+      ttl_hours: safeHours,
+    });
+  });
+  handleIPC("graft:getSandboxLimits", () => callLocalAPI("GET", "/local/v1/sandbox/limits"));
+  handleIPC("graft:setSandboxLimits", (_ev, patch: Record<string, unknown>) =>
+    callLocalAPI("PATCH", "/local/v1/sandbox/limits", patch ?? {}),
+  );
+  handleIPC("graft:listSandboxTrash", () => callLocalAPI("GET", "/local/v1/sandbox/trash"));
+  handleIPC("graft:purgeSandboxTrash", (_ev, dryRun?: boolean) =>
+    callLocalAPI("POST", "/local/v1/sandbox/trash/purge", { dry_run: Boolean(dryRun) }),
+  );
   handleIPC("graft:startPairing", (_ev, input?: unknown) =>
     callLocalAPI("POST", "/local/v1/pair/start", input ?? {}),
   );

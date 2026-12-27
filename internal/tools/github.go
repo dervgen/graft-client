@@ -253,11 +253,13 @@ type GitHubSubmitPRResult struct {
 
 // GitHubMergePRResult summarizes a Pull Request merge operation.
 type GitHubMergePRResult struct {
-	SHA           string              `json:"sha"`
-	Message       string              `json:"message"`
-	Workspace     workspace.Workspace `json:"workspace"`
-	Merged        bool                `json:"merged"`
-	BranchDeleted bool                `json:"branch_deleted"`
+	SHA               string              `json:"sha"`
+	Message           string              `json:"message"`
+	CleanedWorkspaces []string            `json:"cleaned_workspaces,omitempty"`
+	Workspace         workspace.Workspace `json:"workspace"`
+	Merged            bool                `json:"merged"`
+	BranchDeleted     bool                `json:"branch_deleted"`
+	WorkspaceCleaned  bool                `json:"workspace_cleaned,omitempty"`
 }
 
 // GitHubRebaseResult summarizes a host-side git rebase operation.

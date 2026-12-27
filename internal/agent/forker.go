@@ -21,7 +21,7 @@ import (
 const (
 	defaultForkTTL      = 24 * time.Hour
 	maxForkRoDeps       = 4
-	maxForkWorkspaces   = 64
+	maxForkWorkspaces   = DefaultMaxWorkspaces
 	gitOutputLimitBytes = 64 * 1024
 )
 
@@ -30,19 +30,63 @@ var _ tools.WorkspaceForker = (*localWorkspaceForker)(nil)
 type baselineFetcher func(ctx context.Context, wsID, ref, keyID string, ttl time.Duration) (string, string, workspace.Workspace, error)
 
 type localWorkspaceForker struct {
-	registry *workspace.Registry
-	fetchFn  baselineFetcher
-	now      func() time.Time
-	dataDir  string
-	forkMu   sync.Mutex
+	registry      *workspace.Registry
+	fetchFn       baselineFetcher
+	preflightGC   func(ctx context.Context)
+	now           func() time.Time
+	dataDir       string
+	maxWorkspaces int
+	defaultTTL    time.Duration
+	limitMu       sync.RWMutex
+	forkMu        sync.Mutex
 }
 
 func newLocalWorkspaceForker(dataDir string, reg *workspace.Registry) *localWorkspaceForker {
 	return &localWorkspaceForker{
-		dataDir:  strings.TrimSpace(dataDir),
-		registry: reg,
-		now:      func() time.Time { return time.Now().UTC() },
+		dataDir:       strings.TrimSpace(dataDir),
+		registry:      reg,
+		maxWorkspaces: maxForkWorkspaces,
+		defaultTTL:    defaultForkTTL,
+		now:           func() time.Time { return time.Now().UTC() },
 	}
+}
+
+func (f *localWorkspaceForker) SetLimits(maxWorkspaces int, defaultTTL time.Duration) {
+	if f == nil {
+		return
+	}
+	f.limitMu.Lock()
+	if maxWorkspaces > 0 {
+		f.maxWorkspaces = maxWorkspaces
+	}
+	if defaultTTL > 0 {
+		f.defaultTTL = defaultTTL
+	}
+	f.limitMu.Unlock()
+}
+
+func (f *localWorkspaceForker) SetPreflightGC(fn func(ctx context.Context)) {
+	if f == nil {
+		return
+	}
+	f.limitMu.Lock()
+	f.preflightGC = fn
+	f.limitMu.Unlock()
+}
+
+func (f *localWorkspaceForker) limitsSnapshot() (int, time.Duration, func(ctx context.Context)) {
+	f.limitMu.RLock()
+	maxWS := f.maxWorkspaces
+	ttl := f.defaultTTL
+	gcFn := f.preflightGC
+	f.limitMu.RUnlock()
+	if maxWS <= 0 {
+		maxWS = maxForkWorkspaces
+	}
+	if ttl <= 0 {
+		ttl = defaultForkTTL
+	}
+	return maxWS, ttl, gcFn
 }
 
 func (f *localWorkspaceForker) listMirrors(_ context.Context) []string {
@@ -198,12 +242,20 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	}()
 
+	maxWS, forkTTL, preflightGC := f.limitsSnapshot()
+	if preflightGC != nil {
+		_, activeSessions := f.registry.ListBaselines()
+		if activeSessions >= (maxWS*4)/5 {
+			preflightGC(ctx)
+		}
+	}
+
 	f.forkMu.Lock()
 	defer f.forkMu.Unlock()
 
 	_, activeSessions := f.registry.ListBaselines()
-	if activeSessions >= maxForkWorkspaces {
-		return workspace.Workspace{}, fmt.Errorf("%w: active session workspace limit (%d) reached", tools.ErrForkQuotaExceeded, maxForkWorkspaces)
+	if activeSessions >= maxWS {
+		return workspace.Workspace{}, fmt.Errorf("%w: active session workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrForkQuotaExceeded, maxWS)
 	}
 
 	unlockSrc := f.registry.Lock(src.ID)
@@ -327,7 +379,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		RoDeps:     roDeps,
 		CreatedAt:  now,
 		LastUsedAt: now,
-		ExpiresAt:  now.Add(defaultForkTTL),
+		ExpiresAt:  now.Add(forkTTL),
 	}
 	if err := f.registry.RegisterCheckedRoDeps(ws); err != nil {
 		if targetMode == workspace.ModeRead {

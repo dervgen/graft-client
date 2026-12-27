@@ -34,9 +34,9 @@ const (
 	maxGitHubRespBytes    = 2 << 20
 	maxGitHubErrBytes     = 512
 	maxGitHubCommentBytes = 16 << 10
-	maxGitHubWorkspaces   = 64
+	maxGitHubWorkspaces   = DefaultMaxWorkspaces
 	defaultCloneTTL       = 24 * time.Hour
-	maxCloneTTL           = 7 * 24 * time.Hour
+	maxCloneTTL           = 30 * 24 * time.Hour
 	maxAPIPages           = 10
 )
 
@@ -53,10 +53,13 @@ type localGitHubBridge struct {
 	deps          *DependencyTracker
 	safeClient    *http.Client
 	loopClient    *http.Client
-	onPRMerged    func(ctx context.Context, repo, branch string, prNumber int)
+	onPRMerged    func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
+	preflightGC   func(ctx context.Context)
 	now           func() time.Time
 	dataDir       string
 	maxWorkspaces int
+	defaultTTL    time.Duration
+	limitMu       sync.RWMutex
 	cloneMu       sync.Mutex
 }
 
@@ -68,8 +71,62 @@ func newLocalGitHubBridge(dataDir string, reg *workspace.Registry, store *GitHos
 		safeClient:    netguard.NewSafeHTTPClient(20 * time.Second),
 		loopClient:    newLoopbackOnlyHTTPClient(20 * time.Second),
 		maxWorkspaces: maxGitHubWorkspaces,
+		defaultTTL:    defaultCloneTTL,
 		now:           func() time.Time { return time.Now().UTC() },
 	}
+}
+
+func (b *localGitHubBridge) SetLimits(maxWorkspaces int, defaultTTL time.Duration) {
+	if b == nil {
+		return
+	}
+	b.limitMu.Lock()
+	if maxWorkspaces > 0 {
+		b.maxWorkspaces = maxWorkspaces
+	}
+	if defaultTTL > 0 {
+		b.defaultTTL = defaultTTL
+	}
+	b.limitMu.Unlock()
+}
+
+func (b *localGitHubBridge) SetPreflightGC(fn func(ctx context.Context)) {
+	if b == nil {
+		return
+	}
+	b.limitMu.Lock()
+	b.preflightGC = fn
+	b.limitMu.Unlock()
+}
+
+func (b *localGitHubBridge) limitsSnapshot() (int, time.Duration, func(ctx context.Context)) {
+	b.limitMu.RLock()
+	maxWS := b.maxWorkspaces
+	ttl := b.defaultTTL
+	gcFn := b.preflightGC
+	b.limitMu.RUnlock()
+	if ttl <= 0 {
+		ttl = defaultCloneTTL
+	}
+	return maxWS, ttl, gcFn
+}
+
+// CheckPRMerged queries GitHub for whether the PR linked to ws has been merged.
+func (b *localGitHubBridge) CheckPRMerged(ctx context.Context, ws workspace.Workspace) (bool, error) {
+	if b == nil || ws.PRNumber <= 0 {
+		return false, nil
+	}
+	_, acc, owner, repo, _, err := b.resolveAccountForWorkspace(ws, ws.RepoURL, ws.BoundKeyID)
+	if err != nil {
+		return false, err
+	}
+	var rawPR rawPRPayload
+	if _, err := b.doAPI(ctx, acc, http.MethodGet,
+		fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), ws.PRNumber),
+		nil, &rawPR); err != nil {
+		return false, err
+	}
+	return rawPR.Merged, nil
 }
 
 func newLoopbackOnlyHTTPClient(timeout time.Duration) *http.Client {
@@ -574,9 +631,16 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	if strings.EqualFold(strings.TrimSpace(req.Kind), string(workspace.KindBaseline)) {
 		kind = workspace.KindBaseline
 	}
-	ttl, err := parseCloneTTL(req.TTL)
-	if err != nil {
-		return workspace.Workspace{}, err
+	maxWS, defaultTTL, preflightGC := b.limitsSnapshot()
+	var ttl time.Duration
+	if strings.TrimSpace(req.TTL) == "" {
+		ttl = defaultTTL
+	} else {
+		var err error
+		ttl, err = parseCloneTTL(req.TTL)
+		if err != nil {
+			return workspace.Workspace{}, err
+		}
 	}
 	ref := strings.TrimSpace(req.Ref)
 	isSHA := githubSHAPattern.MatchString(ref)
@@ -584,10 +648,14 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		return workspace.Workspace{}, fmt.Errorf("%w: unsafe git ref %q", tools.ErrGitHubInvalid, ref)
 	}
 
+	if maxWS > 0 && preflightGC != nil && b.registry.CountActive() >= (maxWS*4)/5 {
+		preflightGC(ctx)
+	}
+
 	b.cloneMu.Lock()
 	defer b.cloneMu.Unlock()
-	if b.maxWorkspaces > 0 && b.registry.CountActive() >= b.maxWorkspaces {
-		return workspace.Workspace{}, fmt.Errorf("%w: active workspace limit (%d) reached", tools.ErrGitHubQuota, b.maxWorkspaces)
+	if maxWS > 0 && b.registry.CountActive() >= maxWS {
+		return workspace.Workspace{}, fmt.Errorf("%w: active workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrGitHubQuota, maxWS)
 	}
 
 	rawID := make([]byte, 6)
@@ -900,6 +968,16 @@ func (b *localGitHubBridge) PRStatus(ctx context.Context, req tools.GitHubPRStat
 			info.ChecksSummary = fmt.Sprintf("total=%d success=%d pending=%d failure=%d", len(rawChecks.CheckRuns), success, pending, failure)
 		}
 	}
+	if info.Merged && ws.ID != "" && ws.PRNumber == prNum && !strings.EqualFold(ws.PRState, "merged") && b.registry != nil {
+		unlock := b.registry.Lock(ws.ID)
+		if latest, gErr := b.registry.Get(ws.ID); gErr == nil {
+			latest.PRState = "merged"
+			if rErr := b.registry.Register(latest); rErr == nil {
+				ws = latest
+			}
+		}
+		unlock()
+	}
 	return &info, ws, nil
 }
 
@@ -1107,19 +1185,29 @@ func (b *localGitHubBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 	}
 
 	var headBranch, baseBranch string
-	if req.DeleteBranch {
+	if ws.PRNumber == prNum && strings.TrimSpace(req.RepoURL) == "" {
+		headBranch = ws.PRHeadBranch
+		if headBranch == "" {
+			headBranch = ws.Branch
+		}
+		baseBranch = ws.PRBaseBranch
+	}
+	if req.DeleteBranch || headBranch == "" {
 		var prMeta rawPRPayload
 		if _, pErr := b.doAPI(ctx, acc, http.MethodGet,
 			fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), prNum),
 			nil, &prMeta); pErr == nil {
-			headBranch = prMeta.Head.Ref
-			baseBranch = prMeta.Base.Ref
-		} else if ws.PRNumber == prNum && strings.TrimSpace(req.RepoURL) == "" {
-			headBranch = ws.PRHeadBranch
-			baseBranch = ws.PRBaseBranch
+			if prMeta.Head.Ref != "" {
+				headBranch = prMeta.Head.Ref
+			}
+			if prMeta.Base.Ref != "" {
+				baseBranch = prMeta.Base.Ref
+			}
 		}
-		if def := b.fetchDefaultBranch(ctx, acc, owner, repo); def != "" && baseBranch == "" {
-			baseBranch = def
+		if req.DeleteBranch {
+			if def := b.fetchDefaultBranch(ctx, acc, owner, repo); def != "" && baseBranch == "" {
+				baseBranch = def
+			}
 		}
 	}
 
@@ -1164,15 +1252,18 @@ func (b *localGitHubBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 		}
 		unlock()
 	}
+	var cleanedWorkspaces []string
 	if out.Merged && b.onPRMerged != nil {
-		b.onPRMerged(ctx, owner+"/"+repo, headBranch, prNum)
+		cleanedWorkspaces = b.onPRMerged(ctx, ws.ID, owner+"/"+repo, headBranch, prNum)
 	}
 	return tools.GitHubMergePRResult{
-		Merged:        out.Merged,
-		SHA:           out.SHA,
-		Message:       msg,
-		BranchDeleted: branchDeleted,
-		Workspace:     ws,
+		Merged:            out.Merged,
+		SHA:               out.SHA,
+		Message:           msg,
+		BranchDeleted:     branchDeleted,
+		WorkspaceCleaned:  len(cleanedWorkspaces) > 0,
+		CleanedWorkspaces: cleanedWorkspaces,
+		Workspace:         ws,
 	}, nil
 }
 

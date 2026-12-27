@@ -120,10 +120,13 @@ export function isValidDaemonSocketPath(socketPath: string | undefined, platform
 }
 
 const VALID_WORKDIR_ID_RE = /^wd_[A-Za-z0-9_-]{1,64}$/;
+const VALID_SANDBOX_WORKSPACE_ID_RE = /^(?:ws_[A-Za-z0-9_-]{1,64}|gl_[A-Za-z0-9_-]{1,64}|wd_[A-Za-z0-9_-]{1,64}|[a-z0-9][a-z0-9_-]{1,31})$/;
 const VALID_WORKTREE_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VALID_PRUNE_SCOPES = new Set(["expired", "merged", "clean", "all"]);
+const VALID_SANDBOX_CLEANUP_SCOPES = new Set(["auto", "expired", "merged", "idle", "clean", "orphans", "all", "explicit"]);
 
 export type ValidPruneScope = "expired" | "merged" | "clean" | "all";
+export type ValidSandboxCleanupScope = "auto" | "expired" | "merged" | "idle" | "clean" | "orphans" | "all" | "explicit";
 
 // validateWorkdirID validates an RFC-0026 workdir identifier (`wd_...`) before IPC routing.
 export function validateWorkdirID(id: unknown): string {
@@ -133,6 +136,18 @@ export function validateWorkdirID(id: unknown): string {
   const clean = id.trim();
   if (!VALID_WORKDIR_ID_RE.test(clean)) {
     throw new Error("Invalid workdir id: expected non-empty wd_ identifier");
+  }
+  return clean;
+}
+
+// validateSandboxWorkspaceID validates a workspace or workdir identifier (`ws_*`, `gl_*`, `wd_*`, or alias).
+export function validateSandboxWorkspaceID(id: unknown): string {
+  if (typeof id !== "string") {
+    throw new Error("Invalid workspace id: expected non-empty string");
+  }
+  const clean = id.trim();
+  if (!VALID_SANDBOX_WORKSPACE_ID_RE.test(clean) || clean.includes("..")) {
+    throw new Error("Invalid workspace id: expected ws_, gl_, wd_, or lowercase slug identifier");
   }
   return clean;
 }
@@ -162,4 +177,21 @@ export function validatePruneScope(scope: unknown): ValidPruneScope | undefined 
     throw new Error(`Invalid prune scope: expected expired, merged, clean, or all (got ${clean})`);
   }
   return clean as ValidPruneScope;
+}
+
+// validateSandboxCleanupScope validates an optional sandbox cleanup scope.
+export function validateSandboxCleanupScope(scope: unknown): ValidSandboxCleanupScope | undefined {
+  if (scope === undefined || scope === null || scope === "") {
+    return undefined;
+  }
+  if (typeof scope !== "string") {
+    throw new Error("Invalid sandbox cleanup scope: expected auto, expired, merged, idle, clean, orphans, all, or explicit");
+  }
+  const clean = scope.trim();
+  if (!VALID_SANDBOX_CLEANUP_SCOPES.has(clean)) {
+    throw new Error(
+      `Invalid sandbox cleanup scope: expected auto, expired, merged, idle, clean, orphans, all, or explicit (got ${clean})`,
+    );
+  }
+  return clean as ValidSandboxCleanupScope;
 }

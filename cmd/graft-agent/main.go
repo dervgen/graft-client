@@ -158,6 +158,8 @@ func main() {
 		err = cmdPluginServe(args)
 	case "workdir":
 		err = cmdWorkdir(args)
+	case "sandbox":
+		err = cmdSandbox(args)
 	case "storage":
 		err = cmdStorage(args)
 	case "ui":
@@ -177,7 +179,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|action|proposals|history|logs|plugin|workdir|storage|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|action|proposals|history|logs|plugin|workdir|sandbox|storage|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 
@@ -898,6 +900,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 					next.CustomCommands,
 				)
 			}
+			rt.Bridges.ApplyResourceLimits(next.Resources)
 			if rt.PluginLifecycle != nil {
 				rt.PluginLifecycle.ReconcilePlugins(ctx, next)
 			}
@@ -919,10 +922,51 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				"max_mode", next.MaxMode,
 				"max_memory_mb", next.Resources.MaxMemoryMB,
 				"max_disk_gb", next.Resources.MaxDiskGB,
+				"max_workspaces", next.Resources.EffectiveMaxWorkspaces(),
+				"max_workdirs", next.Resources.EffectiveMaxWorkdirs(),
 				"allow_remote_view", next.RemoteViewEnabled(),
 			)
 		}
 		dc.SetReloadHandler(applyHotReload)
+		if rt.Bridges.SandboxManager != nil {
+			rt.Bridges.SandboxManager.SetApplyLimitsHandler(func(nextRes agent.ResourceConfig) (agent.ResourceConfig, error) {
+				var updatedCfg agent.Config
+				var saveErr error
+				updateFn := func() {
+					curCfg, lErr := agent.LoadConfig(*cfgPath)
+					if lErr != nil {
+						saveErr = lErr
+						return
+					}
+					curCfg.Resources.MaxWorkspaces = nextRes.MaxWorkspaces
+					curCfg.Resources.MaxWorkdirs = nextRes.MaxWorkdirs
+					curCfg.Resources.WorkspaceTTLHours = nextRes.WorkspaceTTLHours
+					curCfg.Resources.WorkspaceIdleTTLHours = nextRes.WorkspaceIdleTTLHours
+					curCfg.Resources.AutoGCIntervalMinutes = nextRes.AutoGCIntervalMinutes
+					curCfg.Resources.AutoCleanupMergedPR = nextRes.AutoCleanupMergedPR
+					if vErr := agent.ValidateConfig(curCfg); vErr != nil {
+						saveErr = vErr
+						return
+					}
+					if sErr := agent.SaveConfig(*cfgPath, curCfg); sErr != nil {
+						saveErr = sErr
+						return
+					}
+					updatedCfg = curCfg
+				}
+				if localAPI != nil {
+					localAPI.WithConfigLock(updateFn)
+				} else {
+					updateFn()
+				}
+				if saveErr != nil {
+					return agent.ResourceConfig{}, saveErr
+				}
+				dc.UpdateConfig(updatedCfg)
+				applyHotReload(updatedCfg)
+				return updatedCfg.Resources, nil
+			})
+		}
 		policySyncFn := func(doc protocol.PolicyDocument) {
 			logger.Info("applied synced policy revision", "revision", doc.Revision, "default_mode", doc.DefaultMode, "rules", len(doc.CommandRules))
 			dc.Publish("policy_updated", doc)
@@ -1176,6 +1220,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		localAPI.SetIncidentStore(incStore)
 		localAPI.SetDaemonController(dc)
 		localAPI.SetWorkdirRuntime(rt.Bridges.Sandbox, rt.Bridges.Workdirs, rt.Bridges.StorageCaps)
+		localAPI.SetSandboxRuntime(rt.Bridges.SandboxManager)
 		localAPI.SetShutdownHandler(stop)
 		if rt.PluginLifecycle != nil {
 			rt.PluginLifecycle.WithConfigLock = localAPI.WithConfigLock

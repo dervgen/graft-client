@@ -94,6 +94,15 @@ export const DEFAULT_LOGGING: Required<LoggingConfig> = {
   level: "info",
 };
 
+export const DEFAULT_SANDBOX_RESOURCES = {
+  max_workspaces: 128,
+  max_workdirs: 128,
+  workspace_ttl_hours: 24,
+  workspace_idle_ttl_hours: 12,
+  auto_gc_interval_minutes: 10,
+  auto_cleanup_merged_pr: true,
+} as const;
+
 export const THEME_STORAGE_KEY = "graft-color-scheme";
 export const PALETTE_STORAGE_KEY = "graft-color-palette";
 
@@ -253,6 +262,26 @@ export function validateConfigDraft(cfg: AgentConfig): Record<string, string> {
   const timeout = cfg.resources.command_timeout_seconds;
   if (!Number.isFinite(timeout) || timeout < 5 || timeout > 3600) {
     errs.command_timeout_seconds = "Must be between 5 and 3,600 seconds.";
+  }
+  const maxWorkspaces = cfg.resources.max_workspaces ?? DEFAULT_SANDBOX_RESOURCES.max_workspaces;
+  if (!Number.isFinite(maxWorkspaces) || maxWorkspaces < 1 || maxWorkspaces > 512) {
+    errs.max_workspaces = "Must be between 1 and 512 workspaces.";
+  }
+  const maxWorkdirs = cfg.resources.max_workdirs ?? DEFAULT_SANDBOX_RESOURCES.max_workdirs;
+  if (!Number.isFinite(maxWorkdirs) || maxWorkdirs < 1 || maxWorkdirs > 512) {
+    errs.max_workdirs = "Must be between 1 and 512 workdirs.";
+  }
+  const wsTTL = cfg.resources.workspace_ttl_hours ?? DEFAULT_SANDBOX_RESOURCES.workspace_ttl_hours;
+  if (!Number.isFinite(wsTTL) || wsTTL < 1 || wsTTL > 720) {
+    errs.workspace_ttl_hours = "Must be between 1 and 720 hours.";
+  }
+  const wsIdleTTL = cfg.resources.workspace_idle_ttl_hours ?? DEFAULT_SANDBOX_RESOURCES.workspace_idle_ttl_hours;
+  if (!Number.isFinite(wsIdleTTL) || wsIdleTTL < 1 || wsIdleTTL > 720) {
+    errs.workspace_idle_ttl_hours = "Must be between 1 and 720 hours.";
+  }
+  const gcInterval = cfg.resources.auto_gc_interval_minutes ?? DEFAULT_SANDBOX_RESOURCES.auto_gc_interval_minutes;
+  if (!Number.isFinite(gcInterval) || gcInterval < 1 || gcInterval > 1440) {
+    errs.auto_gc_interval_minutes = "Must be between 1 and 1,440 minutes.";
   }
   const retention = cfg.logging?.retention_days ?? DEFAULT_LOGGING.retention_days;
   if (!Number.isFinite(retention) || retention < 1 || retention > 3) {
