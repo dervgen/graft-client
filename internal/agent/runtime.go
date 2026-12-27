@@ -291,12 +291,13 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		PluginHost:      pluginHost,
 		PluginLifecycle: pluginLifecycle,
 		Permissions:     cfg.Permissions,
+		MCPScopes:       cfg.Capabilities.EffectiveMCPScopePolicy(),
 		ApprovalHandler: approvalFn,
 		SandboxKind:     tier,
 	}
 
 	runnerCfg := cfg
-	runnerCfg.Capabilities = bridges.EffectiveCaps
+	runnerCfg.Capabilities.AgentCapabilities = bridges.EffectiveCaps
 	runner, err := NewRunner(runnerCfg, opts.Token, opts.Version, adapter, logger)
 	if err != nil {
 		pluginHost.Close()
@@ -316,7 +317,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	}
 	pluginLifecycle.OnPluginsChanged = func(nextCfg Config) {
 		runnerNext := nextCfg
-		runnerNext.Capabilities = bridges.EffectiveCaps
+		runnerNext.Capabilities.AgentCapabilities = bridges.EffectiveCaps
 		runner.UpdateConfigSnapshot(runnerNext)
 		runner.TriggerHeartbeat()
 	}
@@ -342,7 +343,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 				}
 				bridges.ApplyResourceLimits(curCfg.Resources)
 				runnerNext := curCfg
-				runnerNext.Capabilities = bridges.EffectiveCaps
+				runnerNext.Capabilities.AgentCapabilities = bridges.EffectiveCaps
 				runner.UpdateConfigSnapshot(runnerNext)
 				runner.TriggerHeartbeat()
 				return curCfg.Resources, nil

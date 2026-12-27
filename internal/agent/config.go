@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/mcpscope"
 	"github.com/dervgen/graft-common/nodelabels"
 	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
@@ -123,35 +124,61 @@ type LoggingConfig struct {
 
 // AutoUpdateConfig is aliased to github.com/dervgen/solum/updater.AutoUpdateConfig in updater_solum.go.
 
+// CapabilitiesConfig extends protocol.AgentCapabilities with per-agent local MCP scope
+// restrictions. Leaving AllowedMCPScopes and DeniedMCPScopes empty allows all MCP scopes by default.
+type CapabilitiesConfig struct {
+	AllowedMCPScopes []string `json:"allowed_mcp_scopes,omitempty"`
+	DeniedMCPScopes  []string `json:"denied_mcp_scopes,omitempty"`
+	protocol.AgentCapabilities
+}
+
+// EffectiveMCPScopePolicy returns the normalized local MCP scope policy, or nil when unrestricted.
+func (c CapabilitiesConfig) EffectiveMCPScopePolicy() *protocol.AgentMCPScopePolicy {
+	if len(c.AllowedMCPScopes) == 0 && len(c.DeniedMCPScopes) == 0 {
+		return nil
+	}
+	pol, err := mcpscope.NormalizeAgentScopePolicy(&mcpscope.AgentScopePolicy{
+		AllowedScopes: c.AllowedMCPScopes,
+		DeniedScopes:  c.DeniedMCPScopes,
+	})
+	if err != nil {
+		// Fail closed on invalid policy rather than widening.
+		return &protocol.AgentMCPScopePolicy{
+			DeniedScopes: mcpscope.AllAtomicScopes(),
+		}
+	}
+	return pol
+}
+
 // Config stores local graft-agent settings and sandbox ceilings.
 // graft-console can never escalate beyond values configured here.
 type Config struct {
-	NodeLabels              map[string]string          `json:"node_labels,omitempty"`
-	AutoUpdate              *AutoUpdateConfig          `json:"auto_update,omitempty"`
-	RemoteConfigMaxAutoTier *int                       `json:"remote_config_max_auto_tier,omitempty"`
-	AllowRemoteView         *bool                      `json:"allow_remote_view,omitempty"`
-	Plugins                 map[string]PluginConfig    `json:"plugins,omitempty"`
-	ConsoleURL              string                     `json:"console_url"`
-	TokenFile               string                     `json:"token_file,omitempty"`
-	AgentID                 string                     `json:"agent_id,omitempty"`
-	GlobalRulesPath         string                     `json:"global_rules_path,omitempty"`
-	DataDir                 string                     `json:"data_dir,omitempty"`
-	AgentName               string                     `json:"agent_name"`
-	MaxMode                 string                     `json:"max_mode"`
-	AllowedCommands         []string                   `json:"allowed_commands,omitempty"`
-	Permissions             []PermissionRule           `json:"permissions,omitempty"`
-	AllowedRoots            []string                   `json:"allowed_roots,omitempty"`
-	Labels                  []string                   `json:"labels,omitempty"`
-	Projects                []ProjectConfig            `json:"projects,omitempty"`
-	CommandProfiles         []string                   `json:"command_profiles,omitempty"`
-	CustomCommands          []tools.CustomCommandSpec  `json:"custom_commands,omitempty"`
-	Logging                 LoggingConfig              `json:"logging"`
-	Resources               ResourceConfig             `json:"resources"`
-	MaxExecConcurrency      int                        `json:"max_exec_concurrency,omitempty"`
-	Capabilities            protocol.AgentCapabilities `json:"capabilities"`
-	AutoStart               bool                       `json:"auto_start,omitempty"`
-	AllowSystemPkgInstall   bool                       `json:"allow_system_pkg_install,omitempty"`
-	AllowUnsandboxed        bool                       `json:"allow_unsandboxed_exec,omitempty"`
+	NodeLabels              map[string]string         `json:"node_labels,omitempty"`
+	AutoUpdate              *AutoUpdateConfig         `json:"auto_update,omitempty"`
+	RemoteConfigMaxAutoTier *int                      `json:"remote_config_max_auto_tier,omitempty"`
+	AllowRemoteView         *bool                     `json:"allow_remote_view,omitempty"`
+	Plugins                 map[string]PluginConfig   `json:"plugins,omitempty"`
+	ConsoleURL              string                    `json:"console_url"`
+	TokenFile               string                    `json:"token_file,omitempty"`
+	AgentID                 string                    `json:"agent_id,omitempty"`
+	GlobalRulesPath         string                    `json:"global_rules_path,omitempty"`
+	DataDir                 string                    `json:"data_dir,omitempty"`
+	AgentName               string                    `json:"agent_name"`
+	MaxMode                 string                    `json:"max_mode"`
+	AllowedCommands         []string                  `json:"allowed_commands,omitempty"`
+	Permissions             []PermissionRule          `json:"permissions,omitempty"`
+	AllowedRoots            []string                  `json:"allowed_roots,omitempty"`
+	Labels                  []string                  `json:"labels,omitempty"`
+	Projects                []ProjectConfig           `json:"projects,omitempty"`
+	CommandProfiles         []string                  `json:"command_profiles,omitempty"`
+	CustomCommands          []tools.CustomCommandSpec `json:"custom_commands,omitempty"`
+	Capabilities            CapabilitiesConfig        `json:"capabilities"`
+	Logging                 LoggingConfig             `json:"logging"`
+	Resources               ResourceConfig            `json:"resources"`
+	MaxExecConcurrency      int                       `json:"max_exec_concurrency,omitempty"`
+	AutoStart               bool                      `json:"auto_start,omitempty"`
+	AllowSystemPkgInstall   bool                      `json:"allow_system_pkg_install,omitempty"`
+	AllowUnsandboxed        bool                      `json:"allow_unsandboxed_exec,omitempty"`
 }
 
 // DefaultConfigDir returns the OS-appropriate config directory for graft-agent.
@@ -226,15 +253,17 @@ func DefaultConfig() Config {
 			PayloadMode:   "preview",
 			Level:         "info",
 		},
-		Capabilities: protocol.AgentCapabilities{
-			AllowFork:        true,
-			AllowGitHub:      true,
-			AllowGitHubRead:  true,
-			AllowGitHubWrite: true,
-			AllowInitEnv:     false,
-			AllowSSH:         true,
-			AllowColab:       true,
-			AllowFleet:       true,
+		Capabilities: CapabilitiesConfig{
+			AgentCapabilities: protocol.AgentCapabilities{
+				AllowFork:        true,
+				AllowGitHub:      true,
+				AllowGitHubRead:  true,
+				AllowGitHubWrite: true,
+				AllowInitEnv:     false,
+				AllowSSH:         true,
+				AllowColab:       true,
+				AllowFleet:       true,
+			},
 		},
 		TokenFile: filepath.Join(DefaultConfigDir(), "agent.token"),
 	}
@@ -500,6 +529,14 @@ func ValidateConfig(cfg Config) error {
 	}
 	if err := ValidatePermissionRules(cfg.Permissions); err != nil {
 		return err
+	}
+	if len(cfg.Capabilities.AllowedMCPScopes) > 0 || len(cfg.Capabilities.DeniedMCPScopes) > 0 {
+		if _, err := mcpscope.NormalizeAgentScopePolicy(&mcpscope.AgentScopePolicy{
+			AllowedScopes: cfg.Capabilities.AllowedMCPScopes,
+			DeniedScopes:  cfg.Capabilities.DeniedMCPScopes,
+		}); err != nil {
+			return fmt.Errorf("agent: capabilities mcp scopes invalid: %w", err)
+		}
 	}
 	for id, pcfg := range cfg.Plugins {
 		if err := ValidatePluginConfig(id, pcfg); err != nil {

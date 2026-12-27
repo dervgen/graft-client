@@ -314,7 +314,7 @@ func cmdLogin(args []string) error {
 			Version:          version,
 			SandboxTier:      tier,
 			MaxMode:          cfg.MaxMode,
-			Capabilities:     cfg.Capabilities,
+			Capabilities:     cfg.Capabilities.AgentCapabilities,
 			Labels:           cfg.Labels,
 			NodeLabels:       cfg.NodeLabels,
 			HardwareSummary:  agent.ProbeHardware(ctx),
@@ -344,7 +344,8 @@ func cmdLogin(args []string) error {
 			Version:         version,
 			SandboxTier:     tier,
 			MaxMode:         cfg.MaxMode,
-			Capabilities:    cfg.Capabilities,
+			Capabilities:    cfg.Capabilities.AgentCapabilities,
+			MCPScopes:       cfg.Capabilities.EffectiveMCPScopePolicy(),
 			Labels:          cfg.Labels,
 			NodeLabels:      cfg.NodeLabels,
 			HardwareSummary: agent.ProbeHardware(ctx),
@@ -862,7 +863,8 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		var localAPI *agent.LocalAPIServer
 		applyHotReload := func(next agent.Config) {
 			adapter.SetPermissions(next.Permissions)
-			effCaps := agent.EffectiveCapabilities(next.Capabilities, rt.Bridges.Wired)
+			adapter.SetMCPScopes(next.Capabilities.EffectiveMCPScopePolicy())
+			effCaps := agent.EffectiveCapabilities(next.Capabilities.AgentCapabilities, rt.Bridges.Wired)
 			if parsedMode, mErr := workspace.ParseMode(next.MaxMode); mErr == nil {
 				effProfiles := next.CommandProfiles
 				if next.CommandProfiles == nil {
@@ -906,7 +908,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 			}
 			if live := dc.Runner(); live != nil {
 				runnerNext := next
-				runnerNext.Capabilities = effCaps
+				runnerNext.Capabilities.AgentCapabilities = effCaps
 				live.UpdateConfigSnapshot(runnerNext)
 				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
 				live.TriggerHeartbeat()
@@ -1169,8 +1171,9 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				return errors.New("previous daemon tunnel is still shutting down; retry shortly")
 			}
 			adapter.SetPermissions(nextCfg.Permissions)
+			adapter.SetMCPScopes(nextCfg.Capabilities.EffectiveMCPScopePolicy())
 			nextRunnerCfg := nextCfg
-			nextRunnerCfg.Capabilities = agent.EffectiveCapabilities(nextCfg.Capabilities, rt.Bridges.Wired)
+			nextRunnerCfg.Capabilities.AgentCapabilities = agent.EffectiveCapabilities(nextCfg.Capabilities.AgentCapabilities, rt.Bridges.Wired)
 			nextRunner, nErr := agent.NewRunner(nextRunnerCfg, nextTok, version, adapter, logger)
 			if nErr != nil {
 				dc.SetRunner(nil)
@@ -1228,7 +1231,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				dc.UpdateConfig(nextCfg)
 				if live := dc.Runner(); live != nil {
 					runnerNext := nextCfg
-					runnerNext.Capabilities = agent.EffectiveCapabilities(nextCfg.Capabilities, rt.Bridges.Wired)
+					runnerNext.Capabilities.AgentCapabilities = agent.EffectiveCapabilities(nextCfg.Capabilities.AgentCapabilities, rt.Bridges.Wired)
 					live.UpdateConfigSnapshot(runnerNext)
 					live.TriggerHeartbeat()
 				}
@@ -1521,7 +1524,7 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("wired_bridges=%d/8 (forker=%v github=%v gitlab=%v init_env=%v remote_runner=%v fleet_store=%v fleet_sync=%v reviews=%v)\n",
 		wiredCount, wired.HasForker, wired.HasGitHub, wired.HasGitLab, wired.HasInitEnv,
 		wired.HasRemoteRunner, wired.HasFleetStore, wired.HasFleetSync, wired.HasReviews)
-	unwired := agent.UnwiredCapabilities(cfg.Capabilities, wired)
+	unwired := agent.UnwiredCapabilities(cfg.Capabilities.AgentCapabilities, wired)
 	if len(unwired) > 0 {
 		fmt.Printf("unwired_capabilities=%s\n", strings.Join(unwired, ","))
 	} else {
