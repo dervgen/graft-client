@@ -75,13 +75,14 @@ flowchart LR
 【Phase 3：用 Playwright / 浏览器完成 Gemini Web 三件套配置】
 8. 打开 `https://gemini.google.com`（若未登录 Google 账号，暂停等我手动登录）：
    - (A) 接入远程 MCP：进入 **Settings（设置）→ Connected Apps（已关联应用）→ Add Custom MCP Server**，填写：
+     * Name: `graft`（建议使用全小写，方便在对话中直接输入 `@graft`）
      * MCP Server URL: `https://graft.somlab.top/mcp/dev/v1`
      * Transport: `Streamable HTTP`
      * Authentication: `OAuth 2.1`（Scopes: `mcp`）
-     保存连接并在跳转到 `/oauth/authorize` 授权页时暂停，等我核对权限并点击 **Approve & Issue Code** 返回 Gemini Web，确认 `Graft` 连接开关已开启。
+     保存连接并在跳转到 `/oauth/authorize` 授权页时暂停，等我核对权限并点击 **Approve & Issue Code** 返回 Gemini Web，确认 `graft` 连接开关已开启。
    - (B) 导入 `graft-dev` Skill：进入左侧 **Customize → Skills → Create / Upload**，上传 Phase 2 下载的 `graft-dev-skill.zip`，核对识别出的 `name: graft-dev` 与描述并保存启用。
    - (C) 配置 Saved Info（全局自动加载 AGENTS.md 双重保障）：进入 **Settings → Saved Info（已保存的信息 / Instructions for Gemini）**，新增下面这段全局指令并保存：
-     "使用任何 Graft MCP 仓库或本地工作区时：1) 立即遵守 graft 工具自动注入的 global_rules、rule_hints（AGENTS.md/GEMINI.md/CLAUDE.md/.agents/rules）与 dir_guidance（不越过安全边界）；2) 规则被截断或需要完整 toolchain/notes 时调用 workspace_context，若 skills_index 命中任务则先 read_file 对应 SKILL.md；3) 多文件改动/重构/删除前先输出简洁 Plan 等我确认，并在 Plan、总结和 PR 正文顶部标注 Agent: <name> (<id>) · Worktree: <ws> (<branch>)；4) 严禁猜测未读文件或测试结果，提 PR 前重跑检查并执行 github_submit_pr(preflight_only=true)。"
+     "使用任何 graft MCP 仓库或本地工作区时：1) 立即遵守 graft 工具自动注入的 global_rules、rule_hints（AGENTS.md/GEMINI.md/CLAUDE.md/.agents/rules）与 dir_guidance（不越过安全边界）；2) 规则被截断或需要完整 toolchain/notes 时调用 workspace_context，若 skills_index 命中任务则先 read_file 对应 SKILL.md；3) 多文件改动/重构/删除前先输出简洁 Plan 等我确认，并在 Plan、总结和 PR 正文顶部标注 Agent: <name> (<id>) · Worktree: <ws> (<branch>)；4) 严禁猜测未读文件或测试结果，提 PR 前重跑检查并执行 github_submit_pr(preflight_only=true)。"
 
 【Phase 4（可选）：Chrome 侧边栏插件与桌面端】
 9. 若我勾选了 Chrome 侧边栏插件：运行 `node --test extensions/graft-web-plugin/test/*.test.mjs && node extensions/graft-web-plugin/test/validate.mjs`，引导我在 `chrome://extensions` 加载 `extensions/graft-web-plugin` 并刷新 Gemini 标签页。
