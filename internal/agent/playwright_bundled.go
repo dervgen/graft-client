@@ -95,7 +95,10 @@ func ResolveBundledPlaywrightConfig(id string, pcfg PluginConfig, dataDir string
 		return pcfg, nil
 	}
 	tr, err := NormalizePluginTransport(pcfg.Transport)
-	if err != nil || tr != TransportStdio {
+	if err != nil {
+		return pcfg, err
+	}
+	if tr != TransportStdio {
 		return pcfg, nil
 	}
 	targetEntry := filepath.Join(BundledPlaywrightDir(dataDir), playwrightServerFile)
@@ -126,16 +129,23 @@ func ResolveBundledPlaywrightConfig(id string, pcfg PluginConfig, dataDir string
 }
 
 func hasPlaywrightNodePackage(pluginDir string, pcfg PluginConfig) bool {
-	candidates := []string{filepath.Join(pluginDir, "node_modules", "playwright", "package.json")}
-	for _, rawList := range []string{pcfg.Env["NODE_PATH"], os.Getenv("NODE_PATH")} {
-		for _, dir := range filepath.SplitList(strings.TrimSpace(rawList)) {
+	searchRoots := []string{filepath.Join(pluginDir, "node_modules")}
+	if rawList := strings.TrimSpace(pcfg.Env["NODE_PATH"]); rawList != "" {
+		for _, dir := range filepath.SplitList(rawList) {
 			if d := strings.TrimSpace(dir); d != "" {
-				candidates = append(candidates, filepath.Join(d, "playwright", "package.json"))
+				searchRoots = append(searchRoots, filepath.Clean(d))
 			}
 		}
 	}
-	for _, cand := range candidates {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+	relPkg := filepath.Join(playwrightPluginID, "package.json")
+	for _, rootDir := range searchRoots {
+		root, err := os.OpenRoot(rootDir)
+		if err != nil {
+			continue
+		}
+		st, sErr := root.Stat(relPkg)
+		_ = root.Close()
+		if sErr == nil && !st.IsDir() {
 			return true
 		}
 	}
