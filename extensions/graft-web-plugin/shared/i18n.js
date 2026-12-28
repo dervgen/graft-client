@@ -293,6 +293,9 @@
       wbToastDismissLabel: "关闭提示",
       wbRoleUser: "你",
       wbRoleModel: "Gemini",
+      wbApproveBtn: "允许",
+      wbDenyBtn: "拒绝",
+      wbKillBtn: "终止",
     }),
     en: Object.freeze({
       appName: "graft",
@@ -582,6 +585,9 @@
       wbToastDismissLabel: "Dismiss",
       wbRoleUser: "You",
       wbRoleModel: "Gemini",
+      wbApproveBtn: "Allow",
+      wbDenyBtn: "Deny",
+      wbKillBtn: "Kill",
     }),
   });
 

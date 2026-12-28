@@ -7,7 +7,7 @@
   // while task records flow E2E-encrypted over RTCPeerConnection DataChannel directly from graft-agent.
   const CHANNEL_LABEL = "graft-tasks-v1";
   const MAX_WIRE_BYTES = 64 * 1024;
-  const MAX_REASSEMBLED_BYTES = 8 * 1024 * 1024;
+  const MAX_REASSEMBLED_BYTES = 2 * 1024 * 1024;
   const REQUEST_TIMEOUT_MS = 12000;
   const CODE_REMOTE_VIEW_DISABLED = "remote_view_disabled";
   const REASON_REJECTED_BY_USER = "rejected_by_user";
@@ -31,6 +31,7 @@
     function emptyCache() {
       return {
         hello: null,
+        summary: null,
         resources: null,
         sessions: [],
         operations: [],
@@ -80,7 +81,7 @@
       cur.chunkBuffers.clear();
     }
 
-    async function disconnect(reason = "viewer_closed") {
+    async function disconnect(reason = "viewer_closed", opts = {}) {
       const cur = active;
       active = null;
       if (!cur) return;
@@ -108,7 +109,11 @@
           // Ignore bridge close errors.
         }
       }
-      onStateChange({ state: "disconnected", agentId: cur.agentId, reason });
+      if (opts && opts.preserveLatched && isLatched(cur.agentId)) {
+        onStateChange({ state: "latched", agentId: cur.agentId, reason, latch: getLatch(cur.agentId) });
+      } else {
+        onStateChange({ state: "disconnected", agentId: cur.agentId, reason });
+      }
       onDataUpdate(emptyCache());
     }
 
@@ -130,8 +135,16 @@
         if (msg.ok) {
           waiter.resolve(msg.data);
         } else {
-          const err = new Error(msg.error || "rtc_request_failed");
-          err.code = msg.code || "";
+          const errObj = msg.error && typeof msg.error === "object" ? msg.error : null;
+          const errMsg =
+            (errObj && typeof errObj.message === "string" && errObj.message) ||
+            (typeof msg.error === "string" && msg.error) ||
+            "rtc_request_failed";
+          const err = new Error(errMsg);
+          err.code =
+            (errObj && typeof errObj.code === "string" && errObj.code) ||
+            (typeof msg.code === "string" && msg.code) ||
+            "";
           waiter.reject(err);
         }
         return;
@@ -143,10 +156,10 @@
         if (evName === "hello") {
           cur.cache.hello = data;
           onDataUpdate({ ...cur.cache });
-        } else if (evName === "operation" && data && typeof data === "object") {
+        } else if ((evName === "operation_recorded" || evName === "operation") && data && typeof data === "object") {
           cur.cache.operations = [data, ...cur.cache.operations].slice(0, 200);
           onDataUpdate({ ...cur.cache });
-        } else if (evName === "log" && data && typeof data === "object") {
+        } else if ((evName === "log_entry" || evName === "log") && data && typeof data === "object") {
           cur.cache.logs = [data, ...cur.cache.logs].slice(0, 200);
           onDataUpdate({ ...cur.cache });
         } else if (evName === "records_cleared") {
@@ -163,14 +176,15 @@
           onDataUpdate({ ...cur.cache });
         } else if (evName === "agent_closing") {
           const closeReason = (data && data.reason) || "agent_closing";
-          if (closeReason === REASON_REJECTED_BY_USER || closeReason === CODE_REMOTE_VIEW_DISABLED) {
+          const shouldLatch = closeReason === REASON_REJECTED_BY_USER || closeReason === CODE_REMOTE_VIEW_DISABLED;
+          if (shouldLatch) {
             latchAgent(
               cur.agentId,
               closeReason === CODE_REMOTE_VIEW_DISABLED ? CODE_REMOTE_VIEW_DISABLED : REASON_REJECTED_BY_USER,
               closeReason,
             );
           }
-          void disconnect(closeReason);
+          void disconnect(closeReason, { preserveLatched: shouldLatch });
         }
       }
     }
@@ -250,11 +264,32 @@
       });
     }
 
+    function normalizeResourcesFromSummary(summary) {
+      if (!summary || typeof summary !== "object") return null;
+      const nested = summary.resources && typeof summary.resources === "object" ? summary.resources : {};
+      return {
+        agent_id: summary.agent_id || "",
+        agent_name: summary.agent_name || "",
+        hostname: summary.hostname || "",
+        os: summary.os || nested.os || "",
+        arch: summary.arch || nested.arch || "",
+        version: summary.version || "",
+        cpu_count: typeof nested.cpu_count === "number" ? nested.cpu_count : summary.cpu_cores || 0,
+        active_calls: typeof nested.active_calls === "number" ? nested.active_calls : summary.active_calls || 0,
+        running_tasks: typeof nested.running_tasks === "number" ? nested.running_tasks : 0,
+        max_mode: nested.max_mode || summary.max_mode || "",
+        sandbox_tier: nested.sandbox_tier || summary.sandbox_tier || "",
+        heap_alloc_bytes: typeof nested.heap_alloc_bytes === "number" ? nested.heap_alloc_bytes : 0,
+        free_disk_bytes: typeof nested.free_disk_bytes === "number" ? nested.free_disk_bytes : 0,
+        uptime_seconds: typeof nested.uptime_seconds === "number" ? nested.uptime_seconds : 0,
+      };
+    }
+
     async function refreshAll() {
       const cur = active;
       if (!cur || !cur.dc || cur.dc.readyState !== "open") return null;
-      const [resSnap, sessRes, opsRes, cmdsRes, filesRes, prsRes, logsRes] = await Promise.all([
-        request("get_resources", {}),
+      const settled = await Promise.allSettled([
+        request("summary", {}),
         request("list_sessions", { limit: 50 }),
         request("list_operations", { limit: 80 }),
         request("list_commands", { limit: 60 }),
@@ -263,20 +298,34 @@
         request("list_logs", { limit: 80 }),
       ]);
       if (active !== cur) return null;
-      cur.cache.resources = resSnap || null;
-      cur.cache.sessions = (sessRes && Array.isArray(sessRes.sessions) && sessRes.sessions) || [];
-      cur.cache.operations = (opsRes && Array.isArray(opsRes.operations) && opsRes.operations) || [];
-      cur.cache.commands = (cmdsRes && Array.isArray(cmdsRes.commands) && cmdsRes.commands) || [];
-      cur.cache.files = (filesRes && Array.isArray(filesRes.files) && filesRes.files) || [];
-      cur.cache.pullRequests = (prsRes && Array.isArray(prsRes.pull_requests) && prsRes.pull_requests) || [];
-      cur.cache.logs = (logsRes && Array.isArray(logsRes.logs) && logsRes.logs) || [];
+      const val = (idx) => (settled[idx] && settled[idx].status === "fulfilled" ? settled[idx].value : null);
+      const summaryRes = val(0);
+      const sessRes = val(1);
+      const opsRes = val(2);
+      const cmdsRes = val(3);
+      const filesRes = val(4);
+      const prsRes = val(5);
+      const logsRes = val(6);
+      if (summaryRes) {
+        cur.cache.summary = summaryRes;
+        cur.cache.resources = normalizeResourcesFromSummary(summaryRes);
+      }
+      if (sessRes && Array.isArray(sessRes.sessions)) cur.cache.sessions = sessRes.sessions;
+      if (opsRes && Array.isArray(opsRes.operations)) cur.cache.operations = opsRes.operations;
+      if (cmdsRes && Array.isArray(cmdsRes.commands)) cur.cache.commands = cmdsRes.commands;
+      if (filesRes && Array.isArray(filesRes.files)) cur.cache.files = filesRes.files;
+      if (prsRes && Array.isArray(prsRes.pull_requests)) cur.cache.pullRequests = prsRes.pull_requests;
+      if (logsRes && Array.isArray(logsRes.logs)) cur.cache.logs = logsRes.logs;
       onDataUpdate({ ...cur.cache });
       return { ...cur.cache };
     }
 
-    async function handleSignalFromServer(sessionId, sig) {
-      const cur = active;
-      if (!cur || cur.sessionId !== sessionId || !sig || typeof sig !== "object") return;
+    async function handleSignalFromServer(cur, sessionId, sig) {
+      if (active !== cur || !sig || typeof sig !== "object") return;
+      if (cur.sessionId && sessionId && cur.sessionId !== sessionId) return;
+      if (!cur.sessionId && sessionId) {
+        cur.sessionId = sessionId;
+      }
 
       if (sig.kind === "answer" && typeof sig.sdp === "string") {
         await cur.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp });
@@ -310,8 +359,14 @@
       }
 
       if (sig.kind === "error") {
-        if (sig.code === CODE_REMOTE_VIEW_DISABLED) {
-          latchAgent(cur.agentId, CODE_REMOTE_VIEW_DISABLED, sig.reason || CODE_REMOTE_VIEW_DISABLED);
+        const shouldLatch =
+          sig.code === CODE_REMOTE_VIEW_DISABLED || sig.code === REASON_REJECTED_BY_USER;
+        if (shouldLatch) {
+          latchAgent(
+            cur.agentId,
+            sig.code === CODE_REMOTE_VIEW_DISABLED ? CODE_REMOTE_VIEW_DISABLED : REASON_REJECTED_BY_USER,
+            sig.reason || sig.code,
+          );
         } else {
           onNotice({
             kind: "error",
@@ -320,20 +375,21 @@
             reason: sig.reason || "WebRTC signaling error",
           });
         }
-        await disconnect(sig.code || "rtc_error");
+        await disconnect(sig.code || "rtc_error", { preserveLatched: shouldLatch });
         return;
       }
 
       if (sig.kind === "close") {
         const reason = sig.reason || "remote_closed";
-        if (reason === REASON_REJECTED_BY_USER || reason === CODE_REMOTE_VIEW_DISABLED) {
+        const shouldLatch = reason === REASON_REJECTED_BY_USER || reason === CODE_REMOTE_VIEW_DISABLED;
+        if (shouldLatch) {
           latchAgent(
             cur.agentId,
             reason === CODE_REMOTE_VIEW_DISABLED ? CODE_REMOTE_VIEW_DISABLED : REASON_REJECTED_BY_USER,
             reason,
           );
         }
-        await disconnect(reason);
+        await disconnect(reason, { preserveLatched: shouldLatch });
       }
     }
 
@@ -444,8 +500,8 @@
 
       let created;
       try {
-        created = await bridge.openSession(targetId, localSDP, (sig) => {
-          void handleSignalFromServer(cur.sessionId, sig);
+        created = await bridge.openSession(targetId, localSDP, (sig, evSessionId) => {
+          void handleSignalFromServer(cur, evSessionId || cur.sessionId, sig);
         });
       } catch (err) {
         if (active === cur) {

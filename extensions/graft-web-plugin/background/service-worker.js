@@ -1074,6 +1074,23 @@ function broadcastWorkbenchMirror(payload) {
   }
 }
 
+async function disableGeminiMirrorWatchers() {
+  if (!chrome.tabs || typeof chrome.tabs.query !== "function") return;
+  try {
+    const allTabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
+    for (const tab of allTabs || []) {
+      if (!tab || typeof tab.id !== "number") continue;
+      try {
+        await chrome.tabs.sendMessage(tab.id, { type: "WORKBENCH_SET_WATCH", watch: false });
+      } catch (_err) {
+        // Tab may not have content script attached.
+      }
+    }
+  } catch (_err) {
+    // Ignore tab query errors during shutdown.
+  }
+}
+
 function isSupportedGeminiTabUrl(rawUrl) {
   return typeof rawUrl === "string" && rawUrl.startsWith("https://gemini.google.com/");
 }
@@ -1182,6 +1199,14 @@ chrome.runtime.onStartup.addListener(() => {
   void syncProtectionAndAlarm();
 });
 
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    if (command === "open-workbench") {
+      void openWorkbenchTab({});
+    }
+  });
+}
+
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local") return;
   if (changes[STORAGE_KEYS.settings] || changes[STORAGE_KEYS.stats] || changes[STORAGE_KEYS.consoleSnapshot]) {
@@ -1224,6 +1249,9 @@ if (chrome.runtime && chrome.runtime.onConnect) {
       activeWorkbenchPorts.add(port);
       port.onDisconnect.addListener(() => {
         activeWorkbenchPorts.delete(port);
+        if (activeWorkbenchPorts.size === 0) {
+          void disableGeminiMirrorWatchers();
+        }
       });
       return;
     }

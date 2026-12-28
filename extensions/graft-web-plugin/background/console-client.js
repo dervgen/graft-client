@@ -82,6 +82,13 @@
     return value.trim();
   }
 
+  function requireNonEmptyRaw(value, label) {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`${label} is required`);
+    }
+    return value;
+  }
+
   async function requestJSON(fetchFn, baseURL, method, path, token, body, options = {}) {
     const origin = validateConsoleOrigin(baseURL);
     if (options.requireAuth) {
@@ -365,7 +372,7 @@
           token,
           {
             agent_id: requireNonEmpty(agentId, "agent_id"),
-            sdp: requireNonEmpty(sdp, "sdp"),
+            sdp: requireNonEmptyRaw(sdp, "sdp"),
           },
           reqOpts(true),
         ),

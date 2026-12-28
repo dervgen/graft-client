@@ -64,10 +64,11 @@ test("every static CSS class in sidepanel/panel.html and panel.js is defined in 
   assert.equal(/\b\d+\.\d+px\b/.test(css), false, "panel.css must not use fractional px sizes");
 });
 
-test("every static CSS class in workbench.html, workbench.js, and safe-markdown.js is defined in workbench.css", () => {
+test("every static CSS class in workbench.html, workbench.js, workbench-port.js, and safe-markdown.js is defined in workbench.css", () => {
   const css = fs.readFileSync(path.join(extDir, "workbench/workbench.css"), "utf8");
   const html = fs.readFileSync(path.join(extDir, "workbench/workbench.html"), "utf8");
   const js = fs.readFileSync(path.join(extDir, "workbench/workbench.js"), "utf8");
+  const portJs = fs.readFileSync(path.join(extDir, "workbench/workbench-port.js"), "utf8");
   const mdJs = fs.readFileSync(path.join(extDir, "shared/safe-markdown.js"), "utf8");
 
   const defined = collectDefinedCssClasses(css);
@@ -77,6 +78,9 @@ test("every static CSS class in workbench.html, workbench.js, and safe-markdown.
   }
   for (const cls of new Set(collectJsClasses(js))) {
     if (!defined.has(cls)) missing.push(`workbench.js: .${cls}`);
+  }
+  for (const cls of new Set(collectJsClasses(portJs))) {
+    if (!defined.has(cls)) missing.push(`workbench-port.js: .${cls}`);
   }
   for (const cls of new Set(collectJsClasses(mdJs))) {
     if (!defined.has(cls)) missing.push(`safe-markdown.js: .${cls}`);

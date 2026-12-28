@@ -239,6 +239,11 @@ test("createConsoleClient supports 5 /api/v1/plugin/rtc/* endpoints and nested s
   assert.equal(calls[0].url, "https://graft.example.com/api/v1/plugin/rtc/config");
   assert.equal(calls[1].url, "https://graft.example.com/api/v1/plugin/rtc/sessions");
   assert.equal(calls[1].init.method, "POST");
+  assert.equal(
+    JSON.parse(calls[1].init.body).sdp,
+    "v=0\r\n",
+    "createRTCSession must preserve trailing CRLF required by RFC 4566 / Pion SDP parser",
+  );
   assert.equal(calls[2].url, "https://graft.example.com/api/v1/plugin/rtc/sessions/rtc_1/events");
   assert.equal(rtcEvents.length, 1);
   assert.equal(rtcEvents[0].data.kind, "answer");
