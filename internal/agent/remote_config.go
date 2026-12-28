@@ -183,6 +183,10 @@ func ConfigToSnapshotMap(cfg Config) map[string]any {
 		m["allowed_roots_count"] = len(rawRoots)
 		delete(m, "allowed_roots")
 	}
+	if rawMirrorRoots, ok := m["shared_mirror_roots"].([]any); ok {
+		m["shared_mirror_roots_count"] = len(rawMirrorRoots)
+		delete(m, "shared_mirror_roots")
+	}
 	if rawProjs, ok := m["projects"].([]any); ok {
 		sanitized := make([]any, 0, len(rawProjs))
 		for _, item := range rawProjs {
@@ -281,13 +285,13 @@ func ApplyRemoteConfigSync(cfgPath string, current Config, appliedRev int64, ev 
 		ack.Error = fmt.Sprintf("stale config_sync revision %d <= applied revision %d", ev.Revision, appliedRev)
 		return current, ack
 	}
-	// Defense-in-depth lock: auto_update and auto_start are strictly local-only (also TierImmutable in configspec).
+	// Defense-in-depth lock: auto_update, auto_start, and shared_mirror_roots are strictly local-only.
 	for k := range ev.Patch {
 		lk := strings.ToLower(strings.TrimSpace(k))
-		if lk == "auto_update" || lk == "auto_start" {
+		if lk == "auto_update" || lk == "auto_start" || lk == "shared_mirror_roots" {
 			ack.Status = "rejected"
 			ack.ErrorCode = string(toolspec.ErrCodeConfigImmutable)
-			ack.Error = fmt.Sprintf("field %q is immutable over remote MCP: host-only lifecycle settings can only be modified locally", lk)
+			ack.Error = fmt.Sprintf("field %q is immutable over remote MCP: host-only lifecycle or path settings can only be modified locally", lk)
 			return current, ack
 		}
 	}

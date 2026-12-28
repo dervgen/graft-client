@@ -168,6 +168,7 @@ type Config struct {
 	AllowedCommands         []string                  `json:"allowed_commands,omitempty"`
 	Permissions             []PermissionRule          `json:"permissions,omitempty"`
 	AllowedRoots            []string                  `json:"allowed_roots,omitempty"`
+	SharedMirrorRoots       []string                  `json:"shared_mirror_roots,omitempty"`
 	Labels                  []string                  `json:"labels,omitempty"`
 	Projects                []ProjectConfig           `json:"projects,omitempty"`
 	CommandProfiles         []string                  `json:"command_profiles,omitempty"`
@@ -507,6 +508,15 @@ func ValidateConfig(cfg Config) error {
 		clean := filepath.Clean(strings.TrimSpace(rawRoot))
 		if clean == "" || clean == "." || !filepath.IsAbs(clean) {
 			return fmt.Errorf("agent: allowed_roots[%d] %q must be an absolute path", i, rawRoot)
+		}
+	}
+	for i, rawRoot := range cfg.SharedMirrorRoots {
+		if strings.ContainsRune(rawRoot, '\x00') {
+			return fmt.Errorf("agent: shared_mirror_roots[%d] contains NUL byte", i)
+		}
+		clean := filepath.Clean(strings.TrimSpace(rawRoot))
+		if clean == "" || clean == "." || !filepath.IsAbs(clean) {
+			return fmt.Errorf("agent: shared_mirror_roots[%d] %q must be an absolute path", i, rawRoot)
 		}
 	}
 	for i, rawCmd := range cfg.AllowedCommands {
