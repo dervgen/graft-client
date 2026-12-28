@@ -220,23 +220,31 @@ func (e *Executor) runHostExtensionAction(
 	for _, p := range ext.Params {
 		paramSpecs[p.Name] = p
 		paramOrder = append(paramOrder, p.Name)
-		if p.Name == "dry_run" && p.FlagTrue != "" {
+		if strings.EqualFold(p.Name, "dry_run") && p.FlagTrue != "" {
 			dryRunFlag = p.FlagTrue
 		}
 	}
 
-	suppressDefaultDryRun := dryRunExplicit && !effectiveDryRun
-	paramArgs, err := validateAndBuildActionArgv(paramOrder, paramSpecs, params, suppressDefaultDryRun)
+	effectiveParams, err := reconcileActionDryRunParams(paramSpecs, params, effectiveDryRun)
 	if err != nil {
 		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
 	}
 
-	argv := make([]string, 0, 1+len(ext.FixedArgs)+len(paramArgs)+1)
+	suppressDefaultDryRun := dryRunExplicit && !effectiveDryRun
+	paramArgs, err := validateAndBuildActionArgv(paramOrder, paramSpecs, effectiveParams, suppressDefaultDryRun)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
+	}
+
+	argv := make([]string, 0, 1+len(ext.FixedArgs)+len(paramArgs)+2)
 	argv = append(argv, ext.Command)
 	argv = append(argv, ext.FixedArgs...)
 	argv = append(argv, paramArgs...)
 	if effectiveDryRun && dryRunFlag != "" && !slices.Contains(argv, dryRunFlag) {
 		argv = append(argv, dryRunFlag)
+	}
+	if effectiveTier == "C" && confirm && !effectiveDryRun && ext.ConfirmFlag != "" && !slices.Contains(argv, ext.ConfirmFlag) {
+		argv = append(argv, ext.ConfirmFlag)
 	}
 
 	if source == "" {
@@ -388,8 +396,14 @@ func (e *Executor) runRepoScriptAction(
 		effectiveDryRun = pin.DefaultDryRun || effectiveTier == "B" || effectiveTier == "C"
 	}
 
+	paramSpecs := playbookArgsToParamSpecs(activeSchema)
+	effectiveParams, err := reconcileActionDryRunParams(paramSpecs, params, effectiveDryRun)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
+	}
+
 	suppressDefaultDryRun := dryRunExplicit && !effectiveDryRun
-	paramArgs, err := validateAndBuildActionArgv(paramOrder, playbookArgsToParamSpecs(activeSchema), params, suppressDefaultDryRun)
+	paramArgs, err := validateAndBuildActionArgv(paramOrder, paramSpecs, effectiveParams, suppressDefaultDryRun)
 	if err != nil {
 		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
 	}

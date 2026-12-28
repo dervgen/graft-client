@@ -44,6 +44,7 @@ type ActionParamSpec struct {
 	Pattern       string            `json:"pattern,omitempty"`
 	Flag          string            `json:"flag,omitempty"`
 	FlagTrue      string            `json:"flag_true,omitempty"`
+	FlagFalse     string            `json:"flag_false,omitempty"`
 	Values        []string          `json:"values,omitempty"`
 	Required      bool              `json:"required,omitempty"`
 }
@@ -59,6 +60,7 @@ type ActionExtensionSpec struct {
 	Network        string            `json:"network,omitempty"`
 	Command        string            `json:"command"`
 	FixedArgs      []string          `json:"fixed_args,omitempty"`
+	ConfirmFlag    string            `json:"confirm_flag,omitempty"`
 	Params         []ActionParamSpec `json:"params,omitempty"`
 	AllowedEnvKeys []string          `json:"allowed_env_keys,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
@@ -99,6 +101,7 @@ func CanonicalArgsSchemaSHA256(schema map[string]RepoPlaybookArgSchema) string {
 		Type          string            `json:"type"`
 		Flag          string            `json:"flag,omitempty"`
 		FlagTrue      string            `json:"flag_true,omitempty"`
+		FlagFalse     string            `json:"flag_false,omitempty"`
 		Pattern       string            `json:"pattern,omitempty"`
 		Values        []string          `json:"values,omitempty"`
 		Required      bool              `json:"required,omitempty"`
@@ -120,6 +123,7 @@ func CanonicalArgsSchemaSHA256(schema map[string]RepoPlaybookArgSchema) string {
 			Type:          strings.ToLower(strings.TrimSpace(v.Type)),
 			Flag:          strings.TrimSpace(v.Flag),
 			FlagTrue:      strings.TrimSpace(v.FlagTrue),
+			FlagFalse:     strings.TrimSpace(v.FlagFalse),
 			Pattern:       v.Pattern,
 			Values:        vals,
 			Min:           v.Min,
@@ -294,6 +298,7 @@ func playbookArgsToParamSpecs(schema map[string]RepoPlaybookArgSchema) map[strin
 			Type:          arg.Type,
 			Flag:          arg.Flag,
 			FlagTrue:      arg.FlagTrue,
+			FlagFalse:     arg.FlagFalse,
 			Pattern:       arg.Pattern,
 			Values:        arg.Values,
 			Min:           arg.Min,

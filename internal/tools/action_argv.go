@@ -111,6 +111,38 @@ func containsControlChars(s string) bool {
 	return false
 }
 
+func reconcileActionDryRunParams(specs map[string]ActionParamSpec, params map[string]any, effectiveDryRun bool) (map[string]any, error) {
+	var dryRunParamName string
+	var dryRunSpec ActionParamSpec
+	for name, spec := range specs {
+		if strings.EqualFold(name, "dry_run") {
+			dryRunParamName = name
+			dryRunSpec = spec
+			break
+		}
+	}
+	if dryRunParamName == "" || !strings.EqualFold(strings.TrimSpace(dryRunSpec.Type), "bool") {
+		return params, nil
+	}
+
+	if raw, exists := params[dryRunParamName]; exists && raw != nil {
+		paramDryRun, ok := raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("parameter %q must be a boolean", dryRunParamName)
+		}
+		if paramDryRun != effectiveDryRun {
+			return nil, fmt.Errorf("conflicting dry_run values: effective dry_run=%v disagrees with params.%s=%v", effectiveDryRun, dryRunParamName, paramDryRun)
+		}
+	}
+
+	cloned := make(map[string]any, len(params)+1)
+	for k, v := range params {
+		cloned[k] = v
+	}
+	cloned[dryRunParamName] = effectiveDryRun
+	return cloned, nil
+}
+
 func validateAndBuildActionArgv(order []string, specs map[string]ActionParamSpec, params map[string]any, suppressDefaultDryRun bool) ([]string, error) {
 	for k := range params {
 		if _, exists := specs[k]; !exists {
@@ -205,6 +237,8 @@ func validateAndBuildActionArgv(order []string, specs map[string]ActionParamSpec
 				} else if spec.Flag != "" {
 					out = append(out, spec.Flag)
 				}
+			} else if spec.FlagFalse != "" {
+				out = append(out, spec.FlagFalse)
 			}
 		case "relpath":
 			s, ok := rawVal.(string)

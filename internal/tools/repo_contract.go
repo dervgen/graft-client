@@ -63,6 +63,7 @@ type RepoPlaybookArgSchema struct {
 	Type          string            `json:"type"`
 	Flag          string            `json:"flag,omitempty"`
 	FlagTrue      string            `json:"flag_true,omitempty"`
+	FlagFalse     string            `json:"flag_false,omitempty"`
 	Pattern       string            `json:"pattern,omitempty"`
 	Values        []string          `json:"values,omitempty"`
 	Required      bool              `json:"required,omitempty"`
