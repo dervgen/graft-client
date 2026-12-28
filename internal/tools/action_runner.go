@@ -414,7 +414,14 @@ func (e *Executor) runRepoScriptAction(
 			"repo:"+pb.ID)
 	}
 
-	argv, err := buildRepoScriptArgv(pin.Interpreter, cachedScriptPath, paramArgs, effectiveDryRun && pb.Execution.SupportsDryRun)
+	hasExplicitDryRunFlag := false
+	for name, spec := range paramSpecs {
+		if strings.EqualFold(name, "dry_run") && strings.EqualFold(strings.TrimSpace(spec.Type), "bool") && (spec.FlagTrue != "" || spec.Flag != "") {
+			hasExplicitDryRunFlag = true
+			break
+		}
+	}
+	argv, err := buildRepoScriptArgv(pin.Interpreter, cachedScriptPath, paramArgs, effectiveDryRun && pb.Execution.SupportsDryRun && !hasExplicitDryRunFlag)
 	if err != nil {
 		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%v", err)
 	}

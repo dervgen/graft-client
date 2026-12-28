@@ -221,3 +221,137 @@ func TestCanonicalArgsSchemaSHA256FlagFalse(t *testing.T) {
 		t.Fatalf("NEG-EXT-07: adding FlagFalse did not change canonical digest (%s)", hBase)
 	}
 }
+
+func TestRepoPlaybookFlagFalseSanitizationAndCustomPreviewFlag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable script test skipped on windows")
+	}
+	contractJSON := `{
+  "schema_version": 2,
+  "playbooks": [
+    {
+      "id": "valid-apply",
+      "category": "ops",
+      "summary": "Valid bool flag_false",
+      "execution": {
+        "kind": "repo_script",
+        "script": "scripts/apply.sh",
+        "interpreter": "sh",
+        "supports_dry_run": true,
+        "args_schema": {
+          "dry_run": {
+            "type": "bool",
+            "flag_true": "--preview",
+            "flag_false": "--apply"
+          }
+        }
+      }
+    },
+    {
+      "id": "invalid-non-bool",
+      "category": "ops",
+      "summary": "Invalid non-bool flag_false",
+      "execution": {
+        "kind": "repo_script",
+        "script": "scripts/apply.sh",
+        "interpreter": "sh",
+        "args_schema": {
+          "target": {
+            "type": "string",
+            "flag": "--target",
+            "flag_false": "--no-target"
+          }
+        }
+      }
+    },
+    {
+      "id": "invalid-collision",
+      "category": "ops",
+      "summary": "Cross-arg flag collision",
+      "execution": {
+        "kind": "repo_script",
+        "script": "scripts/apply.sh",
+        "interpreter": "sh",
+        "args_schema": {
+          "a": { "type": "bool", "flag_true": "--same" },
+          "b": { "type": "bool", "flag_false": "--same" }
+        }
+      }
+    }
+  ]
+}`
+	scriptBody := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n"
+	ws, reg, dataDir := setupActionTestWorkspace(t, contractJSON, "scripts/apply.sh", scriptBody)
+
+	pbs, ok := LoadRepoPlaybooks(ws.Root)
+	if !ok || len(pbs) != 1 || pbs[0].ID != "valid-apply" {
+		t.Fatalf("expected only valid-apply playbook to survive sanitization, got ok=%v pbs=%+v", ok, pbs)
+	}
+	gotArg := pbs[0].Execution.ArgsSchema["dry_run"]
+	if gotArg.FlagTrue != "--preview" || gotArg.FlagFalse != "--apply" {
+		t.Fatalf("expected FlagTrue=--preview and FlagFalse=--apply preserved, got %+v", gotArg)
+	}
+
+	shaHex, _, err := ComputeWorkspaceScriptSHA256(ws.Root, "scripts/apply.sh")
+	if err != nil {
+		t.Fatalf("ComputeWorkspaceScriptSHA256: %v", err)
+	}
+	prov := newStubActionProvider()
+	prov.PutPin(ActionTrustPin{
+		WorkspaceRoot:    ws.Root,
+		ActionID:         "valid-apply",
+		ScriptRelPath:    "scripts/apply.sh",
+		Interpreter:      "sh",
+		SHA256:           shaHex,
+		ArgsSchema:       pbs[0].Execution.ArgsSchema,
+		ArgsSchemaSHA256: CanonicalArgsSchemaSHA256(pbs[0].Execution.ArgsSchema),
+		RiskTier:         "B",
+		DefaultDryRun:    true,
+		Network:          "host",
+	})
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry: reg,
+		DataDir:  dataDir,
+		Actions:  prov,
+		Redactor: redact.NewRedactor(),
+		MaxMode:  workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer execSvc.Close()
+
+	// Default dry_run=true emits custom --preview without appending a duplicate --dry-run.
+	res := execSvc.Execute(context.Background(), "run_action", map[string]any{
+		"workspace_id": ws.ID,
+		"action_id":    "repo:valid-apply",
+	}, workspace.ModeExec)
+	if res.IsError {
+		t.Fatalf("expected preview run success, got: %s", res.Text)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(res.Text), &payload); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	lines := strings.Fields(payload["output"].(string))
+	if !slices.Contains(lines, "--preview") || slices.Contains(lines, "--dry-run") || slices.Contains(lines, "--apply") {
+		t.Fatalf("expected only --preview on dry_run=true, got %v", lines)
+	}
+
+	// Explicit dry_run=false emits --apply.
+	resApply := execSvc.Execute(context.Background(), "run_action", map[string]any{
+		"workspace_id": ws.ID,
+		"action_id":    "repo:valid-apply",
+		"dry_run":      false,
+	}, workspace.ModeExec)
+	if resApply.IsError {
+		t.Fatalf("expected apply run success, got: %s", resApply.Text)
+	}
+	if err := json.Unmarshal([]byte(resApply.Text), &payload); err != nil {
+		t.Fatalf("unmarshal apply: %v", err)
+	}
+	linesApply := strings.Fields(payload["output"].(string))
+	if !slices.Contains(linesApply, "--apply") || slices.Contains(linesApply, "--preview") || slices.Contains(linesApply, "--dry-run") {
+		t.Fatalf("expected only --apply on dry_run=false, got %v", linesApply)
+	}
+}

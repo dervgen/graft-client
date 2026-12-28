@@ -307,6 +307,17 @@ func ValidateHostExtension(ext *HostExtension) error {
 	}
 	baseRank := riskTierRank(baseTier)
 	seenParams := make(map[string]bool, len(ext.Params))
+	seenFlags := make(map[string]string, len(ext.Params)*2)
+	claimParamFlag := func(flagVal, paramName string) error {
+		if flagVal == "" {
+			return nil
+		}
+		if prev, exists := seenFlags[flagVal]; exists && prev != paramName {
+			return fmt.Errorf("param %q flag %q collides with param %q", paramName, flagVal, prev)
+		}
+		seenFlags[flagVal] = paramName
+		return nil
+	}
 	for i := range ext.Params {
 		p := &ext.Params[i]
 		p.Name = strings.TrimSpace(p.Name)
@@ -317,11 +328,16 @@ func ValidateHostExtension(ext *HostExtension) error {
 			return fmt.Errorf("duplicate param %q", p.Name)
 		}
 		seenParams[p.Name] = true
+		p.Flag = strings.TrimSpace(p.Flag)
 		if p.Flag != "" && !validExtFlagRe.MatchString(p.Flag) {
 			return fmt.Errorf("param %q has invalid flag %q", p.Name, p.Flag)
 		}
+		p.FlagTrue = strings.TrimSpace(p.FlagTrue)
 		if p.FlagTrue != "" && !validExtFlagRe.MatchString(p.FlagTrue) {
 			return fmt.Errorf("param %q has invalid flag_true %q", p.Name, p.FlagTrue)
+		}
+		if p.Flag != "" && p.FlagTrue != "" && p.Flag == p.FlagTrue {
+			return fmt.Errorf("param %q flag_true %q must differ from flag", p.Name, p.FlagTrue)
 		}
 		p.FlagFalse = strings.TrimSpace(p.FlagFalse)
 		if p.FlagFalse != "" {
@@ -334,6 +350,15 @@ func ValidateHostExtension(ext *HostExtension) error {
 			if p.FlagFalse == p.FlagTrue || (p.Flag != "" && p.FlagFalse == p.Flag) {
 				return fmt.Errorf("param %q flag_false %q must differ from flag/flag_true", p.Name, p.FlagFalse)
 			}
+		}
+		if err := claimParamFlag(p.Flag, p.Name); err != nil {
+			return err
+		}
+		if err := claimParamFlag(p.FlagTrue, p.Name); err != nil {
+			return err
+		}
+		if err := claimParamFlag(p.FlagFalse, p.Name); err != nil {
+			return err
 		}
 		if ext.ConfirmFlag != "" && (ext.ConfirmFlag == p.Flag || ext.ConfirmFlag == p.FlagTrue || ext.ConfirmFlag == p.FlagFalse) {
 			return fmt.Errorf("confirm_flag %q collides with param %q flag", ext.ConfirmFlag, p.Name)

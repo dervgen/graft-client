@@ -219,6 +219,17 @@ func sanitizePlaybookArgsSchema(raw map[string]RepoPlaybookArgSchema) (map[strin
 	}
 
 	out := make(map[string]RepoPlaybookArgSchema, len(keys))
+	seenFlags := make(map[string]string, len(keys)*2)
+	claimFlag := func(flagVal, argName string) bool {
+		if flagVal == "" {
+			return true
+		}
+		if prev, exists := seenFlags[flagVal]; exists && prev != argName {
+			return false
+		}
+		seenFlags[flagVal] = argName
+		return true
+	}
 	for _, k := range keys {
 		if !playbookArgNamePattern.MatchString(k) {
 			return nil, false, false
@@ -230,11 +241,29 @@ func sanitizePlaybookArgsSchema(raw map[string]RepoPlaybookArgSchema) (map[strin
 		if arg.FlagTrue != "" && !playbookFlagPattern.MatchString(arg.FlagTrue) {
 			return nil, false, false
 		}
+		if arg.Flag != "" && arg.FlagTrue != "" && arg.Flag == arg.FlagTrue {
+			return nil, false, false
+		}
+		if arg.FlagFalse != "" {
+			if !playbookFlagPattern.MatchString(arg.FlagFalse) {
+				return nil, false, false
+			}
+			if arg.Type != "bool" {
+				return nil, false, false
+			}
+			if arg.FlagFalse == arg.FlagTrue || (arg.Flag != "" && arg.FlagFalse == arg.Flag) {
+				return nil, false, false
+			}
+		}
+		if !claimFlag(arg.Flag, k) || !claimFlag(arg.FlagTrue, k) || !claimFlag(arg.FlagFalse, k) {
+			return nil, false, false
+		}
 		cleanArg := RepoPlaybookArgSchema{
-			Type:     arg.Type,
-			Flag:     arg.Flag,
-			FlagTrue: arg.FlagTrue,
-			Required: arg.Required,
+			Type:      arg.Type,
+			Flag:      arg.Flag,
+			FlagTrue:  arg.FlagTrue,
+			FlagFalse: arg.FlagFalse,
+			Required:  arg.Required,
 		}
 		if len(arg.TierOverrides) > 0 {
 			cleanOv := make(map[string]string, len(arg.TierOverrides))
