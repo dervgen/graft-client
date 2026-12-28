@@ -11,8 +11,12 @@
   }
 
   const CID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+  const GEM_ID_RE = /^[A-Za-z0-9_-]{2,128}$/;
   const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
   const PATH_CID_RE = /^(?:(\/u\/\d+))?\/app\/([A-Za-z0-9_-]{4,128})(?:\/|$)/;
+  const PATH_GEM_CID_RE = /^(?:(\/u\/\d+))?\/gem\/([A-Za-z0-9_-]{2,128})\/([A-Za-z0-9_-]{4,128})(?:\/|$)/;
+  const PATH_DRAFT_APP_RE = /^(?:(\/u\/\d+))?\/app(?:\/)?$/;
+  const PATH_DRAFT_GEM_RE = /^(?:(\/u\/\d+))?\/gem\/([A-Za-z0-9_-]{2,128})(?:\/)?$/;
   const CONV_MODES = Object.freeze(["inherit", "review", "ask", "auto", "turbo"]);
   const MAX_CONVERSATIONS = 100;
 
@@ -57,6 +61,99 @@
     return typeof cid === "string" && CID_RE.test(cid) && !RESERVED_KEYS.has(cid);
   }
 
+  function isValidGemId(gemId) {
+    return typeof gemId === "string" && GEM_ID_RE.test(gemId) && !RESERVED_KEYS.has(gemId);
+  }
+
+  function parseGeminiURL(rawUrl) {
+    if (typeof rawUrl !== "string") return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith("//")) return null;
+    let parsed;
+    if (trimmed.startsWith("/")) {
+      try {
+        parsed = new URL(trimmed, "https://gemini.google.com");
+      } catch (_err) {
+        return null;
+      }
+      if (parsed.origin !== "https://gemini.google.com") return null;
+    } else {
+      try {
+        parsed = new URL(trimmed);
+      } catch (_err) {
+        return null;
+      }
+      if (parsed.origin !== "https://gemini.google.com") return null;
+    }
+    return parsed;
+  }
+
+  function extractGeminiTabContext(rawUrl) {
+    const parsed = parseGeminiURL(rawUrl);
+    if (!parsed) return null;
+
+    const appMatch = parsed.pathname.match(PATH_CID_RE);
+    if (appMatch) {
+      const accountPrefix = appMatch[1] || "";
+      const cid = appMatch[2];
+      if (!isValidConversationId(cid)) return null;
+      return {
+        kind: "chat",
+        cid,
+        accountPrefix,
+        gemId: "",
+        isDraft: false,
+        url: `https://gemini.google.com${accountPrefix}/app/${cid}`,
+      };
+    }
+
+    const gemChatMatch = parsed.pathname.match(PATH_GEM_CID_RE);
+    if (gemChatMatch) {
+      const accountPrefix = gemChatMatch[1] || "";
+      const gemId = gemChatMatch[2];
+      const cid = gemChatMatch[3];
+      if (!isValidGemId(gemId) || !isValidConversationId(cid)) return null;
+      return {
+        kind: "gem_chat",
+        cid,
+        accountPrefix,
+        gemId,
+        isDraft: false,
+        url: `https://gemini.google.com${accountPrefix}/gem/${gemId}/${cid}`,
+      };
+    }
+
+    const draftAppMatch = parsed.pathname.match(PATH_DRAFT_APP_RE);
+    if (draftAppMatch) {
+      const accountPrefix = draftAppMatch[1] || "";
+      return {
+        kind: "draft",
+        cid: "",
+        accountPrefix,
+        gemId: "",
+        isDraft: true,
+        url: `https://gemini.google.com${accountPrefix}/app`,
+      };
+    }
+
+    const draftGemMatch = parsed.pathname.match(PATH_DRAFT_GEM_RE);
+    if (draftGemMatch) {
+      const accountPrefix = draftGemMatch[1] || "";
+      const gemId = draftGemMatch[2];
+      if (!isValidGemId(gemId)) return null;
+      return {
+        kind: "gem_draft",
+        cid: "",
+        accountPrefix,
+        gemId,
+        isDraft: true,
+        url: `https://gemini.google.com${accountPrefix}/gem/${gemId}`,
+      };
+    }
+
+    return null;
+  }
+
   function extractConversationInfo(rawUrlOrId) {
     if (typeof rawUrlOrId !== "string") return null;
     const trimmed = rawUrlOrId.trim();
@@ -65,40 +162,21 @@
     if (isValidConversationId(trimmed)) {
       return { cid: trimmed, accountPrefix: "", url: `https://gemini.google.com/app/${trimmed}` };
     }
-    if (trimmed.startsWith("//")) {
-      return null;
-    }
 
-    let parsed;
-    if (trimmed.startsWith("/")) {
-      try {
-        parsed = new URL(trimmed, "https://gemini.google.com");
-      } catch (_err) {
-        return null;
-      }
-      if (parsed.origin !== "https://gemini.google.com") {
-        return null;
-      }
-    } else {
-      try {
-        parsed = new URL(trimmed);
-      } catch (_err) {
-        return null;
-      }
-      if (parsed.origin !== "https://gemini.google.com") {
-        return null;
-      }
+    const ctx = extractGeminiTabContext(trimmed);
+    if (!ctx || !ctx.cid) return null;
+    if (ctx.gemId) {
+      return {
+        cid: ctx.cid,
+        accountPrefix: ctx.accountPrefix,
+        gemId: ctx.gemId,
+        url: ctx.url,
+      };
     }
-
-    const match = parsed.pathname.match(PATH_CID_RE);
-    if (!match) return null;
-    const accountPrefix = match[1] || "";
-    const cid = match[2];
-    if (!isValidConversationId(cid)) return null;
     return {
-      cid,
-      accountPrefix,
-      url: `https://gemini.google.com${accountPrefix}/app/${cid}`,
+      cid: ctx.cid,
+      accountPrefix: ctx.accountPrefix,
+      url: ctx.url,
     };
   }
 
@@ -130,9 +208,17 @@
         : typeof src.accountPrefix === "string" && /^\/u\/\d+$/.test(src.accountPrefix)
           ? src.accountPrefix
           : "";
-    const url = `https://gemini.google.com${accountPrefix}/app/${cid}`;
+    const gemId =
+      info && info.cid === cid && info.gemId
+        ? info.gemId
+        : isValidGemId(src.gemId)
+          ? src.gemId
+          : "";
+    const url = gemId
+      ? `https://gemini.google.com${accountPrefix}/gem/${gemId}/${cid}`
+      : `https://gemini.google.com${accountPrefix}/app/${cid}`;
     const updatedMs = typeof src.updatedAt === "string" ? Date.parse(src.updatedAt) : Number.NaN;
-    return {
+    const entry = {
       cid,
       title: sanitizeConversationTitle(src.title || ""),
       mode,
@@ -141,6 +227,8 @@
       url,
       updatedAt: Number.isFinite(updatedMs) ? new Date(updatedMs).toISOString() : new Date(0).toISOString(),
     };
+    if (gemId) entry.gemId = gemId;
+    return entry;
   }
 
   function normalizeConversations(raw) {
@@ -164,7 +252,7 @@
     return out;
   }
 
-  function resolveEffectivePolicy(rawSettings, cid, rawConversations) {
+  function resolveEffectivePolicy(rawSettings, cid, rawConversations, options = {}) {
     const settings = toolsMod.normalizeSettings(rawSettings);
     const conv =
       cid &&
@@ -175,8 +263,23 @@
         ? normalizeConversationEntry(cid, rawConversations[cid])
         : null;
 
-    const isOverride = Boolean(conv && conv.mode !== "inherit");
-    const mode = isOverride ? conv.mode : settings.defaultMode;
+    const draftOverride =
+      !cid &&
+      options &&
+      typeof options.draftMode === "string" &&
+      options.draftMode !== "inherit" &&
+      Object.hasOwn(MODE_PRESETS, options.draftMode)
+        ? options.draftMode
+        : !cid &&
+            options &&
+            options.isDraft === true &&
+            settings.draftDefaultMode !== "inherit" &&
+            Object.hasOwn(MODE_PRESETS, settings.draftDefaultMode)
+          ? settings.draftDefaultMode
+          : "";
+
+    const isOverride = Boolean((conv && conv.mode !== "inherit") || draftOverride);
+    const mode = conv && conv.mode !== "inherit" ? conv.mode : draftOverride || settings.defaultMode;
     const preset = Object.hasOwn(MODE_PRESETS, mode) ? MODE_PRESETS[mode] : MODE_PRESETS.auto;
     const watched = Boolean((conv && conv.watched) || preset.autoWatch);
 
@@ -236,10 +339,13 @@
 
   const exported = Object.freeze({
     CID_RE,
+    GEM_ID_RE,
     CONV_MODES,
     MAX_CONVERSATIONS,
     MODE_PRESETS,
     isValidConversationId,
+    isValidGemId,
+    extractGeminiTabContext,
     extractConversationInfo,
     extractConversationId,
     sanitizeConversationTitle,

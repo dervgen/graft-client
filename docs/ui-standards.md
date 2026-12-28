@@ -30,7 +30,7 @@
 
 1. **Load Order & No Shadowing**: `sidepanel/panel.html` must load `href="tokens.generated.css"` before `href="panel.css"`; `panel.css` must **never** redeclare SSOT variables such as `--accent-light:`.
 2. **Component Selector Decoupling**: Chip buttons (`.chip-btn`, etc.) must appear after bare `button {}` rules and explicitly declare their own border-radius, padding, and height so generic button rules do not bleed in.
-3. **Strict MV3 CSP**: No inline `<script>` or inline `style="..."` (`style-src 'self'`); keep all text files UTF-8 without BOM and `LF` line endings.
+3. **Strict MV3 CSP & Class Completeness**: No inline `<script>` or inline `style="..."` (`style-src 'self'`); every static CSS class referenced in `sidepanel/panel.html` and `sidepanel/panel.js` must be defined in `sidepanel/panel.css` (`extensions/graft-web-plugin/test/css-classes.test.mjs`); keep all text files UTF-8 without BOM and `LF` line endings.
 
 ## 5. Brand Icon Surface Contract
 

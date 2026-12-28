@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const extDir = path.resolve(__dirname, "..");
+
+function collectDefinedCssClasses(cssText) {
+  const stripped = cssText
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/url\([^)]*\)/gi, "")
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
+  const classes = new Set();
+  for (const m of stripped.matchAll(/\.([a-zA-Z_][a-zA-Z0-9_-]*)/g)) {
+    classes.add(m[1]);
+  }
+  return classes;
+}
+
+function collectHtmlClasses(htmlText) {
+  const refs = [];
+  for (const m of htmlText.matchAll(/\bclass="([^"]+)"/g)) {
+    for (const token of m[1].split(/\s+/)) {
+      if (token) refs.push(token);
+    }
+  }
+  return refs;
+}
+
+function collectJsClasses(jsText) {
+  const refs = [];
+  for (const m of jsText.matchAll(/\.className\s*=\s*"([^"]+)"/g)) {
+    for (const token of m[1].split(/\s+/)) {
+      if (token) refs.push(token);
+    }
+  }
+  for (const m of jsText.matchAll(/\.classList\.(?:add|remove|toggle)\(\s*"([^"]+)"/g)) {
+    if (m[1]) refs.push(m[1]);
+  }
+  for (const m of jsText.matchAll(/createModeButtonClass\([^,]+,\s*[^,]+,\s*"([^"]+)"\)/g)) {
+    if (m[1]) refs.push(m[1]);
+  }
+  return refs;
+}
+
+test("every static CSS class in sidepanel/panel.html and panel.js is defined in panel.css, with zero fractional px and zero inline styles", () => {
+  const css = fs.readFileSync(path.join(extDir, "sidepanel/panel.css"), "utf8");
+  const html = fs.readFileSync(path.join(extDir, "sidepanel/panel.html"), "utf8");
+  const js = fs.readFileSync(path.join(extDir, "sidepanel/panel.js"), "utf8");
+
+  const defined = collectDefinedCssClasses(css);
+  const missing = [];
+  for (const cls of new Set(collectHtmlClasses(html))) {
+    if (!defined.has(cls)) missing.push(`panel.html: .${cls}`);
+  }
+  for (const cls of new Set(collectJsClasses(js))) {
+    if (!defined.has(cls)) missing.push(`panel.js: .${cls}`);
+  }
+
+  assert.deepEqual(missing, [], `Undefined CSS classes in sidepanel:\n${missing.join("\n")}`);
+  assert.equal(/\sstyle\s*=/i.test(html), false, "panel.html must not contain inline style attributes");
+  assert.equal(/\b\d+\.\d+px\b/.test(css), false, "panel.css must not use fractional px sizes");
+});

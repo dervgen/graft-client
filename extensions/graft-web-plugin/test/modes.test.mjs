@@ -241,3 +241,67 @@ test("normalizeSettings and extractConversationInfo handle malformed inputs and 
   assert.equal(sanitizeConversationTitle(null), "");
   assert.deepEqual(normalizeConversations(null), {});
 });
+
+test("RFC-0036: extractGeminiTabContext handles draft /app, Gem /gem/<id>[/<cid>], draft preset policy, and policy bundle import/export", () => {
+  const { extractGeminiTabContext } = modesMod;
+  const { exportPolicyBundle, importPolicyBundle } = toolsMod;
+
+  assert.deepEqual(extractGeminiTabContext("https://gemini.google.com/app"), {
+    kind: "draft",
+    cid: "",
+    accountPrefix: "",
+    gemId: "",
+    isDraft: true,
+    url: "https://gemini.google.com/app",
+  });
+  assert.deepEqual(extractGeminiTabContext("https://gemini.google.com/u/2/app/"), {
+    kind: "draft",
+    cid: "",
+    accountPrefix: "/u/2",
+    gemId: "",
+    isDraft: true,
+    url: "https://gemini.google.com/u/2/app",
+  });
+  assert.deepEqual(extractGeminiTabContext("https://gemini.google.com/gem/graft-dev"), {
+    kind: "gem_draft",
+    cid: "",
+    accountPrefix: "",
+    gemId: "graft-dev",
+    isDraft: true,
+    url: "https://gemini.google.com/gem/graft-dev",
+  });
+  const gemChat = extractGeminiTabContext("https://gemini.google.com/u/1/gem/graft-dev/chat_gem_01");
+  assert.deepEqual(gemChat, {
+    kind: "gem_chat",
+    cid: "chat_gem_01",
+    accountPrefix: "/u/1",
+    gemId: "graft-dev",
+    isDraft: false,
+    url: "https://gemini.google.com/u/1/gem/graft-dev/chat_gem_01",
+  });
+
+  const normGem = normalizeConversations({
+    chat_gem_01: { mode: "turbo", watched: true, url: gemChat.url },
+  });
+  assert.equal(normGem.chat_gem_01.gemId, "graft-dev");
+  assert.equal(normGem.chat_gem_01.url, "https://gemini.google.com/u/1/gem/graft-dev/chat_gem_01");
+
+  const draftRev = resolveEffectivePolicy(cloneDefaults(), "", {}, { isDraft: true, draftMode: "review" });
+  assert.equal(draftRev.mode, "review");
+  assert.equal(draftRev.reviewMode, true);
+  assert.equal(draftRev.shouldKeepalive, false);
+
+  const bundle = exportPolicyBundle({
+    defaultMode: "turbo",
+    allowAppWideAlways: true,
+    toolOverrides: { ext_gdrive_drive_ls: true, github_merge_pr: false },
+  });
+  assert.equal(bundle.schemaVersion, 2);
+  assert.equal("consoleAuth" in bundle, false);
+  const imported = importPolicyBundle(JSON.stringify(bundle));
+  assert.equal(imported.defaultMode, "turbo");
+  assert.equal(imported.allowAppWideAlways, true);
+  assert.equal(imported.toolOverrides.ext_gdrive_drive_ls, true);
+  assert.equal(imported.toolOverrides.github_merge_pr, false);
+  assert.throws(() => importPolicyBundle("{}"), /invalid_policy_bundle/);
+});

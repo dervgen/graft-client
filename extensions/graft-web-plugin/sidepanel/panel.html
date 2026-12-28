@@ -26,6 +26,7 @@
   <nav class="tab-bar" role="tablist" id="tab-bar" aria-label="Panels">
     <button type="button" class="tab-btn active" role="tab" id="tab-btn-tasks" data-tab="tasks" aria-selected="true" aria-controls="tab-tasks" data-i18n="tabTasks">Tasks</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-policy" data-tab="policy" aria-selected="false" aria-controls="tab-policy" tabindex="-1" data-i18n="tabPolicy">Policy</button>
+    <button type="button" class="tab-btn" role="tab" id="tab-btn-console" data-tab="console" aria-selected="false" aria-controls="tab-console" tabindex="-1" data-i18n="tabConsole">Console</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-history" data-tab="history" aria-selected="false" aria-controls="tab-history" tabindex="-1" data-i18n="tabHistory">History</button>
     <button type="button" class="tab-btn" role="tab" id="tab-btn-settings" data-tab="settings" aria-selected="false" aria-controls="tab-settings" tabindex="-1" data-i18n="tabSettings">Settings</button>
   </nav>
@@ -91,6 +92,10 @@
           <input id="opt-unknown" type="checkbox">
           <span data-i18n="allowUnknownLabel">Approve unknown tool names when app matches</span>
         </label>
+        <label class="check-row" for="opt-app-wide-always">
+          <input id="opt-app-wide-always" type="checkbox">
+          <span data-i18n="allowAppWideLabel">Allow app-wide 'Always allow graft' (broader scope, use carefully)</span>
+        </label>
         <div class="field-row">
           <div class="field field-narrow">
             <label for="opt-delay" data-i18n="delayLabel">Click delay (ms)</label>
@@ -104,11 +109,101 @@
       </article>
 
       <article class="card">
+        <h2 data-i18n="extPolicyHeading">Dynamic Plugin Tools (ext_*) &amp; Sandbox Escalation</h2>
+        <div class="field">
+          <label for="opt-ext-default-tier" data-i18n="extDefaultTierLabel">Default tier for unsynced ext_* tools</label>
+          <select id="opt-ext-default-tier">
+            <option value="A" data-i18n="filterTierA">Tier A</option>
+            <option value="B" data-i18n="filterTierB">Tier B</option>
+            <option value="C" data-i18n="filterTierC">Tier C</option>
+          </select>
+        </div>
+        <label class="check-row" for="opt-ext-readonly-a">
+          <input id="opt-ext-readonly-a" type="checkbox">
+          <span data-i18n="extReadOnlyLabel">Treat trusted built-in read-only ext_* tools as Tier A</span>
+        </label>
+        <label class="check-row" for="opt-escalate-unsandboxed">
+          <input id="opt-escalate-unsandboxed" type="checkbox">
+          <span data-i18n="escalateUnsandboxedLabel">Escalate exec tools on paired unsandboxed_trusted hosts</span>
+        </label>
+      </article>
+
+      <article class="card">
         <div class="section-head">
-          <h2 id="tiers-heading">Permission Tiers (51 tools)</h2>
+          <h2 id="tiers-heading">Permission Tiers (74 tools)</h2>
+        </div>
+        <div id="scope-filter-bar" class="scope-bar">
+          <button type="button" class="scope-btn active" id="scope-btn-all" data-scope="all" data-i18n="scopeAll">All</button>
+          <button type="button" class="scope-btn" id="scope-btn-agent" data-scope="agent" data-i18n="scopeAgent">Agent</button>
+          <button type="button" class="scope-btn" id="scope-btn-connector" data-scope="connector" data-i18n="scopeConnector">Control</button>
+          <button type="button" class="scope-btn" id="scope-btn-config" data-scope="config" data-i18n="scopeConfig">Config</button>
         </div>
         <input id="tool-filter" type="search" class="tool-filter" placeholder="Filter tool name or description…">
         <div id="tiers-container" class="tiers-list"></div>
+      </article>
+    </section>
+
+    <!-- TAB 3: CONSOLE BRIDGE (OPT-IN) -->
+    <section id="tab-console" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-console" hidden>
+      <article class="card">
+        <div class="section-head">
+          <h2 data-i18n="consoleHeading">Console Bridge (Opt-In)</h2>
+          <span id="console-status-badge" class="badge-inherit" data-i18n="consoleDisconnectedBadge">Offline (Unpaired)</span>
+        </div>
+        <p class="hint" data-i18n="consoleOfflineNote">100% offline by default with zero network calls. Connects to your chosen graft-console only after pairing and while the Side Panel is open.</p>
+        <div id="console-unpaired-view">
+          <form id="console-pair-form" class="manual-form">
+            <div class="field">
+              <label for="console-url-input" data-i18n="consoleUrlLabel">Console URL (HTTPS or loopback)</label>
+              <input id="console-url-input" type="text" autocomplete="off" placeholder="https://graft.somlab.top">
+            </div>
+            <div class="actions">
+              <button id="btn-console-pair" type="submit" class="primary-btn" data-i18n="btnConsolePair">Start Pairing</button>
+            </div>
+          </form>
+          <div id="console-pairing-box" class="pair-box" hidden>
+            <div class="muted" data-i18n="consolePairCodeLabel">Approve this code in Console:</div>
+            <div id="console-pair-code" class="pair-code mono"></div>
+            <div class="actions">
+              <button id="btn-console-open-verify" type="button" class="small-btn primary-btn" data-i18n="consoleOpenVerifyBtn">Open Console</button>
+              <button id="btn-console-poll" type="button" class="small-btn" data-i18n="btnConsolePoll">Check Pairing</button>
+              <button id="btn-console-cancel-pair" type="button" class="small-btn danger-link" data-i18n="btnConsoleCancelPair">Cancel</button>
+            </div>
+          </div>
+        </div>
+        <div id="console-paired-view" hidden>
+          <div class="conv-meta">
+            <span id="console-origin-text" class="mono"></span>
+            <span id="console-stream-badge" class="badge-inherit" data-i18n="consoleStreamIdle">Snapshot</span>
+          </div>
+          <p id="console-synced-tools" class="hint"></p>
+          <div class="actions">
+            <button id="btn-console-refresh" type="button" class="small-btn" data-i18n="btnConsoleRefresh">Refresh</button>
+            <button id="btn-console-rotate" type="button" class="small-btn" data-i18n="btnConsoleRotate">Rotate Token</button>
+            <button id="btn-console-disconnect" type="button" class="small-btn danger-link" data-i18n="btnConsoleDisconnect">Disconnect</button>
+          </div>
+        </div>
+      </article>
+
+      <article id="console-approvals-card" class="card" hidden>
+        <div class="section-head">
+          <h2 id="console-approvals-heading">Pending Approvals (0)</h2>
+        </div>
+        <ul id="console-approvals-list" class="conv-list"></ul>
+      </article>
+
+      <article id="console-calls-card" class="card" hidden>
+        <div class="section-head">
+          <h2 id="console-calls-heading">Active Calls (0)</h2>
+        </div>
+        <ul id="console-calls-list" class="conv-list"></ul>
+      </article>
+
+      <article id="console-agents-card" class="card" hidden>
+        <div class="section-head">
+          <h2 id="console-agents-heading">Online Agents (0)</h2>
+        </div>
+        <ul id="console-agents-list" class="conv-list"></ul>
       </article>
     </section>
 
@@ -199,6 +294,20 @@
           <input id="opt-prevent-discard" type="checkbox">
           <span data-i18n="preventDiscardLabel">Prevent Memory Saver from discarding watched tabs</span>
         </label>
+      </article>
+
+      <article class="card">
+        <h2 data-i18n="settingsBackupHeading">Policy Export &amp; Import</h2>
+        <p class="hint" data-i18n="backupHint">Exports sanitized policy JSON only; never includes console tokens or chat titles.</p>
+        <div class="actions">
+          <button id="btn-export-policy" type="button" class="small-btn" data-i18n="btnExportPolicy">Copy Policy JSON</button>
+        </div>
+        <div class="backup-import">
+          <textarea id="import-policy-input" class="policy-textarea" rows="3" placeholder="Paste exported policy JSON…"></textarea>
+          <div class="actions">
+            <button id="btn-import-policy" type="button" class="small-btn primary-btn" data-i18n="btnImportPolicy">Import Policy JSON</button>
+          </div>
+        </div>
       </article>
 
       <article class="card">

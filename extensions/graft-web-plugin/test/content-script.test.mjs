@@ -90,9 +90,17 @@ async function createContentHarness(initialStorage, pathname = "/app/conv_main")
     },
     clearTimeout: () => {},
   };
+  const windowListeners = new Map();
   sandbox.window = {
-    addEventListener: () => {},
-    dispatchEvent: (ev) => dispatchedEvents.push(ev.type),
+    addEventListener: (type, fn) => {
+      const list = windowListeners.get(type) || [];
+      list.push(fn);
+      windowListeners.set(type, list);
+    },
+    dispatchEvent: (ev) => {
+      dispatchedEvents.push(ev.type);
+      for (const fn of windowListeners.get(ev.type) || []) fn(ev);
+    },
   };
   sandbox.globalThis = sandbox;
   sandbox.self = sandbox;
@@ -131,6 +139,9 @@ async function createContentHarness(initialStorage, pathname = "/app/conv_main")
     timers,
     emitStorageChange: (changes) => {
       for (const fn of storageListeners) fn(changes, "local");
+    },
+    dispatchWindowEvent: (type) => {
+      sandbox.window.dispatchEvent(new sandbox.CustomEvent(type));
     },
     sendMessage,
     flushTimers: () => {
@@ -433,4 +444,78 @@ test("zero font-size blocks appName spoofing and cyclic slot.assignedNodes termi
   h.docEl.append(dialogCycle);
   diag = await h.sendMessage({ type: "GET_DIAGNOSTIC" });
   assert.equal(diag.candidates[0].action, "approve");
+});
+
+test("RFC-0036 NEG-EXT-01/03/04/05: .card-actions inline card, sibling isolation, inline <code> app badge, routechange TOCTOU, and repaint double-click cooldown", async () => {
+  const h = await createContentHarness(
+    {
+      settings: { enabled: true, defaultMode: "auto", clickDelayMs: 50 },
+      conversations: { rev_gem_1: { cid: "rev_gem_1", mode: "review", watched: false } },
+    },
+    "/app",
+  );
+
+  // 1. Draft /app status reports isDraft=true and attached=true.
+  const draftStatus = await h.sendMessage({ type: "GET_TAB_STATUS" });
+  assert.equal(draftStatus.isDraft, true);
+  assert.equal(draftStatus.attached, true);
+
+  // 2. NEG-EXT-01 + NEG-EXT-05: Angular Material .card-actions inline card with inline <code>graft</code> + list_agents.
+  const stream = makeEl("div");
+  const cardA = makeEl("section");
+  const headerA = makeEl("div");
+  const codeBadge = makeEl("code");
+  codeBadge.append("graft");
+  headerA.append("Allow ", codeBadge, " to call list_agents?");
+  const actionsA = makeEl("div");
+  const cancelA = makeEl("button").append("Cancel");
+  const allowOnceA = makeEl("button").append("Allow once");
+  const alwaysA = makeEl("button").append("Always allow");
+  actionsA.append(cancelA, allowOnceA, alwaysA);
+  cardA.append(headerA, actionsA);
+
+  // Sibling Tier-C card in the same chat stream must NOT be merged into cardA.
+  const cardB = makeEl("section");
+  const headerB = makeEl("div").append("Allow graft to call github_merge_pr?");
+  const actionsB = makeEl("div");
+  const cancelB = makeEl("button").append("Cancel");
+  const allowB = makeEl("button").append("Allow once");
+  actionsB.append(cancelB, allowB);
+  cardB.append(headerB, actionsB);
+
+  stream.append(cardA, cardB);
+  h.docEl.append(stream);
+
+  await h.sendMessage({ type: "RESCAN_NOW" });
+  h.flushTimers();
+  assert.equal(alwaysA._clicked, 1, "must walk past .card-actions to cardA and click Always allow");
+  assert.equal(allowB._clicked, 0, "sibling Tier-C cardB must remain unclicked");
+
+  // 3. NEG-EXT-04: Angular re-render replacing button node inside 1500ms cooldown must NOT double-click.
+  const repAlways = makeEl("button").append("Always allow");
+  actionsA.replaceChildren(cancelA, allowOnceA, repAlways);
+  await h.sendMessage({ type: "KEEPALIVE_WAKEUP" });
+  h.flushTimers();
+  assert.equal(repAlways._clicked, 0, "repaint cooldown must suppress duplicate click on replaced button");
+
+  // 4. <pre><code>graft</code></pre> must still be blocked from spoofing appName.
+  h.docEl.replaceChildren();
+  const spoofDialog = makeEl("div", { attrs: { role: "dialog" } });
+  const preBlock = makeEl("pre");
+  const preCode = makeEl("code").append("graft");
+  preBlock.append(preCode);
+  spoofDialog.append("Allow OtherApp to call read_file ", preBlock, makeEl("button").append("Deny"), makeEl("button").append("Allow once"));
+  h.docEl.append(spoofDialog);
+  const spoofDiag = await h.sendMessage({ type: "GET_DIAGNOSTIC" });
+  assert.equal(spoofDiag.candidates[0].reason, "not_graft_prompt");
+
+  // 5. NEG-EXT-03: routechange event into Review Gem cancels pending click.
+  h.docEl.replaceChildren();
+  const pendingCard = makeDialog("Allow graft to call read_file?", [{ label: "Deny" }, { label: "Allow once", key: "once" }]);
+  h.docEl.append(pendingCard.dialog);
+  await h.sendMessage({ type: "RESCAN_NOW" });
+  h.location.pathname = "/gem/graft-dev/rev_gem_1";
+  h.dispatchWindowEvent("web-antigravity:routechange");
+  h.flushTimers();
+  assert.equal(pendingCard.refs.once._clicked, 0, "routechange to Review Gem must cancel pending click");
 });

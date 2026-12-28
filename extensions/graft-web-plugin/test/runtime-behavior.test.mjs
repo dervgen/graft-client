@@ -418,7 +418,7 @@ test("service-worker serializes tab grouping, keeps stats consistent, and preser
     Boolean,
     importScripts: (...paths) => {
       for (const p of paths) {
-        const rel = p.replace(/^\.\.\//, "");
+        const rel = p.startsWith("./") ? `background/${p.slice(2)}` : p.replace(/^\.\.\//, "");
         vm.runInContext(readExt(rel), ctx, { filename: rel });
       }
     },

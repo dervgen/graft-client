@@ -100,6 +100,7 @@ function makePanelElement(tag, id = "") {
       const out = [];
       const matches = (node) => {
         if (selector === ".tab-btn") return node.className.split(/\s+/).includes("tab-btn");
+        if (selector === ".scope-btn") return node.className.split(/\s+/).includes("scope-btn");
         if (selector === "[data-i18n]") return node.getAttribute("data-i18n") !== null;
         if (selector === "details[data-tier]") return node.tagName === "DETAILS" && node.dataset.tier !== undefined;
         if (selector === "[data-focus-key]") return node.dataset.focusKey !== undefined;
@@ -148,6 +149,11 @@ function buildDocumentFromPanelHTML() {
     if (cls) el.className = cls[1];
     const dataTab = rawAttrs.match(/\bdata-tab="([^"]+)"/);
     if (dataTab) el.setAttribute("data-tab", dataTab[1]);
+    const dataScope = rawAttrs.match(/\bdata-scope="([^"]+)"/);
+    if (dataScope) {
+      el.setAttribute("data-scope", dataScope[1]);
+      el.dataset.scope = dataScope[1];
+    }
     const dataI18n = rawAttrs.match(/\bdata-i18n="([^"]+)"/);
     if (dataI18n) el.setAttribute("data-i18n", dataI18n[1]);
     byId.set(id, el);
@@ -548,4 +554,57 @@ test("sidepanel shows global/override scope, resets to global, clears stale feed
   await resetGlobalBtn.dispatch("click");
   assert.equal(p.sentMessages.at(-1).mode, "inherit");
   assert.equal(p.sentMessages.at(-1).watched, true);
+});
+
+test("RFC-0036 sidepanel renders draft /app preset, Policy scope filter, Console bridge controls, and Settings policy import/export", async () => {
+  const p = await createPanelHarness({
+    tabsQueryHandler: async () => [{ id: 7, url: "https://gemini.google.com/app", title: "Google Gemini" }],
+    sendMessageHandler: async (msg) => {
+      if (msg.type === "GET_DRAFT_MODE") return { ok: true, mode: "inherit" };
+      if (msg.type === "SET_DRAFT_MODE") return { ok: true, mode: msg.mode };
+      return { ok: true };
+    },
+  });
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ");
+
+  // 1. Draft /app view renders preset segmented buttons and sends SET_DRAFT_MODE.
+  assert.match(textOf(p.byId.get("active-conv-body")), /New Conversation \(Draft\)/);
+  const draftReviewBtn = findByClass(p.byId.get("active-conv-body"), "seg-btn").find((b) => b.textContent === "Review");
+  assert.ok(draftReviewBtn);
+  await draftReviewBtn.dispatch("click");
+  assert.equal(p.sentMessages.at(-1).type, "SET_DRAFT_MODE");
+  assert.equal(p.sentMessages.at(-1).mode, "review");
+
+  // 2. Policy scope filter narrows tools to 7 connector tools.
+  await p.byId.get("scope-btn-connector").dispatch("click");
+  assert.equal(findByClass(p.byId.get("tiers-container"), "tool-item").length, 7);
+  await p.byId.get("scope-btn-all").dispatch("click");
+  assert.equal(findByClass(p.byId.get("tiers-container"), "tool-item").length, 74);
+
+  // 3. Console tab displays paired snapshot with pending approval and active call.
+  p.emitStorageChange({
+    consoleAuth: { newValue: { baseURL: "https://graft.example.com", token: "gplg1_tok" } },
+    consoleSnapshot: {
+      newValue: {
+        agents: [{ id: "agt_1", name: "win-dev", status: "online", os: "windows", sandbox_tier: "unsandboxed_trusted" }],
+        active_calls: [{ call_id: "call_1", agent_id: "agt_1", tool: "run_tests", risk_tier: "C" }],
+        pending_approvals: [{ approval_id: "apr_1", agent_id: "agt_1", tool: "github_merge_pr", risk_tier: "C" }],
+      },
+    },
+    syncedPluginTools: { newValue: { ext_gdrive_drive_ls: { name: "ext_gdrive_drive_ls", plugin: "gdrive", riskTier: "A" } } },
+  });
+  assert.equal(p.byId.get("console-paired-view").hidden, false);
+  assert.equal(p.byId.get("console-approvals-list").children.length, 1);
+  assert.equal(p.byId.get("console-calls-list").children.length, 1);
+  assert.equal(p.byId.get("console-agents-list").children.length, 1);
+
+  // 4. Settings policy import validates and persists settings.
+  p.byId.get("import-policy-input").value = JSON.stringify({
+    schemaVersion: 2,
+    settings: { defaultMode: "ask", allowAppWideAlways: true },
+  });
+  await p.byId.get("btn-import-policy").dispatch("click");
+  await p.flush();
+  assert.equal(p.storageData.settings.defaultMode, "ask");
+  assert.equal(p.storageData.settings.allowAppWideAlways, true);
 });
