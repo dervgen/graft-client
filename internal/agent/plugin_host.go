@@ -75,12 +75,14 @@ type PluginConfig struct {
 	AuthMode          string              `json:"auth_mode,omitempty"`
 	Transport         string              `json:"transport,omitempty"`
 	AllowedOrigins    []string            `json:"allowed_origins,omitempty"`
+	AllowedCIDRs      []string            `json:"allowed_cidrs,omitempty"`
 	ExcludeTools      []string            `json:"exclude_tools,omitempty"`
 	IncludeTools      []string            `json:"include_tools,omitempty"`
 	Args              []string            `json:"args,omitempty"`
 	MaxTools          int                 `json:"max_tools,omitempty"`
 	TimeoutSeconds    int                 `json:"timeout_seconds,omitempty"`
 	Enabled           bool                `json:"enabled"`
+	AllowCGNATMesh    bool                `json:"allow_cgnat_mesh,omitempty"`
 }
 
 // PluginToolDescriptor is the namespaced metadata surfaced to graft-connector.
@@ -189,6 +191,9 @@ func ValidatePluginConfig(id string, cfg PluginConfig) error {
 		}
 	}
 	if transport == TransportStreamableHTTP {
+		if _, err := buildPluginNetguardPolicy(cfg.AllowCGNATMesh, cfg.AllowedCIDRs); err != nil {
+			return fmt.Errorf("agent: plugins[%q]: %w", id, err)
+		}
 		if cfg.Enabled || strings.TrimSpace(cfg.URL) != "" {
 			if _, err := ValidatePluginURL(cfg.URL, cfg.AllowedOrigins); err != nil {
 				return fmt.Errorf("agent: plugins[%q]: %w", id, err)

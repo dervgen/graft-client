@@ -40,6 +40,18 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 
 	// Re-check workspace existence and effective permission under the workspace lock.
 	freshWS, err := e.cfg.Registry.Get(ws.ID)
+	if err != nil && errors.Is(err, workspace.ErrNotFound) && e.cfg.Workdirs != nil {
+		if resolver, ok := e.cfg.Workdirs.(WorkdirWorkspaceResolver); ok {
+			repoAlias := strings.TrimSpace(optionalString(args, "repo_alias", ""))
+			if repoAlias == "" {
+				repoAlias = strings.TrimSpace(optionalString(args, "repo", ""))
+			}
+			if resolvedWS, found, wdErr := resolver.ResolveWorktreeWorkspace(ctx, ws.ID, repoAlias); wdErr == nil && found {
+				freshWS = resolvedWS
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
 	}

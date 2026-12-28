@@ -568,6 +568,7 @@
       "max_tools": 16,
       "default_url": "https://castra.dervgen.com/mcp",
       "allowed_origins": ["https://castra.dervgen.com"],
+      "allow_cgnat_mesh": true,
       "secret_header_env": {
         "Authorization": "CASTRA_AUTH_HEADER"
       },
@@ -575,6 +576,8 @@
         "castra_list_nodes",
         "castra_list_jobs",
         "castra_create_job",
+        "castra_release_job",
+        "castra_exec_job",
         "castra_create_worktree",
         "castra_list_operations",
         "castra_archive_job",

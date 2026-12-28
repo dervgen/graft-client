@@ -22,12 +22,13 @@ vet:
 lint:
     d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" "$d/l" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" GOTMPDIR="$d/t" GOLANGCI_LINT_CACHE="$d/l" golangci-lint run ./...
 
-# Keep GOTMPDIR/TMPDIR outside $PWD so t.TempDir() avoids AF_UNIX 108-byte sun_path overflow and .git parent leakage.
+# Keep GOTMPDIR/TMPDIR outside $PWD on hosts with ample /tmp so t.TempDir() avoids AF_UNIX 108-byte sun_path overflow and .git parent leakage;
+# inside compact bwrap tmpfs sandboxes (/tmp < 3 GiB free and short $PWD), route TMPDIR into $d/t alongside GOTMPDIR.
 test:
-    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
+    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 3145728 ] && [ "${#d}" -lt 32 ]; then tmp_env="$d/t"; fi && GOCACHE="$d/c" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
 
 test-race:
-    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
+    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 3145728 ] && [ "${#d}" -lt 32 ]; then tmp_env="$d/t"; fi && GOCACHE="$d/c" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
 
 build-all:
     d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" GOTMPDIR="$d/t" bash -euo pipefail -c '\

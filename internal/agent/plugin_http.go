@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -24,7 +25,45 @@ import (
 	solummcpclient "github.com/dervgen/solum/mcp/client"
 )
 
+var (
+	pluginCGNATPrefix        = netip.MustParsePrefix("100.64.0.0/10")
+	pluginLinkLocalV4Prefix  = netip.MustParsePrefix("169.254.0.0/16")
+	pluginLinkLocalV6Prefix  = netip.MustParsePrefix("fe80::/10")
+	pluginUnspecifiedV4      = netip.MustParsePrefix("0.0.0.0/8")
+	pluginAWSIMDSv6Addr      = netip.MustParseAddr("fd00:ec2::254")
+	pluginCloudMetadataV4One = netip.MustParseAddr("169.254.169.254")
+	pluginCloudMetadataV4Two = netip.MustParseAddr("169.254.170.2")
+)
+
+func buildPluginNetguardPolicy(allowCGNATMesh bool, allowedCIDRs []string) (netguard.Policy, error) {
+	var allow []netip.Prefix
+	if allowCGNATMesh {
+		allow = append(allow, pluginCGNATPrefix)
+	}
+	for _, raw := range allowedCIDRs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(clean)
+		if err != nil {
+			return netguard.Policy{}, fmt.Errorf("plugin_http: invalid allowed_cidrs entry %q: %w", raw, err)
+		}
+		if pfx.Overlaps(pluginLinkLocalV4Prefix) || pfx.Overlaps(pluginLinkLocalV6Prefix) ||
+			pfx.Overlaps(pluginUnspecifiedV4) || pfx.Contains(pluginAWSIMDSv6Addr) ||
+			pfx.Contains(pluginCloudMetadataV4One) || pfx.Contains(pluginCloudMetadataV4Two) {
+			return netguard.Policy{}, fmt.Errorf("plugin_http: allowed_cidrs entry %q overlaps permanently blocked metadata/link-local range", raw)
+		}
+		allow = append(allow, pfx)
+	}
+	return netguard.Policy{AllowCIDRs: allow}, nil
+}
+
 func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOnly bool) (net.Conn, error) {
+	return dialPluginValidatedIPWithPolicy(ctx, network, addr, loopbackOnly, netguard.Policy{})
+}
+
+func dialPluginValidatedIPWithPolicy(ctx context.Context, network, addr string, loopbackOnly bool, policy netguard.Policy) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
@@ -39,12 +78,18 @@ func dialPluginValidatedIP(ctx context.Context, network, addr string, loopbackOn
 	var allowed []net.IP
 	for _, ia := range ips {
 		ip := ia.IP
+		if isBlockedPluginHost(ip.String()) {
+			return nil, fmt.Errorf("plugin_http: target %q resolved to permanently blocked IP %s", host, ip)
+		}
 		if loopbackOnly {
 			if !ip.IsLoopback() {
 				return nil, fmt.Errorf("plugin_http: bridge target %q resolved to non-loopback IP %s", host, ip)
 			}
-		} else if netguard.IsDisallowedIP(ip) {
-			return nil, fmt.Errorf("plugin_http: target %q resolved to disallowed IP %s", host, ip)
+		} else {
+			parsed, ok := netip.AddrFromSlice(ip)
+			if !ok || netguard.IsDisallowedAddr(parsed, policy) {
+				return nil, fmt.Errorf("plugin_http: target %q resolved to disallowed IP %s", host, ip)
+			}
 		}
 		allowed = append(allowed, ip)
 	}
@@ -263,6 +308,10 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 			hdrs.Set(strings.TrimSpace(hdrName), val)
 		}
 	}
+	netPolicy, err := buildPluginNetguardPolicy(cfg.AllowCGNATMesh, cfg.AllowedCIDRs)
+	if err != nil {
+		return nil, err
+	}
 	tr := &http.Transport{}
 	if defTr, ok := http.DefaultTransport.(*http.Transport); ok && defTr != nil {
 		tr = defTr.Clone()
@@ -271,9 +320,9 @@ func newPluginHTTPClient(id string, cfg PluginConfig, timeout time.Duration, red
 	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if loopbackOrigin {
-			return dialPluginValidatedIP(ctx, network, addr, true)
+			return dialPluginValidatedIPWithPolicy(ctx, network, addr, true, netPolicy)
 		}
-		return dialPluginValidatedIP(ctx, network, addr, false)
+		return dialPluginValidatedIPWithPolicy(ctx, network, addr, false, netPolicy)
 	}
 	cli := &http.Client{
 		Transport: tr,

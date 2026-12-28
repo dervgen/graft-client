@@ -263,6 +263,13 @@ func cmdPluginAdd(args []string) error {
 	}
 	if len(originFlags) > 0 {
 		pcfg.AllowedOrigins = slices.Clone(originFlags)
+	} else if *urlStr != "" {
+		if u, uErr := agent.ValidatePluginURL(pcfg.URL, nil); uErr == nil {
+			origin := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+			if !slices.Contains(pcfg.AllowedOrigins, origin) {
+				pcfg.AllowedOrigins = []string{origin}
+			}
+		}
 	}
 	if len(includeFlags) > 0 {
 		pcfg.IncludeTools = slices.Clone(includeFlags)

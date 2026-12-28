@@ -292,6 +292,17 @@ func (a *workdirToolsAdapter) CheckWorkdirAccess(ctx context.Context, workdirID 
 	return wrapWorkdirToolError(a.mgr.CheckOwner(workdirID, tools.SessionOwnerFromContext(ctx)))
 }
 
+func (a *workdirToolsAdapter) ResolveWorktreeWorkspace(ctx context.Context, id, repoAlias string) (workspace.Workspace, bool, error) {
+	if a == nil || a.mgr == nil {
+		return workspace.Workspace{}, false, nil
+	}
+	ws, ok, err := a.mgr.ResolveWorktreeWorkspace(ctx, id, repoAlias)
+	if err != nil {
+		return workspace.Workspace{}, ok, wrapWorkdirToolError(err)
+	}
+	return ws, ok, nil
+}
+
 func (a *workdirToolsAdapter) ResolveWorkdirSandbox(workdirID, repo string) (tools.WorkdirSandboxSpec, error) {
 	if a == nil || a.mgr == nil {
 		return tools.WorkdirSandboxSpec{}, wrapWorkdirToolError(ErrWorkdirNotFound)

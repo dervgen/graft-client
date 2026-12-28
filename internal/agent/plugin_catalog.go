@@ -42,6 +42,7 @@ type PluginPreset struct {
 	RecommendedExclude []string            `json:"recommended_exclude,omitempty"`
 	MaxTools           int                 `json:"max_tools,omitempty"`
 	TimeoutSeconds     int                 `json:"timeout_seconds,omitempty"`
+	AllowCGNATMesh     bool                `json:"allow_cgnat_mesh,omitempty"`
 }
 
 // PluginCatalogDocument is the root schema of plugins/catalog.json.
@@ -118,6 +119,7 @@ func BuildPluginConfigFromPreset(p PluginPreset) PluginConfig {
 		Env:               maps.Clone(p.DefaultEnv),
 		SecretEnv:         maps.Clone(p.SecretEnv),
 		SecretHeaderEnv:   maps.Clone(p.SecretHeaderEnv),
+		AllowCGNATMesh:    p.AllowCGNATMesh,
 	}
 	if p.OAuth != nil {
 		oa := *p.OAuth

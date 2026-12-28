@@ -503,7 +503,29 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if err != nil {
 		return finalize(errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error()), toolspec.WorkspaceSnapshot{})
 	}
+	wsFromWorkdir := false
 	ws, err := e.cfg.Registry.Get(wsID)
+	if err != nil && errors.Is(err, workspace.ErrNotFound) && e.cfg.Workdirs != nil {
+		if resolver, ok := e.cfg.Workdirs.(WorkdirWorkspaceResolver); ok {
+			repoAlias := strings.TrimSpace(optionalString(args, "repo_alias", ""))
+			if repoAlias == "" {
+				repoAlias = strings.TrimSpace(optionalString(args, "repo", ""))
+			}
+			lookupID := wsID
+			if wdID := strings.TrimSpace(optionalString(args, "workdir_id", "")); wdID != "" && strings.HasPrefix(wsID, "wd_") {
+				lookupID = wdID
+			}
+			resolvedWS, found, wdErr := resolver.ResolveWorktreeWorkspace(ctx, lookupID, repoAlias)
+			if wdErr != nil {
+				return finalize(errorResultWithCode(classifyWorkdirToolError(wdErr), "%s", wdErr.Error()), toolspec.WorkspaceSnapshot{ID: wsID})
+			}
+			if found {
+				ws = resolvedWS
+				err = nil
+				wsFromWorkdir = true
+			}
+		}
+	}
 	if err != nil {
 		return finalize(errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error()), toolspec.WorkspaceSnapshot{ID: wsID})
 	}
@@ -550,7 +572,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if isReadOnlyBaseline(ws) && immutableMutating {
 		return finalize(errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), snap)
 	}
-	if !isReadOnlyBaseline(ws) && immutableMutating && e.leases != nil {
+	if !wsFromWorkdir && !isReadOnlyBaseline(ws) && immutableMutating && e.leases != nil {
 		leaseHandle := optionalString(args, "lease_handle", "")
 		if _, leaseErr := e.leases.CheckAccessWithHandle(ws.ID, SessionOwnerFromContext(ctx), leaseHandle); leaseErr != nil {
 			return finalize(errorResultWithCode(toolspec.ErrCodeSessionMismatch, "%s", leaseErr.Error()), snap)
