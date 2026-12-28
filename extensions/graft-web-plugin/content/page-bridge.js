@@ -6,10 +6,12 @@
     return;
   }
 
-  // Strictly visibility / requestAnimationFrame / IntersectionObserver / Web Lock keepalive.
+  // Strictly visibility / requestAnimationFrame / IntersectionObserver / Web Lock keepalive
+  // plus lightweight SPA history route-change notification.
   // Intentionally zero fetch / XMLHttpRequest interception (no RPC hooks).
   const ACTIVE_ATTR = "data-web-antigravity-active";
   const WAKEUP_EVENT = "web-antigravity:wakeup";
+  const ROUTE_CHANGE_EVENT = "web-antigravity:routechange";
 
   const nativeHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
   const nativeVisDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
@@ -370,6 +372,42 @@
     if (releaseKeepaliveLock) releaseKeepaliveLock();
   });
   window.addEventListener(WAKEUP_EVENT, pulseWakeup);
+
+  // 5. Lightweight SPA pushState/replaceState notification (zero network / RPC hooks).
+  let lastNotifiedPath = location && typeof location.pathname === "string" ? location.pathname : "";
+  function notifyRouteChange() {
+    const nextPath = location && typeof location.pathname === "string" ? location.pathname : "";
+    if (nextPath === lastNotifiedPath) return;
+    lastNotifiedPath = nextPath;
+    try {
+      window.dispatchEvent(new CustomEvent(ROUTE_CHANGE_EVENT, { detail: { pathname: nextPath } }));
+    } catch (_err) {
+      // Ignore synthetic dispatch errors in restricted environments.
+    }
+  }
+
+  if (typeof history !== "undefined" && history) {
+    for (const method of ["pushState", "replaceState"]) {
+      const orig = typeof history[method] === "function" ? history[method] : null;
+      if (!orig) continue;
+      try {
+        history[method] = function patchedHistoryMethod(...args) {
+          const ret = orig.apply(this, args);
+          notifyRouteChange();
+          return ret;
+        };
+      } catch (_err) {
+        // Ignore locked history properties.
+      }
+    }
+  }
+  if (typeof window.navigation === "object" && window.navigation && typeof window.navigation.addEventListener === "function") {
+    try {
+      window.navigation.addEventListener("navigatesuccess", notifyRouteChange);
+    } catch (_err) {
+      // Optional Navigation API listener.
+    }
+  }
 
   globalThis[BRIDGE_KEY] = Object.freeze({
     isActive: isEmulationActive,

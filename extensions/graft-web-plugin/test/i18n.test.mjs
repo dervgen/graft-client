@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(__dirname, "..");
 
 const i18n = require("../shared/i18n.js");
-const { TOOLS } = require("../shared/tools.js");
+const { AGENT_TOOLS, TOOLS } = require("../shared/tools.js");
 
 function extractPlaceholders(str) {
   return [...new Set([...str.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]))].sort();
@@ -36,8 +36,8 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   assert.equal(i18n.resolveLocale("zh-CN", "en-US"), "zh-CN");
   assert.equal(i18n.resolveLocale("en", "zh-CN"), "en");
 
-  assert.equal(i18n.t("zh-CN", "tiersHeading", { count: TOOLS.length }), "权限分档（54 个工具）");
-  assert.equal(i18n.t("en", "tiersHeading", { count: TOOLS.length }), "Permission Tiers (54 tools)");
+  assert.equal(i18n.t("zh-CN", "tiersHeading", { count: TOOLS.length }), "权限分档（74 个工具）");
+  assert.equal(i18n.t("en", "tiersHeading", { count: TOOLS.length }), "Permission Tiers (74 tools)");
   assert.equal(i18n.t("en", "nonexistent_key"), "nonexistent_key");
   assert.equal(i18n.t("unknown-locale", "statusOn"), "Active");
   assert.equal(i18n.t("zh-CN", "nonexistent_key"), "nonexistent_key");
@@ -84,8 +84,9 @@ test("resolveLocale and t() handle auto-detection, explicit overrides, and inter
   }
 });
 
-test("toolSummary returns localized text for all 54 tools", () => {
-  assert.equal(TOOLS.length, 54);
+test("toolSummary returns localized text for all 74 active static tools (incl. 54 agent tools)", () => {
+  assert.equal(AGENT_TOOLS.length, 54);
+  assert.equal(TOOLS.length, 74);
   for (const tool of TOOLS) {
     const zh = i18n.toolSummary("zh-CN", tool);
     const en = i18n.toolSummary("en", tool);

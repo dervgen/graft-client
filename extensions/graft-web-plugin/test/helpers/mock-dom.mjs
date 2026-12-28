@@ -45,6 +45,7 @@ export function makeElement(tagName, opts = {}) {
         if (s === '[role="button"]') return attrs.get("role") === "button";
         if (s === '[role="main"]') return attrs.get("role") === "main";
         if (s === "mat-dialog-container") return el.tagName === "MAT-DIALOG-CONTAINER";
+        if (s === "mat-bottom-sheet-container") return el.tagName === "MAT-BOTTOM-SHEET-CONTAINER";
         if (s === "dialog[open]") return el.tagName === "DIALOG" && attrs.has("open");
         if (s === "button") return el.tagName === "BUTTON";
         if (s === 'input[type="button"]') return el.tagName === "INPUT" && attrs.get("type") === "button";

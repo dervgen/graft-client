@@ -9,27 +9,39 @@
     return;
   }
 
-  const { STORAGE_KEYS, normalizeSettings } = toolsMod;
+  const { STORAGE_KEYS, normalizeSettings, normalizeSyncedPluginTools } = toolsMod;
   const {
+    extractGeminiTabContext,
     extractConversationId,
     sanitizeConversationTitle,
     normalizeConversations,
     resolveEffectivePolicy,
   } = modesMod;
-  const { MAX_CARD_TEXT_LENGTH, classifyButtonLabel, evaluatePrompt } = matcherMod;
+  const {
+    MAX_CARD_TEXT_LENGTH,
+    DIALOG_APPROVAL_HINT_RE,
+    classifyButtonLabel,
+    matchAppNames,
+    matchTools,
+    evaluatePrompt,
+  } = matcherMod;
 
   const ACTIVE_ATTR = "data-web-antigravity-active";
   const WAKEUP_EVENT = "web-antigravity:wakeup";
+  const ROUTE_CHANGE_EVENT = "web-antigravity:routechange";
 
   const DIALOG_SELECTOR =
-    '[role="dialog"], [role="alertdialog"], mat-dialog-container, dialog[open]';
+    '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-bottom-sheet-container, dialog[open]';
   const BUTTON_SELECTOR =
     'button, [role="button"], input[type="button"], input[type="submit"]';
   const EXCLUDED_SELECTOR =
     'pre, code, textarea, input[type="text"], [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]';
   const MAX_SHADOW_DEPTH = 8;
   const MAX_COMPOSED_DEPTH = 64;
-  const MAX_CARD_ANCESTOR_STEPS = 8;
+  const MAX_CARD_ANCESTOR_STEPS = 12;
+  const MAX_INLINE_CODE_APP_TEXT_LEN = 64;
+  const APPROVAL_COOLDOWN_MS = 1500;
+  const MAX_RECENT_APPROVALS = 64;
   const SCAN_THROTTLE_MS = 200;
   const BLOCK_TAGS = new Set([
     "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "BUTTON", "DD", "DETAILS",
@@ -49,9 +61,14 @@
 
   let currentSettings = normalizeSettings(null);
   let currentConversations = {};
-  let currentCid = extractConversationId(location.pathname);
+  let currentSyncedPluginTools = {};
+  let currentActiveSandboxTier = "";
+  let currentTabCtx = extractGeminiTabContext(location.pathname);
+  let currentCid = currentTabCtx ? currentTabCtx.cid : extractConversationId(location.pathname);
   let currentTitle = sanitizeConversationTitle(document.title);
-  let currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations);
+  let currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations, {
+    isDraft: Boolean(currentTabCtx && currentTabCtx.isDraft),
+  });
   let policyEpoch = 0;
   let lastReportedMeta = "";
   let settingsLoadedFromEvent = false;
@@ -61,12 +78,54 @@
   const activeShadowRoots = new Set();
   const actedButtons = new WeakSet();
   const pendingButtons = new WeakSet();
+  const recentApprovals = new Map(); // sig -> timestamp ms
   const dryRunSeenButtons = new WeakMap(); // button -> policyEpoch
   const skipSeenContainers = new WeakMap(); // container -> `${policyEpoch}:${reason}:${blockedTool}:${tools}`
   const knownInlineCards = new WeakSet();
   let activeStyleCache = null;
   let scanScheduled = false;
   let lastDiagnostic = null;
+
+  function deriveActiveSandboxTier(snapshot) {
+    if (!snapshot || typeof snapshot !== "object" || !Array.isArray(snapshot.agents)) return "";
+    const online = snapshot.agents.filter((a) => a && a.status === "online");
+    if (online.length === 1 && typeof online[0].sandbox_tier === "string") {
+      return online[0].sandbox_tier;
+    }
+    return "";
+  }
+
+  function pruneRecentApprovals(now) {
+    for (const [key, ts] of recentApprovals.entries()) {
+      if (now - ts >= APPROVAL_COOLDOWN_MS) {
+        recentApprovals.delete(key);
+      }
+    }
+    while (recentApprovals.size > MAX_RECENT_APPROVALS) {
+      const oldest = recentApprovals.keys().next().value;
+      if (oldest === undefined) break;
+      recentApprovals.delete(oldest);
+    }
+  }
+
+  function approvalCooldownKey(decision) {
+    const toolsKey = [...(decision.matchedTools || [])].sort().join(",");
+    return `${currentCid || "draft"}|${toolsKey}|${decision.buttonKind || ""}`;
+  }
+
+  function isApprovalCoolingDown(decision) {
+    const now = Date.now();
+    pruneRecentApprovals(now);
+    const key = approvalCooldownKey(decision);
+    const prev = recentApprovals.get(key);
+    return typeof prev === "number" && now - prev < APPROVAL_COOLDOWN_MS;
+  }
+
+  function markApprovalCooldown(decision) {
+    const now = Date.now();
+    pruneRecentApprovals(now);
+    recentApprovals.set(approvalCooldownKey(decision), now);
+  }
 
   function applyKeepaliveAttribute() {
     const root = document.documentElement;
@@ -81,7 +140,9 @@
   }
 
   function recomputePolicy() {
-    currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations);
+    currentPolicy = resolveEffectivePolicy(currentSettings, currentCid, currentConversations, {
+      isDraft: Boolean(currentTabCtx && currentTabCtx.isDraft),
+    });
     applyKeepaliveAttribute();
   }
 
@@ -104,13 +165,18 @@
 
   function syncConversationContext(forceReport = false) {
     const prevTitle = currentTitle;
-    const nextCid = extractConversationId(location.pathname);
+    const prevDraft = Boolean(currentTabCtx && currentTabCtx.isDraft);
+    const nextTabCtx = extractGeminiTabContext(location.pathname);
+    const nextCid = nextTabCtx ? nextTabCtx.cid : extractConversationId(location.pathname);
+    const nextDraft = Boolean(nextTabCtx && nextTabCtx.isDraft);
     const nextTitle = sanitizeConversationTitle(document.title);
-    const cidChanged = nextCid !== currentCid;
+    const cidChanged = nextCid !== currentCid || nextDraft !== prevDraft;
+    currentTabCtx = nextTabCtx;
     let titleChanged = false;
     if (cidChanged) {
       currentCid = nextCid;
       policyEpoch += 1;
+      recentApprovals.clear();
       // Gemini SPA updates pathname before document.title; avoid poisoning the new cid with the previous title.
       currentTitle = nextTitle && nextTitle !== prevTitle ? nextTitle : "";
       titleChanged = Boolean(currentTitle);
@@ -224,25 +290,33 @@
     if (!container) return "";
     const excludeEditableAndCode = Boolean(options.excludeEditableAndCode);
     const hiddenSelector = excludeEditableAndCode
-      ? 'pre, code, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]'
+      ? 'pre, textarea, input, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]'
       : 'pre, script, style, noscript, template, [hidden], [inert], [aria-hidden="true"]';
     if (
       excludeEditableAndCode &&
       (container.isContentEditable ||
         (container.closest &&
-          container.closest('code, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')))
+          container.closest('pre, textarea, input, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')))
     ) {
       return "";
     }
     // Walk visible composed DOM (including open shadow roots and <slot> assigned nodes)
     // while joining inline spans without extra spaces so split tokens like
     // <span>github_</span><span>merge_pr</span> cannot bypass higher-tier detection.
+    // Short inline <code> badges (<= 64 chars, single-line, outside <pre>) are preserved for appText
+    // so prompts like "Allow <code>graft</code> to run..." match cleanly while code blocks stay excluded.
     const styleCache = options.styleCache || activeStyleCache || new Map();
     const isHiddenElement = (el) => {
       if (!el || el.nodeType !== 1) return false;
       if (excludeEditableAndCode && el.isContentEditable) return true;
       if (el.matches && el.matches(hiddenSelector)) {
         return true;
+      }
+      if (excludeEditableAndCode && el.tagName && el.tagName.toUpperCase() === "CODE") {
+        const rawCode = (el.textContent || "").trim();
+        if (!rawCode || rawCode.length > MAX_INLINE_CODE_APP_TEXT_LEN || rawCode.includes("\n")) {
+          return true;
+        }
       }
       const st = getStyleCached(el, styleCache);
       if (isStyleHidden(st)) {
@@ -389,30 +463,66 @@
     return buttons;
   }
 
+  function getProseLengthWithoutButtons(containerText, buttons) {
+    let rem = containerText || "";
+    for (const b of buttons || []) {
+      if (b && b.label) {
+        rem = rem.split(b.label).join(" ");
+      }
+    }
+    return rem.replace(/\s+/g, " ").trim().length;
+  }
+
   function findInlineCardContainer(allowBtn) {
     let cur = composedParent(allowBtn);
+    let fallbackActionBar = null;
+    let baseNegCount = 0;
+
     for (let step = 0; step < MAX_CARD_ANCESTOR_STEPS && cur; step += 1) {
       const tag = cur.tagName ? cur.tagName.toLowerCase() : "";
-      if (tag === "body" || tag === "html" || tag === "main") return null;
-      if (cur.getAttribute && cur.getAttribute("role") === "main") return null;
+      if (tag === "body" || tag === "html" || tag === "main") break;
+      if (cur.getAttribute && cur.getAttribute("role") === "main") break;
 
       const text = getContainerText(cur);
-      if (text.length > MAX_CARD_TEXT_LENGTH) return null;
+      if (text.length > MAX_CARD_TEXT_LENGTH) break;
 
       const buttons = collectButtons(cur);
-      const hasNegative = buttons.some((b) => classifyButtonLabel(b.label) === "negative");
-      if (hasNegative) {
-        return {
+      const negCount = buttons.filter((b) => classifyButtonLabel(b.label) === "negative").length;
+      if (negCount > 0) {
+        if (baseNegCount === 0) {
+          baseNegCount = negCount;
+        } else if (negCount > baseNegCount) {
+          // Stop before swallowing a sibling confirmation card in the chat stream.
+          break;
+        }
+        const appText = getContainerText(cur, { excludeEditableAndCode: true });
+        const candidate = {
           container: cur,
           text,
-          appText: getContainerText(cur, { excludeEditableAndCode: true }),
+          appText,
           buttons,
           isExplicitDialog: false,
         };
+        if (!fallbackActionBar) fallbackActionBar = candidate;
+
+        // Avoid stopping early on a pure ".card-actions" button row that lacks header/body context.
+        const proseLen = getProseLengthWithoutButtons(text, buttons);
+        const hasContext =
+          proseLen >= 8 &&
+          (matchAppNames(appText, currentSettings.appNames).length > 0 ||
+            matchTools(text, {
+              settings: currentPolicy.effectiveSettings,
+              syncedPluginTools: currentSyncedPluginTools,
+              activeAgentSandboxTier: currentActiveSandboxTier,
+            }).length > 0 ||
+            DIALOG_APPROVAL_HINT_RE.test(text));
+        if (hasContext) {
+          return candidate;
+        }
       }
       cur = composedParent(cur);
     }
-    return null;
+    return fallbackActionBar;
   }
 
   function collectCandidates() {
@@ -520,6 +630,10 @@
       return;
     }
 
+    if (isApprovalCoolingDown(initialDecision)) {
+      return;
+    }
+
     pendingButtons.add(targetBtn);
     const scheduledEpoch = policyEpoch;
     const delay = currentSettings.clickDelayMs;
@@ -550,8 +664,11 @@
           isExplicitDialog: freshCandidate.isExplicitDialog,
           settings: currentPolicy.effectiveSettings,
           mode: currentPolicy.mode,
+          syncedPluginTools: currentSyncedPluginTools,
+          activeAgentSandboxTier: currentActiveSandboxTier,
         });
         if (freshDecision.action !== "approve" || freshDecision.dryRun) return;
+        if (isApprovalCoolingDown(freshDecision)) return;
 
         const freshBtn = freshDecision.button.ref;
         if (!freshBtn || freshBtn !== targetBtn || actedButtons.has(freshBtn) || !isElementVisible(freshBtn)) return;
@@ -560,6 +677,7 @@
         const diagnostic = buildDiagnostic(freshCandidate, freshDecision);
         try {
           freshBtn.click();
+          markApprovalCooldown(freshDecision);
           void recordOutcome(
             "approved",
             {
@@ -603,6 +721,8 @@
           isExplicitDialog: candidate.isExplicitDialog,
           settings: currentPolicy.effectiveSettings,
           mode: currentPolicy.mode,
+          syncedPluginTools: currentSyncedPluginTools,
+          activeAgentSandboxTier: currentActiveSandboxTier,
         });
 
         if (decision.action === "ignore") continue;
@@ -723,6 +843,8 @@
       const stored = await chrome.storage.local.get([
         STORAGE_KEYS.settings,
         STORAGE_KEYS.conversations,
+        STORAGE_KEYS.syncedPluginTools,
+        STORAGE_KEYS.consoleSnapshot,
       ]);
       if (!settingsLoadedFromEvent) {
         currentSettings = normalizeSettings(stored[STORAGE_KEYS.settings]);
@@ -730,6 +852,8 @@
       if (!conversationsLoadedFromEvent) {
         currentConversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
       }
+      currentSyncedPluginTools = normalizeSyncedPluginTools(stored[STORAGE_KEYS.syncedPluginTools]);
+      currentActiveSandboxTier = deriveActiveSandboxTier(stored[STORAGE_KEYS.consoleSnapshot]);
     } catch (err) {
       console.warn("[web-antigravity] failed to load settings:", err);
       if (!settingsLoadedFromEvent) {
@@ -751,6 +875,10 @@
         scheduleScan();
       });
       window.addEventListener("hashchange", () => {
+        syncConversationContext(false);
+        scheduleScan();
+      });
+      window.addEventListener(ROUTE_CHANGE_EVENT, () => {
         syncConversationContext(false);
         scheduleScan();
       });
@@ -779,8 +907,17 @@
       currentConversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
       changed = true;
     }
+    if (changes[STORAGE_KEYS.syncedPluginTools]) {
+      currentSyncedPluginTools = normalizeSyncedPluginTools(changes[STORAGE_KEYS.syncedPluginTools].newValue);
+      changed = true;
+    }
+    if (changes[STORAGE_KEYS.consoleSnapshot]) {
+      currentActiveSandboxTier = deriveActiveSandboxTier(changes[STORAGE_KEYS.consoleSnapshot].newValue);
+      changed = true;
+    }
     if (changed) {
       policyEpoch += 1;
+      recentApprovals.clear();
       recomputePolicy();
       scheduleScan();
     }
@@ -805,6 +942,9 @@
       sendResponse({
         ok: true,
         cid: currentCid,
+        isDraft: Boolean(currentTabCtx && currentTabCtx.isDraft),
+        gemId: currentTabCtx && currentTabCtx.gemId ? currentTabCtx.gemId : "",
+        kind: currentTabCtx && currentTabCtx.kind ? currentTabCtx.kind : "",
         title: currentTitle,
         url: location.origin + location.pathname,
         mode: currentPolicy.mode,
@@ -815,6 +955,7 @@
     }
 
     if (message.type === "RESCAN_NOW") {
+      recentApprovals.clear();
       discoverShadowRootsInSubtree(document.documentElement || document, 0);
       const summary = scanOnce();
       sendResponse({ ok: true, summary, lastDiagnostic });
@@ -838,6 +979,8 @@
                 isExplicitDialog: c.isExplicitDialog,
                 settings: currentPolicy.effectiveSettings,
                 mode: currentPolicy.mode,
+                syncedPluginTools: currentSyncedPluginTools,
+                activeAgentSandboxTier: currentActiveSandboxTier,
               });
               return buildDiagnostic(c, decision);
             });
@@ -848,8 +991,12 @@
             ok: true,
             url: location.origin + location.pathname,
             cid: currentCid || null,
+            isDraft: Boolean(currentTabCtx && currentTabCtx.isDraft),
+            gemId: currentTabCtx && currentTabCtx.gemId ? currentTabCtx.gemId : null,
             mode: currentPolicy.mode,
             keepaliveActive: currentPolicy.shouldKeepalive,
+            activeSandboxTier: currentActiveSandboxTier || null,
+            syncedPluginToolCount: Object.keys(currentSyncedPluginTools).length,
             candidateCount: candidates.length,
             candidates: candidates.slice(0, 8),
             lastDiagnostic,

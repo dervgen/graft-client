@@ -125,6 +125,7 @@ for (const abs of walk(extDir)) {
   if (ext === ".html") {
     assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(text), `${rel} contains inline <script>`);
     assert.ok(!/\son[a-z]+\s*=/i.test(text), `${rel} contains inline event handler`);
+    assert.ok(!/\sstyle\s*=/i.test(text), `${rel} contains inline style attribute`);
     for (const m of text.matchAll(/<script[^>]*\bsrc="([^"]+)"/gi)) {
       const target = path.resolve(path.dirname(abs), m[1]);
       assert.ok(fs.existsSync(target), `${rel} references missing script ${m[1]}`);
@@ -170,14 +171,14 @@ for (let i = 0; i < nameLines.length; i += 1) {
 }
 assert.equal(catalogTools.size, nameLines.length);
 
-const { TOOLS } = require("../shared/tools.js");
+const { AGENT_TOOLS, TOOLS, ALL_STATIC_TOOLS } = require("../shared/tools.js");
 assert.equal(
-  TOOLS.length,
+  AGENT_TOOLS.length,
   catalogTools.size,
-  `tool count mismatch: extension has ${TOOLS.length}, catalog.go has ${catalogTools.size}`,
+  `agent tool count mismatch: extension has ${AGENT_TOOLS.length}, catalog.go has ${catalogTools.size}`,
 );
-for (const tool of TOOLS) {
-  assert.ok(catalogTools.has(tool.name), `extension tool ${tool.name} missing in catalog.go`);
+for (const tool of AGENT_TOOLS) {
+  assert.ok(catalogTools.has(tool.name), `extension agent tool ${tool.name} missing in catalog.go`);
   assert.equal(
     tool.title,
     catalogTools.get(tool.name),
@@ -191,15 +192,53 @@ const ssotAgentTools = new Map(
   (toolsSSOT.active_tools || []).filter((t) => t.scope === "agent").map((t) => [t.name, t]),
 );
 assert.equal(
-  TOOLS.length,
+  AGENT_TOOLS.length,
   ssotAgentTools.size,
-  `tool count mismatch: extension has ${TOOLS.length}, protocol/tools.json has ${ssotAgentTools.size}`,
+  `agent tool count mismatch: extension has ${AGENT_TOOLS.length}, protocol/tools.json has ${ssotAgentTools.size}`,
 );
-for (const tool of TOOLS) {
+for (const tool of AGENT_TOOLS) {
   const ssot = ssotAgentTools.get(tool.name);
-  assert.ok(ssot, `extension tool ${tool.name} missing in protocol/tools.json`);
+  assert.ok(ssot, `extension agent tool ${tool.name} missing in protocol/tools.json`);
   assert.equal(tool.title, ssot.title, `SSOT title mismatch for ${tool.name}`);
   assert.equal(tool.tier, ssot.default_tier, `SSOT default_tier mismatch for ${tool.name}`);
+}
+
+// 6b. Zero-drift 1:1 bijection check against graft-common/mcpscope/mapping.go (all 77 static tools).
+const mcpscopeCatalog = fs.readFileSync(path.join(commonDir, "mcpscope/catalog.go"), "utf8");
+const mcpscopeMapping = fs.readFileSync(path.join(commonDir, "mcpscope/mapping.go"), "utf8");
+const scopeConstMap = new Map();
+for (const m of mcpscopeCatalog.matchAll(/^\s*(tool[A-Za-z0-9_]+)\s*=\s*"([^"]+)"/gm)) {
+  scopeConstMap.set(m[1], m[2]);
+}
+const mapBlockMatch = mcpscopeMapping.match(/var\s+staticToolScopes\s*=\s*map\[string\]toolScopeEntry\{([\s\S]*?)\n\}/);
+assert.ok(mapBlockMatch, "failed to locate staticToolScopes in graft-common/mcpscope/mapping.go");
+const mcpscopeTools = new Set();
+for (const line of mapBlockMatch[1].split("\n")) {
+  const stripped = line.replace(/\/\/.*$/, "").trim();
+  if (!stripped) continue;
+  const quoted = stripped.match(/^"([^"]+)"\s*:/);
+  if (quoted) {
+    mcpscopeTools.add(quoted[1]);
+    continue;
+  }
+  const constRef = stripped.match(/^(tool[A-Za-z0-9_]+)\s*:/);
+  if (constRef) {
+    const resolved = scopeConstMap.get(constRef[1]);
+    assert.ok(resolved, `unresolved mcpscope tool constant ${constRef[1]}`);
+    mcpscopeTools.add(resolved);
+  }
+}
+const extStaticSet = new Set(ALL_STATIC_TOOLS.map((t) => t.name));
+assert.equal(
+  extStaticSet.size,
+  mcpscopeTools.size,
+  `static tool set mismatch: extension has ${extStaticSet.size}, mcpscope/mapping.go has ${mcpscopeTools.size}`,
+);
+for (const name of mcpscopeTools) {
+  assert.ok(extStaticSet.has(name), `mcpscope static tool ${name} missing from extensions/graft-web-plugin/shared/tools.js`);
+}
+for (const name of extStaticSet) {
+  assert.ok(mcpscopeTools.has(name), `extension static tool ${name} missing from graft-common/mcpscope/mapping.go`);
 }
 
 // 7. Zero-drift cross-check for background/console-client.js against protocol/contract.json.
@@ -215,6 +254,9 @@ assert.deepEqual(
   contract.sandbox_tiers,
   "console-client SANDBOX_RUN_CMD_TIER drifted from protocol/contract.json",
 );
+const probeClient = consoleClient.createConsoleClient(async () => ({ ok: true, status: 200, text: async () => "{}" }));
+assert.equal(typeof probeClient.rotateToken, "function", "console-client missing rotateToken");
+assert.equal(typeof probeClient.connectPluginStream, "function", "console-client missing connectPluginStream");
 
 // 8. Static tr("...") keys in sidepanel/panel.js exist in both locales.
 const panelJs = fs.readFileSync(path.join(extDir, "sidepanel/panel.js"), "utf8");
@@ -224,4 +266,4 @@ for (const m of panelJs.matchAll(/\btr\(\s*"([a-zA-Z0-9_]+)"/g)) {
   assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `panel.js missing en i18n key: ${key}`);
 }
 
-console.log(`validate OK: ${TOOLS.length} tools synced with catalog.go & protocol/tools.json, contract.json + MV3 + i18n + zero-RPC + icons + LF verified.`);
+console.log(`validate OK: ${AGENT_TOOLS.length} agent + ${TOOLS.length - AGENT_TOOLS.length} control/config (${ALL_STATIC_TOOLS.length} total static) tools synced with catalog.go, protocol/tools.json, mcpscope/mapping.go, contract.json + MV3 + i18n + zero-RPC + icons + LF verified.`);

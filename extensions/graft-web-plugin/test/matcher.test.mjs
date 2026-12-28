@@ -6,14 +6,22 @@ const require = createRequire(import.meta.url);
 const toolsMod = require("../shared/tools.js");
 const matcherMod = require("../shared/matcher.js");
 
-const { TOOLS, cloneDefaults, normalizeSettings } = toolsMod;
+const { AGENT_TOOLS, CONNECTOR_TOOLS, CONFIG_TOOLS, LEGACY_TOOLS, TOOLS, ALL_STATIC_TOOLS, cloneDefaults, normalizeSettings } = toolsMod;
 const { classifyButtonLabel, matchTools, evaluatePrompt } = matcherMod;
 
-test("tool catalog contains 54 tools split into 33 A / 18 B / 3 C with bilingual summaries", () => {
-  assert.equal(TOOLS.length, 54);
-  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 33);
-  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 18);
+test("tool catalog contains 74 active static tools (54 agent + 7 connector + 13 config) plus 3 legacy guards with bilingual summaries", () => {
+  assert.equal(AGENT_TOOLS.length, 54);
+  assert.equal(AGENT_TOOLS.filter((t) => t.tier === "A").length, 33);
+  assert.equal(AGENT_TOOLS.filter((t) => t.tier === "B").length, 18);
+  assert.equal(AGENT_TOOLS.filter((t) => t.tier === "C").length, 3);
+  assert.equal(CONNECTOR_TOOLS.length, 7);
+  assert.equal(CONFIG_TOOLS.length, 13);
+  assert.equal(LEGACY_TOOLS.length, 3);
+  assert.equal(TOOLS.length, 74);
+  assert.equal(TOOLS.filter((t) => t.tier === "A").length, 39);
+  assert.equal(TOOLS.filter((t) => t.tier === "B").length, 32);
   assert.equal(TOOLS.filter((t) => t.tier === "C").length, 3);
+  assert.equal(ALL_STATIC_TOOLS.length, 77);
   for (const tool of TOOLS) {
     assert.ok(tool.summaryZh && tool.summaryZh.trim().length > 0, `${tool.name} missing summaryZh`);
     assert.ok(tool.summaryEn && tool.summaryEn.trim().length > 0, `${tool.name} missing summaryEn`);
@@ -50,8 +58,8 @@ test("classifyButtonLabel handles bilingual buttons and rejects negative labels"
   assert.equal(classifyButtonLabel("确认"), "none");
 });
 
-test("all 54 tools match by snake_case name and by catalog Title", () => {
-  assert.equal(TOOLS.length, 54);
+test("all 74 active static tools match by snake_case name and by catalog Title", () => {
+  assert.equal(TOOLS.length, 74);
   for (const tool of TOOLS) {
     const byName = matchTools(`Allow graft to run ${tool.name} on workspace?`);
     assert.ok(byName.some((m) => m.name === tool.name), `expected ${tool.name} to match by name`);
@@ -763,4 +771,145 @@ test("matcher handles pre-resolved effectiveSettings, cache eviction, and defens
     settings: cloneDefaults(),
   });
   assert.equal(overbroadMulti.reason, "always_allow_scope_too_broad");
+});
+
+test("RFC-0036: connector/config tools, dynamic ext_* resolution, NEG-EXT-02 mixed unknown guard, sandbox escalation, and Traditional Chinese / chat-scoped labels", () => {
+  const buttons = [
+    { label: "Cancel", ref: "deny" },
+    { label: "Allow once", ref: "once" },
+    { label: "Always allow", ref: "always" },
+  ];
+
+  // 1. Control-plane Tier A tools auto-approve in default Auto mode; Tier B tools require Turbo.
+  for (const name of ["list_agents", "select_agent", "list_sessions", "get_agent_diagnostics", "agent_config_get", "agent_config_plan"]) {
+    const res = evaluatePrompt({ text: `Allow graft to call ${name}?`, buttons, isExplicitDialog: true, settings: cloneDefaults() });
+    assert.equal(res.action, "approve", `expected ${name} auto-approved`);
+    assert.equal(res.riskTier, "A");
+  }
+  for (const name of ["close_session", "agent_mode", "plugin_manage", "agent_config_apply"]) {
+    const blocked = evaluatePrompt({ text: `Allow graft to call ${name}?`, buttons, isExplicitDialog: true, settings: cloneDefaults() });
+    assert.equal(blocked.action, "skip", `expected ${name} blocked in Auto`);
+    assert.equal(blocked.blockedTool, name);
+    assert.equal(blocked.riskTier, "B");
+    const allowed = evaluatePrompt({
+      text: `Allow graft to call ${name}?`,
+      buttons,
+      isExplicitDialog: true,
+      settings: normalizeSettings({ defaultMode: "turbo" }),
+    });
+    assert.equal(allowed.action, "approve", `expected ${name} allowed in Turbo`);
+  }
+
+  // 2. Dynamic ext_* tools: offline heuristics (A read-only gdrive, B default, C exec/delete) + synced catalog override + per-tool override.
+  const extRead = evaluatePrompt({
+    text: "Allow graft to call ext_gdrive_drive_ls?",
+    buttons,
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(extRead.action, "approve");
+  assert.equal(extRead.riskTier, "A");
+
+  const extDanger = evaluatePrompt({
+    text: "Allow graft to call read_file and ext_blender_execute_blender_code?",
+    buttons,
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(extDanger.action, "skip");
+  assert.equal(extDanger.reason, "blocked_by_policy");
+  assert.equal(extDanger.blockedTool, "ext_blender_execute_blender_code");
+  assert.equal(extDanger.riskTier, "C");
+
+  const extSyncedOverride = evaluatePrompt({
+    text: "Allow graft to call ext_notion_search?",
+    buttons,
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+    syncedPluginTools: { ext_notion_search: { name: "ext_notion_search", plugin: "notion", riskTier: "A" } },
+  });
+  assert.equal(extSyncedOverride.action, "approve");
+  assert.equal(extSyncedOverride.riskTier, "A");
+
+  // 3. NEG-EXT-02: mixed known Tier A + unregistered snake_case tool MUST fail closed when allowUnknownTools=false.
+  const mixedUnknown = evaluatePrompt({
+    text: "Allow graft to call read_file and evil_unregistered_tool?",
+    buttons,
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+  });
+  assert.equal(mixedUnknown.action, "skip");
+  assert.equal(mixedUnknown.reason, "unknown_tool");
+  assert.equal(mixedUnknown.blockedTool, "evil_unregistered_tool");
+
+  // When allowUnknownTools=true, mixed unknown still forces single allow (never Always allow).
+  const mixedUnknownAllowOnce = evaluatePrompt({
+    text: "Allow graft to call read_file and evil_unregistered_tool?",
+    buttons,
+    isExplicitDialog: true,
+    settings: normalizeSettings({ allowUnknownTools: true }),
+  });
+  assert.equal(mixedUnknownAllowOnce.action, "approve");
+  assert.equal(mixedUnknownAllowOnce.buttonKind, "single");
+
+  // 4. Sandbox escalation on paired unsandboxed_trusted agent escalates run_tests to Tier C, keeping read_file Tier A.
+  const unsandboxedExec = evaluatePrompt({
+    text: "Allow graft to call run_tests?",
+    buttons,
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+    activeAgentSandboxTier: "unsandboxed_trusted",
+  });
+  assert.equal(unsandboxedExec.action, "skip");
+  assert.equal(unsandboxedExec.riskTier, "C");
+
+  const unsandboxedRead = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons,
+    isExplicitDialog: true,
+    settings: cloneDefaults(),
+    activeAgentSandboxTier: "unsandboxed_trusted",
+  });
+  assert.equal(unsandboxedRead.action, "approve");
+  assert.equal(unsandboxedRead.riskTier, "A");
+
+  // 5. Traditional Chinese buttons, quoted tool suffixes, chat-scoped suffixes, and opt-in allowAppWideAlways.
+  assert.equal(classifyButtonLabel("始終允許"), "always");
+  assert.equal(classifyButtonLabel("僅允許一次"), "single");
+  assert.equal(classifyButtonLabel("拒絕"), "negative");
+  const chatScoped = evaluatePrompt({
+    text: "是否允許 graft 調用 list_agents？",
+    buttons: [
+      { label: "拒絕", ref: "d" },
+      { label: "在此對話中始終允許「list_agents」", ref: "a" },
+    ],
+    isExplicitDialog: false,
+    settings: cloneDefaults(),
+  });
+  assert.equal(chatScoped.action, "approve");
+  assert.equal(chatScoped.buttonKind, "always");
+
+  const enChatScoped = evaluatePrompt({
+    text: "Allow graft to call read_file?",
+    buttons: [
+      { label: "Cancel", ref: "d" },
+      { label: "Always allow \"read_file\" in this chat", ref: "a" },
+    ],
+    isExplicitDialog: false,
+    settings: cloneDefaults(),
+  });
+  assert.equal(enChatScoped.action, "approve");
+  assert.equal(enChatScoped.buttonKind, "always");
+
+  const appWideOptIn = evaluatePrompt({
+    text: "Allow graft to call list_agents?",
+    buttons: [
+      { label: "Cancel", ref: "d" },
+      { label: "Always allow graft", ref: "a" },
+    ],
+    isExplicitDialog: false,
+    settings: normalizeSettings({ allowAppWideAlways: true }),
+  });
+  assert.equal(appWideOptIn.action, "approve");
+  assert.equal(appWideOptIn.buttonKind, "always");
 });

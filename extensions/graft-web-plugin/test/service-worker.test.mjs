@@ -36,6 +36,13 @@ function createSWHarness(initial = {}) {
   const createdTabs = [];
   const updatedTabs = [];
   const updatedWindows = [];
+  const portConnectListeners = [];
+  const fetchCalls = [];
+  const removedPermissions = [];
+  const fetchHandler = initial.fetchHandler || (async (url, init) => {
+    fetchCalls.push({ url, init });
+    return { ok: true, status: 200, text: async () => "{}" };
+  });
   let failNextSet = initial.failNextSet === true;
   let onMessageFn = null;
   let nextGroupId = 100;
@@ -44,9 +51,17 @@ function createSWHarness(initial = {}) {
   const chrome = {
     runtime: {
       id: "ext-test-id",
+      getManifest: () => ({ version: "0.2.0" }),
       onInstalled: { addListener: (fn) => installedListeners.push(fn) },
       onStartup: { addListener: (fn) => startupListeners.push(fn) },
+      onConnect: { addListener: (fn) => portConnectListeners.push(fn) },
       onMessage: { addListener: (fn) => { onMessageFn = fn; } },
+    },
+    permissions: {
+      remove: async (req) => {
+        removedPermissions.push(req);
+        return true;
+      },
     },
     action: {
       setBadgeText: async ({ text }) => badges.push({ text }),
@@ -144,6 +159,14 @@ function createSWHarness(initial = {}) {
   const sandbox = {
     console: { warn: () => {}, log: () => {} },
     chrome,
+    fetch: (url, init) => {
+      fetchCalls.push({ url, init });
+      return fetchHandler(url, init);
+    },
+    AbortController,
+    TextDecoder,
+    setTimeout,
+    clearTimeout,
     URL,
     Date,
     Set,
@@ -157,7 +180,7 @@ function createSWHarness(initial = {}) {
     Boolean,
     importScripts: (...paths) => {
       for (const p of paths) {
-        const rel = p.replace(/^\.\.\//, "");
+        const rel = p.startsWith("./") ? `background/${p.slice(2)}` : p.replace(/^\.\.\//, "");
         vm.runInContext(readExt(rel), ctx, { filename: rel });
       }
     },
@@ -187,6 +210,24 @@ function createSWHarness(initial = {}) {
     createdTabs,
     updatedTabs,
     updatedWindows,
+    fetchCalls,
+    removedPermissions,
+    connectConsolePort: () => {
+      const disconnectFns = [];
+      const messages = [];
+      const port = {
+        name: "graft-sidepanel-console",
+        sender: { id: "ext-test-id", url: "chrome-extension://ext-test-id/sidepanel/panel.html" },
+        postMessage: (m) => messages.push(m),
+        onDisconnect: { addListener: (fn) => disconnectFns.push(fn) },
+        disconnect: () => {
+          for (const fn of disconnectFns) fn();
+        },
+        messages,
+      };
+      for (const fn of portConnectListeners) fn(port);
+      return port;
+    },
     getPanelBehavior: () => panelBehavior,
     setFailNextSet: (v) => { failNextSet = v; },
     fireInstalled: async () => {
@@ -453,4 +494,120 @@ test("service-worker auto-ungroups extension-grouped tabs on SPA switch or leavi
   assert.equal(sw.tabs[0].groupId, -1, "auto-grouped tab must ungroup after navigating away from Gemini");
   assert.equal(sw.tabs[0].autoDiscardable, true, "autoDiscardable must restore after navigating away from Gemini");
   assert.equal(sw.tabs[1].groupId, managedGroupId);
+});
+
+test("RFC-0036 NEG-EXT-06: zero network calls when unpaired, opt-in Console pairing/SSE/abort/kill/approve, and draft tab promotion", async () => {
+  // 1. Unpaired lifecycle makes ZERO fetch calls.
+  const unpaired = createSWHarness({
+    tabs: [{ id: 1, windowId: 1, groupId: -1, autoDiscardable: true, url: "https://gemini.google.com/app" }],
+  });
+  await unpaired.fireInstalled();
+  await unpaired.fireStartup();
+  await unpaired.invoke({ type: "SYNC_PROTECTION_NOW" });
+  const unpairedPort = unpaired.connectConsolePort();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(unpaired.fetchCalls.length, 0, "unpaired extension must make zero network calls");
+  unpairedPort.disconnect();
+
+  // Draft tab preset promotes automatically when /app transitions to /app/<cid>.
+  assert.equal((await unpaired.invoke({ type: "SET_DRAFT_MODE", tabId: 1, mode: "review" })).ok, true);
+  unpaired.tabs[0].url = "https://gemini.google.com/app/promoted_chat_1";
+  await unpaired.fireTabUpdated(1, { url: unpaired.tabs[0].url }, unpaired.tabs[0]);
+  assert.equal(unpaired.storageData.conversations.promoted_chat_1.mode, "review");
+
+  // 2. Opt-in paired flow + Port-scoped SSE abort on disconnect.
+  let streamSignal = null;
+  let killedCallId = "";
+  let decidedApproval = null;
+  const sw = createSWHarness({
+    fetchHandler: async (url, init) => {
+      if (url.endsWith("/api/v1/plugin/device/code")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ device_code: "dc_1", user_code: "ABCD-1234", verification_uri: "https://graft.example.com/console/app" }) };
+      }
+      if (url.endsWith("/api/v1/plugin/device/token")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ token: "gplg1_tok", plugin_id: "plg_1" }) };
+      }
+      if (url.endsWith("/api/v1/plugin/token/rotate")) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ token: "gplg1_rot" }) };
+      }
+      if (url.endsWith("/api/v1/plugin/snapshot")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            agents: [{
+              id: "agt_1",
+              name: "win-dev",
+              status: "online",
+              os: "windows",
+              sandbox_tier: "unsandboxed_trusted",
+              plugin_tools: [{ name: "ext_blender_look", plugin: "blender", risk_tier: "B" }],
+            }],
+            active_calls: [{ call_id: "call_9", agent_id: "agt_1", tool: "run_tests", risk_tier: "C" }],
+            pending_approvals: [{ approval_id: "apr_9", agent_id: "agt_1", tool: "github_merge_pr", risk_tier: "C" }],
+            policy_revision: 3,
+          }),
+        };
+      }
+      if (url.endsWith("/api/v1/plugin/stream")) {
+        streamSignal = init.signal;
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            getReader: () => ({
+              read: () => new Promise((_resolve, reject) => {
+                init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+              }),
+              releaseLock: () => {},
+            }),
+          },
+        };
+      }
+      if (url.includes("/calls/call_9/cancel")) {
+        killedCallId = "call_9";
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      }
+      if (url.includes("/approvals/apr_9/decide")) {
+        decidedApproval = JSON.parse(init.body);
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      }
+      return { ok: true, status: 200, text: async () => "{}" };
+    },
+  });
+
+  // Content script tab sender is strictly blocked from Console actions.
+  const tabSender = { id: "ext-test-id", tab: { id: 1 }, url: "https://gemini.google.com/app/x" };
+  assert.deepEqual({ ...(await sw.invoke({ type: "CONSOLE_KILL_CALL", callId: "call_9" }, tabSender)) }, { ok: false, error: "forbidden_sender" });
+
+  const start = await sw.invoke({ type: "CONSOLE_PAIR_START", baseURL: "https://graft.example.com" });
+  assert.equal(start.ok, true);
+  assert.equal(start.pairing.user_code, "ABCD-1234");
+
+  const port = sw.connectConsolePort();
+  const polled = await sw.invoke({ type: "CONSOLE_PAIR_POLL", baseURL: "https://graft.example.com", deviceCode: "dc_1" });
+  assert.equal(polled.ok, true);
+  assert.equal(polled.status, "paired");
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(sw.storageData.syncedPluginTools.ext_blender_look.riskTier, "B");
+  assert.equal(sw.badges.at(-1).text, "!1", "pending approval must show !1 badge");
+  assert.ok(streamSignal && !streamSignal.aborted, "SSE stream must open while Side Panel port is connected");
+
+  assert.equal((await sw.invoke({ type: "CONSOLE_KILL_CALL", callId: "call_9" })).ok, true);
+  assert.equal(killedCallId, "call_9");
+  assert.equal((await sw.invoke({ type: "CONSOLE_DECIDE_APPROVAL", approvalId: "apr_9", decision: "allow" })).ok, true);
+  assert.equal(decidedApproval.decision, "allow");
+  assert.equal((await sw.invoke({ type: "CONSOLE_ROTATE_TOKEN" })).ok, true);
+  assert.equal(sw.storageData.consoleAuth.token, "gplg1_rot");
+
+  // Disconnecting Side Panel port immediately aborts SSE stream.
+  port.disconnect();
+  assert.equal(streamSignal.aborted, true, "closing Side Panel port must abort SSE stream immediately");
+
+  // Disconnecting Console clears token, synced tools, and revokes optional host permission.
+  assert.equal((await sw.invoke({ type: "CONSOLE_DISCONNECT" })).ok, true);
+  assert.equal(sw.storageData.consoleAuth, null);
+  assert.deepEqual(sw.storageData.syncedPluginTools, {});
+  assert.equal(sw.removedPermissions.length, 1);
 });

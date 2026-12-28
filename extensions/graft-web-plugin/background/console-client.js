@@ -6,6 +6,7 @@
   // or call this module and remain 100% network-free with zero RPC interception.
   const PROTOCOL_VERSION = "2026-12-21";
   const DEFAULT_TIMEOUT_MS = 15000;
+  const MAX_SSE_BUFFER_BYTES = 256 * 1024;
   const VALID_TIERS = new Set(["A", "B", "C"]);
   const VALID_APPROVAL_DECISIONS = new Set(["allow", "deny"]);
   const SANDBOX_RUN_CMD_TIER = Object.freeze({
@@ -218,6 +219,122 @@
         ),
       getCatalog: async (baseURL, token) =>
         requestJSON(fetchFn, baseURL, "GET", "/api/v1/plugin/catalog", token, undefined, reqOpts(true)),
+      rotateToken: async (baseURL, token) =>
+        requestJSON(fetchFn, baseURL, "POST", "/api/v1/plugin/token/rotate", token, {}, reqOpts(true)),
+      connectPluginStream: async (baseURL, token, streamOpts = {}) => {
+        const origin = validateConsoleOrigin(baseURL);
+        requireNonEmpty(token, "Bearer token");
+        const headers = {
+          Accept: "text/event-stream",
+          "X-Graft-Protocol": PROTOCOL_VERSION,
+          Authorization: `Bearer ${token}`,
+        };
+        if (options.clientVersion) {
+          headers["X-Graft-Client-Version"] = String(options.clientVersion);
+        }
+        if (typeof streamOpts.lastEventId === "string" && streamOpts.lastEventId.trim()) {
+          headers["Last-Event-ID"] = streamOpts.lastEventId.trim();
+        }
+        const init = {
+          method: "GET",
+          headers,
+          redirect: "error",
+        };
+        if (streamOpts.signal) {
+          init.signal = streamOpts.signal;
+        }
+        const resp = await fetchFn(`${origin}/api/v1/plugin/stream`, init);
+        if (!resp.ok) {
+          const text = typeof resp.text === "function" ? await resp.text() : "";
+          let parsed = null;
+          if (text) {
+            try {
+              parsed = JSON.parse(text);
+            } catch (_err) {
+              parsed = null;
+            }
+          }
+          const msg = (parsed && (parsed.message || parsed.error)) || `HTTP ${resp.status}`;
+          const err = new Error(msg);
+          err.status = resp.status;
+          err.code = parsed && parsed.code ? parsed.code : "";
+          throw err;
+        }
+        if (typeof streamOpts.onOpen === "function") {
+          streamOpts.onOpen();
+        }
+        if (!resp.body || typeof resp.body.getReader !== "function") {
+          return;
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let eventId = "";
+        let eventName = "message";
+        let dataLines = [];
+
+        const flushFrame = () => {
+          if (dataLines.length === 0 && !eventId && eventName === "message") return;
+          const rawData = dataLines.join("\n");
+          let parsedData = rawData;
+          if (rawData) {
+            try {
+              parsedData = JSON.parse(rawData);
+            } catch (_err) {
+              parsedData = rawData;
+            }
+          }
+          if (typeof streamOpts.onEvent === "function") {
+            streamOpts.onEvent({ id: eventId, event: eventName, data: parsedData });
+          }
+          eventId = "";
+          eventName = "message";
+          dataLines = [];
+        };
+
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) {
+              if (buffer.length > 0) {
+                const tailLine = buffer.replace(/\r$/, "");
+                if (tailLine.startsWith("data:")) {
+                  dataLines.push(tailLine.slice(5).trimStart());
+                }
+              }
+              flushFrame();
+              break;
+            }
+            buffer += decoder.decode(value, { stream: true });
+            if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+              throw new Error("SSE buffer overflow");
+            }
+            let nlIdx = buffer.indexOf("\n");
+            while (nlIdx !== -1) {
+              const line = buffer.slice(0, nlIdx).replace(/\r$/, "");
+              buffer = buffer.slice(nlIdx + 1);
+              if (line === "") {
+                flushFrame();
+              } else if (line.startsWith(":")) {
+                // SSE comment heartbeat; ignore.
+              } else if (line.startsWith("event:")) {
+                eventName = line.slice(6).trim() || "message";
+              } else if (line.startsWith("id:")) {
+                eventId = line.slice(3).trim();
+              } else if (line.startsWith("data:")) {
+                dataLines.push(line.slice(5).trimStart());
+              }
+              nlIdx = buffer.indexOf("\n");
+            }
+          }
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch (_err) {
+            // Ignore reader release races.
+          }
+        }
+      },
     };
   }
 

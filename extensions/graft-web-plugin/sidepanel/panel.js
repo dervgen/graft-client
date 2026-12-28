@@ -10,15 +10,20 @@
     TOOLS,
     VALID_TIERS,
     VALID_MODES,
+    VALID_TOOL_SCOPES,
     MAX_LOGS,
     STORAGE_KEYS,
     cloneDefaults,
     normalizeSettings,
     normalizeStats,
+    normalizeSyncedPluginTools,
+    exportPolicyBundle,
+    importPolicyBundle,
   } = toolsMod;
   const {
     CONV_MODES,
     MODE_PRESETS,
+    extractGeminiTabContext,
     extractConversationInfo,
     sanitizeConversationTitle,
     normalizeConversations,
@@ -26,7 +31,7 @@
     isTierEnabledForMode,
   } = modesMod;
 
-  const TAB_IDS = ["tasks", "policy", "history", "settings"];
+  const TAB_IDS = ["tasks", "policy", "console", "history", "settings"];
 
   const state = {
     activeTab: "tasks",
@@ -35,7 +40,13 @@
     stats: normalizeStats(null),
     logs: [],
     lastDiagnostic: null,
-    activeTabInfo: null, // { tabId, cid, title, url, attached }
+    consoleAuth: null,
+    consoleSnapshot: null,
+    syncedPluginTools: {},
+    consoleStreamLive: false,
+    pendingPair: null, // { baseURL, deviceCode, userCode, verifyURL }
+    activeTabInfo: null, // { tabId, cid, isDraft, gemId, kind, title, url, attached, draftMode }
+    toolScope: "all",
     toolFilter: "",
     historyScope: "all",
     historyAction: "all",
@@ -65,11 +76,42 @@
     singleNonA: document.getElementById("opt-single-non-a"),
     dryRun: document.getElementById("opt-dry-run"),
     unknown: document.getElementById("opt-unknown"),
+    appWideAlways: document.getElementById("opt-app-wide-always"),
+    extDefaultTier: document.getElementById("opt-ext-default-tier"),
+    extReadOnlyA: document.getElementById("opt-ext-readonly-a"),
+    escalateUnsandboxed: document.getElementById("opt-escalate-unsandboxed"),
     delay: document.getElementById("opt-delay"),
     appNames: document.getElementById("opt-app-names"),
     tiersHeading: document.getElementById("tiers-heading"),
+    scopeBtns: Array.from(document.querySelectorAll(".scope-btn")),
     toolFilter: document.getElementById("tool-filter"),
     tiersContainer: document.getElementById("tiers-container"),
+
+    consoleStatusBadge: document.getElementById("console-status-badge"),
+    consoleUnpairedView: document.getElementById("console-unpaired-view"),
+    consolePairForm: document.getElementById("console-pair-form"),
+    consoleUrlInput: document.getElementById("console-url-input"),
+    consolePairingBox: document.getElementById("console-pairing-box"),
+    consolePairCode: document.getElementById("console-pair-code"),
+    btnConsoleOpenVerify: document.getElementById("btn-console-open-verify"),
+    btnConsolePoll: document.getElementById("btn-console-poll"),
+    btnConsoleCancelPair: document.getElementById("btn-console-cancel-pair"),
+    consolePairedView: document.getElementById("console-paired-view"),
+    consoleOriginText: document.getElementById("console-origin-text"),
+    consoleStreamBadge: document.getElementById("console-stream-badge"),
+    consoleSyncedTools: document.getElementById("console-synced-tools"),
+    btnConsoleRefresh: document.getElementById("btn-console-refresh"),
+    btnConsoleRotate: document.getElementById("btn-console-rotate"),
+    btnConsoleDisconnect: document.getElementById("btn-console-disconnect"),
+    consoleApprovalsCard: document.getElementById("console-approvals-card"),
+    consoleApprovalsHeading: document.getElementById("console-approvals-heading"),
+    consoleApprovalsList: document.getElementById("console-approvals-list"),
+    consoleCallsCard: document.getElementById("console-calls-card"),
+    consoleCallsHeading: document.getElementById("console-calls-heading"),
+    consoleCallsList: document.getElementById("console-calls-list"),
+    consoleAgentsCard: document.getElementById("console-agents-card"),
+    consoleAgentsHeading: document.getElementById("console-agents-heading"),
+    consoleAgentsList: document.getElementById("console-agents-list"),
 
     statApproved: document.getElementById("stat-approved"),
     statAlways: document.getElementById("stat-always"),
@@ -90,6 +132,9 @@
     autoGroup: document.getElementById("opt-auto-group"),
     groupTitle: document.getElementById("opt-group-title"),
     preventDiscard: document.getElementById("opt-prevent-discard"),
+    btnExportPolicy: document.getElementById("btn-export-policy"),
+    importPolicyInput: document.getElementById("import-policy-input"),
+    btnImportPolicy: document.getElementById("btn-import-policy"),
     btnReset: document.getElementById("btn-reset"),
     feedback: document.getElementById("feedback"),
   };
@@ -97,9 +142,11 @@
   let saveQueue = Promise.resolve();
   let clearArmedTimer = null;
   let resetArmedTimer = null;
+  let disconnectArmedTimer = null;
   let refreshSeq = 0;
 
   function disarmConfirm(btn, labelKey, timerRefName) {
+    if (!btn) return;
     btn.dataset.confirmArmed = "0";
     btn.classList.remove("confirm-armed");
     btn.textContent = tr(labelKey);
@@ -110,6 +157,10 @@
     if (timerRefName === "reset" && resetArmedTimer !== null) {
       clearTimeout(resetArmedTimer);
       resetArmedTimer = null;
+    }
+    if (timerRefName === "disconnect" && disconnectArmedTimer !== null) {
+      clearTimeout(disconnectArmedTimer);
+      disconnectArmedTimer = null;
     }
   }
 
@@ -216,9 +267,9 @@
         state.activeTabInfo = null;
         return;
       }
-      const info = extractConversationInfo(tab.url || "");
-      if (!info) {
-        if (prevActive && prevActive.cid) setFeedback("");
+      const ctx = extractGeminiTabContext(tab.url || "");
+      if (!ctx) {
+        if (prevActive && (prevActive.cid || prevActive.isDraft)) setFeedback("");
         state.activeTabInfo = null;
         return;
       }
@@ -229,13 +280,20 @@
         if (reply && reply.ok) {
           attached = true;
           if (reply.title) liveTitle = sanitizeConversationTitle(reply.title);
-          else if (reply.cid === info.cid) liveTitle = "";
+          else if (ctx.cid && reply.cid === ctx.cid) liveTitle = "";
         }
       } catch (_err) {
         attached = false;
       }
+      let draftMode = "inherit";
+      if (ctx.isDraft) {
+        const draftRes = await sendRuntimeMessage({ type: "GET_DRAFT_MODE", tabId: tab.id });
+        if (draftRes && draftRes.ok && typeof draftRes.mode === "string") {
+          draftMode = draftRes.mode;
+        }
+      }
       if (seq !== refreshSeq) return;
-      if (prevActive && prevActive.cid && prevActive.cid !== info.cid) {
+      if (prevActive && prevActive.cid && prevActive.cid !== ctx.cid) {
         setFeedback("");
         if (liveTitle && liveTitle === prevActive.title) {
           liveTitle = "";
@@ -243,10 +301,14 @@
       }
       state.activeTabInfo = {
         tabId: tab.id,
-        cid: info.cid,
-        url: info.url,
+        cid: ctx.cid,
+        isDraft: ctx.isDraft,
+        gemId: ctx.gemId || "",
+        kind: ctx.kind,
+        url: ctx.url,
         title: liveTitle,
         attached,
+        draftMode,
       };
     } catch (_err) {
       if (seq === refreshSeq) {
@@ -265,8 +327,11 @@
     if (els.btnClear.dataset.confirmArmed === "1") {
       disarmConfirm(els.btnClear, "btnClear", "clear");
     }
-    if (els.btnReset.dataset.confirmArmed === "1") {
+    if (els.btnReset && els.btnReset.dataset.confirmArmed === "1") {
       disarmConfirm(els.btnReset, "btnReset", "reset");
+    }
+    if (els.btnConsoleDisconnect && els.btnConsoleDisconnect.dataset.confirmArmed === "1") {
+      disarmConfirm(els.btnConsoleDisconnect, "btnConsoleDisconnect", "disconnect");
     }
     if (els.tabBar) els.tabBar.setAttribute("aria-label", tr("navPanelsLabel"));
     els.filterScope.setAttribute("aria-label", tr("filterScopeLabel"));
@@ -276,6 +341,8 @@
     els.langToggleBtn.title = tr("langToggleTitle");
     els.manualInput.placeholder = tr("manualInputPlaceholder");
     els.toolFilter.placeholder = tr("toolFilterPlaceholder");
+    if (els.consoleUrlInput) els.consoleUrlInput.placeholder = tr("consoleUrlPlaceholder");
+    if (els.importPolicyInput) els.importPolicyInput.placeholder = tr("importPolicyPlaceholder");
     els.tiersHeading.textContent = tr("tiersHeading", { count: TOOLS.length });
     els.historyHeading.textContent = tr("historyHeading", { max: MAX_LOGS });
     for (const opt of els.manualMode.options) {
@@ -333,6 +400,72 @@
       return;
     }
 
+    if (active.isDraft) {
+      const draftPolicy = resolveEffectivePolicy(state.settings, "", state.conversations, {
+        isDraft: true,
+        draftMode: active.draftMode,
+      });
+      const titleEl = document.createElement("div");
+      titleEl.className = "conv-title";
+      titleEl.textContent = tr("draftConvTitle");
+
+      const meta = document.createElement("div");
+      meta.className = "conv-meta";
+      if (active.gemId) {
+        const gemSpan = document.createElement("span");
+        gemSpan.className = "badge-mode";
+        gemSpan.textContent = `${tr("gemBadge")}: ${active.gemId.slice(0, 12)}`;
+        meta.append(gemSpan);
+      }
+      const attachSpan = document.createElement("span");
+      attachSpan.className = active.attached ? "badge-ok" : "badge-warn";
+      attachSpan.textContent = active.attached ? tr("convAttachReady") : tr("convAttachMissing");
+      meta.append(attachSpan);
+
+      const modeRow = document.createElement("div");
+      modeRow.className = "conv-mode-row";
+      const modeLabel = document.createElement("div");
+      modeLabel.className = "muted";
+      modeLabel.textContent = tr("draftPresetLabel");
+      const scopeBadge = document.createElement("span");
+      scopeBadge.className = draftPolicy.isOverride ? "badge-override" : "badge-inherit";
+      scopeBadge.textContent = draftPolicy.isOverride ? tr("convScopeOverride") : tr("convScopeGlobal");
+      modeRow.append(modeLabel, scopeBadge);
+
+      const seg = document.createElement("div");
+      seg.className = "segmented";
+      for (const mode of VALID_MODES) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isSelected = draftPolicy.mode === mode;
+        btn.className = createModeButtonClass(mode, isSelected, "seg-btn");
+        btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        btn.textContent = modeShortLabel(mode);
+        btn.addEventListener("click", async () => {
+          const res = await sendRuntimeMessage({
+            type: "SET_DRAFT_MODE",
+            tabId: active.tabId,
+            mode,
+          });
+          if (res && res.ok) {
+            state.activeTabInfo = { ...active, draftMode: mode };
+            renderActiveConversation();
+            setFeedback(tr("draftPresetSaved", { mode: modeShortLabel(mode) }));
+          } else {
+            setFeedback(tr("saveFailed", { error: (res && res.error) || "error" }));
+          }
+        });
+        seg.append(btn);
+      }
+
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = tr("draftConvHint");
+
+      els.activeConvBody.append(titleEl, meta, modeRow, seg, hint);
+      return;
+    }
+
     const stored = state.conversations[active.cid];
     const policy = resolveEffectivePolicy(state.settings, active.cid, state.conversations);
 
@@ -345,6 +478,12 @@
     const cidSpan = document.createElement("span");
     cidSpan.className = "mono";
     cidSpan.textContent = active.cid.slice(0, 16);
+    if (active.gemId || (stored && stored.gemId)) {
+      const gemSpan = document.createElement("span");
+      gemSpan.className = "badge-mode";
+      gemSpan.textContent = tr("gemBadge");
+      meta.append(gemSpan);
+    }
     const attachSpan = document.createElement("span");
     attachSpan.className = active.attached ? "badge-ok" : "badge-warn";
     attachSpan.textContent = active.attached ? tr("convAttachReady") : tr("convAttachMissing");
@@ -609,6 +748,13 @@
     els.singleNonA.checked = state.settings.singleAllowForNonA;
     els.dryRun.checked = state.settings.dryRun;
     els.unknown.checked = state.settings.allowUnknownTools;
+    if (els.appWideAlways) els.appWideAlways.checked = state.settings.allowAppWideAlways;
+    if (els.extDefaultTier) els.extDefaultTier.value = state.settings.extDefaultTier;
+    if (els.extReadOnlyA) els.extReadOnlyA.checked = state.settings.extReadOnlyAsTierA;
+    if (els.escalateUnsandboxed) els.escalateUnsandboxed.checked = state.settings.escalateUnsandboxedExec;
+    for (const btn of els.scopeBtns) {
+      btn.classList.toggle("active", btn.dataset.scope === state.toolScope);
+    }
     if (document.activeElement !== els.delay) {
       els.delay.value = String(state.settings.clickDelayMs);
     }
@@ -641,9 +787,14 @@
     els.tiersContainer.replaceChildren();
     let totalRendered = 0;
 
+    const scopedTools =
+      state.toolScope === "all"
+        ? TOOLS
+        : TOOLS.filter((tool) => tool.scope === state.toolScope);
+
     for (const tier of VALID_TIERS) {
       const meta = tierMeta[tier];
-      const allTierTools = TOOLS.filter((tool) => tool.tier === tier);
+      const allTierTools = scopedTools.filter((tool) => tool.tier === tier);
       const tierTools = filter
         ? allTierTools.filter((tool) => {
             const sum = toolSummary(loc, tool).toLowerCase();
@@ -655,7 +806,7 @@
           })
         : allTierTools;
 
-      if (filter && tierTools.length === 0) continue;
+      if ((filter || state.toolScope !== "all") && tierTools.length === 0) continue;
       totalRendered += tierTools.length;
 
       const tierEnabled = isTierEnabledForMode(state.settings, state.settings.defaultMode, tier);
@@ -917,12 +1068,186 @@
     els.preventDiscard.checked = state.settings.preventTabDiscard;
   }
 
+  function renderConsole() {
+    if (!els.consoleStatusBadge || !els.consoleUnpairedView || !els.consolePairedView) return;
+    const isPaired = Boolean(state.consoleAuth && state.consoleAuth.baseURL && state.consoleAuth.token);
+    els.consoleStatusBadge.className = isPaired ? "badge-override" : "badge-inherit";
+    els.consoleStatusBadge.textContent = isPaired
+      ? tr("consolePairedBadge")
+      : tr("consoleDisconnectedBadge");
+    els.consoleUnpairedView.hidden = isPaired;
+    els.consolePairedView.hidden = !isPaired;
+
+    if (!isPaired) {
+      if (els.consolePairingBox) {
+        els.consolePairingBox.hidden = !state.pendingPair;
+        if (state.pendingPair && els.consolePairCode) {
+          els.consolePairCode.textContent = state.pendingPair.userCode || "";
+        }
+      }
+      if (els.consoleApprovalsCard) els.consoleApprovalsCard.hidden = true;
+      if (els.consoleCallsCard) els.consoleCallsCard.hidden = true;
+      if (els.consoleAgentsCard) els.consoleAgentsCard.hidden = true;
+      return;
+    }
+
+    if (els.consoleOriginText) els.consoleOriginText.textContent = state.consoleAuth.baseURL;
+    if (els.consoleStreamBadge) {
+      els.consoleStreamBadge.className = state.consoleStreamLive ? "badge-ok" : "badge-inherit";
+      els.consoleStreamBadge.textContent = state.consoleStreamLive
+        ? tr("consoleStreamLive")
+        : tr("consoleStreamIdle");
+    }
+    const syncedCount = Object.keys(state.syncedPluginTools || {}).length;
+    if (els.consoleSyncedTools) {
+      els.consoleSyncedTools.textContent = tr("consoleSyncedToolsInfo", { count: syncedCount });
+    }
+
+    const snap = state.consoleSnapshot || {};
+    const approvals = Array.isArray(snap.pending_approvals) ? snap.pending_approvals : [];
+    const calls = Array.isArray(snap.active_calls) ? snap.active_calls : [];
+    const agents = Array.isArray(snap.agents) ? snap.agents : [];
+
+    if (els.consoleApprovalsCard && els.consoleApprovalsList && els.consoleApprovalsHeading) {
+      els.consoleApprovalsCard.hidden = false;
+      els.consoleApprovalsHeading.textContent = tr("consoleApprovalsHeading", { count: approvals.length });
+      els.consoleApprovalsList.replaceChildren();
+      if (approvals.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "muted";
+        empty.textContent = tr("consoleApprovalsEmpty");
+        els.consoleApprovalsList.append(empty);
+      } else {
+        for (const apr of approvals) {
+          const li = document.createElement("li");
+          li.className = "conv-item";
+          const top = document.createElement("div");
+          top.className = "conv-item-top";
+          const title = document.createElement("span");
+          title.className = "conv-item-title mono";
+          title.textContent = `[${apr.risk_tier || "C"}] ${apr.tool || apr.approval_id}`;
+          const badge = document.createElement("span");
+          badge.className = "badge-review";
+          badge.textContent = apr.approval_id.slice(0, 12);
+          top.append(title, badge);
+          const ctrls = document.createElement("div");
+          ctrls.className = "actions";
+          const allowBtn = document.createElement("button");
+          allowBtn.type = "button";
+          allowBtn.className = "small-btn primary-btn";
+          allowBtn.textContent = tr("btnApproveTicket");
+          allowBtn.addEventListener("click", async () => {
+            const res = await sendRuntimeMessage({
+              type: "CONSOLE_DECIDE_APPROVAL",
+              approvalId: apr.approval_id,
+              decision: "allow",
+            });
+            setFeedback(
+              res && res.ok
+                ? tr("consoleActionOk")
+                : tr("consoleActionFailed", { error: (res && res.error) || "error" }),
+            );
+          });
+          const denyBtn = document.createElement("button");
+          denyBtn.type = "button";
+          denyBtn.className = "small-btn danger-link";
+          denyBtn.textContent = tr("btnDenyTicket");
+          denyBtn.addEventListener("click", async () => {
+            const res = await sendRuntimeMessage({
+              type: "CONSOLE_DECIDE_APPROVAL",
+              approvalId: apr.approval_id,
+              decision: "deny",
+            });
+            setFeedback(
+              res && res.ok
+                ? tr("consoleActionOk")
+                : tr("consoleActionFailed", { error: (res && res.error) || "error" }),
+            );
+          });
+          ctrls.append(allowBtn, denyBtn);
+          li.append(top, ctrls);
+          els.consoleApprovalsList.append(li);
+        }
+      }
+    }
+
+    if (els.consoleCallsCard && els.consoleCallsList && els.consoleCallsHeading) {
+      els.consoleCallsCard.hidden = false;
+      els.consoleCallsHeading.textContent = tr("consoleCallsHeading", { count: calls.length });
+      els.consoleCallsList.replaceChildren();
+      if (calls.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "muted";
+        empty.textContent = tr("consoleCallsEmpty");
+        els.consoleCallsList.append(empty);
+      } else {
+        for (const call of calls) {
+          const li = document.createElement("li");
+          li.className = "conv-item";
+          const top = document.createElement("div");
+          top.className = "conv-item-top";
+          const title = document.createElement("span");
+          title.className = "conv-item-title mono";
+          title.textContent = `${call.tool || "tool"} (${call.call_id.slice(0, 10)})`;
+          const killBtn = document.createElement("button");
+          killBtn.type = "button";
+          killBtn.className = "small-btn danger-link";
+          killBtn.textContent = tr("btnKillCall");
+          killBtn.addEventListener("click", async () => {
+            const res = await sendRuntimeMessage({
+              type: "CONSOLE_KILL_CALL",
+              callId: call.call_id,
+            });
+            setFeedback(
+              res && res.ok
+                ? tr("consoleActionOk")
+                : tr("consoleActionFailed", { error: (res && res.error) || "error" }),
+            );
+          });
+          top.append(title, killBtn);
+          li.append(top);
+          els.consoleCallsList.append(li);
+        }
+      }
+    }
+
+    if (els.consoleAgentsCard && els.consoleAgentsList && els.consoleAgentsHeading) {
+      els.consoleAgentsCard.hidden = false;
+      const onlineAgents = agents.filter((a) => a && a.status === "online");
+      els.consoleAgentsHeading.textContent = tr("consoleAgentsHeading", { count: onlineAgents.length });
+      els.consoleAgentsList.replaceChildren();
+      if (onlineAgents.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "muted";
+        empty.textContent = tr("consoleAgentsEmpty");
+        els.consoleAgentsList.append(empty);
+      } else {
+        for (const ag of onlineAgents) {
+          const li = document.createElement("li");
+          li.className = "conv-item";
+          const top = document.createElement("div");
+          top.className = "conv-item-top";
+          const title = document.createElement("span");
+          title.className = "conv-item-title";
+          title.textContent = `${ag.name || ag.id} (${ag.os || "unknown"})`;
+          const sb = document.createElement("span");
+          sb.className = ag.sandbox_tier === "unsandboxed_trusted" ? "badge-review" : "badge-mode";
+          sb.textContent = ag.sandbox_tier || "unknown";
+          top.append(title, sb);
+          li.append(top);
+          els.consoleAgentsList.append(li);
+        }
+      }
+    }
+  }
+
   function render() {
     applyStaticI18n();
     renderHeader();
     renderActiveConversation();
     renderConversationsList();
     renderPolicy();
+    renderConsole();
     renderHistory();
     renderSettings();
   }
@@ -1010,6 +1335,49 @@
         setFeedback(tr("policyUpdated"));
       }
     });
+    if (els.appWideAlways) {
+      els.appWideAlways.addEventListener("change", async () => {
+        const allowAppWideAlways = els.appWideAlways.checked;
+        if (await updateSettings((cur) => ({ ...cur, allowAppWideAlways }))) {
+          setFeedback(tr("policyUpdated"));
+        }
+      });
+    }
+    if (els.extDefaultTier) {
+      els.extDefaultTier.addEventListener("change", async () => {
+        const extDefaultTier = els.extDefaultTier.value;
+        if (await updateSettings((cur) => ({ ...cur, extDefaultTier }))) {
+          setFeedback(tr("policyUpdated"));
+        }
+      });
+    }
+    if (els.extReadOnlyA) {
+      els.extReadOnlyA.addEventListener("change", async () => {
+        const extReadOnlyAsTierA = els.extReadOnlyA.checked;
+        if (await updateSettings((cur) => ({ ...cur, extReadOnlyAsTierA }))) {
+          setFeedback(tr("policyUpdated"));
+        }
+      });
+    }
+    if (els.escalateUnsandboxed) {
+      els.escalateUnsandboxed.addEventListener("change", async () => {
+        const escalateUnsandboxedExec = els.escalateUnsandboxed.checked;
+        if (await updateSettings((cur) => ({ ...cur, escalateUnsandboxedExec }))) {
+          setFeedback(tr("policyUpdated"));
+        }
+      });
+    }
+    for (const btn of els.scopeBtns) {
+      btn.addEventListener("click", () => {
+        const nextScope = btn.dataset.scope;
+        if (!VALID_TOOL_SCOPES.includes(nextScope)) return;
+        state.toolScope = nextScope;
+        for (const b of els.scopeBtns) {
+          b.classList.toggle("active", b.dataset.scope === nextScope);
+        }
+        renderTiers();
+      });
+    }
     els.delay.addEventListener("change", async () => {
       const parsed = Number.parseInt(els.delay.value, 10);
       const clickDelayMs = Number.isFinite(parsed) ? parsed : 200;
@@ -1089,6 +1457,9 @@
         if (timerRefName === "clear") {
           if (clearArmedTimer !== null) clearTimeout(clearArmedTimer);
           clearArmedTimer = setTimeout(() => disarmConfirm(btn, labelKey, timerRefName), 3000);
+        } else if (timerRefName === "disconnect") {
+          if (disconnectArmedTimer !== null) clearTimeout(disconnectArmedTimer);
+          disconnectArmedTimer = setTimeout(() => disarmConfirm(btn, labelKey, timerRefName), 3000);
         } else {
           if (resetArmedTimer !== null) clearTimeout(resetArmedTimer);
           resetArmedTimer = setTimeout(() => disarmConfirm(btn, labelKey, timerRefName), 3000);
@@ -1098,6 +1469,144 @@
       disarmConfirm(btn, labelKey, timerRefName);
       return true;
     };
+
+    if (els.consolePairForm) {
+      els.consolePairForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const rawUrl = (els.consoleUrlInput && els.consoleUrlInput.value || "").trim();
+        let originPattern = "";
+        try {
+          originPattern = `${new URL(rawUrl).origin}/*`;
+        } catch (_err) {
+          setFeedback(tr("consolePairFailed", { error: "invalid_url" }));
+          return;
+        }
+        if (chrome.permissions && typeof chrome.permissions.request === "function") {
+          try {
+            const granted = await chrome.permissions.request({ origins: [originPattern] });
+            if (!granted) {
+              setFeedback(tr("consolePermissionDenied"));
+              return;
+            }
+          } catch (err) {
+            setFeedback(tr("consolePairFailed", { error: String(err) }));
+            return;
+          }
+        }
+        const res = await sendRuntimeMessage({ type: "CONSOLE_PAIR_START", baseURL: rawUrl });
+        if (res && res.ok && res.pairing) {
+          state.pendingPair = {
+            baseURL: res.baseURL || rawUrl,
+            deviceCode: res.pairing.device_code || "",
+            userCode: res.pairing.user_code || "",
+            verifyURL: res.pairing.verification_uri_complete || res.pairing.verification_uri || `${res.baseURL}/console/app`,
+          };
+          renderConsole();
+          setFeedback(tr("consolePairStarted", { code: state.pendingPair.userCode }));
+        } else {
+          setFeedback(tr("consolePairFailed", { error: (res && res.error) || "error" }));
+        }
+      });
+    }
+
+    if (els.btnConsoleOpenVerify) {
+      els.btnConsoleOpenVerify.addEventListener("click", async () => {
+        if (!state.pendingPair || !state.pendingPair.verifyURL) return;
+        if (chrome.tabs && typeof chrome.tabs.create === "function") {
+          await chrome.tabs.create({ url: state.pendingPair.verifyURL, active: true });
+        }
+      });
+    }
+
+    if (els.btnConsolePoll) {
+      els.btnConsolePoll.addEventListener("click", async () => {
+        if (!state.pendingPair) return;
+        const res = await sendRuntimeMessage({
+          type: "CONSOLE_PAIR_POLL",
+          baseURL: state.pendingPair.baseURL,
+          deviceCode: state.pendingPair.deviceCode,
+        });
+        if (res && res.ok && res.status === "paired") {
+          state.pendingPair = null;
+          setFeedback(tr("consolePairSuccess"));
+        } else if (res && res.ok && res.status === "pending") {
+          setFeedback(tr("consolePairPending"));
+        } else {
+          setFeedback(tr("consolePairFailed", { error: (res && res.error) || "error" }));
+        }
+      });
+    }
+
+    if (els.btnConsoleCancelPair) {
+      els.btnConsoleCancelPair.addEventListener("click", () => {
+        state.pendingPair = null;
+        renderConsole();
+      });
+    }
+
+    if (els.btnConsoleRefresh) {
+      els.btnConsoleRefresh.addEventListener("click", async () => {
+        const res = await sendRuntimeMessage({ type: "CONSOLE_REFRESH_SNAPSHOT" });
+        if (res && res.ok) setFeedback(tr("consoleRefreshedOk"));
+        else setFeedback(tr("consoleActionFailed", { error: (res && res.error) || "error" }));
+      });
+    }
+
+    if (els.btnConsoleRotate) {
+      els.btnConsoleRotate.addEventListener("click", async () => {
+        const res = await sendRuntimeMessage({ type: "CONSOLE_ROTATE_TOKEN" });
+        if (res && res.ok) setFeedback(tr("consoleRotatedOk"));
+        else setFeedback(tr("consoleActionFailed", { error: (res && res.error) || "error" }));
+      });
+    }
+
+    if (els.btnConsoleDisconnect) {
+      els.btnConsoleDisconnect.addEventListener("click", async () => {
+        if (!armOrConfirm(els.btnConsoleDisconnect, "btnConsoleDisconnect", "btnConsoleDisconnectConfirm", "disconnect")) {
+          return;
+        }
+        const res = await sendRuntimeMessage({ type: "CONSOLE_DISCONNECT" });
+        if (res && res.ok) {
+          state.consoleAuth = null;
+          state.consoleSnapshot = null;
+          state.syncedPluginTools = {};
+          state.consoleStreamLive = false;
+          renderConsole();
+          setFeedback(tr("consoleDisconnectedOk"));
+        } else {
+          setFeedback(tr("consoleActionFailed", { error: (res && res.error) || "error" }));
+        }
+      });
+    }
+
+    if (els.btnExportPolicy) {
+      els.btnExportPolicy.addEventListener("click", async () => {
+        const payload = JSON.stringify(exportPolicyBundle(state.settings), null, 2);
+        try {
+          await navigator.clipboard.writeText(payload);
+          setFeedback(tr("policyExportedOk"));
+        } catch (_err) {
+          setFeedback(tr("diagFailed"));
+        }
+      });
+    }
+
+    if (els.btnImportPolicy) {
+      els.btnImportPolicy.addEventListener("click", async () => {
+        const raw = (els.importPolicyInput && els.importPolicyInput.value) || "";
+        let imported;
+        try {
+          imported = importPolicyBundle(raw);
+        } catch (err) {
+          setFeedback(tr("policyImportFailed", { error: String(err.message || err) }));
+          return;
+        }
+        if (await updateSettings(() => imported)) {
+          if (els.importPolicyInput) els.importPolicyInput.value = "";
+          setFeedback(tr("policyImportedOk"));
+        }
+      });
+    }
 
     els.btnClear.addEventListener("click", async () => {
       if (!armOrConfirm(els.btnClear, "btnClear", "btnClearConfirm", "clear")) return;
@@ -1165,14 +1674,36 @@
         STORAGE_KEYS.stats,
         STORAGE_KEYS.logs,
         STORAGE_KEYS.lastDiagnostic,
+        STORAGE_KEYS.consoleAuth,
+        STORAGE_KEYS.consoleSnapshot,
+        STORAGE_KEYS.syncedPluginTools,
       ]);
       state.settings = normalizeSettings(stored[STORAGE_KEYS.settings]);
       state.conversations = normalizeConversations(stored[STORAGE_KEYS.conversations]);
       state.stats = normalizeStats(stored[STORAGE_KEYS.stats]);
       state.logs = Array.isArray(stored[STORAGE_KEYS.logs]) ? stored[STORAGE_KEYS.logs] : [];
       state.lastDiagnostic = stored[STORAGE_KEYS.lastDiagnostic] || null;
+      state.consoleAuth = stored[STORAGE_KEYS.consoleAuth] || null;
+      state.consoleSnapshot = stored[STORAGE_KEYS.consoleSnapshot] || null;
+      state.syncedPluginTools = normalizeSyncedPluginTools(stored[STORAGE_KEYS.syncedPluginTools]);
     } catch (err) {
       setFeedback(tr("loadFailed", { error: String(err) }));
+    }
+
+    if (chrome.runtime && typeof chrome.runtime.connect === "function") {
+      try {
+        const port = chrome.runtime.connect({ name: "graft-sidepanel-console" });
+        if (port && port.onMessage && typeof port.onMessage.addListener === "function") {
+          port.onMessage.addListener((msg) => {
+            if (msg && msg.type === "CONSOLE_STREAM_STATE") {
+              state.consoleStreamLive = msg.live === true;
+              renderConsole();
+            }
+          });
+        }
+      } catch (_err) {
+        // Port unavailable in minimal unit test environments.
+      }
     }
 
     await refreshActiveTabInfo();
@@ -1182,6 +1713,7 @@
       let settingsChanged = false;
       let convsChanged = false;
       let historyChanged = false;
+      let consoleChanged = false;
       if (changes[STORAGE_KEYS.settings]) {
         state.settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
         settingsChanged = true;
@@ -1202,12 +1734,27 @@
       if (changes[STORAGE_KEYS.lastDiagnostic]) {
         state.lastDiagnostic = changes[STORAGE_KEYS.lastDiagnostic].newValue || null;
       }
+      if (changes[STORAGE_KEYS.consoleAuth]) {
+        state.consoleAuth = changes[STORAGE_KEYS.consoleAuth].newValue || null;
+        consoleChanged = true;
+      }
+      if (changes[STORAGE_KEYS.consoleSnapshot]) {
+        state.consoleSnapshot = changes[STORAGE_KEYS.consoleSnapshot].newValue || null;
+        consoleChanged = true;
+      }
+      if (changes[STORAGE_KEYS.syncedPluginTools]) {
+        state.syncedPluginTools = normalizeSyncedPluginTools(changes[STORAGE_KEYS.syncedPluginTools].newValue);
+        consoleChanged = true;
+      }
       if (settingsChanged) {
         render();
       } else {
         if (convsChanged) {
           renderActiveConversation();
           renderConversationsList();
+        }
+        if (consoleChanged) {
+          renderConsole();
         }
         if (historyChanged) {
           renderHistory();

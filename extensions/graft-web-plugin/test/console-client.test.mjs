@@ -125,3 +125,68 @@ test("createConsoleClient surfaces HTTP JSON/text errors, timeout aborts, URL en
     globalThis.fetch = origFetch;
   }
 });
+
+test("createConsoleClient supports rotateToken and bounded connectPluginStream SSE parsing", async () => {
+  const calls = [];
+  const sseChunks = [
+    "id: ev_1\nevent: ping\ndata: {\"ts\":1}\n\n",
+    "id: ev_2\nevent: approval_request\ndata: {\"approval_id\":\"apr_42\",",
+    "\"tool\":\"github_merge_pr\"}\n\n",
+  ];
+  const encoder = new TextEncoder();
+  const mockFetch = async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/api/v1/plugin/token/rotate")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ token: "gplg1_new" }) };
+    }
+    let idx = 0;
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (idx >= sseChunks.length) return { done: true, value: undefined };
+            return { done: false, value: encoder.encode(sseChunks[idx++]) };
+          },
+          releaseLock: () => {},
+        }),
+      },
+    };
+  };
+
+  const client = createConsoleClient(mockFetch, { clientVersion: "0.2.0" });
+  const rot = await client.rotateToken("https://graft.example.com", "gplg1_old");
+  assert.equal(rot.token, "gplg1_new");
+  assert.equal(calls[0].init.method, "POST");
+
+  const events = [];
+  let opened = false;
+  await client.connectPluginStream("https://graft.example.com", "gplg1_new", {
+    lastEventId: "ev_0",
+    onOpen: () => { opened = true; },
+    onEvent: (ev) => events.push(ev),
+  });
+  assert.equal(opened, true);
+  assert.equal(calls[1].init.headers["Last-Event-ID"], "ev_0");
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event, "ping");
+  assert.equal(events[1].event, "approval_request");
+  assert.equal(events[1].data.approval_id, "apr_42");
+
+  // Buffer overflow fails closed cleanly.
+  const overflowClient = createConsoleClient(async () => ({
+    ok: true,
+    status: 200,
+    body: {
+      getReader: () => ({
+        read: async () => ({ done: false, value: encoder.encode("x".repeat(300 * 1024)) }),
+        releaseLock: () => {},
+      }),
+    },
+  }));
+  await assert.rejects(
+    () => overflowClient.connectPluginStream("https://graft.example.com", "gplg1_new"),
+    /SSE buffer overflow/,
+  );
+});

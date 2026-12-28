@@ -80,6 +80,7 @@ function createBridgeHarness({ active = true, nativelyHidden = true, withLocks =
   const windowObj = {
     innerWidth: 1280,
     innerHeight: 800,
+    dispatchedEvents: [],
     requestAnimationFrame: (cb) => {
       const id = nativeRafSeq++;
       nativeRafCallbacks.set(id, cb);
@@ -99,6 +100,9 @@ function createBridgeHarness({ active = true, nativelyHidden = true, withLocks =
       list.push(fn);
       winListeners.set(type, list);
     },
+    dispatchEvent: (ev) => {
+      windowObj.dispatchedEvents.push(ev);
+    },
   };
 
   const sandbox = {
@@ -107,6 +111,20 @@ function createBridgeHarness({ active = true, nativelyHidden = true, withLocks =
     document,
     window: windowObj,
     location: { pathname: "/app/test" },
+    history: {
+      pushState: (_state, _title, url) => {
+        sandbox.location.pathname = String(url);
+      },
+      replaceState: (_state, _title, url) => {
+        sandbox.location.pathname = String(url);
+      },
+    },
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init && init.detail;
+      }
+    },
     performance: { now: () => 100 },
     DOMRectReadOnly: class {
       constructor(x, y, w, h) {
@@ -240,4 +258,15 @@ test("page-bridge manages IntersectionObserver disconnect cleanup and Web Lock l
   b.dispatchWin("pagehide");
   await new Promise((r) => setImmediate(r));
   assert.equal(b.getLockStats().lockReleased, 2);
+});
+
+test("page-bridge emits web-antigravity:routechange on history.pushState/replaceState pathname transitions", () => {
+  const b = createBridgeHarness({ active: true, nativelyHidden: false });
+  b.sandbox.history.pushState({}, "", "/app/chat_new_1");
+  b.sandbox.history.pushState({}, "", "/app/chat_new_1"); // duplicate pathname must not re-fire
+  b.sandbox.history.replaceState({}, "", "/gem/my-gem/chat_new_2");
+  const routeEvents = b.windowObj.dispatchedEvents.filter((e) => e.type === "web-antigravity:routechange");
+  assert.equal(routeEvents.length, 2);
+  assert.equal(routeEvents[0].detail.pathname, "/app/chat_new_1");
+  assert.equal(routeEvents[1].detail.pathname, "/gem/my-gem/chat_new_2");
 });

@@ -18,25 +18,73 @@
     return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  // Precompile exact snake_case and MCP annotation title matchers for all registered tools.
-  const TOOL_PATTERNS = toolsMod.TOOLS.map((tool) => {
+  // Precompile exact snake_case and MCP annotation title (incl. altTitles) matchers for all 77 static tools.
+  const TOOL_PATTERNS = toolsMod.ALL_STATIC_TOOLS.map((tool) => {
     const nameRe = new RegExp(`(?<![a-z0-9_])${escapeRegExp(tool.name)}(?![a-z0-9_])`, "i");
-    const titleWords = tool.title.trim().split(/\s+/).map(escapeRegExp).join("\\s+");
-    const titleRe = new RegExp(`(?<![a-z0-9_])${titleWords}(?![a-z0-9_])`, "i");
-    return { tool, nameRe, titleRe };
+    const allTitles = [tool.title, ...(Array.isArray(tool.altTitles) ? tool.altTitles : [])];
+    const titleRes = allTitles
+      .filter((t) => typeof t === "string" && t.trim())
+      .map((t) => {
+        const titleWords = t.trim().split(/\s+/).map(escapeRegExp).join("\\s+");
+        return new RegExp(`(?<![a-z0-9_])${titleWords}(?![a-z0-9_])`, "i");
+      });
+    return { tool, nameRe, titleRes };
   });
 
+  const EXT_TOOL_SCAN_RE = /(?<![a-z0-9_])(ext_[a-z0-9][a-z0-9_-]{0,31}_[a-z0-9][a-z0-9_-]{0,63})(?![a-z0-9_])/gi;
+
+  // Imperative tool-call clause scanner to catch unregistered snake_case tool names even in mixed multi-tool prompts.
+  const CALL_CLAUSE_RE =
+    /(?:\b(?:call|run|execute|invoke|use|tool|tools|action|actions)\b|调用|調用|运行|運行|执行|執行|使用工具)\s*[:：]?\s*([A-Za-z0-9_,\s/&、和与與"“”'‘’`「」『』()（）-]{3,160})/giu;
+  const SNAKE_TOKEN_RE = /(?<![a-z0-9_./\\-])([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![a-z0-9_./\\-])/gi;
+  const NON_TOOL_SNAKE_TOKENS = new Set([
+    "workspace_id",
+    "workdir_id",
+    "worktree_id",
+    "agent_id",
+    "session_id",
+    "call_id",
+    "task_id",
+    "approval_id",
+    "proposal_id",
+    "pull_number",
+    "issue_number",
+    "base_ref",
+    "head_ref",
+    "head_sha",
+    "commit_id",
+    "commit_message",
+    "file_path",
+    "artifact_path",
+    "dry_run",
+    "read_only",
+    "force_new",
+    "switch_workspace",
+    "preflight_only",
+    "wait_seconds",
+    "timeout_seconds",
+    "label_selector",
+    "max_mode",
+    "sandbox_tier",
+    "risk_tier",
+    "auto_gc",
+    "mcp_session",
+    "user_id",
+    "repo_url",
+    "default_branch",
+  ]);
+
   const NEGATIVE_WORDS_RE =
-    /(?:^|\b)(?:deny|decline|disallow|reject|refuse|block|cancel|never|don['’]t|do\s+not)(?:\b|$)|拒绝|不允许|不予允许|不同意|取消|暂不|阻止|从不|绝不/i;
+    /(?:^|\b)(?:deny|decline|disallow|reject|refuse|block|cancel|never|don['’]t|do\s+not)(?:\b|$)|拒绝|拒絕|不允许|不允許|不予允许|不予允許|不同意|取消|暂不|暫不|阻止|从不|從不|绝不|絕不/i;
 
   const NEGATIVE_BUTTON_RE =
-    /^(?:deny|decline|don['’]t\s+allow|do\s+not\s+allow|disallow|reject|cancel|not\s+now|block|refuse|no\s+thanks|拒绝|不允许|不予允许|取消|暂不|阻止|不同意|拒绝一次)$/i;
+    /^(?:deny|decline|don['’]t\s+allow|do\s+not\s+allow|disallow|reject|cancel|not\s+now|block|refuse|no\s+thanks|拒绝|拒絕|不允许|不允許|不予允许|不予允許|取消|暂不|暫不|阻止|不同意|拒绝一次|拒絕一次)$/i;
 
   const NON_DENY_DISMISS_RE =
-    /\b(?:don['’]t|do\s+not|never)\s+(?:ask|show|remind)\b|不再提示|不再询问|不要再提示|不要再询问/iu;
+    /\b(?:don['’]t|do\s+not|never)\s+(?:ask|show|remind)\b|不再提示|不再询问|不再詢問|不要再提示|不要再询问|不要再詢問/iu;
 
   const ALWAYS_ALLOW_BUTTON_RE =
-    /^(?:(?:always\s+allow|allow\s+always|always\s+approve)(?:\s+[\p{L}\p{N}_.:/-]+){0,6}|(?:始终允许|总是允许|永久允许|一直允许|始终同意|始终批准)(?:\s*[\p{L}\p{N}_.:/-]+){0,6})$/iu;
+    /^(?:(?:always\s+allow|allow\s+always|always\s+approve)(?:\s+[\p{L}\p{N}_.:/"'‘’“”「」『』()（）-]+){0,8}|(?:在此对话中|在此對話中|当前对话|當前對話)?\s*(?:始终允许|始終允許|总是允许|總是允許|永久允许|永久允許|一直允许|一直允許|始终同意|始終同意|始终批准|始終批准)(?:\s*[\p{L}\p{N}_.:/"'‘’“”「」『』()（）-]+){0,8})$/iu;
 
   const INVISIBLE_CHARS_RE = /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0\ufe00-\ufe0f\u2800]/gu;
 
@@ -44,13 +92,13 @@
     /(?:^|[^a-z0-9_])(?:all|everything|anything|any|always|forever|permanently|global|globally|apps|tools)(?:$|[^a-z0-9_])|所有|全部|任何|一切|永久|全局/iu;
 
   const NEUTRAL_BUTTON_SUFFIX_RE =
-    /^(?:this\s+action|this\s+tool|once|for\s+this\s+session|此操作|该操作|本操作|此工具|本次|此会话)?$/iu;
+    /^(?:this\s+action|this\s+tool|once|(?:in|for)\s+this\s+(?:session|chat|conversation)|此操作|该操作|該操作|本操作|此工具|该工具|該工具|本次|此会话|此會話|此对话|此對話|当前对话|當前對話|在此对话中|在此對話中)?$/iu;
 
   const SINGLE_ALLOW_BUTTON_RE =
-    /^(?:(?:allow|allow\s+once|allow\s+this\s+time|approve|accept)(?:\s+(?:once|this\s+time|this\s+action|this\s+tool))?|(?:允许|允许一次|仅允许一次|仅本次允许|本次允许|同意|批准)(?:\s*(?:一次|本次|此操作|该操作))?)$/iu;
+    /^(?:(?:allow|allow\s+once|allow\s+this\s+time|approve|accept)(?:\s+(?:once|this\s+time|this\s+action|this\s+tool))?|(?:允许|允許|允许一次|允許一次|仅允许一次|僅允許一次|仅本次允许|僅本次允許|本次允许|本次允許|同意|批准)(?:\s*(?:一次|本次|此操作|该操作|該操作|此工具|该工具|該工具))?)$/iu;
 
   const DIALOG_APPROVAL_HINT_RE =
-    /(?:allow|approve|permission|tool|mcp|connected\s+app|run|execute|access|允许|授权|批准|权限|工具|应用|调用|执行)/i;
+    /(?:allow|approve|permission|tool|mcp|connected\s+app|run|execute|access|允许|允許|授权|授權|批准|权限|權限|工具|应用|應用|调用|調用|执行|執行)/i;
 
   const MAX_CARD_TEXT_LENGTH = 2500;
 
@@ -115,15 +163,73 @@
     return [...new Set(matched)];
   }
 
-  function matchTools(text) {
+  function matchTools(text, options = {}) {
     if (!text) return [];
     const found = [];
+    const seenNames = new Set();
+    const settings = options && options.settings;
+    const syncedPluginTools = options && options.syncedPluginTools;
+    const sandboxTier =
+      options &&
+      options.activeAgentSandboxTier &&
+      (!settings || settings.escalateUnsandboxedExec !== false)
+        ? options.activeAgentSandboxTier
+        : "";
+
     for (const entry of TOOL_PATTERNS) {
-      if (entry.nameRe.test(text) || entry.titleRe.test(text)) {
-        found.push(entry.tool);
+      const hitName = entry.nameRe.test(text);
+      const hitTitle = !hitName && entry.titleRes.some((re) => re.test(text));
+      if (hitName || hitTitle) {
+        if (seenNames.has(entry.tool.name)) continue;
+        seenNames.add(entry.tool.name);
+        const effTier = sandboxTier
+          ? toolsMod.effectiveRiskTierForSandbox(entry.tool.name, entry.tool.tier, sandboxTier)
+          : entry.tool.tier;
+        found.push(effTier === entry.tool.tier ? entry.tool : { ...entry.tool, tier: effTier });
+      }
+    }
+
+    EXT_TOOL_SCAN_RE.lastIndex = 0;
+    let m;
+    while ((m = EXT_TOOL_SCAN_RE.exec(text)) !== null) {
+      const extName = m[1];
+      if (seenNames.has(extName)) continue;
+      const resolved = toolsMod.resolveExtPluginTool(extName, settings, syncedPluginTools);
+      if (resolved) {
+        seenNames.add(resolved.name);
+        found.push(resolved);
       }
     }
     return found;
+  }
+
+  function findUnknownToolTokens(text, matchedTools, matchedApps) {
+    if (!text) return [];
+    const knownMatched = new Set((matchedTools || []).map((t) => t.name.toLowerCase()));
+    const appSet = new Set(
+      (matchedApps || [])
+        .filter((a) => typeof a === "string")
+        .map((a) => a.trim().toLowerCase()),
+    );
+    const unknown = [];
+    const seen = new Set();
+    CALL_CLAUSE_RE.lastIndex = 0;
+    let clauseMatch;
+    while ((clauseMatch = CALL_CLAUSE_RE.exec(text)) !== null) {
+      const segment = clauseMatch[1] || "";
+      SNAKE_TOKEN_RE.lastIndex = 0;
+      let tokMatch;
+      while ((tokMatch = SNAKE_TOKEN_RE.exec(segment)) !== null) {
+        const token = tokMatch[1].toLowerCase();
+        if (seen.has(token)) continue;
+        if (knownMatched.has(token) || appSet.has(token)) continue;
+        if (toolsMod.ALL_STATIC_TOOLS_BY_NAME[token] || toolsMod.isExtToolName(token)) continue;
+        if (NON_TOOL_SNAKE_TOKENS.has(token)) continue;
+        seen.add(token);
+        unknown.push(tokMatch[1]);
+      }
+    }
+    return unknown;
   }
 
   function isToolAllowed(tool, effectiveSettings) {
@@ -169,21 +275,45 @@
     const label = normalizeLabel(raw);
     const mEn = label.match(/^(?:always\s+allow|allow\s+always|always\s+approve)\s+(.+)$/i);
     if (mEn) return mEn[1].trim();
-    const mZh = label.match(/^(?:始终允许|总是允许|永久允许|一直允许|始终同意|始终批准)\s*(.+)$/u);
+    const mZhPre = label.match(/^(?:在此对话中|在此對話中|当前对话|當前對話)\s*(?:始终允许|始終允許|总是允许|總是允許|永久允许|永久允許|一直允许|一直允許|始终同意|始終同意|始终批准|始終批准)\s*(.*)$/u);
+    if (mZhPre) return (mZhPre[1] || "").trim();
+    const mZh = label.match(/^(?:始终允许|始終允許|总是允许|總是允許|永久允许|永久允許|一直允许|一直允許|始终同意|始終同意|始终批准|始終批准)\s*(.+)$/u);
     if (mZh) return mZh[1].trim();
     return "";
   }
 
-  function isScopedAlwaysAllowButton(rawLabel, matchedApps, matchedTools) {
+  function isScopedAlwaysAllowButton(rawLabel, matchedApps, matchedTools, options = {}) {
     const suffix = extractAlwaysAllowSuffix(rawLabel);
     if (!suffix) return true;
     if (ALWAYS_ALLOW_OVERBROAD_TOKEN_RE.test(suffix)) return false;
     if (NEUTRAL_BUTTON_SUFFIX_RE.test(suffix)) return true;
 
     // Check tools first so "Always allow graft and github_merge_pr" cannot pass via app-name match alone.
-    // Also reject app-only suffixes like "Always allow graft" that grant blanket access across all tools.
-    const suffixTools = matchTools(suffix);
-    if (suffixTools.length === 0) return false;
+    const suffixTools = matchTools(suffix, options);
+    const allowAppWideAlways = Boolean(options && options.allowAppWideAlways);
+    if (suffixTools.length === 0) {
+      if (!allowAppWideAlways) return false;
+      // Only allow bare app-wide suffix when explicitly opted in and suffix strips down solely to matched app + neutral words.
+      let appRem = suffix;
+      for (const appName of matchedApps || []) {
+        const cleanApp = typeof appName === "string" ? appName.trim() : "";
+        if (!cleanApp) continue;
+        if (/^[\x20-\x7e]+$/.test(cleanApp)) {
+          appRem = appRem.replace(
+            new RegExp(`(?<![a-z0-9_.-])${escapeRegExp(cleanApp)}(?![a-z0-9_.-])`, "ig"),
+            " ",
+          );
+        } else {
+          appRem = appRem.split(cleanApp).join(" ");
+        }
+      }
+      appRem = appRem
+        .replace(/(?<![a-z0-9_])(?:in|for|this|chat|conversation|session)(?![a-z0-9_])/ig, " ")
+        .replace(/此对话|此對話|当前对话|當前對話|此会话|此會話|的/g, " ")
+        .replace(/[\s,&+/·:：\-–—.'"“”‘’「」『』()（）]+/g, "")
+        .trim();
+      return appRem === "";
+    }
     for (const st of suffixTools) {
       if (!matchedTools.some((mt) => mt.name === st.name)) {
         return false;
@@ -194,8 +324,12 @@
     let remainder = suffix;
     for (const mt of matchedTools) {
       remainder = remainder.replace(new RegExp(`(?<![a-z0-9_])${escapeRegExp(mt.name)}(?![a-z0-9_])`, "ig"), " ");
-      const titleWords = mt.title.trim().split(/\s+/).map(escapeRegExp).join("\\s+");
-      remainder = remainder.replace(new RegExp(`(?<![a-z0-9_])${titleWords}(?![a-z0-9_])`, "ig"), " ");
+      const titles = [mt.title, ...(Array.isArray(mt.altTitles) ? mt.altTitles : [])];
+      for (const t of titles) {
+        if (typeof t !== "string" || !t.trim()) continue;
+        const titleWords = t.trim().split(/\s+/).map(escapeRegExp).join("\\s+");
+        remainder = remainder.replace(new RegExp(`(?<![a-z0-9_])${titleWords}(?![a-z0-9_])`, "ig"), " ");
+      }
     }
     for (const appName of matchedApps || []) {
       const cleanApp = typeof appName === "string" ? appName.trim() : "";
@@ -211,9 +345,9 @@
       }
     }
     remainder = remainder
-      .replace(/(?<![a-z0-9_])(?:and|to|for|from|run|use|call|this|action|tool|once|session)(?![a-z0-9_])/ig, " ")
-      .replace(/此操作|该操作|本操作|此工具|本次|此会话|调用|运行|执行|和|与|的/g, " ")
-      .replace(/[\s,&+/·:：\-–—.]+/g, "")
+      .replace(/(?<![a-z0-9_])(?:and|to|for|from|in|run|use|call|this|action|tool|once|session|chat|conversation)(?![a-z0-9_])/ig, " ")
+      .replace(/此操作|该操作|該操作|本操作|此工具|该工具|該工具|本次|此会话|此會話|此对话|此對話|当前对话|當前對話|在此对话中|在此對話中|调用|調用|运行|運行|执行|執行|和|与|與|的/g, " ")
+      .replace(/[\s,&+/·:：\-–—.'"“”‘’「」『』()（）]+/g, "")
       .trim();
     return remainder === "";
   }
@@ -266,7 +400,13 @@
       return { action: "ignore", reason: "missing_approval_context", mode, matchedTools: [], matchedApps: [] };
     }
 
-    const matchedTools = matchTools(text);
+    const matchOptions = {
+      settings: effective,
+      syncedPluginTools: input && input.syncedPluginTools,
+      activeAgentSandboxTier: input && input.activeAgentSandboxTier,
+      allowAppWideAlways: Boolean(effective.allowAppWideAlways),
+    };
+    const matchedTools = matchTools(text, matchOptions);
     const matchedToolNames = matchedTools.map((t) => t.name);
     const matchedApps = matchAppNames(appText, effective.appNames);
 
@@ -282,6 +422,8 @@
       };
     }
 
+    const unknownToolTokens = findUnknownToolTokens(text, matchedTools, matchedApps);
+    const hasUnknownToken = unknownToolTokens.length > 0;
     const riskTier = matchedTools.length > 0 ? highestRiskTier(matchedTools) : "unknown";
 
     if (effective.reviewMode) {
@@ -295,18 +437,21 @@
       };
     }
 
-    if (matchedTools.length === 0) {
+    if (matchedTools.length === 0 || hasUnknownToken) {
       if (!effective.allowUnknownTools) {
         return {
           action: "skip",
           reason: "unknown_tool",
+          blockedTool: hasUnknownToken ? unknownToolTokens[0] : undefined,
           mode,
-          riskTier,
-          matchedTools: [],
+          riskTier: matchedTools.length > 0 ? riskTier : "unknown",
+          matchedTools: matchedToolNames,
           matchedApps,
         };
       }
-    } else {
+    }
+
+    if (matchedTools.length > 0) {
       for (const tool of matchedTools) {
         if (!isToolAllowed(tool, effective)) {
           return {
@@ -325,12 +470,13 @@
     const forceSingle =
       effective.clickMode === "allow_only" ||
       riskTier === "unknown" ||
+      hasUnknownToken ||
       (effective.singleAllowForNonA && riskTier !== "A");
 
     let targetButton = null;
     let buttonKind = null;
     const scopedAlwaysButtons = classified.alwaysAllow.filter((btn) =>
-      isScopedAlwaysAllowButton(btn && btn.label, matchedApps, matchedTools),
+      isScopedAlwaysAllowButton(btn && btn.label, matchedApps, matchedTools, matchOptions),
     );
     if (forceSingle) {
       if (classified.singleAllow.length > 0) {
@@ -377,11 +523,13 @@
 
   const exported = Object.freeze({
     MAX_CARD_TEXT_LENGTH,
+    DIALOG_APPROVAL_HINT_RE,
     normalizeLabel,
     classifyButtonLabel,
     classifyButtons,
     matchAppNames,
     matchTools,
+    findUnknownToolTokens,
     isToolAllowed,
     highestRiskTier,
     evaluatePrompt,
