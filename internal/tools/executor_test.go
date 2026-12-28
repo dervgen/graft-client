@@ -265,7 +265,7 @@ func TestBuildBwrapArgsAndHeadTailTruncation(t *testing.T) {
 	for _, want := range []string{
 		"--die-with-parent",
 		"--unshare-all",
-		"--size 268435456 --tmpfs /tmp",
+		"--size 2147483648 --tmpfs /tmp",
 		"--clearenv",
 		"--bind /var/lib/graft/workspaces/wt_1 /work",
 		"--ro-bind-try /var/lib/graft/cache/gomod /var/lib/graft/cache/gomod",
