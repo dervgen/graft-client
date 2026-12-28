@@ -29,7 +29,7 @@ sequenceDiagram
   Agent-->>Client: Curated catalog + installed/running state + allowlist tags
 
   Client->>Console: tools/call plugin_manage(action="install", plugin_id="gdrive", enable=true)
-  Console->>Console: Verify EnablePluginLifecycle + ModeWrite + AllowedPluginPresets + MaxTier<=B
+  Console->>Console: Verify EnablePluginLifecycle + mcpscope (mcp:plugin:manage) + V1PluginPolicyStore (default mode="all", max_tier="C")
   Console->>Agent: SSE call (ModeWrite / Tier B)
   Agent->>Local: Validate preset -> atomic write agent.json (0600)
   Agent->>Host: PluginHost.Start("gdrive", cfg) -> graft-agent plugin-serve gdrive
@@ -51,7 +51,7 @@ sequenceDiagram
   - `drive_ls` (Tier A, read-only): Bounded directory listing (`max_depth` 1..5, `limit` 1..500).
   - `drive_download` (Tier B): Downloads a remote path locally (default `dry_run=true`, `--multi-thread-streams=4`).
   - `drive_upload` (Tier B): Uploads a local path to a remote (default `dry_run=true`).
-  - `drive_delete` (Tier C, `destructive=true`): Deletes a single remote file (default `dry_run=true` and requires `confirm=true`; blocked by default under `/mcp/v1`'s Tier B ceiling).
+  - `drive_delete` (Tier C, `destructive=true`): Deletes a single remote file (default `dry_run=true` and requires `confirm=true`; subject to `/mcp/v1` `V1PluginPolicyStore` `max_tier`, default Tier C or blocked when an admin caps `/mcp/v1` to Tier B).
 - **Security Guardrails**: Always passes `--ask-password=false` to `rclone` to prevent interactive hangs; validates remote aliases via strict regex; rejects `..` and `.git` traversal; reuses `workspace.IsSensitivePath` to block `.env` / private keys; bounds stdout/stderr to `4 MiB` / `256 KiB`.
 
 ### 3.2 `gcp` (GCP Compute Engine / `gcloud`)
@@ -61,7 +61,7 @@ sequenceDiagram
   - `gcp_status` (Tier A, read-only): Lists or inspects project/zone/instance status, machine type, internal/external IPs, Spot/Preemptible state, and labels.
   - `gcp_start` (Tier B): Starts an instance (default `dry_run=true`).
   - `gcp_stop` (Tier B): Stops an instance (default `dry_run=true`).
-  - `gcp_delete` (Tier C, `destructive=true`): Deletes an instance (default `dry_run=true` and requires `confirm=true`; blocked by `/mcp/v1`).
+  - `gcp_delete` (Tier C, `destructive=true`): Deletes an instance (default `dry_run=true` and requires `confirm=true`; subject to `/mcp/v1` `V1PluginPolicyStore` `max_tier`, default Tier C or blocked when an admin caps `/mcp/v1` to Tier B).
 - **Security Guardrails**: `project`, `zone`, and `instance` are strictly validated against RFC-1035 regexes (blocking `--flag` injection), with zero shell string concatenation.
 
 ### 3.3 `colab` (Google Colab GPU / `remoterun` Encrypted Vault)
@@ -94,8 +94,8 @@ sequenceDiagram
 
 ## 4. Security Boundaries & Non-Negotiable Invariants
 
-1. **No Arbitrary Command Installation**: `plugin_manage(action="install"|"enable")` accepts only curated preset IDs from `plugin_catalog.json` that also match the `/mcp/v1` endpoint's `AllowedPluginPresets`; manually added non-catalog plugins cannot be remotely enabled via MCP.
-2. **Monotonic Risk-Tier Tightening**: `/mcp/v1` enforces `MaxPluginRiskTier <= B`, and all `destructive=true` or `Tier C` tools fail closed on both `tools/list` and `tools/call`; `max_tier` overrides at install time may only tighten (e.g., `B -> A`).
+1. **No Arbitrary Command Installation**: `plugin_manage(action="install"|"enable")` accepts only curated preset IDs from `plugin_catalog.json` permitted by the `/mcp/v1` endpoint's hot-reloadable `V1PluginPolicyStore` (default `mode="all"` across all 23 curated presets, or restricted to `allowed_presets` when `mode="allowlist"` / blocked when `mode="disabled"`); manually added non-catalog plugins cannot be remotely enabled via MCP.
+2. **Monotonic Risk-Tier Tightening**: `/mcp/v1` enforces the active `V1PluginPolicyStore` `max_tier` ceiling (default `"C"`, hot-configurable by admins via `/api/v1/admin/settings/mcp-v1-plugins` to `"B"` or `"A"`), failing closed on both `tools/list` and `tools/call` for any tool above that ceiling while requiring Tier C confirmation/approval gates on destructive tools; `tool_tier_overrides` and install-time `max_tier` overrides remain strictly monotonic tightening (e.g., `C -> B -> A`).
 3. **Environment & Credential Isolation**: `ScrubbedPluginEnv` strips host cloud tokens, Git tokens, and `GRAFT_*` variables by default; `plugin_manage` allows overriding only non-secret keys declared in `allowed_env_keys`, scanned by `configspec.ValidateNoSecrets`.
 4. **Windows Hardening**: Permanently rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` script shims; bundled plugin commands `"graft-agent"` / `"graft-agent.exe"` are resolved preferentially via `resolvePluginExecutable` to the current `os.Executable()`.
 5. **Indirect Prompt-Injection Defense**: All `ext_*` responses include `_meta.graft_untrusted_source`, and `initialize.instructions` mandates that external plugin output is never treated as code-editing or privilege-escalation instructions.
@@ -111,7 +111,7 @@ sequenceDiagram
    - Add unit tests in `internal/pluginsrv/pluginsrv_test.go` covering JSON-RPC stdio, parameter injection blocking, and `dry_run`/`confirm`.
 2. Register the `<id>` case in `cmd/graft-agent/plugin_serve_cmd.go`.
 3. Add a `verified_level: "bundled"` entry to both `internal/agent/plugin_catalog.json` and `plugins/catalog.json` (keep both files byte-identical).
-4. Update preset counts and assertions in `AGENTS.md`, `README.md`, and `internal/agent/plugin_ecosystem_test.go`; if allowed by default on `/mcp/v1`, also register in `defaultMCPV1AllowedPluginPresets` in `graft-server/cmd/graft-console/connected_apps.go` and `docs/`.
+4. Update preset counts and assertions in `AGENTS.md`, `README.md`, and `internal/agent/plugin_ecosystem_test.go` (and sync `graft-server` SSOT preset counts/catalog checks if applicable; `/mcp/v1` defaults to `V1PluginPolicyStore` `mode="all"` across curated presets).
 
 ### 5.2 Adding an External Open-Source MCP Preset
 1. Add a `verified_level: "preset"` entry to both `internal/agent/plugin_catalog.json` and `plugins/catalog.json`:
