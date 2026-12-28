@@ -553,6 +553,40 @@
       "command_candidates": ["graft-agent.exe", "graft-agent"],
       "args_template": ["plugin-serve", "colab"],
       "install_hint": "Bundled inside graft-agent. Install google-colab-cli (`colab`) on the agent host and enroll local ADC account slot(s) in graft-agent."
+    },
+    {
+      "id": "castra",
+      "name": "Castra Compute & Job Control Plane MCP",
+      "category": "cloud-compute",
+      "verified_level": "preset",
+      "transport": "streamable_http",
+      "description": "Connect to a Castra internal compute and job control plane over Streamable HTTP to inspect node fleets, lease compute jobs, manage isolated worktrees, archive dirty workspaces, and view audit ledgers.",
+      "upstream_url": "https://github.com/dervgen/castra",
+      "license": "Apache-2.0",
+      "default_max_tier": "B",
+      "timeout_seconds": 60,
+      "max_tools": 12,
+      "default_url": "https://castra.dervgen.com/mcp",
+      "allowed_origins": ["https://castra.dervgen.com"],
+      "secret_header_env": {
+        "Authorization": "CASTRA_AUTH_HEADER"
+      },
+      "recommended_include": [
+        "castra_list_nodes",
+        "castra_list_jobs",
+        "castra_create_job",
+        "castra_create_worktree",
+        "castra_list_operations",
+        "castra_archive_job",
+        "castra_bazelrc"
+      ],
+      "tool_tier_overrides": {
+        "castra_release_node": "C",
+        "castra_reaper_tick": "C",
+        "*delete*": "C",
+        "*ssh_exec*": "C"
+      },
+      "install_hint": "Export CASTRA_AUTH_HEADER='Bearer <passport-jwt-or-service-token>' on the agent host and enable the preset (override --url if self-hosting Castra on a custom domain). Legacy devenv-* HostExtension aliases remain compatible via castractl/fleetctl."
     }
   ]
 }

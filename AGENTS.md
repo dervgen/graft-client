@@ -22,7 +22,7 @@
 | `internal/remoterun/` | Remote SSH target execution (pinned `known_hosts` + DNS IP pinning + staging atomic sync) and Google Colab lease/pool runner (`GRAFT_EXIT_CODE_<runID>` sentinel) + unified SQLite `cloud_leases` reaper |
 | `desktop/` | Optional hardened Electron + React 19 local GUI (IPC -> loopback `graft-agent ui-api` with stdin Bearer token; strict CSP `connect-src 'none'`) |
 | `extensions/graft-web-plugin/` | Optional zero-build Chrome MV3 Side Panel (`v0.2.0`, `Review`/`Ask`/`Auto`/`Turbo`, 74 active static tools [54 agent + 7 connector + 13 config] + dynamic `ext_*` + 3 legacy guards, opt-in Port-scoped Console Bridge, bilingual `zh-CN`/`en`; architecture: [docs/web-plugin-architecture.md](docs/web-plugin-architecture.md)) |
-| `plugins/` | `catalog.json` (23 open-source MCP presets, default disabled; incl. bundled `gdrive`/`gcp`/`colab`/`playwright` and remote `stitch`) + bundled optional `plugins/playwright/` stdio plugin (`embed.go` auto-materialized into `<DataDir>/plugins/playwright`; design guide: [docs/plugins.md](docs/plugins.md)) |
+| `plugins/` | `catalog.json` (24 open-source MCP presets, default disabled; incl. bundled `gdrive`/`gcp`/`colab`/`playwright` and remote `stitch`/`castra`) + bundled optional `plugins/playwright/` stdio plugin (`embed.go` auto-materialized into `<DataDir>/plugins/playwright`; design guide: [docs/plugins.md](docs/plugins.md)) |
 | `scripts/` | `demo_mock_console.go` (loopback-only zero-server E2E demo), `sign_release.go` (offline Ed25519 keygen/sign/verify for `UpdateManifest`), and `check-oss-hygiene.sh` |
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
