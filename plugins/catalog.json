@@ -565,7 +565,7 @@
       "license": "Apache-2.0",
       "default_max_tier": "B",
       "timeout_seconds": 60,
-      "max_tools": 12,
+      "max_tools": 16,
       "default_url": "https://castra.dervgen.com/mcp",
       "allowed_origins": ["https://castra.dervgen.com"],
       "secret_header_env": {
@@ -583,6 +583,7 @@
       "tool_tier_overrides": {
         "castra_release_node": "C",
         "castra_reaper_tick": "C",
+        "castra_set_quota": "C",
         "*delete*": "C",
         "*ssh_exec*": "C"
       },

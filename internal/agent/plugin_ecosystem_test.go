@@ -79,8 +79,14 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	if got := seen["castra"].Transport; got != "streamable_http" {
 		t.Fatalf("castra preset must use streamable_http transport, got %q", got)
 	}
+	if got := seen["castra"].MaxTools; got != 16 {
+		t.Fatalf("castra preset max_tools must accommodate opt-in usage/quota tools (16), got %d", got)
+	}
 	if got := seen["castra"].ToolTierOverrides["castra_release_node"]; got != "C" {
 		t.Fatalf("castra_release_node must be locked to Tier C, got %q", got)
+	}
+	if got := seen["castra"].ToolTierOverrides["castra_set_quota"]; got != "C" {
+		t.Fatalf("castra_set_quota must be locked to Tier C, got %q", got)
 	}
 	if _, hasRetiredAuthOpen := seen["playwright"].ToolTierOverrides["auth_open"]; hasRetiredAuthOpen {
 		t.Fatal("playwright preset must not carry retired auth_open override")
