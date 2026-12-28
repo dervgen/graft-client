@@ -84,4 +84,14 @@ func TestValidateHostExtensionFlagFalseAndConfirmFlag(t *testing.T) {
 	if err := ValidateHostExtension(&collide); err == nil {
 		t.Fatalf("expected confirm_flag colliding with param flag_false to be rejected")
 	}
+
+	// Cross-parameter flag collision rejected.
+	crossCollide := validBase()
+	crossCollide.Params = []tools.ActionParamSpec{
+		{Name: "dry_run", Type: "bool", FlagTrue: "--dry-run", FlagFalse: "--apply"},
+		{Name: "force_apply", Type: "bool", FlagTrue: "--apply"},
+	}
+	if err := ValidateHostExtension(&crossCollide); err == nil {
+		t.Fatalf("expected cross-parameter flag collision to be rejected")
+	}
 }
