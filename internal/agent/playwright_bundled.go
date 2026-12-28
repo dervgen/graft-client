@@ -1,12 +1,21 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"time"
 
 	playwrightassets "github.com/dervgen/graft-client/plugins/playwright"
 	"github.com/dervgen/solum/core/atomicfile"
@@ -16,6 +25,8 @@ const (
 	playwrightPluginID      = "playwright"
 	legacyPlaywrightRelPath = "plugins/playwright/server.mjs"
 	playwrightServerFile    = "server.mjs"
+	cdpProbeTimeout         = 2 * time.Second
+	maxCDPVersionBytes      = 64 * 1024
 )
 
 // PlaywrightReadiness reports non-blocking host runtime readiness for the bundled Playwright plugin.
@@ -23,11 +34,14 @@ type PlaywrightReadiness struct {
 	EntryPath        string   `json:"entry_path"`
 	NodeCommand      string   `json:"node_command,omitempty"`
 	InstallCommand   string   `json:"install_command"`
+	CDPEndpoint      string   `json:"cdp_endpoint,omitempty"`
+	CDPBrowser       string   `json:"cdp_browser,omitempty"`
 	Issues           []string `json:"issues,omitempty"`
 	Ready            bool     `json:"ready"`
 	EntryExists      bool     `json:"entry_exists"`
 	NodeFound        bool     `json:"node_found"`
 	PackageInstalled bool     `json:"package_installed"`
+	CDPReachable     bool     `json:"cdp_reachable,omitempty"`
 }
 
 type embeddedPlaywrightAsset struct {
@@ -46,6 +60,113 @@ func resolveEffectiveDataDir(dataDir string) string {
 // BundledPlaywrightDir returns <DataDir>/plugins/playwright resolved against DefaultDataDir when dataDir is empty.
 func BundledPlaywrightDir(dataDir string) string {
 	return filepath.Join(resolveEffectiveDataDir(dataDir), "plugins", playwrightPluginID)
+}
+
+// ValidateLoopbackCDPEndpoint validates a local Chrome DevTools Protocol HTTP endpoint,
+// permitting strictly loopback HTTP origins with an explicit port (1..65535).
+func ValidateLoopbackCDPEndpoint(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("cdp_endpoint is empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid cdp_endpoint URL: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "http") {
+		return "", fmt.Errorf("cdp_endpoint must use http:// loopback (got %q)", u.Scheme)
+	}
+	if u.User != nil {
+		return "", errors.New("cdp_endpoint must not contain credentials")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", errors.New("cdp_endpoint must not contain path, query, or fragment")
+	}
+	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	if host == "" || isBlockedPluginHost(host) || !isLoopbackHost(host) {
+		return "", fmt.Errorf("cdp_endpoint host %q must be loopback (127.0.0.1, localhost, or ::1)", u.Hostname())
+	}
+	portStr := u.Port()
+	portNum, pErr := strconv.Atoi(portStr)
+	if portStr == "" || pErr != nil || portNum < 1 || portNum > 65535 {
+		return "", errors.New("cdp_endpoint must specify an explicit port (1..65535)")
+	}
+	return fmt.Sprintf("http://%s", u.Host), nil
+}
+
+// ValidatePlaywrightPluginConfig validates optional local runtime settings under plugins.playwright.config.
+func ValidatePlaywrightPluginConfig(cfg map[string]any) error {
+	if len(cfg) == 0 {
+		return nil
+	}
+	for _, boolKey := range []string{"headless", "enable_webgpu", "software_gpu", "allow_cdp_file_urls"} {
+		if raw, ok := cfg[boolKey]; ok && raw != nil {
+			if _, isBool := raw.(bool); !isBool {
+				return fmt.Errorf("config.%s must be a boolean", boolKey)
+			}
+		}
+	}
+	if raw, ok := cfg["cdp_endpoint"]; ok && raw != nil {
+		s, isStr := raw.(string)
+		if !isStr {
+			return errors.New("config.cdp_endpoint must be a string")
+		}
+		if strings.TrimSpace(s) != "" {
+			if _, err := ValidateLoopbackCDPEndpoint(s); err != nil {
+				return fmt.Errorf("config.%w", err)
+			}
+		}
+	}
+	if raw, ok := cfg["device_scale_factor"]; ok && raw != nil {
+		dsf, isNum := asFloat64(raw)
+		if !isNum || dsf < 0.5 || dsf > 3.0 {
+			return errors.New("config.device_scale_factor must be a number between 0.5 and 3.0")
+		}
+	}
+	if raw, ok := cfg["trace_max_files"]; ok && raw != nil {
+		n, isInt := asInt(raw)
+		if !isInt || n < 1 || n > 50 {
+			return errors.New("config.trace_max_files must be an integer between 1 and 50")
+		}
+	}
+	return nil
+}
+
+func asFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		if float64(int(n)) == n {
+			return int(n), true
+		}
+		return 0, false
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	default:
+		return 0, false
+	}
 }
 
 // MaterializeBundledPlaywright idempotently writes the embedded Playwright MCP server files
@@ -152,8 +273,44 @@ func hasPlaywrightNodePackage(pluginDir string, pcfg PluginConfig) bool {
 	return false
 }
 
+func probeLoopbackCDP(ctx context.Context, rawEndpoint string) (string, error) {
+	base, err := ValidateLoopbackCDPEndpoint(rawEndpoint)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/json/version", nil)
+	if err != nil {
+		return "", err
+	}
+	client := &http.Client{
+		Timeout: cdpProbeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req) //nolint:gosec // G704: base is strictly validated as loopback http:// by ValidateLoopbackCDPEndpoint
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d from %s/json/version", resp.StatusCode, base)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCDPVersionBytes))
+	if err != nil {
+		return "", err
+	}
+	var meta struct {
+		Browser string `json:"Browser"`
+	}
+	if jErr := json.Unmarshal(body, &meta); jErr == nil && strings.TrimSpace(meta.Browser) != "" {
+		return strings.TrimSpace(meta.Browser), nil
+	}
+	return "connected", nil
+}
+
 // ProbePlaywrightReadiness performs a read-only host check for Node.js, the materialized
-// Playwright server entrypoint, and the local playwright npm package.
+// Playwright server entrypoint, the local playwright npm package, and any configured loopback CDP target.
 func ProbePlaywrightReadiness(dataDir string, pcfg PluginConfig) PlaywrightReadiness {
 	defaultEntry := filepath.Join(BundledPlaywrightDir(dataDir), playwrightServerFile)
 	entryPath := defaultEntry
@@ -201,6 +358,27 @@ func ProbePlaywrightReadiness(dataDir string, pcfg PluginConfig) PlaywrightReadi
 		out.Issues = append(out.Issues, fmt.Sprintf("playwright package is not installed; run `%s`", installCmd))
 	}
 
-	out.Ready = out.NodeFound && out.EntryExists && out.PackageInstalled
+	cdpOK := true
+	if rawCDP, ok := pcfg.Config["cdp_endpoint"].(string); ok && strings.TrimSpace(rawCDP) != "" {
+		out.CDPEndpoint = strings.TrimSpace(rawCDP)
+		ctx, cancel := context.WithTimeout(context.Background(), cdpProbeTimeout)
+		browserVer, cdpErr := probeLoopbackCDP(ctx, out.CDPEndpoint)
+		cancel()
+		if cdpErr != nil {
+			cdpOK = false
+			out.Issues = append(out.Issues, fmt.Sprintf("cdp_endpoint %q is unreachable: %v (start Chrome/Electron with --remote-debugging-port)", out.CDPEndpoint, cdpErr))
+		} else {
+			out.CDPReachable = true
+			out.CDPBrowser = browserVer
+		}
+	}
+
+	if headlessVal, ok := pcfg.Config["headless"].(bool); ok && !headlessVal {
+		if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+			out.Issues = append(out.Issues, "config.headless=false on headless Linux without DISPLAY/WAYLAND_DISPLAY; switch to headless=true with software_gpu=true")
+		}
+	}
+
+	out.Ready = out.NodeFound && out.EntryExists && out.PackageInstalled && cdpOK
 	return out
 }

@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { createPlaywrightServer, resolveViewportSpec, truncateUTF8 } from "../server.mjs";
+import {
+  buildLaunchArgs,
+  createPlaywrightServer,
+  resolveViewportSpec,
+  truncateUTF8,
+  validatePerfArgs,
+  validatePointerArgs,
+} from "../server.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverPath = path.resolve(here, "../server.mjs");
@@ -57,7 +66,21 @@ test("playwright stdio server handles initialize, tools/list, policy blocks, and
 
     const list = await srv.send("tools/list", {});
     const names = list.result.tools.map((t) => t.name);
-    for (const want of ["navigate", "resize", "snapshot", "interact", "screenshot", "console", "close"]) {
+    for (const want of [
+      "navigate",
+      "resize",
+      "snapshot",
+      "interact",
+      "pointer",
+      "keyboard",
+      "inspect_element",
+      "screenshot",
+      "console",
+      "network",
+      "perf_metrics",
+      "trace_session",
+      "close",
+    ]) {
       assert.ok(names.includes(want), `missing tool ${want}`);
     }
     assert.ok(!names.includes("auth_open"), "retired auth_open stub must not be advertised in tools/list");
@@ -243,7 +266,7 @@ test("createPlaywrightServer covers navigate, redirect block, snapshot, interact
   assert.equal((await srv.handleToolCall("interact", { action: "fill", selector: "#pw", credential_ref: "DEMO_PASS" })).content[0].text, "ok:fill");
   assert.equal((await srv.handleToolCall("interact", { action: "select", selector: "#role", value: "admin" })).content[0].text, "ok:select");
   assert.equal((await srv.handleToolCall("interact", { action: "press", selector: "#go", value: "Enter" })).content[0].text, "ok:press");
-  assert.equal((await srv.handleToolCall("interact", { action: "hover", selector: "#go" })).isError, true);
+  assert.equal((await srv.handleToolCall("interact", { action: "unsupported_op", selector: "#go" })).isError, true);
 
   // Snapshot redacts injected secret.
   const snap = await srv.handleToolCall("snapshot", {});
@@ -477,4 +500,229 @@ test("resolveViewportSpec and non-reloading viewport switching on navigate, resi
     ["viewport", 1024, 768],
     ["screenshot"],
   ]);
+});
+
+test("pointer, keyboard, inspect_element, console warnings, network, perf_metrics, and trace_session work with bounded guards", async () => {
+  assert.deepEqual(buildLaunchArgs({ enable_webgpu: true, software_gpu: true }), [
+    "--enable-unsafe-webgpu",
+    "--ignore-gpu-blocklist",
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
+    "--enable-webgl",
+  ]);
+  assert.equal(validatePointerArgs({ action: "drag", steps: 100 }).ok, false);
+  assert.equal(validatePointerArgs({ action: "drag", steps: 60, delay_ms: 100 }).ok, true);
+  assert.equal(validatePointerArgs({ action: "wheel", delta_y: 99999 }).ok, false);
+  assert.equal(validatePerfArgs({ sample_ms: 5000 }).ok, false);
+
+  const traceDir = await fs.mkdtemp(path.join(os.tmpdir(), "graft-pw-trace-"));
+  const ops = [];
+  const listeners = {};
+  let launchOptsSeen = null;
+  let contextOptsSeen = null;
+
+  const fakePage = {
+    url: () => "http://127.0.0.1:5173/?page=studio",
+    title: async () => "Studio",
+    goto: async () => {},
+    on: (ev, fn) => {
+      if (!listeners[ev]) listeners[ev] = [];
+      listeners[ev].push(fn);
+    },
+    locator: (sel) => ({
+      boundingBox: async () => ({ x: 100, y: 50, width: 800, height: 600 }),
+      hover: async (o) => ops.push(["hover", sel, o || null]),
+      dblclick: async (o) => ops.push(["dblclick", sel, o || null]),
+      click: async (o) => ops.push(["click", sel, o || null]),
+    }),
+    mouse: {
+      move: async (x, y) => ops.push(["mouse.move", Math.round(x), Math.round(y)]),
+      down: async (o) => ops.push(["mouse.down", o?.button]),
+      up: async (o) => ops.push(["mouse.up", o?.button]),
+      wheel: async (dx, dy) => ops.push(["mouse.wheel", dx, dy]),
+      click: async (x, y, o) => ops.push(["mouse.click", x, y, o?.button]),
+      dblclick: async (x, y, o) => ops.push(["mouse.dblclick", x, y, o?.button]),
+    },
+    keyboard: {
+      down: async (k) => ops.push(["key.down", k]),
+      up: async (k) => ops.push(["key.up", k]),
+      press: async (k) => ops.push(["key.press", k]),
+      type: async (t) => ops.push(["key.type", t]),
+    },
+    evaluate: async (_fn, arg) => {
+      if (typeof arg === "string") return { dispatched: true, targetTag: "input", targetId: "search" };
+      if (arg && "sampleMs" in arg) return { sampleMs: arg.sampleMs, fps: 60, frameCount: 30, domNodes: 120, canvas: { found: true, likelyBlank: false } };
+      return { viewport: { innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1.5 }, hitStack: [{ tag: "canvas" }], canvases: [{ tag: "canvas" }] };
+    },
+    screenshot: async (opts) => {
+      ops.push(["screenshot", opts.clip || null]);
+      return Buffer.alloc(32, 3);
+    },
+  };
+
+  const fakeContext = {
+    route: async () => {},
+    newPage: async () => fakePage,
+    tracing: {
+      start: async (o) => ops.push(["trace.start", o]),
+      stop: async ({ path: outPath }) => {
+        ops.push(["trace.stop", path.basename(outPath)]);
+        await fs.writeFile(outPath, Buffer.alloc(64, 7));
+      },
+    },
+    close: async () => {},
+  };
+
+  const fakeBrowser = {
+    isConnected: () => true,
+    on: () => {},
+    newContext: async (o) => {
+      contextOptsSeen = o;
+      return fakeContext;
+    },
+    close: async () => {},
+  };
+
+  const srv = createPlaywrightServer({
+    policy: {
+      headless: false,
+      enable_webgpu: true,
+      device_scale_factor: 1.5,
+      trace_dir: traceDir,
+      trace_max_files: 2,
+    },
+    loadPlaywright: async () => ({
+      chromium: {
+        launch: async (o) => {
+          launchOptsSeen = o;
+          return fakeBrowser;
+        },
+      },
+    }),
+  });
+
+  try {
+    const nav = await srv.handleToolCall("navigate", { url: "http://127.0.0.1:5173/?page=studio" });
+    assert.equal(nav.isError, undefined);
+    assert.equal(launchOptsSeen.headless, false);
+    assert.ok(launchOptsSeen.args.includes("--enable-unsafe-webgpu"));
+    assert.equal(contextOptsSeen.deviceScaleFactor, 1.5);
+
+    // Drag across canvas with Alt modifier and normalized coordinates.
+    const dragRes = await srv.handleToolCall("pointer", {
+      action: "drag",
+      from: { selector: "canvas", rx: 0.5, ry: 0.5 },
+      to: { selector: "canvas", rx: 0.75, ry: 0.5 },
+      button: "middle",
+      modifiers: ["Alt"],
+      steps: 2,
+    });
+    assert.equal(dragRes.isError, undefined);
+    const dragOut = JSON.parse(dragRes.content[0].text);
+    assert.deepEqual(dragOut.from, { x: 500, y: 350 });
+    assert.deepEqual(dragOut.to, { x: 700, y: 350 });
+    assert.ok(ops.some((o) => o[0] === "key.down" && o[1] === "Alt"));
+    assert.ok(ops.some((o) => o[0] === "key.up" && o[1] === "Alt"));
+    assert.ok(ops.some((o) => o[0] === "mouse.down" && o[1] === "middle"));
+
+    // Wheel zoom.
+    const wheelRes = await srv.handleToolCall("pointer", { action: "wheel", point: { x: 500, y: 350 }, delta_y: -120 });
+    assert.equal(wheelRes.isError, undefined);
+
+    // Keyboard & IME compose.
+    const kbRes = await srv.handleToolCall("keyboard", { action: "press", key: "z", modifiers: ["Control"] });
+    assert.equal(kbRes.isError, undefined);
+    const imeRes = await srv.handleToolCall("keyboard", { action: "ime_compose", text: "测试" });
+    assert.equal(imeRes.isError, undefined);
+    assert.equal(JSON.parse(imeRes.content[0].text).dispatched, true);
+
+    // Console warning classification + network failure redaction.
+    for (const fn of listeners.console || []) {
+      fn({ type: () => "warning", text: () => "WebGPU GPUValidationError: texture format mismatch" });
+      fn({ type: () => "error", text: () => "Uncaught TypeError: null" });
+    }
+    const conWarn = await srv.handleToolCall("console", { include_warnings: true });
+    const conDoc = JSON.parse(conWarn.content[0].text);
+    assert.equal(conDoc.entries.length, 2);
+    assert.equal(conDoc.entries[0].category, "webgpu");
+
+    const fakeReq = { url: () => "http://127.0.0.1:8086/api/mesh?token=topsecret999", method: () => "POST" };
+    for (const fn of listeners.request || []) fn(fakeReq);
+    for (const fn of listeners.response || []) fn({ request: () => fakeReq, status: () => 503, url: fakeReq.url });
+    const netRes = await srv.handleToolCall("network", { failed_only: true });
+    const netDoc = JSON.parse(netRes.content[0].text);
+    assert.equal(netDoc.count, 1);
+    assert.equal(netDoc.entries[0].status, 503);
+    assert.equal(netDoc.entries[0].url.includes("topsecret999"), false);
+
+    // Inspect element + perf metrics + clipped screenshot.
+    const inspRes = await srv.handleToolCall("inspect_element", { selector: "canvas" });
+    assert.equal(inspRes.isError, undefined);
+    const perfRes = await srv.handleToolCall("perf_metrics", { sample_ms: 200, canvas_selector: "canvas" });
+    assert.equal(JSON.parse(perfRes.content[0].text).fps, 60);
+    const clipShot = await srv.handleToolCall("screenshot", { clip: { x: 10, y: 20, width: 100, height: 80 } });
+    assert.equal(clipShot.isError, undefined);
+
+    // Trace session start -> stop writes artifact.
+    assert.equal((await srv.handleToolCall("trace_session", { action: "start", name: "gizmo-repro" })).isError, undefined);
+    const stopRes = await srv.handleToolCall("trace_session", { action: "stop" });
+    assert.equal(stopRes.isError, undefined);
+    assert.equal(JSON.parse(stopRes.content[0].text).bytes, 64);
+  } finally {
+    await fs.rm(traceDir, { recursive: true, force: true });
+  }
+});
+
+test("cdp_endpoint attach enforces loopback-only, skips forbidden tabs, and disconnects without closing host context", async () => {
+  // Non-loopback CDP endpoint rejected fail-closed.
+  const badSrv = createPlaywrightServer({
+    policy: { cdp_endpoint: "http://10.0.0.9:9222" },
+    loadPlaywright: async () => ({ chromium: { connectOverCDP: async () => { throw new Error("must not connect"); } } }),
+  });
+  const badRes = await badSrv.handleToolCall("snapshot", {});
+  assert.equal(badRes.isError, true);
+  assert.match(badRes.content[0].text, /cdp_endpoint blocked/i);
+
+  let hostContextClosed = false;
+  let cdpDisconnected = false;
+  let connectedURL = "";
+
+  const geminiTab = { url: () => "https://gemini.google.com/app", on: () => {} };
+  const localAppTab = {
+    url: () => "http://127.0.0.1:5173/?page=studio",
+    on: () => {},
+    locator: () => ({ ariaSnapshot: async () => "- main: Studio Viewport" }),
+  };
+  const fakeContext = {
+    pages: () => [geminiTab, localAppTab],
+    close: async () => { hostContextClosed = true; },
+  };
+  const fakeBrowser = {
+    isConnected: () => true,
+    on: () => {},
+    contexts: () => [fakeContext],
+    close: async () => { cdpDisconnected = true; },
+  };
+
+  const okSrv = createPlaywrightServer({
+    policy: { cdp_endpoint: "http://127.0.0.1:9222" },
+    loadPlaywright: async () => ({
+      chromium: {
+        connectOverCDP: async (u) => {
+          connectedURL = u;
+          return fakeBrowser;
+        },
+      },
+    }),
+  });
+
+  // Auto-attaches without reloading via navigate, skipping gemini.google.com tab.
+  const snap = await okSrv.handleToolCall("snapshot", {});
+  assert.equal(snap.isError, undefined);
+  assert.equal(connectedURL, "http://127.0.0.1:9222");
+  assert.match(snap.content[0].text, /Studio Viewport/);
+
+  await okSrv.handleToolCall("close", {});
+  assert.equal(cdpDisconnected, true);
+  assert.equal(hostContextClosed, false);
 });

@@ -7,7 +7,7 @@
       "category": "browser",
       "verified_level": "bundled",
       "transport": "stdio",
-      "description": "Bundled isolated Playwright plugin with ARIA snapshots, desktop/mobile viewport switching, <=2 MiB screenshots, credential_ref injection, and permanent Gemini/metadata blocklist.",
+      "description": "Bundled isolated Playwright plugin with ARIA snapshots, pointer drag/wheel & IME keyboard gestures, DOM/Canvas hit-test & DPR inspection, network/FPS telemetry, bounded traces, WebGPU/loopback CDP attach, <=2 MiB screenshots, credential_ref injection, and permanent Gemini/metadata blocklist.",
       "upstream_url": "https://github.com/dervgen/graft-client/tree/main/plugins/playwright",
       "license": "Apache-2.0",
       "default_max_tier": "B",

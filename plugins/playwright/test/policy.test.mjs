@@ -6,6 +6,9 @@ import {
   isForbiddenHost,
   isLoopbackHost,
   redactSensitiveText,
+  sanitizeNetworkURL,
+  validateCDPEndpoint,
+  validateCDPPageURL,
   validateCredentialRef,
   validateTargetURL,
 } from "../policy.mjs";
@@ -222,4 +225,39 @@ test("rejects embedded URL credentials and unsafe credential_ref names", () => {
   assert.equal(validateCredentialRef("PATH").ok, false);
   assert.equal(validateCredentialRef("GRAFT_PLUGIN_CONFIG").ok, false);
   assert.equal(validateCredentialRef("lowercase_var").ok, false);
+});
+
+test("validateCDPEndpoint enforces strict http loopback origins with explicit ports", () => {
+  assert.equal(validateCDPEndpoint("http://127.0.0.1:9222").ok, true);
+  assert.equal(validateCDPEndpoint("http://localhost:9222/").ok, true);
+  assert.equal(validateCDPEndpoint("http://[::1]:9222").ok, true);
+
+  for (const bad of [
+    "",
+    "https://127.0.0.1:9222",
+    "ws://127.0.0.1:9222/devtools/browser/1",
+    "http://127.0.0.1",
+    "http://127.0.0.1:9222/json/version",
+    "http://user:pass@127.0.0.1:9222",
+    "http://0.0.0.0:9222",
+    "http://10.0.0.5:9222",
+    "http://100.64.0.2:9222",
+    "http://169.254.169.254:9222",
+    "http://example.com:9222",
+  ]) {
+    assert.equal(validateCDPEndpoint(bad).ok, false, `expected rejected cdp_endpoint: ${bad}`);
+  }
+});
+
+test("validateCDPPageURL enforces blocklist and opt-in file:// gating, and sanitizeNetworkURL scrubs secrets", () => {
+  assert.equal(validateCDPPageURL("http://127.0.0.1:5173/?page=studio").ok, true);
+  assert.equal(validateCDPPageURL("https://gemini.google.com/app", { allowed_origins: ["https://gemini.google.com"] }).ok, false);
+  assert.equal(validateCDPPageURL("file:///app/dist/index.html").ok, false);
+  assert.equal(validateCDPPageURL("file:///app/dist/index.html", { allow_cdp_file_urls: true }).ok, true);
+  assert.equal(validateCDPPageURL("file:///app/../etc/passwd", { allow_cdp_file_urls: true }).ok, false);
+
+  const clean = sanitizeNetworkURL("http://user:pw@127.0.0.1:8086/api?token=secret123&mode=1");
+  assert.equal(clean.includes("user"), false);
+  assert.equal(clean.includes("secret123"), false);
+  assert.match(clean, /mode=1/);
 });
