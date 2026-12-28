@@ -27,6 +27,14 @@
   "side_panel": {
     "default_path": "sidepanel/panel.html"
   },
+  "commands": {
+    "open-workbench": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "Open Antigravity 3-Pane Workbench"
+    }
+  },
   "content_scripts": [
     {
       "matches": [

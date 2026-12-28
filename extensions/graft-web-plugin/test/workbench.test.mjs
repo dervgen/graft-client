@@ -193,9 +193,28 @@ test("rtc-task-client latches rejectedLatch on 403 remote_view_disabled (NEG-WB-
         send: (raw) => {
           const req = JSON.parse(raw);
           sentRequests.push(req);
-          if (req.method === "subscribe_live" || req.method === "get_resources") {
+          if (req.method === "subscribe_live") {
+            dc.onmessage({ data: JSON.stringify({ type: "res", id: req.id, ok: true, data: { subscribed: true } }) });
+          } else if (req.method === "summary") {
             dc.onmessage({
-              data: JSON.stringify({ type: "res", id: req.id, ok: true, data: { os: "linux", arch: "amd64", cpu_cores: 8, max_mode: "exec" } }),
+              data: JSON.stringify({
+                type: "res",
+                id: req.id,
+                ok: true,
+                data: {
+                  agent_id: "agt_live",
+                  agent_name: "live-box",
+                  os: "linux",
+                  arch: "amd64",
+                  version: "1.16.0",
+                  resources: {
+                    cpu_count: 8,
+                    active_calls: 1,
+                    max_mode: "exec",
+                    sandbox_tier: "linux_bwrap",
+                  },
+                },
+              }),
             });
           } else if (req.method === "list_files") {
             // Exercise multi-chunk reassembly for list_files!
@@ -208,8 +227,17 @@ test("rtc-task-client latches rejectedLatch on 403 remote_view_disabled (NEG-WB-
             const half = Math.floor(full.length / 2);
             dc.onmessage({ data: JSON.stringify({ type: "chunk", id: req.id, seq: 0, total: 2, data: full.slice(0, half) }) });
             dc.onmessage({ data: JSON.stringify({ type: "chunk", id: req.id, seq: 1, total: 2, data: full.slice(half) }) });
-          } else {
+          } else if (req.method === "list_sessions" || req.method === "list_operations" || req.method === "list_commands" || req.method === "list_prs" || req.method === "list_logs") {
             dc.onmessage({ data: JSON.stringify({ type: "res", id: req.id, ok: true, data: {} }) });
+          } else {
+            dc.onmessage({
+              data: JSON.stringify({
+                type: "res",
+                id: req.id,
+                ok: false,
+                error: { code: "method_not_allowed", message: `unsupported method "${req.method}"` },
+              }),
+            });
           }
         },
         close: () => {
@@ -233,9 +261,11 @@ test("rtc-task-client latches rejectedLatch on 403 remote_view_disabled (NEG-WB-
   let openCalls = 0;
   let signalHook = null;
   const notices = [];
+  const stateChanges = [];
   const client = createRTCTaskClient({
     RTCPeerConnectionImpl: FakePeerConnection,
     onNotice: (n) => notices.push(n),
+    onStateChange: (s) => stateChanges.push(s),
     bridge: {
       getConfig: async () => ({ ice_servers: [] }),
       openSession: async (agentId, _sdp, onSig) => {
@@ -277,6 +307,34 @@ test("rtc-task-client latches rejectedLatch on 403 remote_view_disabled (NEG-WB-
   const cachedBefore = client.getCache();
   assert.equal(cachedBefore.files.length, 1);
   assert.equal(cachedBefore.files[0].path, "docs/RFC-0037.md");
+  assert.equal(cachedBefore.resources.os, "linux");
+  assert.equal(cachedBefore.resources.cpu_count, 8);
+  assert.equal(cachedBefore.resources.sandbox_tier, "linux_bwrap");
+  assert.ok(!sentRequests.some((r) => r.method === "get_resources"), "must call real rtc_rpc summary method, not get_resources");
+
+  // Verify real rtc_rpc.go live event names (operation_recorded / log_entry) update cache in real time.
+  lastDC.onmessage({
+    data: JSON.stringify({ type: "event", event: "operation_recorded", data: { id: "op_1", tool: "read_file", status: "ok" } }),
+  });
+  lastDC.onmessage({
+    data: JSON.stringify({ type: "event", event: "log_entry", data: { level: "INFO", msg: "live log line" } }),
+  });
+  assert.equal(client.getCache().operations.length, 1);
+  assert.equal(client.getCache().operations[0].tool, "read_file");
+  assert.equal(client.getCache().logs.length, 1);
+  assert.equal(client.getCache().logs[0].msg, "live log line");
+
+  // Verify structured rtc_rpc.go error envelope ({error: {code, message}}) rejects with err.code.
+  await assert.rejects(
+    () => client.request("read_raw_file", {}),
+    (err) => err && err.code === "method_not_allowed" && /unsupported method/.test(err.message),
+  );
+
+  // Verify > 2 MiB chunk overflow is dropped cleanly without corrupting state.
+  const bigChunk = "a".repeat(1024 * 1024 + 64);
+  lastDC.onmessage({ data: JSON.stringify({ type: "chunk", id: "ovf", seq: 0, total: 3, data: bigChunk }) });
+  lastDC.onmessage({ data: JSON.stringify({ type: "chunk", id: "ovf", seq: 1, total: 3, data: bigChunk }) });
+  lastDC.onmessage({ data: JSON.stringify({ type: "chunk", id: "ovf", seq: 2, total: 3, data: bigChunk }) });
 
   // Agent user executes `graft-agent rtc reject` -> emits agent_closing(rejected_by_user).
   lastDC.onmessage({
@@ -285,5 +343,63 @@ test("rtc-task-client latches rejectedLatch on 403 remote_view_disabled (NEG-WB-
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(client.isLatched("agt_live"), true);
   assert.equal(notices.at(-1).kind, REASON_REJECTED_BY_USER);
+  assert.equal(stateChanges.at(-1).state, "latched", "rejected session must keep UI state as latched, not overwrite with disconnected");
   assert.equal(client.getCache().files.length, 0, "disconnect must wipe in-memory task cache immediately");
+});
+
+test("gemini-mirror attaches zero MutationObserver while idle and disconnects when watch stops (NEG-WB-02)", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const { fileURLToPath } = await import("node:url");
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const mirrorSrc = fs.readFileSync(path.resolve(dir, "../content/gemini-mirror.js"), "utf8");
+
+  let observeCalls = 0;
+  let disconnectCalls = 0;
+  let messageListener = null;
+
+  class FakeMutationObserver {
+    observe() { observeCalls += 1; }
+    disconnect() { disconnectCalls += 1; }
+  }
+
+  const fakeRoot = makeElement("html");
+  const sandbox = {
+    globalThis: null,
+    MutationObserver: FakeMutationObserver,
+    location: { origin: "https://gemini.google.com", pathname: "/app/chat123" },
+    document: {
+      title: "Test Chat - Google Gemini",
+      documentElement: fakeRoot,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    },
+    chrome: {
+      runtime: {
+        id: "ext_test_id",
+        sendMessage: async () => ({ ok: true }),
+        onMessage: {
+          addListener: (fn) => { messageListener = fn; },
+        },
+      },
+    },
+    setTimeout,
+    clearTimeout,
+    GraftGeminiDomAdapter: domAdapter,
+    WebAntigravityModes: require("../shared/modes.js"),
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(mirrorSrc, sandbox, { filename: "gemini-mirror.js" });
+
+  assert.equal(observeCalls, 0, "idle Gemini tab must not attach MutationObserver before Workbench subscribes");
+  assert.equal(typeof messageListener, "function");
+
+  const replies = [];
+  messageListener({ type: "WORKBENCH_GET_SNAPSHOT", watch: true }, { id: "ext_test_id" }, (r) => replies.push(r));
+  assert.equal(observeCalls, 1, "subscribing watch:true must lazily attach MutationObserver");
+  assert.equal(replies[0].ok, true);
+
+  messageListener({ type: "WORKBENCH_SET_WATCH", watch: false }, { id: "ext_test_id" }, (r) => replies.push(r));
+  assert.equal(disconnectCalls, 1, "watch:false must immediately disconnect MutationObserver");
 });

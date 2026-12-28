@@ -11,12 +11,19 @@
   const modesMod = globalThis.WebAntigravityModes;
   const mdMod = globalThis.GraftSafeMarkdown;
   const rtcMod = globalThis.GraftRTCTaskClient;
+  const wbPortMod = globalThis.GraftWorkbenchPort;
 
   const { resolveLocale, t } = i18nMod;
   const { STORAGE_KEYS, cloneDefaults, normalizeSettings } = toolsMod;
   const { CONV_MODES, normalizeConversations } = modesMod;
   const { renderMarkdownToFragment, extractArtifactsFromTurns } = mdMod;
   const { CODE_REMOTE_VIEW_DISABLED, createRTCTaskClient } = rtcMod;
+  const {
+    createPortBridge,
+    buildResourcePairs,
+    buildRecordRows,
+    buildSnapshotFallbackNodes,
+  } = wbPortMod;
 
   const SUBTABS = ["sessions", "operations", "commands", "files", "prs", "logs"];
   const TOAST_AUTO_DISMISS_MS = 8000;
@@ -86,11 +93,6 @@
   };
 
   let rtcClient = null;
-  let rtcPort = null;
-  let rtcReqSeq = 0;
-  const pendingPortOpens = new Map();
-  const pendingPortConfigs = new Map();
-  const signalCallbacks = new Map();
 
   function locale() {
     return resolveLocale(state.settings.language);
@@ -155,85 +157,6 @@
     }
   }
 
-  function ensureRTCPortBridge() {
-    if (!chrome.runtime || typeof chrome.runtime.connect !== "function") {
-      return {
-        getConfig: async () => ({ ice_servers: [] }),
-        openSession: async () => {
-          throw new Error("runtime_port_unavailable");
-        },
-        sendSignal: async () => {},
-        closeSession: async () => {},
-      };
-    }
-    if (!rtcPort) {
-      rtcPort = chrome.runtime.connect({ name: "graft-workbench-rtc" });
-      if (rtcPort && rtcPort.onMessage && typeof rtcPort.onMessage.addListener === "function") {
-        rtcPort.onMessage.addListener((msg) => {
-          if (!msg || typeof msg !== "object") return;
-          if (msg.type === "RTC_CONFIG_RESULT" && pendingPortConfigs.has(msg.reqId)) {
-            const waiter = pendingPortConfigs.get(msg.reqId);
-            pendingPortConfigs.delete(msg.reqId);
-            if (msg.ok) waiter.resolve(msg.config || {});
-            else waiter.resolve({ ice_servers: [] });
-          } else if (msg.type === "RTC_SESSION_CREATED" && pendingPortOpens.has(msg.reqId)) {
-            const waiter = pendingPortOpens.get(msg.reqId);
-            pendingPortOpens.delete(msg.reqId);
-            if (waiter.onSignal) {
-              signalCallbacks.set(msg.sessionId, waiter.onSignal);
-            }
-            waiter.resolve({
-              sessionId: msg.sessionId,
-              iceServers: msg.iceServers || [],
-              channelLabel: msg.channelLabel || "graft-tasks-v1",
-            });
-          } else if (msg.type === "RTC_OPEN_ERROR" && pendingPortOpens.has(msg.reqId)) {
-            const waiter = pendingPortOpens.get(msg.reqId);
-            pendingPortOpens.delete(msg.reqId);
-            const err = new Error(msg.message || "rtc_open_failed");
-            err.status = msg.status || 0;
-            err.code = msg.code || "";
-            waiter.reject(err);
-          } else if (msg.type === "RTC_SIGNAL_EVENT" && msg.sessionId) {
-            const cb = signalCallbacks.get(msg.sessionId);
-            if (cb) cb(msg.signal);
-          }
-        });
-      }
-    }
-    return {
-      getConfig: () =>
-        new Promise((resolve) => {
-          const reqId = `cfg_${++rtcReqSeq}`;
-          pendingPortConfigs.set(reqId, { resolve });
-          rtcPort.postMessage({ type: "RTC_GET_CONFIG", reqId });
-        }),
-      openSession: (agentId, sdp, onSignal) =>
-        new Promise((resolve, reject) => {
-          const reqId = `open_${++rtcReqSeq}`;
-          pendingPortOpens.set(reqId, { resolve, reject, onSignal });
-          rtcPort.postMessage({ type: "RTC_OPEN_SESSION", reqId, agentId, sdp });
-        }),
-      sendSignal: async (sessionId, signal) => {
-        if (rtcPort) {
-          rtcPort.postMessage({ type: "RTC_SEND_SIGNAL", sessionId, signal });
-        }
-      },
-      closeSession: async (sessionId, stopEventsOnly) => {
-        if (!stopEventsOnly) {
-          signalCallbacks.delete(sessionId);
-        }
-        if (rtcPort) {
-          rtcPort.postMessage({
-            type: "RTC_CLOSE_SESSION",
-            sessionId,
-            stopEventsOnly: Boolean(stopEventsOnly),
-          });
-        }
-      },
-    };
-  }
-
   function agentLabelById(agentId) {
     const list = (state.consoleSnapshot && Array.isArray(state.consoleSnapshot.agents) && state.consoleSnapshot.agents) || [];
     const found = list.find((a) => a && a.id === agentId);
@@ -241,7 +164,7 @@
   }
 
   function initRTCClient() {
-    const bridge = ensureRTCPortBridge();
+    const bridge = createPortBridge();
     rtcClient = createRTCTaskClient({
       bridge,
       onStateChange: (st) => {
@@ -608,14 +531,9 @@
     els.btnRtcDisconnect.hidden = !(st === "connected" || st === "connecting");
 
     const res = state.rtcData.resources;
-    if (st === "connected" && res && typeof res === "object") {
+    const pairs = st === "connected" ? buildResourcePairs(res) : [];
+    if (pairs.length > 0) {
       els.rtcResources.hidden = false;
-      const pairs = [
-        ["OS / Arch", `${res.os || "-"} / ${res.arch || "-"}`],
-        ["CPU / Active", `${res.cpu_cores || "-"} cores · ${res.active_calls || 0} calls`],
-        ["Max Mode", String(res.max_mode || "exec")],
-        ["Sandbox", String(res.sandbox_tier || "-")],
-      ];
       const cards = pairs.map(([label, val]) => {
         const c = document.createElement("div");
         c.className = "wb-res-card";
@@ -639,6 +557,18 @@
     }
 
     if (st !== "connected") {
+      const snapNodes = buildSnapshotFallbackNodes(document, state.consoleSnapshot, tr, {
+        onDecideApproval: (approvalId, decision) => {
+          void sendRuntimeMessage({ type: "CONSOLE_DECIDE_APPROVAL", approvalId, decision });
+        },
+        onKillCall: (callId) => {
+          void sendRuntimeMessage({ type: "CONSOLE_KILL_CALL", callId });
+        },
+      });
+      if (snapNodes.length > 0) {
+        els.rtcRecords.replaceChildren(...snapNodes);
+        return;
+      }
       const hint = document.createElement("div");
       hint.className = "wb-empty";
       hint.textContent = tr("wbRtcIdleHint");
@@ -646,44 +576,7 @@
       return;
     }
 
-    let rows = [];
-    if (state.activeSubtab === "sessions") {
-      rows = (state.rtcData.sessions || []).map((s) => ({
-        title: s.repo || s.workspace_id || s.session_id,
-        badge: s.status || "active",
-        sub: `${s.branch || "main"} · ops=${s.op_count || 0} cmds=${s.cmd_count || 0} files=${s.file_count || 0}`,
-      }));
-    } else if (state.activeSubtab === "operations") {
-      rows = (state.rtcData.operations || []).map((o) => ({
-        title: o.tool || o.event || "op",
-        badge: o.status || "ok",
-        sub: `${o.workspace_id || "-"} · ${o.duration_ms ? `${o.duration_ms}ms` : ""}`,
-      }));
-    } else if (state.activeSubtab === "commands") {
-      rows = (state.rtcData.commands || []).map((c) => ({
-        title: c.argv_preview || c.runner || "cmd",
-        badge: typeof c.exit_code === "number" ? `exit ${c.exit_code}` : c.status || "run",
-        sub: `${c.workspace_id || "-"} · ${c.duration_ms ? `${c.duration_ms}ms` : ""}`,
-      }));
-    } else if (state.activeSubtab === "files") {
-      rows = (state.rtcData.files || []).map((f) => ({
-        title: f.path || "-",
-        badge: f.access_kind || "read",
-        sub: f.workspace_id || f.repo || "-",
-      }));
-    } else if (state.activeSubtab === "prs") {
-      rows = (state.rtcData.pullRequests || []).map((p) => ({
-        title: `${p.repo || ""} #${p.pr_number || ""}`.trim() || p.title || "PR",
-        badge: p.status || "open",
-        sub: p.title || p.branch || "-",
-      }));
-    } else if (state.activeSubtab === "logs") {
-      rows = (state.rtcData.logs || []).map((l) => ({
-        title: l.msg || l.message || "-",
-        badge: l.level || "info",
-        sub: l.time || l.timestamp || "",
-      }));
-    }
+    const rows = buildRecordRows(state.activeSubtab, state.rtcData);
 
     if (rows.length === 0) {
       const empty = document.createElement("div");

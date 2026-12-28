@@ -30,6 +30,7 @@ test("service-worker and rtc-signaling-bridge never directly invoke fetch/XHR an
     "shared/gemini-dom-adapter.js",
     "shared/rtc-task-client.js",
     "sidepanel/panel.js",
+    "workbench/workbench-port.js",
     "workbench/workbench.js",
   ];
   for (const rel of networkFreeFiles) {

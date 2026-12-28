@@ -16,6 +16,47 @@
   let watchActive = false;
   let mirrorTimer = null;
   let lastDigest = "";
+  let observer = null;
+
+  function attachObserver() {
+    if (observer || typeof MutationObserver !== "function" || !document.documentElement) return;
+    observer = new MutationObserver(() => {
+      if (watchActive) {
+        scheduleMirrorPush();
+      }
+    });
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  }
+
+  function detachObserver() {
+    if (mirrorTimer !== null) {
+      globalThis.clearTimeout(mirrorTimer);
+      mirrorTimer = null;
+    }
+    if (observer) {
+      try {
+        observer.disconnect();
+      } catch (_err) {
+        // Ignore observer disconnect errors.
+      }
+      observer = null;
+    }
+  }
+
+  function setWatchActive(next) {
+    const enabled = next === true;
+    watchActive = enabled;
+    if (enabled) {
+      attachObserver();
+    } else {
+      lastDigest = "";
+      detachObserver();
+    }
+  }
 
   function currentMeta() {
     const ctx = extractGeminiTabContext(location.pathname);
@@ -59,7 +100,7 @@
       });
     } catch (_err) {
       // Service worker or workbench may have closed; stop passive pushing until re-requested.
-      watchActive = false;
+      setWatchActive(false);
     }
   }
 
@@ -91,36 +132,20 @@
     }
   }
 
-  if (typeof MutationObserver === "function" && document.documentElement) {
-    const obs = new MutationObserver(() => {
-      if (watchActive) {
-        scheduleMirrorPush();
-      }
-    });
-    obs.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-  }
-
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!sender || sender.id !== chrome.runtime.id) return false;
     if (!message || typeof message !== "object") return false;
 
     if (message.type === "WORKBENCH_GET_SNAPSHOT") {
       if (message.watch === true) {
-        watchActive = true;
+        setWatchActive(true);
       }
       sendResponse(buildSnapshotPayload());
       return false;
     }
 
     if (message.type === "WORKBENCH_SET_WATCH") {
-      watchActive = message.watch === true;
-      if (!watchActive) {
-        lastDigest = "";
-      }
+      setWatchActive(message.watch === true);
       sendResponse({ ok: true, watch: watchActive });
       return false;
     }

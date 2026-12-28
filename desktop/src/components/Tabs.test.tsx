@@ -551,7 +551,7 @@ describe("Wave 3C DaemonControls", () => {
     expect(screen.getByText("2 active viewer(s)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Disconnect Viewers" }));
     expect(onRejectRTCViewers).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByLabelText("Allow direct P2P WebRTC remote task viewing"));
+    fireEvent.click(screen.getByLabelText(/Allow direct P2P WebRTC remote task viewing/i));
     expect(onSaveConfig).toHaveBeenCalledWith(
       { ...baseConfig, allow_remote_view: false },
       "WebRTC remote task viewing disabled locally; active viewers disconnected.",
