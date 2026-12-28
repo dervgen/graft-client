@@ -70,6 +70,8 @@ func cmdConfig(args []string) error {
 		autoUpdWindow := fs.String("update-window", "__unset__", "Optional local maintenance window HH:MM-HH:MM (empty string clears)")
 		var autoStartFlag optionalBoolFlag
 		fs.Var(&autoStartFlag, "auto-start", "Start graft-agent automatically on OS login (--auto-start=true|false, default false)")
+		var allowRemoteViewFlag optionalBoolFlag
+		fs.Var(&allowRemoteViewFlag, "allow-remote-view", "Allow direct P2P WebRTC viewing of redacted local task history (--allow-remote-view=true|false, default true)")
 		var roleFlags repeatableStringFlag
 		fs.Var(&roleFlags, "role", "Add standard node role label (repeatable: light-dev|dev|compute|gpu|build|review|pr)")
 		var labelFlags repeatableStringFlag
@@ -143,6 +145,10 @@ func cmdConfig(args []string) error {
 		}
 		if autoStartFlag.set {
 			cfg.AutoStart = autoStartFlag.val
+		}
+		if allowRemoteViewFlag.set {
+			v := allowRemoteViewFlag.val
+			cfg.AllowRemoteView = &v
 		}
 		if strings.TrimSpace(*addRoot) != "" {
 			rawRoot := strings.TrimSpace(*addRoot)
@@ -251,6 +257,8 @@ func cmdConfig(args []string) error {
 			}
 			_ = act.Close()
 		}
+		// Notify a running daemon immediately so hot-reloadable settings (such as allow_remote_view) take effect without waiting for poll intervals.
+		_, _, _ = tryCallDaemonSandboxAPI(*cfgPath, "POST", "/local/v1/reload", nil)
 		fmt.Printf("Saved config to %s\n", *cfgPath)
 		return nil
 	default:

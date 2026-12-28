@@ -90,7 +90,7 @@ assert.ok(swText.includes("openPanelOnActionClick: true"), "service worker must 
 assert.ok(!swText.includes("openPanelOnActionIconClick"), "invalid openPanelOnActionIconClick property found");
 
 // 3. Zero RPC interception check on content scripts.
-for (const rel of ["content/page-bridge.js", "content/content.js"]) {
+for (const rel of ["content/page-bridge.js", "content/content.js", "content/gemini-mirror.js"]) {
   const code = fs.readFileSync(path.join(extDir, rel), "utf8");
   assert.ok(!/window\.fetch\s*=/.test(code), `${rel} must not patch window.fetch`);
   assert.ok(!/XMLHttpRequest\.prototype/.test(code), `${rel} must not patch XMLHttpRequest.prototype`);
@@ -257,13 +257,24 @@ assert.deepEqual(
 const probeClient = consoleClient.createConsoleClient(async () => ({ ok: true, status: 200, text: async () => "{}" }));
 assert.equal(typeof probeClient.rotateToken, "function", "console-client missing rotateToken");
 assert.equal(typeof probeClient.connectPluginStream, "function", "console-client missing connectPluginStream");
+for (const rtcFn of [
+  "getRTCConfig",
+  "createRTCSession",
+  "connectRTCSessionEvents",
+  "postRTCSessionSignal",
+  "closeRTCSession",
+]) {
+  assert.equal(typeof probeClient[rtcFn], "function", `console-client missing ${rtcFn}`);
+}
 
-// 8. Static tr("...") keys in sidepanel/panel.js exist in both locales.
-const panelJs = fs.readFileSync(path.join(extDir, "sidepanel/panel.js"), "utf8");
-for (const m of panelJs.matchAll(/\btr\(\s*"([a-zA-Z0-9_]+)"/g)) {
-  const key = m[1];
-  assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES["zh-CN"], key), `panel.js missing zh-CN i18n key: ${key}`);
-  assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `panel.js missing en i18n key: ${key}`);
+// 8. Static tr("...") keys in sidepanel/panel.js and workbench/workbench.js exist in both locales.
+for (const relJs of ["sidepanel/panel.js", "workbench/workbench.js"]) {
+  const jsSrc = fs.readFileSync(path.join(extDir, relJs), "utf8");
+  for (const m of jsSrc.matchAll(/\btr\(\s*"([a-zA-Z0-9_]+)"/g)) {
+    const key = m[1];
+    assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES["zh-CN"], key), `${relJs} missing zh-CN i18n key: ${key}`);
+    assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `${relJs} missing en i18n key: ${key}`);
+  }
 }
 
 console.log(`validate OK: ${AGENT_TOOLS.length} agent + ${TOOLS.length - AGENT_TOOLS.length} control/config (${ALL_STATIC_TOOLS.length} total static) tools synced with catalog.go, protocol/tools.json, mcpscope/mapping.go, contract.json + MV3 + i18n + zero-RPC + icons + LF verified.`);

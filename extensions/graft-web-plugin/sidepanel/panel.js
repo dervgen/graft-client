@@ -55,6 +55,7 @@
 
   const els = {
     statusPill: document.getElementById("status-pill"),
+    openWorkbenchBtn: document.getElementById("btn-open-workbench"),
     langToggleBtn: document.getElementById("btn-lang-toggle"),
     enabled: document.getElementById("opt-enabled"),
     tabBar: document.getElementById("tab-bar"),
@@ -338,6 +339,9 @@
     els.filterAction.setAttribute("aria-label", tr("filterActionLabel"));
     els.filterTier.setAttribute("aria-label", tr("filterTierLabel"));
     els.langToggleBtn.textContent = tr("langToggleShort");
+    if (els.openWorkbenchBtn) {
+      els.openWorkbenchBtn.title = tr("openWorkbenchTitle");
+    }
     els.langToggleBtn.title = tr("langToggleTitle");
     els.manualInput.placeholder = tr("manualInputPlaceholder");
     els.toolFilter.placeholder = tr("toolFilterPlaceholder");
@@ -1271,6 +1275,18 @@
             : (idx - 1 + TAB_IDS.length) % TAB_IDS.length;
         switchTab(TAB_IDS[nextIdx]);
         els.tabBtns[nextIdx].focus();
+      });
+    }
+
+    if (els.openWorkbenchBtn) {
+      els.openWorkbenchBtn.addEventListener("click", async () => {
+        const cid = (state.activeTabInfo && state.activeTabInfo.cid) || "";
+        const res = await sendRuntimeMessage({ type: "OPEN_WORKBENCH", cid });
+        if (res && res.ok) {
+          setFeedback(tr("workbenchOpened"));
+        } else {
+          setFeedback(tr("consoleActionFailed", { error: (res && res.error) || "error" }));
+        }
       });
     }
 

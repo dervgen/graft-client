@@ -190,3 +190,76 @@ test("createConsoleClient supports rotateToken and bounded connectPluginStream S
     /SSE buffer overflow/,
   );
 });
+
+test("createConsoleClient supports 5 /api/v1/plugin/rtc/* endpoints and nested solumerrors 403 remote_view_disabled", async () => {
+  const calls = [];
+  const encoder = new TextEncoder();
+  const rtcClient = createConsoleClient(async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/api/v1/plugin/rtc/sessions/rtc_1/events")) {
+      let sent = false;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (sent) return { done: true, value: undefined };
+              sent = true;
+              return {
+                done: false,
+                value: encoder.encode('event: rtc_signal\ndata: {"session_id":"rtc_1","kind":"answer","sdp":"v=0"}\n\n'),
+              };
+            },
+            releaseLock: () => {},
+          }),
+        },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ session_id: "rtc_1", enabled: true }),
+    };
+  });
+
+  await rtcClient.getRTCConfig("https://graft.example.com", "gplg1_tok");
+  await rtcClient.createRTCSession("https://graft.example.com", "gplg1_tok", "agt_1", "v=0\r\n");
+  const rtcEvents = [];
+  await rtcClient.connectRTCSessionEvents("https://graft.example.com", "gplg1_tok", "rtc_1", {
+    onEvent: (ev) => rtcEvents.push(ev),
+  });
+  await rtcClient.postRTCSessionSignal("https://graft.example.com", "gplg1_tok", "rtc_1", {
+    kind: "candidate",
+    candidate: "candidate:1 1 UDP 1 127.0.0.1 9999 typ host",
+  });
+  await rtcClient.closeRTCSession("https://graft.example.com", "gplg1_tok", "rtc_1");
+
+  assert.equal(calls.length, 5);
+  assert.equal(calls[0].url, "https://graft.example.com/api/v1/plugin/rtc/config");
+  assert.equal(calls[1].url, "https://graft.example.com/api/v1/plugin/rtc/sessions");
+  assert.equal(calls[1].init.method, "POST");
+  assert.equal(calls[2].url, "https://graft.example.com/api/v1/plugin/rtc/sessions/rtc_1/events");
+  assert.equal(rtcEvents.length, 1);
+  assert.equal(rtcEvents[0].data.kind, "answer");
+  assert.equal(calls[3].url, "https://graft.example.com/api/v1/plugin/rtc/sessions/rtc_1/signal");
+  assert.equal(calls[4].url, "https://graft.example.com/api/v1/plugin/rtc/sessions/rtc_1");
+  assert.equal(calls[4].init.method, "DELETE");
+
+  // Nested solumerrors envelope: {"error":{"code":"remote_view_disabled","message":"disabled locally"}}
+  const disabledClient = createConsoleClient(async () => ({
+    ok: false,
+    status: 403,
+    text: async () =>
+      JSON.stringify({
+        error: {
+          code: "remote_view_disabled",
+          message: "agenthub: remote task viewing is disabled locally on target agent",
+        },
+      }),
+  }));
+  await assert.rejects(
+    () => disabledClient.createRTCSession("https://graft.example.com", "gplg1_tok", "agt_dis", "v=0\r\n"),
+    (err) => err.status === 403 && err.code === "remote_view_disabled" && /disabled locally/.test(err.message),
+  );
+});

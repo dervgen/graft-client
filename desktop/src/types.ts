@@ -57,6 +57,8 @@ export interface AgentStatus {
   health_warnings?: string[];
   dependencies?: Record<string, DependencyHealth>;
   active_calls?: number;
+  active_rtc_viewers?: number;
+  allow_remote_view?: boolean;
   pairing?: PairingSnapshot;
   tunnel_state?: string;
   tunnel_running?: boolean;
@@ -188,7 +190,11 @@ export function formatBytes(bytes?: number): string {
 
 export function normalizeConfigSnapshot(cfg: AgentConfig | null): string {
   if (!cfg) return "";
-  return JSON.stringify({ ...cfg, auto_start: Boolean(cfg.auto_start) });
+  return JSON.stringify({
+    ...cfg,
+    auto_start: Boolean(cfg.auto_start),
+    allow_remote_view: cfg.allow_remote_view !== false,
+  });
 }
 
 export function errorMessage(err: unknown): string {

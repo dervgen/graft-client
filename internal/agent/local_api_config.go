@@ -67,6 +67,15 @@ func mergeConfigPatch(base Config, patch map[string]json.RawMessage) (Config, er
 	}
 
 	for k, raw := range patch {
+		if strings.EqualFold(k, "allow_remote_view") {
+			if !isJSONNull(raw) {
+				var v bool
+				if err := json.Unmarshal(raw, &v); err != nil {
+					return Config{}, fmt.Errorf("allow_remote_view must be a boolean: %w", err)
+				}
+			}
+			continue
+		}
 		if strings.EqualFold(k, "auto_start") {
 			if isJSONNull(raw) {
 				return Config{}, errors.New("auto_start must be a boolean (not null)")
@@ -278,7 +287,14 @@ func (s *LocalAPIServer) handlePutConfig(w http.ResponseWriter, r *http.Request)
 		// Apply logging config while cfgMu is held so concurrent PUTs cannot regress retention settings.
 		act.UpdateLoggingConfig(cfg.Logging)
 	}
+	allowRemoteView := cfg.RemoteViewEnabled()
 	s.cfgMu.Unlock()
+	if r := s.activeRunner(); r != nil {
+		r.SetRemoteViewEnabled(allowRemoteView)
+	}
+	if dc := s.getDaemon(); dc != nil {
+		dc.UpdateConfig(cfg)
+	}
 	if act != nil {
 		if err := act.RecordOperation(OperationRecord{
 			Event:   "config_update",

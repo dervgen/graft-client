@@ -362,6 +362,12 @@ export function registerIPC(deps: IPCDependencies): void {
     return callLocalAPI("GET", `/local/v1/logs${query ? `?${query}` : ""}`);
   });
   handleIPC("graft:clearLogs", () => callLocalAPI("DELETE", "/local/v1/logs"));
+  handleIPC("graft:getRTCStatus", () => callLocalAPI("GET", "/local/v1/rtc/status"));
+  handleIPC(
+    "graft:rejectRTCViewers",
+    (_ev, input?: { session_id?: string; disable_remote_view?: boolean }) =>
+      callLocalAPI("POST", "/local/v1/rtc/reject", input ?? {}),
+  );
   handleIPC("graft:pickDirectory", async () => {
     const opts = { properties: ["openDirectory"] as ("openDirectory")[] };
     const win = deps.getMainWindow();

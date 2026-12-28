@@ -604,11 +604,61 @@ func (r *Runner) SetPaused(p bool) {
 func (r *Runner) SetRemoteViewEnabled(enabled bool) {
 	v := enabled
 	r.mu.Lock()
+	prev := r.cfg.RemoteViewEnabled()
 	r.cfg.AllowRemoteView = &v
+	rtcMgr := r.rtc
 	r.mu.Unlock()
-	if !enabled && r.rtc != nil {
-		r.rtc.CloseActiveSessions("remote_view_disabled")
+	if !enabled && rtcMgr != nil {
+		rtcMgr.CloseActiveSessions(protocol.RTCCodeRemoteViewDisabled)
 	}
+	if prev != enabled {
+		r.TriggerHeartbeat()
+		r.notifyStateChange()
+	}
+}
+
+// RemoteViewEnabled reports whether direct P2P WebRTC viewing is currently permitted on this runner.
+func (r *Runner) RemoteViewEnabled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cfg.RemoteViewEnabled()
+}
+
+// ActiveRTCViewers returns the number of active WebRTC task viewer sessions on this runner.
+func (r *Runner) ActiveRTCViewers() int {
+	r.mu.Lock()
+	rtcMgr := r.rtc
+	r.mu.Unlock()
+	if rtcMgr == nil {
+		return 0
+	}
+	return rtcMgr.ActiveSessions()
+}
+
+// ListRTCViewers returns metadata for active WebRTC task viewer sessions on this runner.
+func (r *Runner) ListRTCViewers() []RTCViewerSessionInfo {
+	r.mu.Lock()
+	rtcMgr := r.rtc
+	r.mu.Unlock()
+	if rtcMgr == nil {
+		return nil
+	}
+	return rtcMgr.ListSessions()
+}
+
+// RejectRTCViewers disconnects a specific sessionID (or all active sessions if empty) with reason.
+func (r *Runner) RejectRTCViewers(sessionID, reason string) []string {
+	r.mu.Lock()
+	rtcMgr := r.rtc
+	r.mu.Unlock()
+	if rtcMgr == nil {
+		return nil
+	}
+	closed := rtcMgr.RejectSessions(sessionID, reason)
+	if len(closed) > 0 {
+		r.notifyStateChange()
+	}
+	return closed
 }
 
 // IsPaused reports whether remote tool execution is currently paused locally.
@@ -1309,6 +1359,8 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	}
 	if remoteViewEnabled {
 		capsExt = append(capsExt, protocol.CapWebRTCViewV1)
+	} else {
+		capsExt = append(capsExt, protocol.CapWebRTCViewDisabled)
 	}
 	advPub := ""
 	if cfgSnap.Capabilities.AllowRemoteConfig && hasSecHandler && sealingPub != "" {

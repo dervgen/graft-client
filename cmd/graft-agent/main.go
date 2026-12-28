@@ -138,6 +138,8 @@ func main() {
 		err = cmdWorkdir(args)
 	case "sandbox":
 		err = cmdSandbox(args)
+	case "rtc":
+		err = cmdRTC(args)
 	case "storage":
 		err = cmdStorage(args)
 	case "ui":
@@ -157,7 +159,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|action|proposals|history|logs|plugin|workdir|sandbox|storage|ui|ui-api|version> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|rtc|action|proposals|history|logs|plugin|workdir|sandbox|storage|ui|ui-api|version> [flags]")
 	fmt.Fprintln(os.Stderr, "CLI-only mode works standalone without Electron. Run `graft-agent ui` to launch the optional desktop UI.")
 }
 

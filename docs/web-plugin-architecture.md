@@ -1,13 +1,13 @@
-# `graft-web-plugin` Architecture & Engineering Guide (v0.2.0)
+# `graft-web-plugin` Architecture & Engineering Guide (v0.3.0)
 
-`extensions/graft-web-plugin/` is a zero-build **Manifest V3** Chrome Side Panel companion extension (`minimum_chrome_version: 114`) tailored for **Gemini Web Chat Mode** (`https://gemini.google.com/*`).
+`extensions/graft-web-plugin/` is a zero-build **Manifest V3** Chrome Side Panel and **Antigravity 3-Pane Workbench** companion extension (`minimum_chrome_version: 114`) tailored for **Gemini Web Chat Mode** (`https://gemini.google.com/*`).
 
 > **Task Mode vs. Chat Mode**: Gemini Web **Task Mode** natively runs multi-step remote MCP calls without requiring any browser extension. In **Chat Mode** (interactive multi-turn chat, Gem conversations, multi-tab monitoring, and ad-hoc `@graft` invocations), Gemini Web still prompts per tool call. `graft-web-plugin` eliminates repetitive clicking in Chat Mode while preserving all server and agent security boundaries.
 
 ## 1. Non-Negotiable Security & Privacy Invariants
 
 1. **Zero RPC Interception & Zero Content-Script Networking**:
-   - `content/page-bridge.js`, `content/content.js`, `shared/*.js`, and `sidepanel/panel.js` never hook or invoke `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, cookies, CDP, GraphQL, or `BardChatUi`/WebChannel.
+   - `content/page-bridge.js`, `content/content.js`, `content/gemini-mirror.js`, `shared/*.js`, `sidepanel/panel.js`, and `workbench/workbench.js` never hook or invoke `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, cookies, CDP, GraphQL, or `BardChatUi`/WebChannel.
 2. **100% Offline by Default (Opt-In Single-Origin Console Bridge)**:
    - When unpaired, `background/service-worker.js` performs zero external network requests.
    - `sidepanel/panel.html` enforces strict CSP (`default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'`).
@@ -45,7 +45,18 @@
 4. **Repaint Cooldown Lock**:
    - `recentApprovals` tracks `${cid || "draft"}|${sortedTools}|${buttonKind}` for `1500 ms` (capped at 64 entries, cleared on `RESCAN_NOW` or `policyEpoch` change) to prevent double-clicking when Angular replaces DOM button instances mid-stream.
 
-## 4. Verification Gates
+## 4. Antigravity 3-Pane Workbench & Blind WebRTC Inspector (`RFC-0037`)
+
+1. **Extension-Tab Architecture**:
+   - `workbench/workbench.{html,css,js}` runs inside an isolated extension tab (`chrome-extension://<id>/workbench/workbench.html`, strict `default-src 'self'` CSP, zero `.innerHTML`, zero inline styles) rather than injecting heavy split-pane DOM into `gemini.google.com`.
+   - `content/gemini-mirror.js` + `shared/gemini-dom-adapter.js` (`SCHEMA_VERSION = 1`) perform tolerant read-only turn extraction with multi-tier selector fallbacks and clean `degraded: true` degradation (`NEG-WB-06`), plus explicit user-initiated composer draft/send relay.
+2. **Port-Scoped Blind WebRTC Signaling & Direct P2P DataChannel (`graft-tasks-v1`)**:
+   - `background/console-client.js` exposes `getRTCConfig`, `createRTCSession`, `connectRTCSessionEvents`, `postRTCSessionSignal`, and `closeRTCSession` against `/api/v1/plugin/rtc/*`.
+   - `background/rtc-signaling-bridge.js` binds every signaling session to the `graft-workbench-rtc` Port lifecycle: once `RTCPeerConnection` opens `graft-tasks-v1`, the SSE `/events` stream detaches immediately, and closing the Workbench tab or disconnecting Console cascades `DELETE /api/v1/plugin/rtc/sessions/{id}` (`NEG-WB-05`).
+3. **Agent-Side Local Opt-Out & Non-Blocking Toast (`NEG-WB-03` / `NEG-WB-04`)**:
+   - `shared/rtc-task-client.js` latches `rejectedLatch` per `agentId` on `403 remote_view_disabled` or mid-stream `agent_closing(rejected_by_user)`, suppressing all automatic reconnects until explicit manual retry and surfacing a non-blocking top-right Floating Toast (`pointer-events: none` container, `aria-live="polite"`) without interrupting conversation mirroring or Markdown reading.
+
+## 5. Verification Gates
 
 ```bash
 just ext-check        # 69+ Node unit/contract/CSS-class tests + validate.mjs (77-tool SSOT bijection)

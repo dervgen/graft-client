@@ -314,6 +314,8 @@ func (s *LocalAPIServer) buildMux(requireAuth bool) http.Handler {
 	mux.HandleFunc("PATCH /local/v1/sandbox/limits", wrap(s.handleSandboxSetLimits))
 	mux.HandleFunc("GET /local/v1/sandbox/trash", wrap(s.handleSandboxListTrash))
 	mux.HandleFunc("POST /local/v1/sandbox/trash/purge", wrap(s.handleSandboxPurgeTrash))
+	mux.HandleFunc("GET /local/v1/rtc/status", wrap(s.handleRTCStatus))
+	mux.HandleFunc("POST /local/v1/rtc/reject", wrap(s.handleRTCReject))
 	mux.HandleFunc("POST /local/v1/shutdown", wrap(s.handleShutdown))
 	return mux
 }
@@ -413,6 +415,8 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"hardware_summary":      hw,
 		"effective_labels":      effLabels,
 		"supervised":            s.hasWorkerRestartHandler(),
+		"allow_remote_view":     cfg.RemoteViewEnabled(),
+		"active_rtc_viewers":    0,
 		"components": map[string]bool{
 			"cli":               true,
 			"electron_optional": true,
@@ -439,6 +443,8 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			resp["dependencies"] = snap.Dependencies
 		}
 		resp["active_calls"] = snap.ActiveCalls
+		resp["active_rtc_viewers"] = snap.ActiveRTCViewers
+		resp["allow_remote_view"] = snap.AllowRemoteView
 		resp["pending_approvals"] = snap.PendingApprovals
 		if !snap.TokenExpiresAt.IsZero() {
 			resp["token_expires_at"] = snap.TokenExpiresAt
@@ -477,6 +483,8 @@ func (s *LocalAPIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		tr := tm.runner
 		tm.mu.Unlock()
 		if tr != nil {
+			resp["active_rtc_viewers"] = tr.ActiveRTCViewers()
+			resp["allow_remote_view"] = tr.RemoteViewEnabled()
 			if dt := tr.Dependencies(); dt != nil {
 				if deps := dt.Snapshot(); len(deps) > 0 {
 					resp["dependencies"] = deps

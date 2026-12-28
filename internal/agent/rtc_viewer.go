@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,11 +207,91 @@ func (m *RTCViewerManager) CloseActiveSessions(reason string) {
 	}
 }
 
+// RTCViewerSessionInfo summarizes an active P2P WebRTC task viewer session on this machine.
+type RTCViewerSessionInfo struct {
+	StartedAt       time.Time `json:"started_at"`
+	SessionID       string    `json:"session_id"`
+	LiveSubscribed  bool      `json:"live_subscribed"`
+	DataChannelOpen bool      `json:"datachannel_open"`
+}
+
 // ActiveSessions returns the number of currently tracked WebRTC viewer sessions.
 func (m *RTCViewerManager) ActiveSessions() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.sessions)
+}
+
+// ListSessions returns non-sensitive metadata for all currently active WebRTC viewer sessions.
+func (m *RTCViewerManager) ListSessions() []RTCViewerSessionInfo {
+	m.mu.Lock()
+	list := make([]*rtcViewerSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		list = append(list, s)
+	}
+	m.mu.Unlock()
+
+	out := make([]RTCViewerSessionInfo, 0, len(list))
+	for _, s := range list {
+		s.mu.Lock()
+		started := s.startedAt
+		dc := s.dc
+		closed := s.closed
+		s.mu.Unlock()
+		if closed {
+			continue
+		}
+		dcOpen := dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen
+		out = append(out, RTCViewerSessionInfo{
+			SessionID:       s.id,
+			StartedAt:       started,
+			LiveSubscribed:  s.live.Load(),
+			DataChannelOpen: dcOpen,
+		})
+	}
+	slices.SortFunc(out, func(a, b RTCViewerSessionInfo) int {
+		if !a.StartedAt.Equal(b.StartedAt) {
+			if a.StartedAt.Before(b.StartedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.SessionID, b.SessionID)
+	})
+	return out
+}
+
+// RejectSessions disconnects either a specific sessionID or all active viewer sessions
+// when sessionID is empty, notifying connected peers with agent_closing(reason).
+func (m *RTCViewerManager) RejectSessions(sessionID, reason string) []string {
+	targetID := strings.TrimSpace(sessionID)
+	closeReason := strings.TrimSpace(reason)
+	if closeReason == "" {
+		closeReason = protocol.RTCCloseRejectedByUser
+	}
+	m.mu.Lock()
+	var targets []*rtcViewerSession
+	if targetID != "" {
+		if s, ok := m.sessions[targetID]; ok {
+			targets = append(targets, s)
+			delete(m.sessions, targetID)
+		}
+	} else {
+		targets = make([]*rtcViewerSession, 0, len(m.sessions))
+		for id, s := range m.sessions {
+			targets = append(targets, s)
+			delete(m.sessions, id)
+		}
+	}
+	m.mu.Unlock()
+
+	closedIDs := make([]string, 0, len(targets))
+	for _, s := range targets {
+		closedIDs = append(closedIDs, s.id)
+		s.close(closeReason, true)
+	}
+	slices.Sort(closedIDs)
+	return closedIDs
 }
 
 func (m *RTCViewerManager) emitSignal(ctx context.Context, sessionID string, msg protocol.RTCSignalMessage) {
@@ -407,7 +488,7 @@ func (m *RTCViewerManager) handleOffer(ctx context.Context, msg protocol.RTCSign
 	if !m.isEnabled() {
 		m.emitSignal(ctx, msg.SessionID, protocol.RTCSignalMessage{
 			Kind:   "error",
-			Code:   "remote_view_disabled",
+			Code:   protocol.RTCCodeRemoteViewDisabled,
 			Reason: "remote task viewing is disabled locally in agent.json (allow_remote_view: false)",
 		})
 		return
@@ -601,11 +682,13 @@ func (s *rtcViewerSession) close(reason string, notifyPeer bool) {
 	}
 	s.manager.mu.Unlock()
 
+	sentClosing := false
 	if notifyPeer && dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
 		if raw, err := json.Marshal(rtcDataEvent{Type: "event", Event: "agent_closing", Data: map[string]string{"reason": reason}}); err == nil {
 			s.sendMu.Lock()
-			_ = dc.SendText(string(raw))
+			sendErr := dc.SendText(string(raw))
 			s.sendMu.Unlock()
+			sentClosing = sendErr == nil
 		}
 	}
 	if notifyPeer && reason != "agent_shutdown" {
@@ -615,6 +698,13 @@ func (s *rtcViewerSession) close(reason string, notifyPeer bool) {
 			Reason: reason,
 		})
 		sigCancel()
+	}
+	if sentClosing && dc != nil {
+		flushDeadline := time.Now().Add(80 * time.Millisecond)
+		for dc.BufferedAmount() > 0 && time.Now().Before(flushDeadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 	if dc != nil {
 		_ = dc.Close()

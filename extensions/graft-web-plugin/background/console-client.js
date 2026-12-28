@@ -128,16 +128,149 @@
         }
       }
       if (!resp.ok) {
-        const msg = (parsed && (parsed.message || parsed.error)) || `HTTP ${resp.status}`;
+        const nestedErr =
+          parsed && typeof parsed.error === "object" && parsed.error !== null ? parsed.error : null;
+        const msg =
+          (parsed && typeof parsed.message === "string" && parsed.message) ||
+          (nestedErr && typeof nestedErr.message === "string" && nestedErr.message) ||
+          (parsed && typeof parsed.error === "string" && parsed.error) ||
+          `HTTP ${resp.status}`;
         const err = new Error(msg);
         err.status = resp.status;
-        err.code = parsed && parsed.code ? parsed.code : "";
+        err.code =
+          (parsed && typeof parsed.code === "string" && parsed.code) ||
+          (nestedErr && typeof nestedErr.code === "string" && nestedErr.code) ||
+          "";
         throw err;
       }
       return parsed;
     } finally {
       if (timer !== null) {
         clearTimeout(timer);
+      }
+    }
+  }
+
+  async function streamSSE(fetchFn, baseURL, path, token, options = {}, streamOpts = {}) {
+    const origin = validateConsoleOrigin(baseURL);
+    requireNonEmpty(token, "Bearer token");
+    const headers = {
+      Accept: "text/event-stream",
+      "X-Graft-Protocol": PROTOCOL_VERSION,
+      Authorization: `Bearer ${token}`,
+    };
+    if (options.clientVersion) {
+      headers["X-Graft-Client-Version"] = String(options.clientVersion);
+    }
+    if (typeof streamOpts.lastEventId === "string" && streamOpts.lastEventId.trim()) {
+      headers["Last-Event-ID"] = streamOpts.lastEventId.trim();
+    }
+    const init = {
+      method: "GET",
+      headers,
+      redirect: "error",
+    };
+    if (streamOpts.signal) {
+      init.signal = streamOpts.signal;
+    }
+    const resp = await fetchFn(`${origin}${path}`, init);
+    if (!resp.ok) {
+      const text = typeof resp.text === "function" ? await resp.text() : "";
+      let parsed = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch (_err) {
+          parsed = null;
+        }
+      }
+      const nestedErr =
+        parsed && typeof parsed.error === "object" && parsed.error !== null ? parsed.error : null;
+      const msg =
+        (parsed && typeof parsed.message === "string" && parsed.message) ||
+        (nestedErr && typeof nestedErr.message === "string" && nestedErr.message) ||
+        (parsed && typeof parsed.error === "string" && parsed.error) ||
+        `HTTP ${resp.status}`;
+      const err = new Error(msg);
+      err.status = resp.status;
+      err.code =
+        (parsed && typeof parsed.code === "string" && parsed.code) ||
+        (nestedErr && typeof nestedErr.code === "string" && nestedErr.code) ||
+        "";
+      throw err;
+    }
+    if (typeof streamOpts.onOpen === "function") {
+      streamOpts.onOpen();
+    }
+    if (!resp.body || typeof resp.body.getReader !== "function") {
+      return;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let eventId = "";
+    let eventName = "message";
+    let dataLines = [];
+
+    const flushFrame = () => {
+      if (dataLines.length === 0 && !eventId && eventName === "message") return;
+      const rawData = dataLines.join("\n");
+      let parsedData = rawData;
+      if (rawData) {
+        try {
+          parsedData = JSON.parse(rawData);
+        } catch (_err) {
+          parsedData = rawData;
+        }
+      }
+      if (typeof streamOpts.onEvent === "function") {
+        streamOpts.onEvent({ id: eventId, event: eventName, data: parsedData });
+      }
+      eventId = "";
+      eventName = "message";
+      dataLines = [];
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+          if (buffer.length > 0) {
+            const tailLine = buffer.replace(/\r$/, "");
+            if (tailLine.startsWith("data:")) {
+              dataLines.push(tailLine.slice(5).trimStart());
+            }
+          }
+          flushFrame();
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_SSE_BUFFER_BYTES) {
+          throw new Error("SSE buffer overflow");
+        }
+        let nlIdx = buffer.indexOf("\n");
+        while (nlIdx !== -1) {
+          const line = buffer.slice(0, nlIdx).replace(/\r$/, "");
+          buffer = buffer.slice(nlIdx + 1);
+          if (line === "") {
+            flushFrame();
+          } else if (line.startsWith(":")) {
+            // SSE comment heartbeat; ignore.
+          } else if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim() || "message";
+          } else if (line.startsWith("id:")) {
+            eventId = line.slice(3).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trimStart());
+          }
+          nlIdx = buffer.indexOf("\n");
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (_err) {
+        // Ignore reader release races.
       }
     }
   }
@@ -221,120 +354,56 @@
         requestJSON(fetchFn, baseURL, "GET", "/api/v1/plugin/catalog", token, undefined, reqOpts(true)),
       rotateToken: async (baseURL, token) =>
         requestJSON(fetchFn, baseURL, "POST", "/api/v1/plugin/token/rotate", token, {}, reqOpts(true)),
-      connectPluginStream: async (baseURL, token, streamOpts = {}) => {
-        const origin = validateConsoleOrigin(baseURL);
-        requireNonEmpty(token, "Bearer token");
-        const headers = {
-          Accept: "text/event-stream",
-          "X-Graft-Protocol": PROTOCOL_VERSION,
-          Authorization: `Bearer ${token}`,
-        };
-        if (options.clientVersion) {
-          headers["X-Graft-Client-Version"] = String(options.clientVersion);
+      getRTCConfig: async (baseURL, token) =>
+        requestJSON(fetchFn, baseURL, "GET", "/api/v1/plugin/rtc/config", token, undefined, reqOpts(true)),
+      createRTCSession: async (baseURL, token, agentId, sdp) =>
+        requestJSON(
+          fetchFn,
+          baseURL,
+          "POST",
+          "/api/v1/plugin/rtc/sessions",
+          token,
+          {
+            agent_id: requireNonEmpty(agentId, "agent_id"),
+            sdp: requireNonEmpty(sdp, "sdp"),
+          },
+          reqOpts(true),
+        ),
+      connectRTCSessionEvents: async (baseURL, token, sessionId, streamOpts = {}) =>
+        streamSSE(
+          fetchFn,
+          baseURL,
+          `/api/v1/plugin/rtc/sessions/${encodeURIComponent(requireNonEmpty(sessionId, "session_id"))}/events`,
+          token,
+          options,
+          streamOpts,
+        ),
+      postRTCSessionSignal: async (baseURL, token, sessionId, signal) => {
+        if (!signal || typeof signal !== "object") {
+          throw new Error("signal payload must be an object");
         }
-        if (typeof streamOpts.lastEventId === "string" && streamOpts.lastEventId.trim()) {
-          headers["Last-Event-ID"] = streamOpts.lastEventId.trim();
-        }
-        const init = {
-          method: "GET",
-          headers,
-          redirect: "error",
-        };
-        if (streamOpts.signal) {
-          init.signal = streamOpts.signal;
-        }
-        const resp = await fetchFn(`${origin}/api/v1/plugin/stream`, init);
-        if (!resp.ok) {
-          const text = typeof resp.text === "function" ? await resp.text() : "";
-          let parsed = null;
-          if (text) {
-            try {
-              parsed = JSON.parse(text);
-            } catch (_err) {
-              parsed = null;
-            }
-          }
-          const msg = (parsed && (parsed.message || parsed.error)) || `HTTP ${resp.status}`;
-          const err = new Error(msg);
-          err.status = resp.status;
-          err.code = parsed && parsed.code ? parsed.code : "";
-          throw err;
-        }
-        if (typeof streamOpts.onOpen === "function") {
-          streamOpts.onOpen();
-        }
-        if (!resp.body || typeof resp.body.getReader !== "function") {
-          return;
-        }
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder("utf-8");
-        let buffer = "";
-        let eventId = "";
-        let eventName = "message";
-        let dataLines = [];
-
-        const flushFrame = () => {
-          if (dataLines.length === 0 && !eventId && eventName === "message") return;
-          const rawData = dataLines.join("\n");
-          let parsedData = rawData;
-          if (rawData) {
-            try {
-              parsedData = JSON.parse(rawData);
-            } catch (_err) {
-              parsedData = rawData;
-            }
-          }
-          if (typeof streamOpts.onEvent === "function") {
-            streamOpts.onEvent({ id: eventId, event: eventName, data: parsedData });
-          }
-          eventId = "";
-          eventName = "message";
-          dataLines = [];
-        };
-
-        try {
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) {
-              if (buffer.length > 0) {
-                const tailLine = buffer.replace(/\r$/, "");
-                if (tailLine.startsWith("data:")) {
-                  dataLines.push(tailLine.slice(5).trimStart());
-                }
-              }
-              flushFrame();
-              break;
-            }
-            buffer += decoder.decode(value, { stream: true });
-            if (buffer.length > MAX_SSE_BUFFER_BYTES) {
-              throw new Error("SSE buffer overflow");
-            }
-            let nlIdx = buffer.indexOf("\n");
-            while (nlIdx !== -1) {
-              const line = buffer.slice(0, nlIdx).replace(/\r$/, "");
-              buffer = buffer.slice(nlIdx + 1);
-              if (line === "") {
-                flushFrame();
-              } else if (line.startsWith(":")) {
-                // SSE comment heartbeat; ignore.
-              } else if (line.startsWith("event:")) {
-                eventName = line.slice(6).trim() || "message";
-              } else if (line.startsWith("id:")) {
-                eventId = line.slice(3).trim();
-              } else if (line.startsWith("data:")) {
-                dataLines.push(line.slice(5).trimStart());
-              }
-              nlIdx = buffer.indexOf("\n");
-            }
-          }
-        } finally {
-          try {
-            reader.releaseLock();
-          } catch (_err) {
-            // Ignore reader release races.
-          }
-        }
+        return requestJSON(
+          fetchFn,
+          baseURL,
+          "POST",
+          `/api/v1/plugin/rtc/sessions/${encodeURIComponent(requireNonEmpty(sessionId, "session_id"))}/signal`,
+          token,
+          signal,
+          reqOpts(true),
+        );
       },
+      closeRTCSession: async (baseURL, token, sessionId) =>
+        requestJSON(
+          fetchFn,
+          baseURL,
+          "DELETE",
+          `/api/v1/plugin/rtc/sessions/${encodeURIComponent(requireNonEmpty(sessionId, "session_id"))}`,
+          token,
+          undefined,
+          reqOpts(true),
+        ),
+      connectPluginStream: async (baseURL, token, streamOpts = {}) =>
+        streamSSE(fetchFn, baseURL, "/api/v1/plugin/stream", token, options, streamOpts),
     };
   }
 

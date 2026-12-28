@@ -11,19 +11,26 @@ function stripComments(src) {
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
-test("service-worker never directly invokes fetch/XHR and content/shared/sidepanel scripts remain 100% network-free", () => {
-  const sw = stripComments(fs.readFileSync(path.join(extDir, "background/service-worker.js"), "utf8"));
-  assert.ok(!/\bfetch\s*\(/.test(sw), "service-worker must delegate opt-in console calls through console-client.js only");
-  assert.ok(!sw.includes("XMLHttpRequest"), "service-worker must not use XMLHttpRequest");
+test("service-worker and rtc-signaling-bridge never directly invoke fetch/XHR and content/shared/sidepanel/workbench scripts remain 100% network-free", () => {
+  for (const bgRel of ["background/service-worker.js", "background/rtc-signaling-bridge.js"]) {
+    const bgSrc = stripComments(fs.readFileSync(path.join(extDir, bgRel), "utf8"));
+    assert.ok(!/\bfetch\s*\(/.test(bgSrc), `${bgRel} must delegate opt-in console calls through console-client.js only`);
+    assert.ok(!bgSrc.includes("XMLHttpRequest"), `${bgRel} must not use XMLHttpRequest`);
+  }
 
   const networkFreeFiles = [
     "content/content.js",
     "content/page-bridge.js",
+    "content/gemini-mirror.js",
     "shared/i18n.js",
     "shared/tools.js",
     "shared/modes.js",
     "shared/matcher.js",
+    "shared/safe-markdown.js",
+    "shared/gemini-dom-adapter.js",
+    "shared/rtc-task-client.js",
     "sidepanel/panel.js",
+    "workbench/workbench.js",
   ];
   for (const rel of networkFreeFiles) {
     const src = stripComments(fs.readFileSync(path.join(extDir, rel), "utf8"));
@@ -38,25 +45,27 @@ test("service-worker never directly invokes fetch/XHR and content/shared/sidepan
   }
 });
 
-test("panel.html script references exist and data-i18n keys exist in shared/i18n.js", () => {
-  const panelPath = path.join(extDir, "sidepanel/panel.html");
-  const panelHTML = fs.readFileSync(panelPath, "utf8");
+test("panel.html and workbench.html script references exist and data-i18n keys exist in shared/i18n.js", () => {
   const i18nSrc = fs.readFileSync(path.join(extDir, "shared/i18n.js"), "utf8");
+  for (const relHtml of ["sidepanel/panel.html", "workbench/workbench.html"]) {
+    const htmlPath = path.join(extDir, relHtml);
+    const htmlText = fs.readFileSync(htmlPath, "utf8");
 
-  const scripts = [...panelHTML.matchAll(/<script\s+src="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(scripts.length > 0, "panel.html must load shared scripts");
-  for (const src of scripts) {
-    assert.ok(!src.startsWith("http"), `panel.html must not load remote script: ${src}`);
-    const resolved = path.resolve(path.dirname(panelPath), src);
-    assert.ok(fs.existsSync(resolved), `panel.html script missing: ${src}`);
-  }
+    const scripts = [...htmlText.matchAll(/<script\s+src="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(scripts.length > 0, `${relHtml} must load shared scripts`);
+    for (const src of scripts) {
+      assert.ok(!src.startsWith("http"), `${relHtml} must not load remote script: ${src}`);
+      const resolved = path.resolve(path.dirname(htmlPath), src);
+      assert.ok(fs.existsSync(resolved), `${relHtml} script missing: ${src}`);
+    }
 
-  const keys = [...panelHTML.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]);
-  assert.ok(keys.length > 0, "panel.html must declare data-i18n keys");
-  for (const key of new Set(keys)) {
-    assert.ok(
-      i18nSrc.includes(`${key}:`) || i18nSrc.includes(`"${key}":`),
-      `data-i18n key missing from shared/i18n.js: ${key}`,
-    );
+    const keys = [...htmlText.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(keys.length > 0, `${relHtml} must declare data-i18n keys`);
+    for (const key of new Set(keys)) {
+      assert.ok(
+        i18nSrc.includes(`${key}:`) || i18nSrc.includes(`"${key}":`),
+        `data-i18n key missing from shared/i18n.js (${relHtml}): ${key}`,
+      );
+    }
   }
 });

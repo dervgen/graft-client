@@ -66,6 +66,7 @@ export function App(): React.JSX.Element {
   const [pairing, setPairing] = useState<PairingSnapshot>({ state: "idle" });
   const [pendingApprovals, setPendingApprovals] = useState<PendingLocalApproval[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [rtcBusy, setRtcBusy] = useState(false);
 
   const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
@@ -444,6 +445,35 @@ export function App(): React.JSX.Element {
     }
   };
 
+  const handleRejectRTCViewers = async () => {
+    if (!window.graftDesktop?.rejectRTCViewers) return;
+    setRtcBusy(true);
+    setError("");
+    try {
+      const res = await window.graftDesktop.rejectRTCViewers({});
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_rtc_viewers: 0,
+              allow_remote_view: res.allow_remote_view,
+            }
+          : prev,
+      );
+      showNotice({
+        tone: "info",
+        text:
+          res.disconnected > 0
+            ? `Disconnected ${res.disconnected} active WebRTC viewer session(s).`
+            : "No active WebRTC viewer sessions were connected.",
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRtcBusy(false);
+    }
+  };
+
   const handleDecideApproval = async (approvalId: string, decision: "allow" | "deny") => {
     if (!window.graftDesktop.decideApproval) return;
     setApprovalBusy(true);
@@ -754,6 +784,10 @@ export function App(): React.JSX.Element {
               onChangeCfg={setCfg}
               onClearCfgError={clearCfgError}
               onSaveConfig={(next, msg) => void saveConfig(next, msg)}
+              onRejectRTCViewers={
+                window.graftDesktop?.rejectRTCViewers ? () => void handleRejectRTCViewers() : undefined
+              }
+              rtcBusy={rtcBusy}
               onChangeTheme={setTheme}
               onChangePalette={setPalette}
             />
