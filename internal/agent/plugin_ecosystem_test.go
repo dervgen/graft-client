@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/solum/core/netguard"
 	"github.com/dervgen/solum/core/redact"
 )
 
@@ -543,5 +545,57 @@ func TestStitchPresetHTTPAuthRedactionTierClampAndDependencyHealth(t *testing.T)
 	}
 	if snap := deps.Snapshot(); snap["plugin:stitch"].Status != "ok" {
 		t.Fatalf("expected plugin:stitch status=ok after recovery, got %+v", snap["plugin:stitch"])
+	}
+}
+
+func TestRFC0038PluginMeshNetguardAndNegativeGuards(t *testing.T) {
+	preset, ok, err := FindPluginPreset("castra")
+	if err != nil || !ok {
+		t.Fatalf("FindPluginPreset(castra): ok=%v err=%v", ok, err)
+	}
+	if !preset.AllowCGNATMesh {
+		t.Fatal("castra preset must enable allow_cgnat_mesh for RFC 6598 mesh control plane")
+	}
+	cfg := BuildPluginConfigFromPreset(preset)
+	if !cfg.AllowCGNATMesh {
+		t.Fatal("BuildPluginConfigFromPreset must preserve allow_cgnat_mesh")
+	}
+
+	meshIP := netip.MustParseAddr("100.64.0.5")
+	privateLAN := netip.MustParseAddr("10.0.0.5")
+	metaV4 := netip.MustParseAddr("169.254.169.254")
+	metaV6 := netip.MustParseAddr("fd00:ec2::254")
+
+	strictPol, err := buildPluginNetguardPolicy(false, nil)
+	if err != nil {
+		t.Fatalf("strict policy: %v", err)
+	}
+	if !netguard.IsDisallowedAddr(meshIP, strictPol) {
+		t.Fatal("strict policy must reject 100.64.0.5")
+	}
+
+	meshPol, err := buildPluginNetguardPolicy(true, nil)
+	if err != nil {
+		t.Fatalf("mesh policy: %v", err)
+	}
+	if netguard.IsDisallowedAddr(meshIP, meshPol) {
+		t.Fatal("allow_cgnat_mesh policy must permit RFC 6598 100.64.0.5")
+	}
+	if !netguard.IsDisallowedAddr(privateLAN, meshPol) {
+		t.Fatal("allow_cgnat_mesh must still reject unconfigured RFC 1918 10.0.0.5")
+	}
+	if !netguard.IsDisallowedAddr(metaV4, meshPol) || !netguard.IsDisallowedAddr(metaV6, meshPol) {
+		t.Fatal("NEG-46-01: allow_cgnat_mesh must NEVER exempt cloud metadata IPs")
+	}
+
+	for _, badCIDR := range []string{"169.254.0.0/16", "169.254.169.254/32", "0.0.0.0/8", "fe80::/10"} {
+		badCfg := PluginConfig{
+			Transport:    TransportStreamableHTTP,
+			URL:          "https://castra.internal.example/mcp",
+			AllowedCIDRs: []string{badCIDR},
+		}
+		if err := ValidatePluginConfig("castra", badCfg); err == nil {
+			t.Fatalf("NEG-46-01: expected ValidatePluginConfig to reject dangerous CIDR %q", badCIDR)
+		}
 	}
 }

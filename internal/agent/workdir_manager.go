@@ -975,3 +975,98 @@ func (m *WorkdirManager) ResolveWorkdirMounts(workdirID string) ([]WorkdirMountE
 	})
 	return entries, wd.TmpDir, nil
 }
+
+// ResolveWorktreeWorkspace resolves a managed worktree ID (wt_*) or workdir ID (wd_* + optional repo alias)
+// into a workspace.Workspace view after enforcing session ownership and expiration checks.
+func (m *WorkdirManager) ResolveWorktreeWorkspace(ctx context.Context, id, repoAlias string) (workspace.Workspace, bool, error) {
+	if m == nil {
+		return workspace.Workspace{}, false, nil
+	}
+	cleanID := strings.TrimSpace(id)
+	if !strings.HasPrefix(cleanID, "wt_") && !strings.HasPrefix(cleanID, "wd_") {
+		return workspace.Workspace{}, false, nil
+	}
+	cleanAlias := strings.TrimSpace(repoAlias)
+	caller := tools.SessionOwnerFromContext(ctx)
+
+	m.mu.RLock()
+	now := m.now().UTC()
+	var matchedWD ManagedWorkdir
+	var matchedWT *ManagedWorktree
+	var matchedRO *ManagedRoMount
+	found := false
+
+	if strings.HasPrefix(cleanID, "wt_") {
+		for _, wd := range m.workdirs {
+			if wd.IsExpired(now) {
+				continue
+			}
+			for _, wt := range wd.Worktrees {
+				if wt.ID == cleanID {
+					matchedWD = cloneManagedWorkdir(wd)
+					wtCopy := wt
+					matchedWT = &wtCopy
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+	} else if wd, ok := m.workdirs[cleanID]; ok && !wd.IsExpired(now) {
+		matchedWD = cloneManagedWorkdir(wd)
+		if cleanAlias != "" {
+			if wt, exists := matchedWD.Worktrees[cleanAlias]; exists {
+				wtCopy := wt
+				matchedWT = &wtCopy
+				found = true
+			} else if rm, exists := matchedWD.RoMounts[cleanAlias]; exists {
+				rmCopy := rm
+				matchedRO = &rmCopy
+				found = true
+			}
+		} else if len(matchedWD.Worktrees) == 1 {
+			for _, wt := range matchedWD.Worktrees {
+				wtCopy := wt
+				matchedWT = &wtCopy
+				found = true
+			}
+		}
+	}
+	m.mu.RUnlock()
+
+	if !found {
+		return workspace.Workspace{}, false, nil
+	}
+	if err := checkWorkdirOwner(matchedWD, caller); err != nil {
+		return workspace.Workspace{}, true, err
+	}
+	if matchedWT != nil {
+		return workspace.Workspace{
+			ID:        matchedWT.ID,
+			Repo:      matchedWT.Repo,
+			Branch:    matchedWT.Branch,
+			BaseSHA:   matchedWT.BaseSHA,
+			Root:      matchedWT.Root,
+			Mode:      matchedWD.Mode,
+			Kind:      workspace.KindSession,
+			Purpose:   matchedWD.Purpose,
+			ParentID:  matchedWT.SourceWorkspaceID,
+			CreatedAt: matchedWT.CreatedAt,
+			ExpiresAt: matchedWD.ExpiresAt,
+		}, true, nil
+	}
+	return workspace.Workspace{
+		ID:        matchedWD.ID + ":" + matchedRO.Alias,
+		Repo:      matchedRO.Repo,
+		BaseSHA:   matchedRO.PinnedHeadSHA,
+		Root:      matchedRO.Root,
+		Mode:      workspace.ModeRead,
+		Kind:      workspace.KindBaseline,
+		ReadOnly:  true,
+		Immutable: true,
+		Purpose:   matchedWD.Purpose,
+		ParentID:  matchedRO.SourceWorkspaceID,
+	}, true, nil
+}

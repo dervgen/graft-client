@@ -179,3 +179,34 @@ func TestLocalWorkspaceForkerReadWriteDepsAndGuards(t *testing.T) {
 		t.Fatalf("expected ErrGitHubUnavailable when fetch=true without fetcher, got %v", err)
 	}
 }
+
+func TestRFC0038ForkWorkspacePrefersEligibleBaselineCeiling(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcRepo := filepath.Join(tmpDir, "repo")
+	initFixtureGitRepo(t, srcRepo, "hi\n")
+
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	_ = reg.Register(workspace.Workspace{
+		ID: "ws_aaa_read", Repo: "example/dual", Branch: "main", Root: srcRepo,
+		Mode: workspace.ModeRead, Kind: workspace.KindBaseline, ReadOnly: true, Immutable: true, SyncedAt: now,
+	})
+	_ = reg.Register(workspace.Workspace{
+		ID: "ws_zzz_exec", Repo: "example/dual", Branch: "main", Root: srcRepo,
+		Mode: workspace.ModeExec, Kind: workspace.KindBaseline, ReadOnly: true, Immutable: true, SyncedAt: now.Add(-time.Minute),
+	})
+
+	forker := newLocalWorkspaceForker(filepath.Join(tmpDir, "data"), reg)
+	forked, err := forker.ForkWorkspace(context.Background(), tools.ForkRequest{
+		Repo:          "example/dual",
+		Mode:          workspace.ModeExec,
+		CallerMaxMode: workspace.ModeExec,
+		Purpose:       "prefer-exec-baseline",
+	})
+	if err != nil {
+		t.Fatalf("ForkWorkspace by repo should pick exec baseline instead of read baseline: %v", err)
+	}
+	if forked.ParentID != "ws_zzz_exec" || forked.Mode != workspace.ModeExec {
+		t.Fatalf("expected parent ws_zzz_exec with mode=exec, got parent=%s mode=%s", forked.ParentID, forked.Mode)
+	}
+}

@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,5 +276,126 @@ func TestWorkdirManagerSessionOwnerIsolationAndLegacyFallback(t *testing.T) {
 	// Host-local caller (empty context owner) can force delete cleanly.
 	if _, err := reloaded.DeleteWorkdir(ctx, wd.ID, true, true, nil); err != nil {
 		t.Fatalf("host-local DeleteWorkdir unexpected err: %v", err)
+	}
+}
+
+func TestRFC0038WorktreeUnifiedAddressingAndOwnershipGuard(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcRepo, _ := initTestGitRepo(t)
+
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{
+		ID:        "ws_base_exec",
+		Repo:      "example/demo",
+		Branch:    "main",
+		Root:      srcRepo,
+		Mode:      workspace.ModeExec,
+		Kind:      workspace.KindBaseline,
+		ReadOnly:  true,
+		Immutable: true,
+	}); err != nil {
+		t.Fatalf("Upsert baseline: %v", err)
+	}
+
+	layout, err := EnsureSandboxLayout(filepath.Join(tmpDir, "data"))
+	if err != nil {
+		t.Fatalf("EnsureSandboxLayout: %v", err)
+	}
+	makeSnapshotsWritableOnCleanup(t, layout)
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatalf("NewHeadSnapshotStore: %v", err)
+	}
+	wdMgr, err := NewWorkdirManager(layout, snaps, StorageCapabilities{DefaultBackend: StorageBackendGitWorktree})
+	if err != nil {
+		t.Fatalf("NewWorkdirManager: %v", err)
+	}
+
+	bridge := &workdirToolsAdapter{mgr: wdMgr, reg: reg}
+	execer, err := tools.NewExecutor(tools.ExecutorConfig{
+		Registry: reg,
+		Workdirs: bridge,
+		MaxMode:  workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer execer.Close()
+
+	ownerA := tools.WithSessionOwner(context.Background(), tools.SessionOwner{SessionID: "sess_owner_a"})
+	ownerB := tools.WithSessionOwner(context.Background(), tools.SessionOwner{SessionID: "sess_owner_b"})
+
+	createRes := execer.Execute(ownerA, "create_workdir", map[string]any{
+		"purpose": "rfc0038-wt-addressing",
+		"mode":    "exec",
+		"worktrees": []any{
+			map[string]any{
+				"source_workspace_id": "ws_base_exec",
+				"alias":               "demo",
+				"branch":              "feat/wt-test",
+			},
+		},
+	}, workspace.ModeExec)
+	if createRes.IsError {
+		t.Fatalf("create_workdir failed: %s", createRes.Text)
+	}
+	var wdOut struct {
+		WorkdirID string `json:"workdir_id"`
+		Workdir   struct {
+			Worktrees map[string]struct {
+				ID string `json:"id"`
+			} `json:"worktrees"`
+		} `json:"workdir"`
+	}
+	if err := json.Unmarshal([]byte(createRes.Text), &wdOut); err != nil {
+		t.Fatalf("decode create_workdir: %v", err)
+	}
+	wtID := wdOut.Workdir.Worktrees["demo"].ID
+	if !strings.HasPrefix(wtID, "wt_") {
+		t.Fatalf("expected wt_* id, got %q", wtID)
+	}
+
+	readRes := execer.Execute(ownerA, "read_file", map[string]any{
+		"workspace_id": wtID,
+		"path":         "hello.txt",
+	}, workspace.ModeExec)
+	if readRes.IsError || !strings.Contains(readRes.Text, "v1") {
+		t.Fatalf("read_file on wt_* failed: %+v", readRes)
+	}
+
+	gitRes := execer.Execute(ownerA, "git_inspect", map[string]any{
+		"workspace_id": wtID,
+		"action":       "status",
+	}, workspace.ModeExec)
+	if gitRes.IsError || !strings.Contains(gitRes.Text, "feat/wt-test") {
+		t.Fatalf("git_inspect on wt_* failed: %+v", gitRes)
+	}
+
+	editRes := execer.Execute(ownerA, "edit_file", map[string]any{
+		"workspace_id": wtID,
+		"path":         "hello.txt",
+		"edits": []any{
+			map[string]any{"old_text": "v1", "new_text": "updated via wt_id"},
+		},
+	}, workspace.ModeExec)
+	if editRes.IsError {
+		t.Fatalf("edit_file on wt_* failed: %s", editRes.Text)
+	}
+
+	readByWD := execer.Execute(ownerA, "read_file", map[string]any{
+		"workspace_id": wdOut.WorkdirID,
+		"repo":         "demo",
+		"path":         "hello.txt",
+	}, workspace.ModeExec)
+	if readByWD.IsError || !strings.Contains(readByWD.Text, "updated via wt_id") {
+		t.Fatalf("read_file on wd_*+repo failed: %+v", readByWD)
+	}
+
+	denyRes := execer.Execute(ownerB, "read_file", map[string]any{
+		"workspace_id": wtID,
+		"path":         "hello.txt",
+	}, workspace.ModeExec)
+	if !denyRes.IsError {
+		t.Fatalf("NEG-46-06: expected cross-session read_file on wt_* to fail closed, got %+v", denyRes)
 	}
 }

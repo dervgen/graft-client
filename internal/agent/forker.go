@@ -125,6 +125,17 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		return workspace.Workspace{}, fmt.Errorf("%w: at most %d ro_deps allowed", tools.ErrForkInvalid, maxForkRoDeps)
 	}
 
+	targetMode := req.Mode
+	if targetMode == "" {
+		targetMode = workspace.ModeRead
+	}
+	if !targetMode.Valid() {
+		return workspace.Workspace{}, fmt.Errorf("%w: invalid mode %q", tools.ErrForkInvalid, targetMode)
+	}
+	if req.CallerMaxMode != "" && !req.CallerMaxMode.Allows(targetMode) {
+		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds caller ceiling %q", tools.ErrForkModeDenied, targetMode, req.CallerMaxMode)
+	}
+
 	var src workspace.Workspace
 	var err error
 	if srcID != "" {
@@ -137,16 +148,29 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	} else {
 		baselines, _ := f.registry.ListBaselines()
-		found := false
+		var fallback workspace.Workspace
+		hasFallback := false
+		foundEligible := false
 		for _, ws := range baselines {
-			if strings.EqualFold(ws.Repo, repo) {
-				src = ws
-				found = true
-				break
+			if !strings.EqualFold(ws.Repo, repo) {
+				continue
+			}
+			if !hasFallback {
+				fallback = ws
+				hasFallback = true
+			}
+			if ws.Mode.Allows(targetMode) {
+				if !foundEligible || ws.SyncedAt.After(src.SyncedAt) {
+					src = ws
+					foundEligible = true
+				}
 			}
 		}
-		if !found {
-			return workspace.Workspace{}, fmt.Errorf("%w: no baseline registered for repo %q", tools.ErrForkMirrorNotFound, repo)
+		if !foundEligible {
+			if !hasFallback {
+				return workspace.Workspace{}, fmt.Errorf("%w: no baseline registered for repo %q", tools.ErrForkMirrorNotFound, repo)
+			}
+			src = fallback
 		}
 	}
 
@@ -161,16 +185,6 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		src = updated
 	}
 
-	targetMode := req.Mode
-	if targetMode == "" {
-		targetMode = workspace.ModeRead
-	}
-	if !targetMode.Valid() {
-		return workspace.Workspace{}, fmt.Errorf("%w: invalid mode %q", tools.ErrForkInvalid, targetMode)
-	}
-	if req.CallerMaxMode != "" && !req.CallerMaxMode.Allows(targetMode) {
-		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds caller ceiling %q", tools.ErrForkModeDenied, targetMode, req.CallerMaxMode)
-	}
 	if !src.Mode.Allows(targetMode) {
 		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds source workspace mode %q", tools.ErrForkModeDenied, targetMode, src.Mode)
 	}
