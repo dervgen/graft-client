@@ -95,7 +95,7 @@ func BuiltinCommandProfiles() []CommandProfile {
 			ID:           "node-ts",
 			Description:  "JavaScript/TypeScript runtimes, package managers, bundlers, linters, and test runners.",
 			Categories:   []CommandCategory{CategoryBuild, CategoryTest, CategoryCheck, CategoryDeps},
-			Commands:     []string{"node", "npm", "pnpm", "yarn", "bun", "deno", "tsc", "eslint", "prettier", "biome", "oxlint", "vitest", "jest", "mocha", "turbo", "nx", "vite", "esbuild"},
+			Commands:     []string{"node", "npm", "pnpm", "yarn", "corepack", "bun", "deno", "tsc", "eslint", "prettier", "biome", "oxlint", "vitest", "jest", "mocha", "turbo", "nx", "vite", "esbuild"},
 			NetworkClass: "offline",
 		},
 		{

@@ -526,6 +526,7 @@ func (m *Manager) CachePaths() map[string]string {
 		"cpp_llvm_tmp":     filepath.Join(c, "cpp", "llvm-tmp"),
 		"npm_cache":        filepath.Join(c, "npm", "cache"),
 		"npm_pnpm_store":   filepath.Join(c, "npm", "pnpm-store"),
+		"npm_corepack":     filepath.Join(c, "npm", "corepack"),
 		"python_uv":        filepath.Join(c, "python", "uv"),
 		"python_pip":       filepath.Join(c, "python", "pip"),
 	}
@@ -557,6 +558,35 @@ func (m *Manager) EnsureLayout() error {
 // HostPrewarmCacheKeys returns CachePaths keys used exclusively on the host (not read-only bound into bwrap).
 func HostPrewarmCacheKeys() []string {
 	return []string{"go_gocache", "npm_cache", "bazel_outputs", "cpp_llvm_tmp"}
+}
+
+// CorepackCacheDir returns the host Corepack cache directory to expose read-only as COREPACK_HOME
+// inside offline sandboxes. Prefers a populated managed cache under DataDir/cache/npm/corepack,
+// then falls back to host COREPACK_HOME / XDG_CACHE_HOME/node/corepack / ~/.cache/node/corepack.
+func (m *Manager) CorepackCacheDir() string {
+	if m == nil {
+		return ""
+	}
+	managed := filepath.Join(m.CacheDir(), "npm", "corepack")
+	if entries, err := os.ReadDir(managed); err == nil && len(entries) > 0 {
+		return managed
+	}
+	var candidates []string
+	if envHome := strings.TrimSpace(os.Getenv("COREPACK_HOME")); envHome != "" {
+		candidates = append(candidates, filepath.Clean(envHome))
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); xdg != "" {
+		candidates = append(candidates, filepath.Join(filepath.Clean(xdg), "node", "corepack"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		candidates = append(candidates, filepath.Join(filepath.Clean(home), ".cache", "node", "corepack"))
+	}
+	for _, dir := range candidates {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
+	}
+	return managed
 }
 
 // SandboxCacheMounts returns the read-only cache mounts and sandbox env vars for bwrap.
@@ -601,6 +631,12 @@ func (m *Manager) SandboxCacheMounts() []SandboxCacheSpec {
 			HostDir:   paths["npm_pnpm_store"],
 			MountPath: SandboxMountCacheRoot + "/npm/pnpm-store",
 			EnvVar:    "npm_config_store_dir",
+		},
+		{
+			Category:  "npm",
+			HostDir:   m.CorepackCacheDir(),
+			MountPath: SandboxMountCacheRoot + "/npm/corepack",
+			EnvVar:    "COREPACK_HOME",
 		},
 		{
 			Category:  "python",

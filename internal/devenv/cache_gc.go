@@ -144,6 +144,7 @@ func (m *Manager) cacheSubdirs() []cacheSubdirSpec {
 		{category: "python", path: p["python_uv"], tier: 2},
 		// Tier 3: high-value offline dependency stores
 		{category: "npm", path: p["npm_pnpm_store"], tier: 3},
+		{category: "npm", path: p["npm_corepack"], tier: 3},
 		{category: "bazel", path: p["bazel_distdir"], tier: 3},
 		{category: "bazel", path: p["bazel_bazelisk"], tier: 3},
 	}
