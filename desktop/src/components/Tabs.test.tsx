@@ -38,7 +38,7 @@ const baseConfig: AgentConfig = {
   ],
   resources: {
     max_memory_mb: 2048,
-    tmpfs_mb: 512,
+    tmpfs_mb: 10240,
     max_disk_gb: 20,
     command_timeout_seconds: 120,
   },

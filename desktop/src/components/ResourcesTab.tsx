@@ -150,7 +150,7 @@ export function ResourcesTab({
               {cfgErrors.tmpfs_mb ? (
                 <p id="err-tmpfs" className="field-error">{cfgErrors.tmpfs_mb}</p>
               ) : (
-                <p id="hint-tmpfs" className="field-hint">Set 0 for auto sizing (max 65,536 MB).</p>
+                <p id="hint-tmpfs" className="field-hint">Set 0 for auto sizing (default 10,240 MB; max 65,536 MB).</p>
               )}
             </div>
 

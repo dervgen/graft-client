@@ -21,7 +21,7 @@ Example `agent.json` snippet:
 {
   "resources": {
     "max_memory_mb": 4096,
-    "tmpfs_mb": 1024,
+    "tmpfs_mb": 10240,
     "max_disk_gb": 30,
     "command_timeout_seconds": 180,
     "max_workspaces": 128,
