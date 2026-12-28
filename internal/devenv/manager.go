@@ -582,7 +582,7 @@ func (m *Manager) CorepackCacheDir() string {
 		candidates = append(candidates, filepath.Join(filepath.Clean(home), ".cache", "node", "corepack"))
 	}
 	for _, dir := range candidates {
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() { //nolint:gosec // G703: stat-only probe of operator-configured host Corepack cache directory
 			return dir
 		}
 	}
