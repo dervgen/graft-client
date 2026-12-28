@@ -1,6 +1,6 @@
 # graft-web-plugin
 
-Zero-build **Manifest V3** Chrome Side Panel extension (`v0.2.0`, `minimum_chrome_version: 114`) for `graft` MCP confirmation dialogs in **Gemini Web Chat Mode** (`https://gemini.google.com/*`), with 4-tier permission modes, full **74 active static tools** (`54` agent + `7` control-plane + `13` remote config) plus dynamic `ext_*` plugin governance, draft `/app` and Gem `/gem/*` routing, controlled background tab keepalive, tab group & Memory Saver protection, optional Port-scoped Console Bridge (`gplg1_*`), and a bilingual (`zh-CN` / `en`) approval timeline with diagnostics.
+Zero-build **Manifest V3** Chrome Side Panel & **Antigravity 3-Pane Workbench** extension (`v0.3.0`, `minimum_chrome_version: 114`) for `graft` MCP confirmation dialogs in **Gemini Web Chat Mode** (`https://gemini.google.com/*`), with 4-tier permission modes, full **74 active static tools** (`54` agent + `7` control-plane + `13` remote config) plus dynamic `ext_*` plugin governance, draft `/app` and Gem `/gem/*` routing, controlled background tab keepalive, tab group & Memory Saver protection, optional Port-scoped Console Bridge (`gplg1_*`), direct E2E-encrypted P2P WebRTC agent task/file inspection (`graft-tasks-v1`), Markdown/code Split Reader, and a bilingual (`zh-CN` / `en`) approval timeline with diagnostics.
 
 > Note: Architecture details live in [`docs/web-plugin-architecture.md`](../../docs/web-plugin-architecture.md). Server-side specs (`RFC-0036` / `RFC-0010`) and deployment guides live in the private `graft-server` repository.
 
@@ -36,6 +36,14 @@ Zero-build **Manifest V3** Chrome Side Panel extension (`v0.2.0`, `minimum_chrom
 3. **Console (Opt-In)**: Offline by default; optionally pair with `graft-console` via Device Code (`gplg1_*`) to sync online agent `sandbox_tier` & dynamic `ext_*` tiers, view active calls with emergency **Kill**, and approve/deny pending out-of-band `apr_*` tickets inline.
 4. **History**: View counters, filter up to 200 records by conversation, action, and tier, plus "Rescan Now", "Copy Diagnostics", and "Clear Log".
 5. **Settings**: Switch UI language (`auto` / `zh-CN` / `en`), configure background tab keepalive, auto-grouping, Memory Saver discard protection, sanitized policy JSON export/import, and reset defaults.
+
+## Antigravity 3-Pane Workbench (`workbench/workbench.html`, `v0.3.0`)
+
+Click **Workbench** in the Side Panel top header to open an independent extension tab (`chrome-extension://<id>/workbench/workbench.html`) modeled after an Antigravity workspace:
+
+- **Left Pane**: Open `gemini.google.com` conversation tabs (click to mirror or focus) and paired online `graft-agent` nodes.
+- **Center Pane**: Read-only Gemini conversation stream rendered via zero-`innerHTML` `shared/safe-markdown.js`, a collapsible **Markdown & Source Split Reader** (`Rendered / Source / Split`) for reading generated `.md` specs and code blocks side-by-side, and a user-initiated prompt draft/send composer. Degrades gracefully with a non-fatal banner if Gemini Web changes its page layout (`shared/gemini-dom-adapter.js`).
+- **Right Pane**: Extracted conversation/agent `.md` & file index plus **Live Agent Inspector (P2P WebRTC)** over `graft-tasks-v1` (via `/api/v1/plugin/rtc/*` blind signaling — zero task records or file contents ever stored on `graft-console`). When an agent disables remote viewing (`403 remote_view_disabled` or mid-stream `graft-agent rtc reject`), Workbench displays a non-blocking top-right Floating Toast (`aria-live="polite"`) and latches `rejectedLatch` (zero auto-reconnect loops) while keeping the left and center chat panes fully usable.
 
 ## Installation & Migration
 

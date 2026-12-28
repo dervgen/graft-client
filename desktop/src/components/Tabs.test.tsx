@@ -17,6 +17,7 @@ import {
 } from "./DaemonControls";
 import { DirectoriesTab } from "./DirectoriesTab";
 import { GitTab } from "./GitTab";
+import { OverviewTab } from "./OverviewTab";
 import { normalizeConfigSnapshot } from "../types";
 import { ResourcesTab } from "./ResourcesTab";
 
@@ -485,5 +486,75 @@ describe("Wave 3C DaemonControls", () => {
     expect(onRestartWorker).toHaveBeenCalledWith("core");
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders OverviewTab WebRTC remote task viewing toggle and Disconnect Viewers action", () => {
+    const onSaveConfig = vi.fn();
+    const onChangeCfg = vi.fn();
+    const onRejectRTCViewers = vi.fn();
+    render(
+      <OverviewTab
+        status={{
+          version: "1.15.0",
+          os: "linux",
+          arch: "amd64",
+          agent_id: "agt_1",
+          agent_name: "dev-box",
+          console_url: "https://console.example.com",
+          paired: true,
+          sandbox_tier: "linux_bwrap",
+          run_command_risk_tier: "A",
+          config_path: "/tmp/agent.json",
+          git_accounts_count: 1,
+          active_rtc_viewers: 2,
+          allow_remote_view: true,
+        }}
+        cfg={baseConfig}
+        cfgErrors={{}}
+        pairing={{ state: "idle" }}
+        incidents={[]}
+        incidentsLoading={false}
+        incidentsError=""
+        daemonBusy={false}
+        restartingWorker={false}
+        authBusy={false}
+        refreshing={false}
+        saving={false}
+        copiedKey=""
+        theme="system"
+        palette="indigo"
+        systemDark={false}
+        onRefresh={vi.fn()}
+        onRefreshIncidents={vi.fn()}
+        onToggleDaemonPause={vi.fn()}
+        onReloadDaemon={vi.fn()}
+        onRestartWorker={vi.fn()}
+        onCopy={vi.fn()}
+        onNavigateTab={vi.fn()}
+        onStartPair={vi.fn()}
+        onPairAuthKey={vi.fn()}
+        onCancelPair={vi.fn()}
+        onOpenBrowser={vi.fn()}
+        onConnectTunnel={vi.fn()}
+        onDisconnectTunnel={vi.fn()}
+        onRotateToken={vi.fn()}
+        onLogout={vi.fn()}
+        onChangeCfg={onChangeCfg}
+        onClearCfgError={vi.fn()}
+        onSaveConfig={onSaveConfig}
+        onRejectRTCViewers={onRejectRTCViewers}
+        onChangeTheme={vi.fn()}
+        onChangePalette={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("WebRTC Remote Task Viewing")).toBeInTheDocument();
+    expect(screen.getByText("2 active viewer(s)")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect Viewers" }));
+    expect(onRejectRTCViewers).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByLabelText("Allow direct P2P WebRTC remote task viewing"));
+    expect(onSaveConfig).toHaveBeenCalledWith(
+      { ...baseConfig, allow_remote_view: false },
+      "WebRTC remote task viewing disabled locally; active viewers disconnected.",
+    );
   });
 });

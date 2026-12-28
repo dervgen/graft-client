@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "default_locale": "en",
   "description": "__MSG_extDescription__",
   "minimum_chrome_version": "114",
@@ -45,7 +45,9 @@
         "shared/tools.js",
         "shared/modes.js",
         "shared/matcher.js",
-        "content/content.js"
+        "shared/gemini-dom-adapter.js",
+        "content/content.js",
+        "content/gemini-mirror.js"
       ],
       "run_at": "document_idle"
     }

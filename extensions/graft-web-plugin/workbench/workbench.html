@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <title data-i18n="wbTitle">graft · Antigravity Workbench</title>
+  <link rel="stylesheet" href="../sidepanel/tokens.generated.css">
+  <link rel="stylesheet" href="workbench.css">
+</head>
+<body>
+  <header class="wb-topbar">
+    <div class="wb-brand-group">
+      <span class="wb-brand-mark">graft</span>
+      <span class="wb-title-text" data-i18n="wbTitle">graft · Antigravity Workbench</span>
+      <span class="wb-e2e-pill" data-i18n="wbPrivacyBadge">E2E Encrypted · Zero Server Copy</span>
+    </div>
+    <div class="wb-topbar-actions">
+      <div id="wb-mode-bar" class="wb-mode-bar" role="group" aria-label="Conversation mode"></div>
+      <button id="wb-btn-sync" type="button" class="wb-btn" data-i18n="wbSyncBtn">Sync Chat</button>
+      <button id="wb-btn-focus-tab" type="button" class="wb-btn" data-i18n="wbFocusGeminiBtn">Focus Gemini Tab</button>
+      <button id="wb-btn-lang" type="button" class="wb-btn">中文</button>
+    </div>
+  </header>
+
+  <div id="wb-toast-region" class="wb-toast-region" role="status" aria-live="polite"></div>
+
+  <div class="wb-shell">
+    <aside id="wb-left-pane" class="wb-pane wb-pane-left" aria-label="Navigation">
+      <section class="wb-section">
+        <div class="wb-section-head">
+          <h2 data-i18n="wbConvsHeading">Gemini Conversations</h2>
+          <span id="wb-convs-count" class="wb-count-pill">0</span>
+        </div>
+        <ul id="wb-conv-list" class="wb-list"></ul>
+      </section>
+
+      <section class="wb-section">
+        <div class="wb-section-head">
+          <h2 data-i18n="wbAgentsHeading">Online Agents (WebRTC)</h2>
+          <span id="wb-agents-count" class="wb-count-pill">0</span>
+        </div>
+        <ul id="wb-agent-list" class="wb-list"></ul>
+      </section>
+    </aside>
+
+    <main id="wb-center-pane" class="wb-pane wb-pane-center" aria-label="Conversation and Reader">
+      <div id="wb-dom-degraded-banner" class="wb-degraded-banner" hidden data-i18n="wbDomDegraded">
+        Gemini page structure changed; chat mirror degraded safely (auto-approval and agent inspector remain active).
+      </div>
+
+      <div id="wb-center-split" class="wb-center-split">
+        <section id="wb-chat-stream" class="wb-chat-stream" aria-label="Conversation stream"></section>
+
+        <section id="wb-reader-drawer" class="wb-reader-drawer" aria-label="Markdown and source reader" hidden>
+          <header class="wb-reader-head">
+            <div class="wb-reader-title-wrap">
+              <strong id="wb-reader-title" class="wb-mono">README.md</strong>
+              <span id="wb-reader-lang" class="wb-badge">markdown</span>
+            </div>
+            <div class="wb-reader-controls">
+              <button type="button" class="wb-btn-xs wb-view-btn active" id="wb-reader-mode-rendered" data-view="rendered" data-i18n="wbReaderViewRendered">Rendered</button>
+              <button type="button" class="wb-btn-xs wb-view-btn" id="wb-reader-mode-source" data-view="source" data-i18n="wbReaderViewSource">Source</button>
+              <button type="button" class="wb-btn-xs wb-view-btn" id="wb-reader-mode-split" data-view="split" data-i18n="wbReaderViewSplit">Split</button>
+              <button type="button" class="wb-btn-xs" id="wb-reader-close" data-i18n="wbReaderCloseBtn">Close</button>
+            </div>
+          </header>
+          <div id="wb-reader-body" class="wb-reader-body">
+            <div id="wb-reader-rendered" class="wb-reader-col"></div>
+            <pre id="wb-reader-source" class="wb-reader-col wb-reader-pre" hidden></pre>
+          </div>
+        </section>
+      </div>
+
+      <form id="wb-prompt-form" class="wb-composer">
+        <textarea id="wb-prompt-input" class="wb-composer-input" rows="2" placeholder="Draft or send a prompt to the linked Gemini tab…"></textarea>
+        <div class="wb-composer-actions">
+          <span id="wb-feedback" class="wb-feedback" role="status" aria-live="polite"></span>
+          <div class="wb-composer-btns">
+            <button id="wb-btn-draft" type="button" class="wb-btn" data-i18n="wbDraftBtn">Fill Draft</button>
+            <button id="wb-btn-send" type="submit" class="wb-btn wb-btn-primary" data-i18n="wbSendBtn">Send</button>
+          </div>
+        </div>
+      </form>
+    </main>
+
+    <aside id="wb-right-pane" class="wb-pane wb-pane-right" aria-label="Tasks, Files, and Agent Inspector">
+      <section class="wb-section">
+        <div class="wb-section-head">
+          <h2 data-i18n="wbArtifactsHeading">Artifacts &amp; Files</h2>
+          <span id="wb-artifacts-count" class="wb-count-pill">0</span>
+        </div>
+        <ul id="wb-artifacts-list" class="wb-list wb-list-compact"></ul>
+      </section>
+
+      <section class="wb-section wb-inspector-section">
+        <div class="wb-section-head">
+          <h2 data-i18n="wbInspectorHeading">Live Agent Inspector (P2P WebRTC)</h2>
+          <span id="wb-rtc-badge" class="wb-badge" data-i18n="wbRtcStateDisconnected">Disconnected</span>
+        </div>
+
+        <div id="wb-rtc-toolbar" class="wb-rtc-toolbar">
+          <span id="wb-rtc-agent-label" class="wb-mono wb-muted">-</span>
+          <div class="wb-rtc-btns">
+            <button id="wb-btn-rtc-retry" type="button" class="wb-btn-xs wb-btn-primary" hidden data-i18n="wbRtcRetryBtn">Retry P2P</button>
+            <button id="wb-btn-rtc-disconnect" type="button" class="wb-btn-xs wb-btn-danger" hidden data-i18n="wbRtcDisconnectBtn">Disconnect</button>
+          </div>
+        </div>
+
+        <div id="wb-rtc-resources" class="wb-res-grid" hidden></div>
+
+        <nav class="wb-subtabs" role="tablist" aria-label="Agent records">
+          <button type="button" class="wb-subtab active" data-subtab="sessions" data-i18n="wbSubTabSessions">Tasks</button>
+          <button type="button" class="wb-subtab" data-subtab="operations" data-i18n="wbSubTabOps">Ops</button>
+          <button type="button" class="wb-subtab" data-subtab="commands" data-i18n="wbSubTabCmds">Cmds</button>
+          <button type="button" class="wb-subtab" data-subtab="files" data-i18n="wbSubTabFiles">Files</button>
+          <button type="button" class="wb-subtab" data-subtab="prs" data-i18n="wbSubTabPrs">PRs</button>
+          <button type="button" class="wb-subtab" data-subtab="logs" data-i18n="wbSubTabLogs">Logs</button>
+        </nav>
+
+        <div id="wb-rtc-records" class="wb-rtc-records"></div>
+      </section>
+    </aside>
+  </div>
+
+  <script src="../shared/i18n.js"></script>
+  <script src="../shared/tools.js"></script>
+  <script src="../shared/modes.js"></script>
+  <script src="../shared/safe-markdown.js"></script>
+  <script src="../shared/rtc-task-client.js"></script>
+  <script src="workbench.js"></script>
+</body>
+</html>

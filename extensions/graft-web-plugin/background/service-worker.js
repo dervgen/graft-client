@@ -1,4 +1,10 @@
-importScripts("../shared/i18n.js", "../shared/tools.js", "../shared/modes.js", "./console-client.js");
+importScripts(
+  "../shared/i18n.js",
+  "../shared/tools.js",
+  "../shared/modes.js",
+  "./console-client.js",
+  "./rtc-signaling-bridge.js",
+);
 
 const {
   STORAGE_KEYS,
@@ -23,12 +29,16 @@ const KEEPALIVE_ALARM = "web-antigravity-keepalive";
 const AUTO_GROUPED_SESSION_KEY = "autoGroupedTabs";
 const DRAFT_TAB_MODES_SESSION_KEY = "draftTabModes";
 const CONSOLE_PORT_NAME = "graft-sidepanel-console";
+const WORKBENCH_MIRROR_PORT_NAME = "graft-workbench-mirror";
+const WORKBENCH_RTC_PORT_NAME =
+  (self.GraftRTCSignalingBridge && self.GraftRTCSignalingBridge.WORKBENCH_RTC_PORT_NAME) ||
+  "graft-workbench-rtc";
 const VALID_STAT_FIELDS = new Set(["approved", "skipped", "dryRunHits"]);
 const VALID_LOG_ACTIONS = new Set(["approve", "skip", "dry_run"]);
 const VALID_DIAG_ACTIONS = new Set(["approve", "skip", "dry_run", "ignore"]);
 const VALID_BUTTON_KINDS = new Set(["always", "single"]);
 const VALID_RISK_TIERS = new Set(["A", "B", "C", "unknown"]);
-const CONTENT_SCRIPT_ALLOWED_TYPES = new Set(["RECORD_OUTCOME", "SYNC_TAB_META"]);
+const CONTENT_SCRIPT_ALLOWED_TYPES = new Set(["RECORD_OUTCOME", "SYNC_TAB_META", "WORKBENCH_MIRROR_UPDATE"]);
 const GEMINI_URL_PATTERNS = ["https://gemini.google.com/*"];
 let storageQueue = Promise.resolve();
 let protectionQueue = Promise.resolve();
@@ -37,6 +47,7 @@ let autoGroupedLoaded = false;
 let draftTabModesMemory = {};
 let draftTabModesLoaded = false;
 const activeConsolePorts = new Set();
+const activeWorkbenchPorts = new Set();
 let consoleStreamAbort = null;
 let consoleStreamActive = false;
 let consoleStreamReconnectTimer = null;
@@ -980,6 +991,9 @@ async function consolePairPoll(message) {
 async function consoleDisconnect() {
   consoleAuthEpoch += 1;
   stopConsoleStream();
+  if (rtcSignalingBridge) {
+    await rtcSignalingBridge.closeAllSessions();
+  }
   let prevAuth = null;
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get(STORAGE_KEYS.consoleAuth);
@@ -1042,6 +1056,109 @@ async function consoleDecideApproval(message) {
   return { ok: true };
 }
 
+const rtcSignalingBridge =
+  self.GraftRTCSignalingBridge && typeof self.GraftRTCSignalingBridge.createRTCSignalingBridge === "function"
+    ? self.GraftRTCSignalingBridge.createRTCSignalingBridge({
+        getConsoleClient,
+        loadConsoleAuth,
+      })
+    : null;
+
+function broadcastWorkbenchMirror(payload) {
+  for (const port of [...activeWorkbenchPorts]) {
+    try {
+      port.postMessage(payload);
+    } catch (_err) {
+      activeWorkbenchPorts.delete(port);
+    }
+  }
+}
+
+function isSupportedGeminiTabUrl(rawUrl) {
+  return typeof rawUrl === "string" && rawUrl.startsWith("https://gemini.google.com/");
+}
+
+async function listGeminiTabsForWorkbench() {
+  if (!chrome.tabs || typeof chrome.tabs.query !== "function") {
+    return { ok: true, tabs: [] };
+  }
+  const allTabs = await chrome.tabs.query({ url: GEMINI_URL_PATTERNS });
+  const drafts = await loadDraftTabModes();
+  const out = [];
+  for (const tab of allTabs || []) {
+    if (!tab || typeof tab.id !== "number" || !isSupportedGeminiTabUrl(tab.url)) continue;
+    const ctx = extractGeminiTabContext(tab.url);
+    out.push({
+      tabId: tab.id,
+      windowId: tab.windowId,
+      active: Boolean(tab.active),
+      url: (ctx && ctx.url) || tab.url,
+      title: sanitizeConversationTitle(tab.title || ""),
+      cid: (ctx && ctx.cid) || "",
+      isDraft: Boolean(ctx && ctx.isDraft),
+      gemId: (ctx && ctx.gemId) || "",
+      kind: (ctx && ctx.kind) || "chat",
+      draftMode: drafts[String(tab.id)] || "inherit",
+    });
+  }
+  return { ok: true, tabs: out };
+}
+
+async function openWorkbenchTab(message) {
+  if (!chrome.tabs || typeof chrome.tabs.create !== "function") {
+    return { ok: false, error: "tabs_unavailable" };
+  }
+  const rawCid = typeof message.cid === "string" && isValidConversationId(message.cid) ? message.cid : "";
+  const basePath = `chrome-extension://${chrome.runtime.id}/workbench/workbench.html`;
+  const targetUrl = rawCid ? `${basePath}?cid=${encodeURIComponent(rawCid)}` : basePath;
+  const allTabs = await chrome.tabs.query({});
+  const existing = (allTabs || []).find(
+    (t) => t && typeof t.id === "number" && typeof t.url === "string" && t.url.startsWith(basePath),
+  );
+  if (existing) {
+    await chrome.tabs.update(existing.id, { active: true, url: targetUrl });
+    if (chrome.windows && typeof chrome.windows.update === "function" && typeof existing.windowId === "number") {
+      await chrome.windows.update(existing.windowId, { focused: true });
+    }
+    return { ok: true, tabId: existing.id, reused: true };
+  }
+  const created = await chrome.tabs.create({ url: targetUrl, active: true });
+  return { ok: true, tabId: created && created.id, reused: false };
+}
+
+async function pullGeminiTabForWorkbench(message) {
+  const tabId = message && typeof message.tabId === "number" ? message.tabId : -1;
+  if (tabId < 0 || !chrome.tabs || typeof chrome.tabs.get !== "function") {
+    return { ok: false, error: "invalid_tab" };
+  }
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab || !isSupportedGeminiTabUrl(tab.url)) {
+    return { ok: false, error: "unsupported_tab_origin" };
+  }
+  const reply = await chrome.tabs.sendMessage(tabId, {
+    type: "WORKBENCH_GET_SNAPSHOT",
+    watch: message.watch !== false,
+  });
+  return reply && typeof reply === "object" ? { ...reply, tabId } : { ok: false, error: "unattached_tab" };
+}
+
+async function sendPromptToGeminiTab(message) {
+  const tabId = message && typeof message.tabId === "number" ? message.tabId : -1;
+  if (tabId < 0 || !chrome.tabs || typeof chrome.tabs.get !== "function") {
+    return { ok: false, error: "invalid_tab" };
+  }
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab || !isSupportedGeminiTabUrl(tab.url)) {
+    return { ok: false, error: "unsupported_tab_origin" };
+  }
+  const reply = await chrome.tabs.sendMessage(tabId, {
+    type: "WORKBENCH_SUBMIT_PROMPT",
+    text: typeof message.text === "string" ? message.text : "",
+    autoSend: message.autoSend === true,
+  });
+  return reply && typeof reply === "object" ? reply : { ok: false, error: "unattached_tab" };
+}
+
 async function clearHistory() {
   const emptyStats = normalizeStats(null);
   await enqueueStorageWrite(async () => {
@@ -1077,7 +1194,12 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 
 if (chrome.runtime && chrome.runtime.onConnect) {
   chrome.runtime.onConnect.addListener((port) => {
-    if (!port || port.name !== CONSOLE_PORT_NAME) return;
+    if (!port) return;
+    const isKnownPort =
+      port.name === CONSOLE_PORT_NAME ||
+      port.name === WORKBENCH_MIRROR_PORT_NAME ||
+      port.name === WORKBENCH_RTC_PORT_NAME;
+    if (!isKnownPort) return;
     const sender = port.sender;
     if (!sender || sender.id !== chrome.runtime.id) return;
     const isExtPage =
@@ -1090,6 +1212,19 @@ if (chrome.runtime && chrome.runtime.onConnect) {
       } catch (_err) {
         // Ignore disconnect error.
       }
+      return;
+    }
+    if (port.name === WORKBENCH_RTC_PORT_NAME) {
+      if (rtcSignalingBridge) {
+        rtcSignalingBridge.attachPort(port);
+      }
+      return;
+    }
+    if (port.name === WORKBENCH_MIRROR_PORT_NAME) {
+      activeWorkbenchPorts.add(port);
+      port.onDisconnect.addListener(() => {
+        activeWorkbenchPorts.delete(port);
+      });
       return;
     }
     activeConsolePorts.add(port);
@@ -1196,6 +1331,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     CONSOLE_REFRESH_SNAPSHOT: async () => refreshConsoleSnapshot(),
     CONSOLE_KILL_CALL: async () => consoleKillCall(message),
     CONSOLE_DECIDE_APPROVAL: async () => consoleDecideApproval(message),
+    OPEN_WORKBENCH: async () => openWorkbenchTab(message),
+    LIST_GEMINI_TABS: async () => listGeminiTabsForWorkbench(),
+    WORKBENCH_PULL_TAB: async () => pullGeminiTabForWorkbench(message),
+    WORKBENCH_SEND_PROMPT: async () => sendPromptToGeminiTab(message),
+    WORKBENCH_MIRROR_UPDATE: async () => {
+      if (sender.tab && typeof sender.tab.id === "number") {
+        broadcastWorkbenchMirror({
+          type: "WORKBENCH_MIRROR_FRAME",
+          tabId: sender.tab.id,
+          meta: message.meta || null,
+          snapshot: message.snapshot || null,
+          composerReady: Boolean(message.composerReady),
+        });
+      }
+      return { ok: true };
+    },
   };
 
   if (typeof message.type !== "string" || !Object.hasOwn(handlers, message.type)) return false;

@@ -66,6 +66,8 @@ export interface OverviewTabProps {
   onChangeCfg: (next: AgentConfig) => void;
   onClearCfgError: (key: string) => void;
   onSaveConfig: (next: AgentConfig, message?: string) => void;
+  onRejectRTCViewers?: () => void;
+  rtcBusy?: boolean;
   onChangeTheme: (theme: ThemePreference) => void;
   onChangePalette: (palette: ColorPalette) => void;
 }
@@ -105,6 +107,8 @@ export function OverviewTab({
   onChangeCfg,
   onClearCfgError,
   onSaveConfig,
+  onRejectRTCViewers,
+  rtcBusy = false,
   onChangeTheme,
   onChangePalette,
 }: OverviewTabProps): React.JSX.Element {
@@ -331,6 +335,75 @@ export function OverviewTab({
         onChange={(nextLabels) => onChangeCfg({ ...cfg, node_labels: nextLabels })}
         onSave={() => onSaveConfig(cfg, "Node roles and labels saved locally.")}
       />
+
+      <section className="card" aria-labelledby="rtc-privacy-heading">
+        <div className="card-header">
+          <div className="card-header-copy">
+            <h2 id="rtc-privacy-heading">WebRTC Remote Task Viewing</h2>
+            <p className="muted">
+              Controls direct P2P WebRTC DataChannel (<code className="inline-code">graft-tasks-v1</code>) access from your paired Console or Browser Workbench. Zero task records are stored on graft-console.
+            </p>
+          </div>
+          <span
+            className={`badge ${
+              (status.active_rtc_viewers ?? 0) > 0
+                ? "badge--warn"
+                : cfg.allow_remote_view !== false
+                  ? "badge--ok"
+                  : ""
+            }`}
+          >
+            {(status.active_rtc_viewers ?? 0) > 0
+              ? `${status.active_rtc_viewers} active viewer(s)`
+              : cfg.allow_remote_view !== false
+                ? "Enabled"
+                : "Disabled locally"}
+          </span>
+        </div>
+        <div className="card-body">
+          <label className="radio-card" htmlFor="cfg-allow-remote-view">
+            <input
+              id="cfg-allow-remote-view"
+              type="checkbox"
+              checked={cfg.allow_remote_view !== false}
+              disabled={saving || rtcBusy}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                const next = { ...cfg, allow_remote_view: enabled };
+                onChangeCfg(next);
+                onSaveConfig(
+                  next,
+                  enabled
+                    ? "WebRTC remote task viewing enabled locally."
+                    : "WebRTC remote task viewing disabled locally; active viewers disconnected.",
+                );
+              }}
+            />
+            <span className="radio-card-copy">
+              <span className="radio-card-title">Allow direct P2P WebRTC remote task viewing</span>
+              <span className="radio-card-desc">
+                When turned off, graft-agent advertises <code className="inline-code">webrtc_view_disabled</code>, closes any open P2P DataChannels immediately, and blocks new remote inspection requests with a non-blocking status toast on the viewer.
+              </span>
+            </span>
+          </label>
+        </div>
+        <div className="card-footer">
+          <span className="muted">
+            CLI: <code className="inline-code">graft-agent rtc reject</code> or{" "}
+            <code className="inline-code">graft-agent config set --allow-remote-view=false</code>
+          </span>
+          {onRejectRTCViewers ? (
+            <button
+              type="button"
+              className={`btn btn-sm ${(status.active_rtc_viewers ?? 0) > 0 ? "btn-danger-solid" : "btn-danger-ghost"}`}
+              disabled={rtcBusy || saving}
+              onClick={onRejectRTCViewers}
+            >
+              {rtcBusy ? "Disconnecting..." : "Disconnect Viewers"}
+            </button>
+          ) : null}
+        </div>
+      </section>
 
       <section className="card" aria-labelledby="paths-heading">
         <div className="card-header">

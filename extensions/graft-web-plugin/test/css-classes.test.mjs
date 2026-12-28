@@ -63,3 +63,30 @@ test("every static CSS class in sidepanel/panel.html and panel.js is defined in 
   assert.equal(/\sstyle\s*=/i.test(html), false, "panel.html must not contain inline style attributes");
   assert.equal(/\b\d+\.\d+px\b/.test(css), false, "panel.css must not use fractional px sizes");
 });
+
+test("every static CSS class in workbench.html, workbench.js, and safe-markdown.js is defined in workbench.css", () => {
+  const css = fs.readFileSync(path.join(extDir, "workbench/workbench.css"), "utf8");
+  const html = fs.readFileSync(path.join(extDir, "workbench/workbench.html"), "utf8");
+  const js = fs.readFileSync(path.join(extDir, "workbench/workbench.js"), "utf8");
+  const mdJs = fs.readFileSync(path.join(extDir, "shared/safe-markdown.js"), "utf8");
+
+  const defined = collectDefinedCssClasses(css);
+  const missing = [];
+  for (const cls of new Set(collectHtmlClasses(html))) {
+    if (!defined.has(cls)) missing.push(`workbench.html: .${cls}`);
+  }
+  for (const cls of new Set(collectJsClasses(js))) {
+    if (!defined.has(cls)) missing.push(`workbench.js: .${cls}`);
+  }
+  for (const cls of new Set(collectJsClasses(mdJs))) {
+    if (!defined.has(cls)) missing.push(`safe-markdown.js: .${cls}`);
+  }
+
+  assert.deepEqual(missing, [], `Undefined CSS classes in workbench:\n${missing.join("\n")}`);
+  assert.equal(/\sstyle\s*=/i.test(html), false, "workbench.html must not contain inline style attributes");
+  assert.equal(/\b\d+\.\d+px\b/.test(css), false, "workbench.css must not use fractional px sizes");
+  assert.ok(!css.includes("--accent-light:"), "workbench.css must not duplicate SSOT --accent-light");
+  const tokIdx = html.indexOf('href="../sidepanel/tokens.generated.css"');
+  const wbIdx = html.indexOf('href="workbench.css"');
+  assert.ok(tokIdx >= 0 && wbIdx > tokIdx, "workbench.html must link tokens.generated.css before workbench.css");
+});

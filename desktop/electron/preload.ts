@@ -43,6 +43,7 @@ export interface AgentConfig {
   data_dir?: string;
   max_mode: "read" | "write" | "exec";
   allow_unsandboxed_exec?: boolean;
+  allow_remote_view?: boolean;
   max_exec_concurrency: number;
   auto_update?: AutoUpdateConfig;
   resources: ResourceConfig;
@@ -605,6 +606,26 @@ const api = {
     q?: string;
   }): Promise<{ logs: LogEntry[]; total: number; path: string }> => ipcRenderer.invoke("graft:listLogs", params),
   clearLogs: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("graft:clearLogs"),
+  getRTCStatus: (): Promise<{
+    allow_remote_view: boolean;
+    active_rtc_viewers: number;
+    runtime_attached: boolean;
+    sessions: Array<{
+      session_id: string;
+      started_at: string;
+      live_subscribed: boolean;
+      datachannel_open: boolean;
+    }>;
+  }> => ipcRenderer.invoke("graft:getRTCStatus"),
+  rejectRTCViewers: (input?: {
+    session_id?: string;
+    disable_remote_view?: boolean;
+  }): Promise<{
+    ok: boolean;
+    disconnected: number;
+    closed_session_ids: string[];
+    allow_remote_view: boolean;
+  }> => ipcRenderer.invoke("graft:rejectRTCViewers", input),
 };
 
 contextBridge.exposeInMainWorld("graftDesktop", api);

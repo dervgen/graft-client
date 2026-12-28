@@ -95,6 +95,7 @@ export interface AgentConfig {
   data_dir?: string;
   max_mode: "read" | "write" | "exec";
   allow_unsandboxed_exec?: boolean;
+  allow_remote_view?: boolean;
   max_exec_concurrency: number;
   auto_update?: AutoUpdateConfig;
   auto_start?: boolean;
@@ -657,6 +658,26 @@ export interface GraftDesktopAPI {
     q?: string;
   }) => Promise<{ logs: LogEntry[]; total: number; path: string }>;
   clearLogs: () => Promise<{ ok: boolean }>;
+  getRTCStatus?: () => Promise<{
+    allow_remote_view: boolean;
+    active_rtc_viewers: number;
+    runtime_attached: boolean;
+    sessions: Array<{
+      session_id: string;
+      started_at: string;
+      live_subscribed: boolean;
+      datachannel_open: boolean;
+    }>;
+  }>;
+  rejectRTCViewers?: (input?: {
+    session_id?: string;
+    disable_remote_view?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    disconnected: number;
+    closed_session_ids: string[];
+    allow_remote_view: boolean;
+  }>;
 }
 
 declare global {

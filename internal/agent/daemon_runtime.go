@@ -66,6 +66,8 @@ type DaemonStateSnapshot struct {
 	ClockSkewMS      int64                                `json:"clock_skew_ms,omitempty"`
 	RTTMillis        int64                                `json:"rtt_ms,omitempty"`
 	ActiveCalls      int                                  `json:"active_calls"`
+	ActiveRTCViewers int                                  `json:"active_rtc_viewers"`
+	AllowRemoteView  bool                                 `json:"allow_remote_view"`
 	Paused           bool                                 `json:"paused"`
 }
 
@@ -456,6 +458,7 @@ func (d *DaemonController) Snapshot() DaemonStateSnapshot {
 		LastError:        lastErr,
 		PendingApprovals: pending,
 		AutoUpdate:       updCopy,
+		AllowRemoteView:  d.CurrentConfig().RemoteViewEnabled(),
 	}
 	if r != nil {
 		snap.State = r.StreamState()
@@ -467,6 +470,8 @@ func (d *DaemonController) Snapshot() DaemonStateSnapshot {
 		snap.HealthWarnings = r.HealthWarnings()
 		snap.HealthSnapshot = r.HealthSnapshot()
 		snap.ActiveCalls = r.ActiveCalls()
+		snap.ActiveRTCViewers = r.ActiveRTCViewers()
+		snap.AllowRemoteView = r.RemoteViewEnabled()
 		if dt := r.Dependencies(); dt != nil {
 			snap.Dependencies = dt.Snapshot()
 		}

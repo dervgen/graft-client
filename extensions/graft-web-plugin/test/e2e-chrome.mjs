@@ -152,6 +152,15 @@ function startMockServer() {
       </div>
     </section>
   </div>
+  <main id="gemini-chat-main">
+    <user-query>Design RFC-0037 Workbench</user-query>
+    <model-response>
+      <h2>RFC-0037 Plan</h2>
+      <p>Updated <code>docs/plans/PLAN-0045.md</code> for three-pane inspection.</p>
+      <pre><code class="language-markdown"># PLAN-0045 Summary
+- Zero server copy</code></pre>
+    </model-response>
+  </main>
   <script>
     document.getElementById("btn-a").addEventListener("click", () => { window.__clicks.caseA += 1; });
     document.getElementById("btn-b").addEventListener("click", () => { window.__clicks.caseB += 1; });
@@ -204,14 +213,25 @@ function startMockServer() {
     if (url === "/api/v1/plugin/snapshot" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
-        agents: [{
-          id: "agt_e2e",
-          name: "e2e-linux",
-          status: "online",
-          os: "linux",
-          sandbox_tier: "linux_bwrap",
-          plugin_tools: [{ name: "ext_gdrive_drive_ls", plugin: "gdrive", risk_tier: "A" }],
-        }],
+        agents: [
+          {
+            id: "agt_e2e",
+            name: "e2e-linux",
+            status: "online",
+            os: "linux",
+            sandbox_tier: "linux_bwrap",
+            capabilities_ext: ["webrtc_view_v1"],
+            plugin_tools: [{ name: "ext_gdrive_drive_ls", plugin: "gdrive", risk_tier: "A" }],
+          },
+          {
+            id: "agt_disabled",
+            name: "win-private-box",
+            status: "online",
+            os: "windows",
+            sandbox_tier: "unsandboxed_trusted",
+            capabilities_ext: ["webrtc_view_disabled"],
+          },
+        ],
         active_calls: consoleState.killedCalls.includes("call_e2e_1")
           ? []
           : [{ call_id: "call_e2e_1", agent_id: "agt_e2e", tool: "run_tests", risk_tier: "A" }],
@@ -239,6 +259,41 @@ function startMockServer() {
     if (url.startsWith("/api/v1/plugin/calls/") && url.endsWith("/cancel") && req.method === "POST") {
       const id = decodeURIComponent(url.slice("/api/v1/plugin/calls/".length, -"/cancel".length));
       consoleState.killedCalls.push(id);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (url === "/api/v1/plugin/rtc/config" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ enabled: true, ice_servers: [], channel_label: "graft-tasks-v1" }));
+      return;
+    }
+    if (url === "/api/v1/plugin/rtc/sessions" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => { body += String(chunk); });
+      req.on("end", () => {
+        const parsed = body ? JSON.parse(body) : {};
+        if (parsed.agent_id === "agt_disabled") {
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            error: {
+              code: "remote_view_disabled",
+              message: "agenthub: remote task viewing is disabled locally on target agent",
+            },
+          }));
+          return;
+        }
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          session_id: "rtc_e2e_01",
+          agent_id: parsed.agent_id || "agt_e2e",
+          ice_servers: [],
+          channel_label: "graft-tasks-v1",
+        }));
+      });
+      return;
+    }
+    if (url.startsWith("/api/v1/plugin/rtc/sessions/") && req.method === "DELETE") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
       return;
@@ -535,6 +590,76 @@ async function main() {
     assert.equal(persistedConv && persistedConv.mode, "turbo", "conversation mode must persist in chrome.storage.local");
     assert.equal(persistedConv && persistedConv.watched, true);
     assert.equal(panelErrors.length, 0, `unexpected panel exceptions: ${JSON.stringify(panelErrors)}`);
+
+    // 5. Verify v0.3.0 Antigravity 3-Pane Workbench page, Markdown Split Reader, and non-blocking 403 remote_view_disabled Floating Toast.
+    await evalValue(
+      cdp,
+      panelSession,
+      `(async () => {
+        const start = await chrome.runtime.sendMessage({ type: "CONSOLE_PAIR_START", baseURL: "${mock.origin}" });
+        await chrome.runtime.sendMessage({ type: "CONSOLE_PAIR_POLL", baseURL: "${mock.origin}", deviceCode: start.pairing.device_code });
+        return true;
+      })()`,
+    );
+    const { targetId: wbTargetId } = await cdp.send("Target.createTarget", {
+      url: `chrome-extension://${extId}/workbench/workbench.html`,
+    });
+    const { sessionId: wbSession } = await cdp.send("Target.attachToTarget", {
+      targetId: wbTargetId,
+      flatten: true,
+    });
+    await cdp.send("Runtime.enable", {}, wbSession);
+    const wbErrors = [];
+    cdp.on("Runtime.exceptionThrown", (p) => wbErrors.push(p), wbSession);
+
+    // Wait for online agents list to render in Workbench left pane, then click Inspect P2P on win-private-box (agt_disabled).
+    const wbDeadline = Date.now() + 5000;
+    let wbCheck = null;
+    while (Date.now() < wbDeadline) {
+      wbCheck = await evalValue(
+        cdp,
+        wbSession,
+        `({
+          agentsCount: document.querySelectorAll("#wb-agent-list .wb-item").length,
+          hasLeftPane: Boolean(document.getElementById("wb-left-pane")),
+          hasCenterPane: Boolean(document.getElementById("wb-center-pane")),
+          hasRightPane: Boolean(document.getElementById("wb-right-pane")),
+        })`,
+      );
+      if (wbCheck && wbCheck.agentsCount === 2) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(wbCheck.hasLeftPane && wbCheck.hasCenterPane && wbCheck.hasRightPane, true);
+    assert.equal(wbCheck.agentsCount, 2, `expected 2 online agents in Workbench, got ${JSON.stringify(wbCheck)}`);
+
+    const toastCheck = await evalValue(
+      cdp,
+      wbSession,
+      `(async () => {
+        const agentItems = Array.from(document.querySelectorAll("#wb-agent-list .wb-item"));
+        const disItem = agentItems.find((el) => el.textContent.includes("agt_disabled"));
+        disItem.querySelector("button").click();
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline) {
+          const toasts = document.querySelectorAll("#wb-toast-region .wb-toast");
+          if (toasts.length > 0) {
+            const regionStyle = getComputedStyle(document.getElementById("wb-toast-region"));
+            return {
+              toastCount: toasts.length,
+              toastText: toasts[0].textContent,
+              pointerEvents: regionStyle.pointerEvents,
+              rtcBadge: document.getElementById("wb-rtc-badge")?.textContent || "",
+            };
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return { toastCount: 0 };
+      })()`,
+    );
+    assert.equal(toastCheck.toastCount, 1, `expected non-blocking floating toast on 403 remote_view_disabled: ${JSON.stringify(toastCheck)}`);
+    assert.equal(toastCheck.pointerEvents, "none", "toast container must stay non-blocking (pointer-events: none)");
+    assert.equal(wbErrors.length, 0, `unexpected workbench exceptions: ${JSON.stringify(wbErrors)}`);
+    await evalValue(cdp, panelSession, `chrome.runtime.sendMessage({ type: "CONSOLE_DISCONNECT" })`);
 
     console.log(`e2e-chrome OK: extId=${extId}, caseA=1, caseB..F=0, approved=${panelStats.approved}, skipped=${panelStats.skipped}, lang=${uiCheck.langBefore}->${reloadedLang}, sidePanelBehavior=true, originGuard=ok`);
   } finally {

@@ -174,7 +174,7 @@ graft-agent service install && graft-agent service status
 | Use Case | Command / Entry Point |
 |---|---|
 | Diagnostics & Troubleshooting | `graft-agent doctor` · `graft-agent status --verify` · `graft-agent netcheck` · `graft-agent bugreport` |
-| Local Audit & Logs | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` |
+| Local Audit & Logs | `graft-agent history --limit 50` · `graft-agent history --view commands` · `graft-agent logs --follow` · `graft-agent rtc status` · `graft-agent rtc reject [--disable]` |
 | Credential Rotation & Updates | `graft-agent auth rotate` · `graft-agent update --status` · `graft-agent logout` |
 | **Sandbox Workspace Maintenance & Auto-GC** | MCP `sandbox_manage` (status/list/cleanup/delete/pin/extend_ttl/gc_now/limits/trash); local CLI `graft-agent sandbox <status\|list\|cleanup\|delete\|pin\|unpin\|extend-ttl\|limits\|trash>` (default 128 workspace/workdir limits, scheduled Auto-GC, post-merge cleanup; see [docs/sandbox-maintenance.md](docs/sandbox-maintenance.md)) |
 | **Local Actions & Playbooks (RFC-0030)** | MCP `list_actions` / `run_action` to discover and run host extensions, `orchestrated` playbooks, and SHA-256 trust-pinned repo scripts; local CLI `graft-agent action <list\|inspect\|trust\|revoke\|validate>` |
