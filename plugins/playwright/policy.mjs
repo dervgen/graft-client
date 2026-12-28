@@ -3,6 +3,16 @@
 
 export const DEFAULT_MAX_IMAGE_BYTES = 1572864; // 1.5 MiB default (headroom under 2 MiB wire limit)
 export const HARD_MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MiB ceiling matching read_file(mode="image")
+export const MAX_POINTER_STEPS = 60;
+export const MAX_POINTER_DELAY_MS = 100;
+export const MAX_POINTER_TOTAL_DELAY_MS = 6000;
+export const MIN_PERF_SAMPLE_MS = 100;
+export const MAX_PERF_SAMPLE_MS = 2000;
+export const DEFAULT_TRACE_MAX_FILES = 10;
+export const MAX_TRACE_FILES = 50;
+export const MAX_TRACE_BYTES = 32 * 1024 * 1024;
+export const MIN_DEVICE_SCALE_FACTOR = 0.5;
+export const MAX_DEVICE_SCALE_FACTOR = 3.0;
 
 const FORBIDDEN_EXACT_HOSTS = new Set([
   "gemini.google.com",
@@ -380,6 +390,74 @@ function isForbiddenResolvedIP(ip) {
     return isForbiddenIPv6(v6);
   }
   return true;
+}
+
+export function validateCDPEndpoint(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    return { ok: false, reason: "invalid cdp_endpoint URL" };
+  }
+  if (parsed.protocol !== "http:") {
+    return { ok: false, reason: `cdp_endpoint must use http:// loopback (got ${parsed.protocol})` };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "cdp_endpoint must not contain credentials" };
+  }
+  if (parsed.search || parsed.hash || (parsed.pathname && parsed.pathname !== "/")) {
+    return { ok: false, reason: "cdp_endpoint must not contain path, query, or fragment" };
+  }
+  if (isForbiddenHost(parsed.hostname) || !isLoopbackHost(parsed.hostname)) {
+    return { ok: false, reason: `cdp_endpoint host ${normalizeHost(parsed.hostname)} must be loopback (127.0.0.1, localhost, or ::1)` };
+  }
+  const portNum = Number.parseInt(parsed.port, 10);
+  if (!parsed.port || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return { ok: false, reason: "cdp_endpoint must specify an explicit port (1..65535)" };
+  }
+  return { ok: true, url: parsed.origin, port: portNum };
+}
+
+export function validateCDPPageURL(rawUrl, policy = {}) {
+  const raw = String(rawUrl || "").trim();
+  if (raw.startsWith("file://")) {
+    if (policy.allow_cdp_file_urls !== true) {
+      return { ok: false, reason: "file:// page access requires local allow_cdp_file_urls=true" };
+    }
+    let decodedRaw = raw;
+    try {
+      decodedRaw = decodeURIComponent(raw);
+    } catch {
+      return { ok: false, reason: "malformed percent-encoding in file:// URL" };
+    }
+    if (raw.includes("..") || decodedRaw.includes("..")) {
+      return { ok: false, reason: "file:// path traversal is forbidden" };
+    }
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return { ok: false, reason: "invalid file:// URL" };
+    }
+    if (parsed.protocol !== "file:" || (parsed.hostname && !isLoopbackHost(parsed.hostname))) {
+      return { ok: false, reason: "remote UNC file:// URLs are forbidden" };
+    }
+    return { ok: true, url: parsed.toString(), origin: "file://", isLoopback: true };
+  }
+  return validateTargetURL(raw, policy);
+}
+
+export function sanitizeNetworkURL(rawUrl, extraSecrets = []) {
+  const raw = String(rawUrl || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    parsed.username = "";
+    parsed.password = "";
+    return redactSensitiveText(parsed.toString(), extraSecrets);
+  } catch {
+    return redactSensitiveText(raw, extraSecrets);
+  }
 }
 
 export async function resolveAndValidateTargetURL(rawUrl, policy = {}, lookupAll = null) {

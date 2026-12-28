@@ -570,13 +570,13 @@ func diagnosePluginWithDataDir(id string, pcfg agent.PluginConfig, dataDir strin
 		}
 		if strings.EqualFold(id, "playwright") {
 			pr := agent.ProbePlaywrightReadiness(dataDir, pcfg)
-			if !pr.EntryExists {
+			if !pr.Ready {
 				entry.OK = false
-				entry.Issues = append(entry.Issues, fmt.Sprintf("entrypoint %q is not materialized yet (re-add or start playwright plugin to materialize)", pr.EntryPath))
 			}
-			if !pr.PackageInstalled {
-				entry.OK = false
-				entry.Issues = append(entry.Issues, fmt.Sprintf("playwright package is not installed; run `%s`", pr.InstallCommand))
+			for _, iss := range pr.Issues {
+				if !slices.Contains(entry.Issues, iss) {
+					entry.Issues = append(entry.Issues, iss)
+				}
 			}
 		}
 	}

@@ -222,6 +222,11 @@ func ValidatePluginConfig(id string, cfg PluginConfig) error {
 	if cfg.Enabled && strings.TrimSpace(cfg.Command) == "" {
 		return fmt.Errorf("agent: plugins[%q].command is required when enabled=true", id)
 	}
+	if strings.EqualFold(id, playwrightPluginID) && len(cfg.Config) > 0 {
+		if err := ValidatePlaywrightPluginConfig(cfg.Config); err != nil {
+			return fmt.Errorf("agent: plugins[%q]: %w", id, err)
+		}
+	}
 	return nil
 }
 
