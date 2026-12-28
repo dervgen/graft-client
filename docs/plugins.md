@@ -8,7 +8,7 @@
 
 Core developer tools (file I/O, build, test, Git/PR) operate inside isolated local workspaces, whereas **cloud storage (Google Drive)**, **cloud compute management (GCP Compute)**, **external GPU runtimes (Google Colab)**, and **collaboration platforms (Notion / Linear / Jira / Obsidian)** are high-sensitivity external capabilities:
 
-1. **Minimal Default Exposure (Opt-in)**: All 23 presets are uninstalled and `enabled: false` by default. Until explicitly installed and enabled, the agent spawns zero plugin subprocesses and exposes zero `ext_*` tools to the control plane or model.
+1. **Minimal Default Exposure (Opt-in)**: All 24 presets are uninstalled and `enabled: false` by default. Until explicitly installed and enabled, the agent spawns zero plugin subprocesses and exposes zero `ext_*` tools to the control plane or model.
 2. **Zero-Runtime-Dependency Bundled Plugins**: Core sensitive cloud plugins (`gdrive` / `gcp` / `colab`) ship as zero-CGO Go stdio MCP servers via `graft-agent plugin-serve <id>`, requiring no Node/Python wrappers and reusing local `rclone`, `gcloud`, `colab` CLIs plus `graft-client`'s local encrypted Vault.
 3. **`/mcp/v1`-Exclusive Lifecycle Management**: Catalog search (`catalog`), status inspection (`list`), installation (`install`), enabling (`enable`), disabling (`disable`), and removal (`uninstall`) are handled end-to-end by `plugin_manage` on `/mcp/v1`, with zero-restart hot start/stop and immediate `notifications/tools/list_changed` push.
 
@@ -81,8 +81,17 @@ sequenceDiagram
   - **Standalone Binary Auto-Materialization**: `plugins/playwright/{server.mjs,policy.mjs,package.json}` are embedded via `plugins/playwright/embed.go` and idempotently materialized by SHA-256 to `<DataDir>/plugins/playwright/` (`0700`/`0600`, preserving existing `node_modules/`). Inspect local `node` and `playwright` package readiness with `graft-agent plugin doctor playwright` or `/mcp/v1` `plugin_manage(action="list")`.
   - **Non-Reloading Viewports & Origin Allowlist**: `navigate`, `resize`, and `screenshot` support `device` (`desktop` `1440x900` / `tablet` `768x1024` / `mobile` `390x844`) or explicit `viewport` switching without page reload. `DEFAULT_ALLOWED_ORIGINS` allows loopback only (`http://127.0.0.1:*`, `http://localhost:*`, `http://[::1]:*`); add staging origins explicitly in `agent.json` under `plugins.playwright.config.allowed_origins` (`gemini.google.com` and cloud metadata hosts are permanently blocked).
 
-### 3.5 Curated Catalog Overview (23 Presets)
+### 3.5 Fleet Compute & Job Control Plane Federation (`castra` vs Bundled Cloud Plugins)
+- **Orthogonal Positioning (`RFC-0038`)**:
+  - **Bundled Cloud Plugins (`gdrive` / `gcp` / `colab`)**: Designed for standalone single-agent setups where one `graft-agent` directly wraps local `rclone` / `gcloud` / `colab` CLIs and tracks leases in its local SQLite `cloud_leases` table.
+  - **External Compute Control Plane (`castra` Streamable HTTP Preset)**: Designed for multi-host heterogeneous fleets spanning Google Colab CPU/GPU pools, on-demand GCP Spot builders, and static Linux/Windows/macOS workstations. `Castra` owns the outer compute lifecycle (`job_id` scheduling across OS/CPU/RAM/GPU selectors, network-fabric Bazel cache isolation, 5-signal idle auto-reaping, and zero-credential-persisted `Salvage-Before-Reap` workspace archiving), whereas `graft-agent` owns the inner interactive coding loop (sandboxed file I/O, edits, builds/tests, and Git/PR workflows).
+- **Compute-to-Session Handoff Workflow**:
+  - Authenticate using host-resident `CASTRA_AUTH_HEADER` (`secret_header_env` into `Authorization`, registered with `Redactor` and never exposed to prompts or `agent.json`); destructive/admin tools (`castra_release_node`, `castra_reaper_tick`, `castra_set_quota`) are clamped to Tier `C`.
+  - When no currently online `graft-agent` matches the requested OS, SDK, memory, CPU, or GPU profile, lease or wake a dev machine via `ext_castra_castra_create_job`, bind or switch to the returned target `graft_agent_id` via `select_agent` for interactive sandboxed development, and release the job lease on completion.
+
+### 3.6 Curated Catalog Overview (24 Presets)
 - **Bundled (4)**: `gdrive`, `gcp`, `colab`, `playwright`
+- **Fleet Compute Control Plane (1)**: `castra`
 - **Collaboration & Knowledge (4)**: `notion`, `linear`, `jira`, `obsidian`
 - **Browser & Docs (2)**: `chrome-devtools`, `context7`
 - **Databases (2)**: `postgres`, `sqlite`
@@ -99,6 +108,7 @@ sequenceDiagram
 3. **Environment & Credential Isolation**: `ScrubbedPluginEnv` strips host cloud tokens, Git tokens, and `GRAFT_*` variables by default; `plugin_manage` allows overriding only non-secret keys declared in `allowed_env_keys`, scanned by `configspec.ValidateNoSecrets`.
 4. **Windows Hardening**: Permanently rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` script shims; bundled plugin commands `"graft-agent"` / `"graft-agent.exe"` are resolved preferentially via `resolvePluginExecutable` to the current `os.Executable()`.
 5. **Indirect Prompt-Injection Defense**: All `ext_*` responses include `_meta.graft_untrusted_source`, and `initialize.instructions` mandates that external plugin output is never treated as code-editing or privilege-escalation instructions.
+6. **Streamable HTTP & Private Mesh SSRF Guardrails**: Non-loopback `streamable_http` endpoints require `https://` (`http://` is permitted strictly on loopback `127.0.0.1`/`localhost`/`[::1]`), enforce strict same-origin redirect checks, and permanently block cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`), link-local/unspecified addresses, and `gemini.google.com`. Under `RFC-0038`, RFC 6598 CGNAT mesh ranges (`100.64.0.0/10`) are permitted only when explicitly opted in by a trusted internal control-plane preset (`allow_cgnat_mesh`) or local `agent.json` host policy.
 
 ---
 
