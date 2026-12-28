@@ -42,19 +42,20 @@ var (
 var _ tools.GitHubBridge = (*localGitHubBridge)(nil)
 
 type localGitHubBridge struct {
-	registry      *workspace.Registry
-	store         *GitHostStore
-	deps          *DependencyTracker
-	safeClient    *http.Client
-	loopClient    *http.Client
-	onPRMerged    func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
-	preflightGC   func(ctx context.Context)
-	now           func() time.Time
-	dataDir       string
-	maxWorkspaces int
-	defaultTTL    time.Duration
-	limitMu       sync.RWMutex
-	cloneMu       sync.Mutex
+	registry          *workspace.Registry
+	store             *GitHostStore
+	deps              *DependencyTracker
+	safeClient        *http.Client
+	loopClient        *http.Client
+	onPRMerged        func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
+	preflightGC       func(ctx context.Context)
+	now               func() time.Time
+	dataDir           string
+	sharedMirrorRoots []string
+	maxWorkspaces     int
+	defaultTTL        time.Duration
+	limitMu           sync.RWMutex
+	cloneMu           sync.Mutex
 }
 
 func newLocalGitHubBridge(dataDir string, reg *workspace.Registry, store *GitHostStore) *localGitHubBridge {
@@ -91,6 +92,25 @@ func (b *localGitHubBridge) SetPreflightGC(fn func(ctx context.Context)) {
 	b.limitMu.Lock()
 	b.preflightGC = fn
 	b.limitMu.Unlock()
+}
+
+func (b *localGitHubBridge) SetSharedMirrorRoots(roots []string) {
+	if b == nil {
+		return
+	}
+	b.limitMu.Lock()
+	b.sharedMirrorRoots = cloneStringSlice(roots)
+	b.limitMu.Unlock()
+}
+
+func (b *localGitHubBridge) sharedMirrorRootsSnapshot() []string {
+	if b == nil {
+		return nil
+	}
+	b.limitMu.RLock()
+	out := cloneStringSlice(b.sharedMirrorRoots)
+	b.limitMu.RUnlock()
+	return out
 }
 
 func (b *localGitHubBridge) limitsSnapshot() (int, time.Duration, func(ctx context.Context)) {

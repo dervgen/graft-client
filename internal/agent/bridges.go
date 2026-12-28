@@ -545,7 +545,9 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		}
 		if reg != nil && cfg.DataDir != "" {
 			ghLocal = newLocalGitHubBridge(cfg.DataDir, reg, gitHosts)
+			ghLocal.SetSharedMirrorRoots(cfg.SharedMirrorRoots)
 			glLocal = newLocalGitLabBridge(cfg.DataDir, reg, gitHosts)
+			glLocal.SetSharedMirrorRoots(cfg.SharedMirrorRoots)
 			glBridge = glLocal
 			ghBridge = newGitMuxBridge(ghLocal, glBridge, gitHosts, reg)
 		}

@@ -179,6 +179,9 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 
 	cloneURL := fmt.Sprintf("%s/%s/%s.git", normalizeHostURL(acc.Summary.Host), owner, repo)
 	args := []string{"clone", "--depth", "50"}
+	if refMirror, ok := ResolveSharedBareMirror(b.sharedMirrorRootsSnapshot(), owner, repo); ok {
+		args = append(args, "--reference-if-able", refMirror)
+	}
 	if ref != "" && !isSHA {
 		args = append(args, "--branch", ref)
 	}

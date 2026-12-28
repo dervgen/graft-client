@@ -37,19 +37,20 @@ var _ tools.GitHubBridge = (*localGitLabBridge)(nil)
 // localGitLabBridge implements repository discovery, cloning, Merge Requests, Issues,
 // notes, and host-side rebases against GitLab REST API v4 using GitHostStore credentials.
 type localGitLabBridge struct {
-	registry      *workspace.Registry
-	store         *GitHostStore
-	deps          *DependencyTracker
-	safeClient    *http.Client
-	loopClient    *http.Client
-	onPRMerged    func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
-	preflightGC   func(ctx context.Context)
-	now           func() time.Time
-	dataDir       string
-	maxWorkspaces int
-	defaultTTL    time.Duration
-	limitMu       sync.RWMutex
-	cloneMu       sync.Mutex
+	registry          *workspace.Registry
+	store             *GitHostStore
+	deps              *DependencyTracker
+	safeClient        *http.Client
+	loopClient        *http.Client
+	onPRMerged        func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
+	preflightGC       func(ctx context.Context)
+	now               func() time.Time
+	dataDir           string
+	sharedMirrorRoots []string
+	maxWorkspaces     int
+	defaultTTL        time.Duration
+	limitMu           sync.RWMutex
+	cloneMu           sync.Mutex
 }
 
 func newLocalGitLabBridge(dataDir string, reg *workspace.Registry, store *GitHostStore) *localGitLabBridge {
@@ -86,6 +87,25 @@ func (b *localGitLabBridge) SetPreflightGC(fn func(ctx context.Context)) {
 	b.limitMu.Lock()
 	b.preflightGC = fn
 	b.limitMu.Unlock()
+}
+
+func (b *localGitLabBridge) SetSharedMirrorRoots(roots []string) {
+	if b == nil {
+		return
+	}
+	b.limitMu.Lock()
+	b.sharedMirrorRoots = cloneStringSlice(roots)
+	b.limitMu.Unlock()
+}
+
+func (b *localGitLabBridge) sharedMirrorRootsSnapshot() []string {
+	if b == nil {
+		return nil
+	}
+	b.limitMu.RLock()
+	out := cloneStringSlice(b.sharedMirrorRoots)
+	b.limitMu.RUnlock()
+	return out
 }
 
 func (b *localGitLabBridge) limitsSnapshot() (int, time.Duration, func(ctx context.Context)) {
@@ -543,6 +563,9 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	normHost := normalizeHostURL(acc.Summary.Host)
 	cloneURL := normHost + "/" + nsPath + ".git"
 	args := []string{"clone", "--depth", "1"}
+	if refMirror, ok := ResolveSharedBareMirrorForPath(b.sharedMirrorRootsSnapshot(), nsPath); ok {
+		args = append(args, "--reference-if-able", refMirror)
+	}
 	if ref := strings.TrimSpace(req.Ref); ref != "" {
 		if !workspace.IsSafeGitRef(ref) {
 			return workspace.Workspace{}, fmt.Errorf("%w: invalid ref %q", tools.ErrGitHubInvalid, ref)
