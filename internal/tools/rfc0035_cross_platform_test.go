@@ -72,9 +72,9 @@ func TestRFC0035BuildAndTestArgvCrossPlatform(t *testing.T) {
 		t.Errorf("unexpected xcodebuild test argv: %v", testArgv)
 	}
 
-	// Flutter build across platforms
+	// Flutter build across platforms (including Windows CRLF pubspec.yaml) & static analyze check
 	flutterDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(flutterDir, "pubspec.yaml"), []byte("name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(flutterDir, "pubspec.yaml"), []byte("flutter:\r\n  uses-material-design: true\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := autoDetectBuildTool(flutterDir); got != "flutter" {
@@ -89,6 +89,36 @@ func TestRFC0035BuildAndTestArgvCrossPlatform(t *testing.T) {
 	}
 	if !slices.Equal(fArgv, []string{"flutter", "build", "appbundle", "--release"}) {
 		t.Errorf("flutter android release argv = %v", fArgv)
+	}
+	checkCmds, err := buildCheckCommands(flutterDir, []string{"lint"}, nil)
+	if err != nil || len(checkCmds) != 1 || !slices.Equal(checkCmds[0], []string{"flutter", "analyze"}) {
+		t.Errorf("flutter buildCheckCommands = %v, err=%v", checkCmds, err)
+	}
+	if got := buildToolOverrideCheckArgv("golangci-lint", "golangci-lint", []string{"./internal/tools/..."}); !slices.Equal(got, []string{"golangci-lint", "run", "./internal/tools/..."}) {
+		t.Errorf("golangci-lint override argv = %v", got)
+	}
+	rootXcode, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xcProbe := probeWorkspaceToolchain(dir, rootXcode)
+	_ = rootXcode.Close()
+	if !slices.Contains(xcProbe.DetectedFiles, "MyApp.xcodeproj") || !slices.Contains(xcProbe.SuggestedCommands, "xcodebuild test") {
+		t.Errorf("probeWorkspaceToolchain(xcode) = %+v", xcProbe)
+	}
+	androidDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(androidDir, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(androidDir, "gradlew"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(androidDir, "app", "build.gradle.kts"), []byte("plugins {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gTestArgv, err := buildTestArgvWithPlatform(androidDir, "gradle", []string{"testDebugUnitTest", "lintDebug"}, "", false, false, false, "android", "", "")
+	if err != nil || !slices.Equal(gTestArgv, []string{"./gradlew", "testDebugUnitTest", "lintDebug"}) {
+		t.Errorf("android gradle multi-target argv = %v, err=%v", gTestArgv, err)
 	}
 
 	// Tauri build
@@ -174,14 +204,52 @@ func TestRFC0035AppStorePackagePublishGuards(t *testing.T) {
 		t.Errorf("expected non-empty artifact_sha256")
 	}
 
-	// 2. Path traversal is rejected.
+	// 2. Path traversal and symlink escape are rejected with E_PREFLIGHT_FAILED.
 	res = execTool.execPackagePublish(context.Background(), ws, map[string]any{
 		"ecosystem":     "google_play",
 		"action":        "preflight",
 		"artifact_path": "../secret.aab",
 	}, workspace.ModeExec)
-	if !res.IsError {
-		t.Errorf("expected error for path traversal artifact_path")
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodePreflightFailed {
+		t.Errorf("expected E_PREFLIGHT_FAILED for path traversal, got code=%s", res.Telemetry.ErrorCode)
+	}
+	if runtime.GOOS != "windows" {
+		symPath := filepath.Join(wsRoot, "dist", "symlink.aab")
+		if sErr := os.Symlink(aabPath, symPath); sErr == nil {
+			res = execTool.execPackagePublish(context.Background(), ws, map[string]any{
+				"ecosystem":     "google_play",
+				"action":        "preflight",
+				"artifact_path": "dist/symlink.aab",
+			}, workspace.ModeExec)
+			if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodePreflightFailed {
+				t.Errorf("expected E_PREFLIGHT_FAILED for symlink artifact_path, got code=%s", res.Telemetry.ErrorCode)
+			}
+		}
+	}
+
+	// 2b. Pure-Go Homebrew formula dry_run validates statically without executing host Ruby.
+	goodFormula := "class GraftAgent < Formula\n  url \"https://example.com/graft-agent.tar.gz\"\n  sha256 \"0123456789abcdef\"\nend\n"
+	if err := os.WriteFile(filepath.Join(wsRoot, "dist", "graft-agent.rb"), []byte(goodFormula), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = execTool.execPackagePublish(context.Background(), ws, map[string]any{
+		"ecosystem":     "homebrew",
+		"action":        "dry_run",
+		"artifact_path": "dist/graft-agent.rb",
+	}, workspace.ModeExec)
+	if res.IsError {
+		t.Fatalf("homebrew pure-Go dry_run failed unexpectedly: %s", res.Text)
+	}
+	if err := os.WriteFile(filepath.Join(wsRoot, "dist", "broken.rb"), []byte("system('id')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res = execTool.execPackagePublish(context.Background(), ws, map[string]any{
+		"ecosystem":     "homebrew",
+		"action":        "dry_run",
+		"artifact_path": "dist/broken.rb",
+	}, workspace.ModeExec)
+	if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodePreflightFailed {
+		t.Errorf("expected E_PREFLIGHT_FAILED for invalid Homebrew formula, got code=%s", res.Telemetry.ErrorCode)
 	}
 
 	// 3. Disallowed extension is rejected.
@@ -225,9 +293,8 @@ func TestRFC0035AppStorePackagePublishGuards(t *testing.T) {
 			"action":        "preflight",
 			"artifact_path": "dist/app-release.aab",
 		}, workspace.ModeExec)
-		if !res.IsError || !strings.Contains(res.Text, "graft.somlab.top/os=windows") {
+		if !res.IsError || res.Telemetry.ErrorCode != toolspec.ErrCodePreflightFailed || !strings.Contains(res.Text, "graft.somlab.top/os=windows") {
 			t.Errorf("expected windows routing hint on non-windows host, got: %s", res.Text)
 		}
 	}
-	_ = toolspec.ErrCodePreflightFailed
 }
