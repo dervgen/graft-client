@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 export GOTOOLCHAIN := "local"
 
-version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.14.0"`)
+version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.15.0"`)
 git_commit := `c=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown"); if [ "$c" != "unknown" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then echo "${c}-dirty"; else echo "$c"; fi`
 update_pubkeys := env_var_or_default("GRAFT_UPDATE_PUBKEYS", "")
 update_manifest_url := env_var_or_default("GRAFT_UPDATE_MANIFEST_URL", "https://graft.somlab.top/downloads/channels/%s/manifest.json")
@@ -23,10 +23,10 @@ lint:
     d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" "$d/l" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" GOTMPDIR="$d/t" GOLANGCI_LINT_CACHE="$d/l" golangci-lint run ./...
 
 test:
-    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" GOTMPDIR="$d/t" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
+    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
 
 test-race:
-    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" GOTMPDIR="$d/t" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
+    d="$PWD/.gotmp-$$" && mkdir -p "$d/c" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
 
 build-all:
     d="$PWD/.gotmp-$$" && mkdir -p "$d/c" "$d/t" && trap 'chmod -R u+w "$d" 2>/dev/null || true; rm -rf "$d"' EXIT && GOCACHE="$d/c" GOTMPDIR="$d/t" bash -euo pipefail -c '\
