@@ -54,6 +54,7 @@ type HostExtension struct {
 	Description    string                  `json:"description,omitempty"`
 	RiskTier       string                  `json:"risk_tier"`
 	Network        string                  `json:"network,omitempty"`
+	ConfirmFlag    string                  `json:"confirm_flag,omitempty"`
 	SourcePath     string                  `json:"-"`
 	Params         []tools.ActionParamSpec `json:"params,omitempty"`
 	AllowedEnvKeys []string                `json:"allowed_env_keys,omitempty"`
@@ -83,6 +84,7 @@ func (e HostExtension) ToActionExtensionSpec() tools.ActionExtensionSpec {
 		TimeoutSeconds: e.TimeoutSeconds,
 		Command:        e.Entrypoint.Command,
 		FixedArgs:      append([]string(nil), e.Entrypoint.FixedArgs...),
+		ConfirmFlag:    e.ConfirmFlag,
 		Params:         append([]tools.ActionParamSpec(nil), e.Params...),
 		SecretEnv:      cloneStringMap(e.SecretEnv),
 		AllowedEnvKeys: append([]string(nil), e.AllowedEnvKeys...),
@@ -295,6 +297,10 @@ func ValidateHostExtension(ext *HostExtension) error {
 			return fmt.Errorf("entrypoint.fixed_args[%d] contains forbidden control characters", i)
 		}
 	}
+	ext.ConfirmFlag = strings.TrimSpace(ext.ConfirmFlag)
+	if ext.ConfirmFlag != "" && !validExtFlagRe.MatchString(ext.ConfirmFlag) {
+		return fmt.Errorf("invalid confirm_flag %q", ext.ConfirmFlag)
+	}
 
 	if len(ext.Params) > 12 {
 		return fmt.Errorf("params exceeds maximum 12 entries (got %d)", len(ext.Params))
@@ -316,6 +322,21 @@ func ValidateHostExtension(ext *HostExtension) error {
 		}
 		if p.FlagTrue != "" && !validExtFlagRe.MatchString(p.FlagTrue) {
 			return fmt.Errorf("param %q has invalid flag_true %q", p.Name, p.FlagTrue)
+		}
+		p.FlagFalse = strings.TrimSpace(p.FlagFalse)
+		if p.FlagFalse != "" {
+			if !validExtFlagRe.MatchString(p.FlagFalse) {
+				return fmt.Errorf("param %q has invalid flag_false %q", p.Name, p.FlagFalse)
+			}
+			if !strings.EqualFold(strings.TrimSpace(p.Type), "bool") {
+				return fmt.Errorf("param %q declares flag_false on non-bool type %q", p.Name, p.Type)
+			}
+			if p.FlagFalse == p.FlagTrue || (p.Flag != "" && p.FlagFalse == p.Flag) {
+				return fmt.Errorf("param %q flag_false %q must differ from flag/flag_true", p.Name, p.FlagFalse)
+			}
+		}
+		if ext.ConfirmFlag != "" && (ext.ConfirmFlag == p.Flag || ext.ConfirmFlag == p.FlagTrue || ext.ConfirmFlag == p.FlagFalse) {
+			return fmt.Errorf("confirm_flag %q collides with param %q flag", ext.ConfirmFlag, p.Name)
 		}
 		switch strings.ToLower(strings.TrimSpace(p.Type)) {
 		case "string":
