@@ -27,8 +27,8 @@ const (
 	// TailKeepBytes retains the trailing 24 KiB when run_command output exceeds 32 KiB.
 	TailKeepBytes = 24 * 1024
 
-	bwrapTmpfsMaxBytes        = "268435456"    // 256 MiB
-	bazelDefaultTmpfsMaxBytes = int64(2) << 30 // 2 GiB lazy tmpfs for Bazel output_user_root when GRAFT_SANDBOX_TMPFS_BYTES is unset
+	bwrapTmpfsMaxBytes        = "10737418240"   // 10 GiB (lazy-allocated; accommodates Go/Rust/Node/Bazel build temp dirs)
+	bazelDefaultTmpfsMaxBytes = int64(10) << 30 // 10 GiB lazy tmpfs for Bazel output_user_root when GRAFT_SANDBOX_TMPFS_BYTES is unset
 	cmdWaitDelay              = 3 * time.Second
 	maxTaskPagedBytes         = 2 * 1024 * 1024 // 2 MiB paged buffer for offset_bytes status reads
 	maxTaskOutputPageLen      = MaxCommandOutputBytes
@@ -150,7 +150,7 @@ type SandboxOptions struct {
 }
 
 // EffectiveSandboxTmpfsBytes returns the /tmp tmpfs cap for bwrap. When configuredBytes > 0 it is
-// honored directly; otherwise Bazel workspaces/commands automatically scale up from 256 MiB to 2 GiB.
+// honored directly; otherwise Bazel workspaces/commands use bazelDefaultTmpfsMaxBytes (10 GiB).
 func EffectiveSandboxTmpfsBytes(wsRoot string, argv []string, configuredBytes int64) int64 {
 	if configuredBytes > 0 {
 		return configuredBytes
@@ -372,6 +372,8 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--setenv", "PYTEST_DEBUG_TEMPROOT", "/tmp/pytest",
 		"--setenv", "npm_config_cache", "/tmp/npm-cache",
 		"--setenv", "npm_config_offline", "true",
+		"--setenv", "COREPACK_ENABLE_DOWNLOAD_PROMPT", "0",
+		"--setenv", "COREPACK_ENABLE_NETWORK", "0",
 		"--setenv", "CARGO_HOME", "/tmp/cargo",
 		"--setenv", "CARGO_NET_OFFLINE", "true",
 	)

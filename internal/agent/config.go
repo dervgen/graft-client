@@ -237,7 +237,7 @@ func DefaultConfig() Config {
 		MaxExecConcurrency: 2,
 		Resources: ResourceConfig{
 			MaxMemoryMB:           2048,
-			TmpfsMB:               512,
+			TmpfsMB:               10240,
 			MaxDiskGB:             20,
 			CommandTimeoutSeconds: 120,
 			MaxWorkspaces:         DefaultMaxWorkspaces,

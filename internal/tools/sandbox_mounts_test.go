@@ -457,7 +457,7 @@ func TestBuildBwrapArgsRoDepsLayoutAndIsolation(t *testing.T) {
 func TestEffectiveSandboxTmpfsBytesAutoScalesForBazel(t *testing.T) {
 	wsPlain := t.TempDir()
 	if got := EffectiveSandboxTmpfsBytes(wsPlain, []string{"go", "test", "./..."}, 0); got != 0 {
-		t.Fatalf("plain workspace go test tmpfs override = %d, want 0 (default 256 MiB)", got)
+		t.Fatalf("plain workspace go test tmpfs override = %d, want 0 (default 10 GiB)", got)
 	}
 	if got := EffectiveSandboxTmpfsBytes(wsPlain, []string{"bazel", "version"}, 0); got != bazelDefaultTmpfsMaxBytes {
 		t.Fatalf("bazel argv tmpfs = %d, want %d", got, bazelDefaultTmpfsMaxBytes)
