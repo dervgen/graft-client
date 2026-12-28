@@ -36,7 +36,7 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 		"godot", "houdini", "forgekit", "comfyui", "context7", "postgres", "sqlite",
 		"figma", "stitch", "meshy", "tripo",
 		"notion", "linear", "jira", "obsidian",
-		"gdrive", "gcp", "colab",
+		"gdrive", "gcp", "colab", "castra",
 	}
 	if len(doc.Presets) != len(want) {
 		t.Fatalf("expected %d curated presets, got %d", len(want), len(doc.Presets))
@@ -75,6 +75,12 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	}
 	if got := seen["figma"].DefaultMaxTier; got != "A" {
 		t.Fatalf("figma preset must default to read-only Tier A, got %q", got)
+	}
+	if got := seen["castra"].Transport; got != "streamable_http" {
+		t.Fatalf("castra preset must use streamable_http transport, got %q", got)
+	}
+	if got := seen["castra"].ToolTierOverrides["castra_release_node"]; got != "C" {
+		t.Fatalf("castra_release_node must be locked to Tier C, got %q", got)
 	}
 	if _, hasRetiredAuthOpen := seen["playwright"].ToolTierOverrides["auth_open"]; hasRetiredAuthOpen {
 		t.Fatal("playwright preset must not carry retired auth_open override")
