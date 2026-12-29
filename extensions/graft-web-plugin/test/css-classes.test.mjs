@@ -45,18 +45,25 @@ function collectJsClasses(jsText) {
   return refs;
 }
 
-test("every static CSS class in sidepanel/panel.html and panel.js is defined in panel.css, with zero fractional px and zero inline styles", () => {
+test("every static CSS class in sidepanel/panel.html and panel*.js is defined in panel.css, with zero fractional px and zero inline styles", () => {
   const css = fs.readFileSync(path.join(extDir, "sidepanel/panel.css"), "utf8");
   const html = fs.readFileSync(path.join(extDir, "sidepanel/panel.html"), "utf8");
-  const js = fs.readFileSync(path.join(extDir, "sidepanel/panel.js"), "utf8");
 
   const defined = collectDefinedCssClasses(css);
   const missing = [];
   for (const cls of new Set(collectHtmlClasses(html))) {
     if (!defined.has(cls)) missing.push(`panel.html: .${cls}`);
   }
-  for (const cls of new Set(collectJsClasses(js))) {
-    if (!defined.has(cls)) missing.push(`panel.js: .${cls}`);
+  for (const rel of [
+    "sidepanel/panel.js",
+    "sidepanel/panel-render-tasks.js",
+    "sidepanel/panel-render-policy.js",
+    "sidepanel/panel-events.js",
+  ]) {
+    const js = fs.readFileSync(path.join(extDir, rel), "utf8");
+    for (const cls of new Set(collectJsClasses(js))) {
+      if (!defined.has(cls)) missing.push(`${rel}: .${cls}`);
+    }
   }
 
   assert.deepEqual(missing, [], `Undefined CSS classes in sidepanel:\n${missing.join("\n")}`);

@@ -257,7 +257,16 @@ async function createPanelHarness(initial = {}) {
   sandbox.globalThis = sandbox;
   sandbox.self = sandbox;
   const ctx = vm.createContext(sandbox);
-  for (const rel of ["shared/i18n.js", "shared/tools.js", "shared/modes.js", "shared/matcher.js", "sidepanel/panel.js"]) {
+  for (const rel of [
+    "shared/i18n.js",
+    "shared/tools.js",
+    "shared/modes.js",
+    "shared/matcher.js",
+    "sidepanel/panel-render-tasks.js",
+    "sidepanel/panel-render-policy.js",
+    "sidepanel/panel-events.js",
+    "sidepanel/panel.js",
+  ]) {
     vm.runInContext(readExt(rel), ctx, { filename: rel });
   }
   await new Promise((r) => setImmediate(r));

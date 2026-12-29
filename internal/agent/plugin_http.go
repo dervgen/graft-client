@@ -26,14 +26,29 @@ import (
 )
 
 var (
-	pluginCGNATPrefix        = netip.MustParsePrefix("100.64.0.0/10")
-	pluginLinkLocalV4Prefix  = netip.MustParsePrefix("169.254.0.0/16")
-	pluginLinkLocalV6Prefix  = netip.MustParsePrefix("fe80::/10")
-	pluginUnspecifiedV4      = netip.MustParsePrefix("0.0.0.0/8")
-	pluginAWSIMDSv6Addr      = netip.MustParseAddr("fd00:ec2::254")
-	pluginCloudMetadataV4One = netip.MustParseAddr("169.254.169.254")
-	pluginCloudMetadataV4Two = netip.MustParseAddr("169.254.170.2")
+	pluginCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	// Supernet overlap guards complement netguard.IsMetadataOrSpecialAddr so wide
+	// operator CIDRs (for example 169.0.0.0/8 or 0.0.0.0/0) cannot span blocked ranges.
+	pluginAlwaysBlockedSupernetGuards = []netip.Prefix{
+		netip.MustParsePrefix("169.254.0.0/16"),     // RFC 3927 IPv4 link-local & cloud metadata
+		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud instance metadata
+		netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
+		netip.MustParsePrefix("0.0.0.0/8"),          // RFC 1122 unspecified
+		netip.MustParsePrefix("fd00:ec2::/32"),      // AWS EC2 IPv6 instance metadata (IMDSv2)
+	}
 )
+
+func overlapsBlockedMetadataRange(pfx netip.Prefix) bool {
+	if netguard.IsMetadataOrSpecialAddr(pfx.Addr()) {
+		return true
+	}
+	for _, blocked := range pluginAlwaysBlockedSupernetGuards {
+		if pfx.Overlaps(blocked) {
+			return true
+		}
+	}
+	return false
+}
 
 func buildPluginNetguardPolicy(allowCGNATMesh bool, allowedCIDRs []string) (netguard.Policy, error) {
 	var allow []netip.Prefix
@@ -49,9 +64,7 @@ func buildPluginNetguardPolicy(allowCGNATMesh bool, allowedCIDRs []string) (netg
 		if err != nil {
 			return netguard.Policy{}, fmt.Errorf("plugin_http: invalid allowed_cidrs entry %q: %w", raw, err)
 		}
-		if pfx.Overlaps(pluginLinkLocalV4Prefix) || pfx.Overlaps(pluginLinkLocalV6Prefix) ||
-			pfx.Overlaps(pluginUnspecifiedV4) || pfx.Contains(pluginAWSIMDSv6Addr) ||
-			pfx.Contains(pluginCloudMetadataV4One) || pfx.Contains(pluginCloudMetadataV4Two) {
+		if overlapsBlockedMetadataRange(pfx) {
 			return netguard.Policy{}, fmt.Errorf("plugin_http: allowed_cidrs entry %q overlaps permanently blocked metadata/link-local range", raw)
 		}
 		allow = append(allow, pfx)

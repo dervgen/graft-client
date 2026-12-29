@@ -15,4 +15,13 @@ var (
 
 	//go:embed package.json
 	PackageJSON []byte
+
+	//go:embed lib/schemas.mjs
+	LibSchemasMJS []byte
+
+	//go:embed lib/http_pin.mjs
+	LibHTTPPinMJS []byte
+
+	//go:embed lib/tool_handlers.mjs
+	LibToolHandlersMJS []byte
 )
