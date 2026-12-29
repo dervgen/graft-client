@@ -69,6 +69,8 @@ type WorkdirRoMountInput struct {
 	Repo              string
 	SourceWorkspaceID string
 	SHA               string
+	Ref               string
+	Fetch             bool
 }
 
 // WorkdirWorktreeInput requests a writable repository worktree inside a Workdir.
@@ -77,8 +79,10 @@ type WorkdirWorktreeInput struct {
 	Repo              string
 	SourceWorkspaceID string
 	SHA               string
+	Ref               string
 	Branch            string
 	Backend           string
+	Fetch             bool
 }
 
 // CreateWorkdirInput configures creating a new multi-repo Workdir via MCP.
