@@ -245,6 +245,12 @@ func tightenSQLitePermissions(dbPath string) {
 	}
 }
 
+const (
+	sqlitePingTimeout       = 10 * time.Second
+	sqliteQuickCheckTimeout = 45 * time.Second
+	sqliteMigrateTimeout    = 15 * time.Second
+)
+
 func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("agent: mkdir sqlite dir: %w", err)
@@ -258,9 +264,10 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	pingCtx, pingCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer pingCancel()
-	if err := db.PingContext(pingCtx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), sqlitePingTimeout)
+	err = db.PingContext(pingCtx)
+	pingCancel()
+	if err != nil {
 		_ = db.Close()
 		if looksLikeCorruptSQLiteErr(err) {
 			if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
@@ -270,8 +277,14 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 		}
 		return nil, fmt.Errorf("agent: ping sqlite %q: %w", dbPath, err)
 	}
+	// Give PRAGMA quick_check(1) its own generous timeout independent of PingContext so
+	// post-restart WAL recovery or busy_timeout waits on larger agent.db files do not
+	// prematurely crash worker startup.
+	qcCtx, qcCancel := context.WithTimeout(context.Background(), sqliteQuickCheckTimeout)
 	var qc string
-	if err := db.QueryRowContext(pingCtx, "PRAGMA quick_check(1)").Scan(&qc); err != nil {
+	err = db.QueryRowContext(qcCtx, "PRAGMA quick_check(1)").Scan(&qc)
+	qcCancel()
+	if err != nil {
 		_ = db.Close()
 		if looksLikeCorruptSQLiteErr(err) {
 			if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
@@ -287,7 +300,7 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 		}
 		return nil, fmt.Errorf("%w: quick_check=%q", ErrAuditDBCorrupted, qc)
 	}
-	migCtx, migCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	migCtx, migCancel := context.WithTimeout(context.Background(), sqliteMigrateTimeout)
 	defer migCancel()
 	if err := migrateAuditSQLite(migCtx, db); err != nil {
 		_ = db.Close()

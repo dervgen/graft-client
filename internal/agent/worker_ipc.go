@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/dervgen/graft-common/redact"
 )
@@ -164,6 +165,20 @@ func (r *RedactedStderrRing) String() string {
 		raw = r.redactor.RedactString(raw)
 	}
 	return strings.TrimSpace(raw)
+}
+
+// truncateTailSnippet retains up to the trailing limit bytes of raw (trimmed),
+// advancing to a valid UTF-8 rune boundary and prefixing "...(truncated)" when trimmed.
+func truncateTailSnippet(raw []byte, limit int) string {
+	s := strings.TrimSpace(string(raw))
+	if limit <= 0 || len(s) <= limit {
+		return s
+	}
+	start := len(s) - limit
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return "...(truncated)" + s[start:]
 }
 
 // BinarySHA256 returns the lowercase hex SHA-256 digest of path (empty string on error).

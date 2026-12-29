@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -22,17 +24,58 @@ var allowedPluginEnvKeys = []string{
 	"XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY",
 }
 
+var resolvePluginFallbackHomeDir = defaultPluginFallbackHomeDir
+
+func defaultPluginFallbackHomeDir() string {
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
+	}
+	if u, err := user.Current(); err == nil && strings.TrimSpace(u.HomeDir) != "" {
+		return strings.TrimSpace(u.HomeDir)
+	}
+	return ""
+}
+
 // ScrubbedPluginEnv constructs a minimal child environment block that strips
 // cloud credentials, Git tokens, LLM API keys, and graft-agent device tokens.
+// When HOME (or USERPROFILE on Windows) is absent from base—such as under a
+// minimal systemd unit—it falls back to the OS account home directory so
+// child stdio plugins resolving user config paths do not fail with "$HOME is not defined".
 func ScrubbedPluginEnv(base []string, pluginID string, cfg map[string]any) []string {
-	out := make([]string, 0, len(allowedPluginEnvKeys)+3)
+	out := make([]string, 0, len(allowedPluginEnvKeys)+4)
+	hasHome := false
+	hasUserProfile := false
 	for _, kv := range base {
-		k, _, ok := strings.Cut(kv, "=")
+		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		if slices.Contains(allowedPluginEnvKeys, strings.ToUpper(strings.TrimSpace(k))) {
+		upper := strings.ToUpper(strings.TrimSpace(k))
+		if slices.Contains(allowedPluginEnvKeys, upper) {
+			if upper == "HOME" {
+				if strings.TrimSpace(v) == "" {
+					continue
+				}
+				hasHome = true
+			}
+			if upper == "USERPROFILE" {
+				if strings.TrimSpace(v) == "" {
+					continue
+				}
+				hasUserProfile = true
+			}
 			out = append(out, kv)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if !hasUserProfile {
+			if home := strings.TrimSpace(resolvePluginFallbackHomeDir()); home != "" && !strings.ContainsRune(home, '\x00') {
+				out = append(out, "USERPROFILE="+home)
+			}
+		}
+	} else if !hasHome {
+		if home := strings.TrimSpace(resolvePluginFallbackHomeDir()); home != "" && !strings.ContainsRune(home, '\x00') {
+			out = append(out, "HOME="+home)
 		}
 	}
 	out = append(out, "GRAFT_PLUGIN_ID="+pluginID)

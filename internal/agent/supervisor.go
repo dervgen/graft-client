@@ -542,7 +542,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			"exit_code": exitCode,
 			"hung":      hung,
 		}
-		if tail := truncateSnippet([]byte(s.StderrTail()), 240); tail != "" {
+		if tail := truncateTailSnippet([]byte(s.StderrTail()), 240); tail != "" {
 			detail["stderr_tail"] = tail
 		}
 		s.recordIncident("crash", "error", errClass, summaryCode, detail)

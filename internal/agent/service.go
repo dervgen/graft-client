@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -125,8 +126,10 @@ func normalizeServiceConfig(cfg ServiceConfig, goos string) (ServiceConfig, erro
 		return ServiceConfig{}, fmt.Errorf("agent: refusing non-loopback listen address %q", cfg.ListenAddr)
 	}
 	if cfg.HomeDir == "" {
-		if home, err := os.UserHomeDir(); err == nil {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 			cfg.HomeDir = home
+		} else if u, uErr := user.Current(); uErr == nil && strings.TrimSpace(u.HomeDir) != "" {
+			cfg.HomeDir = u.HomeDir
 		}
 	}
 	if cfg.LogsDir == "" {
@@ -218,6 +221,9 @@ func RenderSystemdUserUnit(cfg ServiceConfig) (string, error) {
 	b.WriteString("Wants=network-online.target\n\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
+	if strings.TrimSpace(n.HomeDir) != "" {
+		fmt.Fprintf(&b, "Environment=%s\n", systemdEscapeArg("HOME="+n.HomeDir))
+	}
 	fmt.Fprintf(&b, "ExecStart=%s\n", strings.Join(quoted, " "))
 	b.WriteString("Restart=on-failure\n")
 	b.WriteString("RestartSec=5s\n\n")
