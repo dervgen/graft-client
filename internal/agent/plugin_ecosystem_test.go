@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,21 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	}
 	if got := seen["castra"].ToolTierOverrides["castra_set_quota"]; got != "C" {
 		t.Fatalf("castra_set_quota must be locked to Tier C, got %q", got)
+	}
+	wantCastraInclude := []string{
+		"castra_list_nodes",
+		"castra_list_jobs",
+		"castra_get_job",
+		"castra_create_job",
+		"castra_release_job",
+		"castra_exec_job",
+		"castra_create_worktree",
+		"castra_list_operations",
+		"castra_archive_job",
+		"castra_bazelrc",
+	}
+	if !slices.Equal(seen["castra"].RecommendedInclude, wantCastraInclude) {
+		t.Fatalf("castra recommended_include mismatch: got %v, want %v", seen["castra"].RecommendedInclude, wantCastraInclude)
 	}
 	if _, hasRetiredAuthOpen := seen["playwright"].ToolTierOverrides["auth_open"]; hasRetiredAuthOpen {
 		t.Fatal("playwright preset must not carry retired auth_open override")
