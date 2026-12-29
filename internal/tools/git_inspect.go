@@ -168,12 +168,14 @@ func (e *Executor) execGitInspectBranchList(ctx context.Context, ws workspace.Wo
 	}
 	branches, currentBranch := parseGitBranchList(stdout)
 	return jsonResultWithTelemetry(map[string]any{
-		"workspace_id": ws.ID,
-		"action":       "branch_list",
-		"branch":       currentBranch,
-		"branches":     branches,
-		"count":        len(branches),
-		"output":       stdout,
+		"workspace_id":   ws.ID,
+		"action":         "branch_list",
+		"scope":          "workspace_local",
+		"branch":         currentBranch,
+		"current_branch": currentBranch,
+		"branches":       branches,
+		"count":          len(branches),
+		"output":         stdout,
 	}, toolspec.CallTelemetry{Action: "branch_list", Engine: "git"})
 }
 

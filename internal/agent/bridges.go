@@ -277,7 +277,11 @@ func (a *workdirToolsAdapter) ListOwnedWorkdirs(ctx context.Context, includeStat
 	all := a.mgr.ListWorkdirs(ctx, includeStatus)
 	out := make([]WorkdirSummary, 0, len(all))
 	for _, wd := range all {
-		if !owner.IsEmpty() && a.mgr.CheckOwner(wd.ID, owner) != nil {
+		if owner.IsEmpty() {
+			if a.mgr.IsOwnedWorkdir(wd.ID) {
+				continue
+			}
+		} else if a.mgr.CheckOwner(wd.ID, owner) != nil {
 			continue
 		}
 		out = append(out, wd)
