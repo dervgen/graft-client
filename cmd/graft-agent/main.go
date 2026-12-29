@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	version = "1.19.0-dev"
+	version = "1.19.1-dev"
 	commit  = "dev"
 )
 
