@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -12,9 +14,11 @@ import (
 // BaseRefResolveOptions configures zero-network local resolution of the starting
 // commit for a new worktree, read-only mount, or forked session workspace (RFC-0041).
 type BaseRefResolveOptions struct {
-	ExplicitSHA string
-	ExplicitRef string
-	HintBranch  string
+	ExplicitSHA   string
+	ExplicitRef   string
+	HintBranch    string
+	FetchedSHA    string
+	FetchedBranch string
 }
 
 // ResolvedBaseRef captures the resolved base commit SHA, human-readable ref,
@@ -102,6 +106,61 @@ func isTemporaryBranchName(branch string) bool {
 	return false
 }
 
+// resolveRegisteredBaseline resolves a baseline workspace by explicit sourceWSID
+// or case-insensitive repo slug, preferring baselines whose EffectiveForkCeiling
+// allows targetMode and picking the most recently synced match (shared by
+// localWorkspaceForker and workdirToolsAdapter per RFC-0041 Q-41-05).
+func resolveRegisteredBaseline(
+	reg *workspace.Registry,
+	sourceWSID, repo string,
+	targetMode workspace.PermissionMode,
+) (workspace.Workspace, error) {
+	if reg == nil {
+		return workspace.Workspace{}, fmt.Errorf("%w: workspace registry is not configured", ErrWorkdirInvalid)
+	}
+	cleanID := strings.TrimSpace(sourceWSID)
+	cleanRepo := strings.TrimSpace(repo)
+	if cleanID != "" {
+		ws, err := reg.Get(cleanID)
+		if err != nil {
+			if errors.Is(err, workspace.ErrNotFound) {
+				return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q not found", tools.ErrForkMirrorNotFound, cleanID)
+			}
+			return workspace.Workspace{}, fmt.Errorf("%w: %w", tools.ErrForkInvalid, err)
+		}
+		return ws, nil
+	}
+	if cleanRepo == "" {
+		return workspace.Workspace{}, fmt.Errorf("%w: source_workspace_id or repo is required", tools.ErrForkInvalid)
+	}
+	baselines, _ := reg.ListBaselines()
+	var selected, fallback workspace.Workspace
+	hasFallback := false
+	foundEligible := false
+	for _, ws := range baselines {
+		if !strings.EqualFold(ws.Repo, cleanRepo) {
+			continue
+		}
+		if !hasFallback {
+			fallback = ws
+			hasFallback = true
+		}
+		if !targetMode.Valid() || ws.EffectiveForkCeiling().Allows(targetMode) {
+			if !foundEligible || ws.SyncedAt.After(selected.SyncedAt) {
+				selected = ws
+				foundEligible = true
+			}
+		}
+	}
+	if foundEligible {
+		return selected, nil
+	}
+	if hasFallback {
+		return fallback, nil
+	}
+	return workspace.Workspace{}, fmt.Errorf("%w: no baseline registered for repo %q", tools.ErrForkMirrorNotFound, cleanRepo)
+}
+
 func revParseCommit(ctx context.Context, dir, expr string) (string, bool) {
 	res, err := gitx.Run(ctx, gitx.Options{
 		Dir:         dir,
@@ -130,10 +189,65 @@ func hasAnyOriginRemoteRef(ctx context.Context, dir string) bool {
 	return strings.TrimSpace(res.Stdout) != ""
 }
 
+type localRefEntry struct {
+	symref     string
+	objectType string
+	objectName string
+}
+
+// readBoundedLocalRefs inspects a fixed, bounded set of exact git refs in a single
+// `git for-each-ref` call (avoiding both multi-process overhead on Windows and
+// 64 KiB stdout truncation on repositories with thousands of remote branches).
+func readBoundedLocalRefs(ctx context.Context, dir string, refs []string) map[string]localRefEntry {
+	out := make(map[string]localRefEntry, len(refs))
+	if len(refs) == 0 {
+		return out
+	}
+	args := make([]string, 0, len(refs)+2)
+	args = append(args, "for-each-ref", "--format=%(refname)\t%(symref)\t%(objecttype)\t%(objectname)")
+	args = append(args, refs...)
+	res, err := gitx.Run(ctx, gitx.Options{
+		Dir:         dir,
+		StdoutLimit: gitOutputLimitBytes,
+		StderrLimit: gitOutputLimitBytes,
+	}, args...)
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 4 {
+			continue
+		}
+		out[parts[0]] = localRefEntry{
+			symref:     strings.TrimSpace(parts[1]),
+			objectType: strings.TrimSpace(parts[2]),
+			objectName: strings.ToLower(strings.TrimSpace(parts[3])),
+		}
+	}
+	return out
+}
+
+func (e localRefEntry) commitSHA(ctx context.Context, dir, fullRef string) (string, bool) {
+	if e.objectType == "commit" && ValidateGitSHA(e.objectName) == nil {
+		return e.objectName, true
+	}
+	if e.objectName != "" {
+		return revParseCommit(ctx, dir, fullRef)
+	}
+	return "", false
+}
+
 // resolveWorktreeBaseRef resolves the starting commit SHA in srcGitDir without
 // touching the network (RFC-0041):
 //  1. Explicit sha / ref (fail-closed if both are supplied and disagree).
-//  2. Local remote-aligned default trunk:
+//     When FetchedSHA is provided from an upstream fetch=true call, preserves
+//     origin/<branch> + remote_head metadata and resolves fetched remote branches.
+//  2. Local remote-aligned default trunk (single bounded for-each-ref):
 //     refs/remotes/origin/HEAD -> refs/remotes/origin/main -> refs/remotes/origin/master
 //     -> refs/remotes/origin/<hintBranch> (non-temporary trunk hint).
 //  3. Offline fallback when no refs/remotes/origin/* exist:
@@ -144,6 +258,8 @@ func resolveWorktreeBaseRef(ctx context.Context, srcGitDir string, opts BaseRefR
 
 	explicitSHA := strings.ToLower(strings.TrimSpace(opts.ExplicitSHA))
 	explicitRef := strings.TrimSpace(opts.ExplicitRef)
+	fetchedSHA := strings.ToLower(strings.TrimSpace(opts.FetchedSHA))
+	fetchedBranch := strings.TrimSpace(opts.FetchedBranch)
 
 	var resolvedExplicitSHA string
 	if explicitSHA != "" {
@@ -158,15 +274,29 @@ func resolveWorktreeBaseRef(ctx context.Context, srcGitDir string, opts BaseRefR
 	}
 
 	var resolvedExplicitRefSHA string
+	resolvedExplicitRefDisplay := explicitRef
+	resolvedExplicitRefFull := ""
 	if explicitRef != "" {
 		if ValidateGitSHA(strings.ToLower(explicitRef)) != nil && !gitx.IsSafeRef(explicitRef) {
 			return ResolvedBaseRef{}, fmt.Errorf("%w: unsafe git ref %q", ErrWorkdirInvalid, explicitRef)
 		}
-		sha, ok := revParseCommit(ctx, srcGitDir, explicitRef)
-		if !ok {
+		if sha, ok := revParseCommit(ctx, srcGitDir, explicitRef); ok {
+			resolvedExplicitRefSHA = sha
+		} else if fetchedSHA != "" && gitx.IsSafeBranchName(explicitRef) {
+			// fetchBaseline updates refs/remotes/origin/<branch> without creating refs/heads/<branch>.
+			remoteFull := "refs/remotes/origin/" + explicitRef
+			if sha, ok := revParseCommit(ctx, srcGitDir, remoteFull); ok {
+				resolvedExplicitRefSHA = sha
+				resolvedExplicitRefDisplay = "origin/" + explicitRef
+				resolvedExplicitRefFull = remoteFull
+			} else if sha, ok := revParseCommit(ctx, srcGitDir, fetchedSHA); ok {
+				resolvedExplicitRefSHA = sha
+				resolvedExplicitRefDisplay = "origin/" + explicitRef
+			}
+		}
+		if resolvedExplicitRefSHA == "" {
 			return ResolvedBaseRef{}, fmt.Errorf("%w: git ref %q not found in source repository", ErrWorkdirInvalid, explicitRef)
 		}
-		resolvedExplicitRefSHA = sha
 	}
 
 	if resolvedExplicitSHA != "" && resolvedExplicitRefSHA != "" && resolvedExplicitSHA != resolvedExplicitRefSHA {
@@ -183,7 +313,8 @@ func resolveWorktreeBaseRef(ctx context.Context, srcGitDir string, opts BaseRefR
 	if resolvedExplicitRefSHA != "" {
 		return ResolvedBaseRef{
 			SHA:           resolvedExplicitRefSHA,
-			Ref:           explicitRef,
+			Ref:           resolvedExplicitRefDisplay,
+			FullRef:       resolvedExplicitRefFull,
 			Source:        workspace.BaseRefSourceExplicitRef,
 			SourceHeadSHA: sourceHead,
 		}, nil
@@ -200,22 +331,50 @@ func resolveWorktreeBaseRef(ctx context.Context, srcGitDir string, opts BaseRefR
 		}
 	}
 
-	// Step 2a: refs/remotes/origin/HEAD (symbolic ref preferred, direct commit fallback).
-	if symRes, err := gitx.Run(ctx, gitx.Options{
-		Dir:         srcGitDir,
-		StdoutLimit: 4096,
-		StderrLimit: 4096,
-	}, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
-		target := strings.TrimSpace(symRes.Stdout)
-		if target != "" {
-			if sha, ok := revParseCommit(ctx, srcGitDir, target); ok {
-				display := strings.TrimPrefix(target, "refs/remotes/")
-				return finalize(sha, display, target, workspace.BaseRefSourceRemoteHead), nil
-			}
+	// Step 1b: Upstream fetch=true with no explicit sha/ref preserves remote_head provenance.
+	if fetchedSHA != "" {
+		if err := ValidateGitSHA(fetchedSHA); err != nil {
+			return ResolvedBaseRef{}, fmt.Errorf("%w: invalid fetched commit %q: %w", ErrWorkdirInvalid, fetchedSHA, err)
+		}
+		sha, ok := revParseCommit(ctx, srcGitDir, fetchedSHA)
+		if !ok {
+			return ResolvedBaseRef{}, fmt.Errorf("%w: fetched commit %q not found in source repository", ErrWorkdirInvalid, fetchedSHA)
+		}
+		if fetchedBranch != "" && fetchedBranch != "HEAD" && gitx.IsSafeBranchName(fetchedBranch) {
+			return finalize(sha, "origin/"+fetchedBranch, "refs/remotes/origin/"+fetchedBranch, workspace.BaseRefSourceRemoteHead), nil
+		}
+		return finalize(sha, "origin/HEAD", "refs/remotes/origin/HEAD", workspace.BaseRefSourceRemoteHead), nil
+	}
+
+	// Step 2: Single bounded for-each-ref over exact trunk candidates (zero unbounded scans).
+	candidates := []string{
+		"refs/remotes/origin/HEAD",
+		"refs/remotes/origin/main",
+		"refs/remotes/origin/master",
+		"refs/heads/main",
+		"refs/heads/master",
+	}
+	hint := strings.TrimSpace(opts.HintBranch)
+	hintFullRef := ""
+	if hint != "" && gitx.IsSafeBranchName(hint) && !isTemporaryBranchName(hint) {
+		hintFullRef = "refs/remotes/origin/" + hint
+		if hintFullRef != "refs/remotes/origin/main" && hintFullRef != "refs/remotes/origin/master" {
+			candidates = append(candidates, hintFullRef)
 		}
 	}
-	if sha, ok := revParseCommit(ctx, srcGitDir, "refs/remotes/origin/HEAD"); ok {
-		return finalize(sha, "origin/HEAD", "refs/remotes/origin/HEAD", workspace.BaseRefSourceRemoteHead), nil
+	refs := readBoundedLocalRefs(ctx, srcGitDir, candidates)
+
+	// Step 2a: refs/remotes/origin/HEAD (symbolic ref preferred, direct commit fallback).
+	if entry, ok := refs["refs/remotes/origin/HEAD"]; ok {
+		if entry.symref != "" {
+			if sha, ok := entry.commitSHA(ctx, srcGitDir, entry.symref); ok {
+				display := strings.TrimPrefix(entry.symref, "refs/remotes/")
+				return finalize(sha, display, entry.symref, workspace.BaseRefSourceRemoteHead), nil
+			}
+		}
+		if sha, ok := entry.commitSHA(ctx, srcGitDir, "refs/remotes/origin/HEAD"); ok {
+			return finalize(sha, "origin/HEAD", "refs/remotes/origin/HEAD", workspace.BaseRefSourceRemoteHead), nil
+		}
 	}
 
 	// Step 2b: refs/remotes/origin/main -> refs/remotes/origin/master.
@@ -226,17 +385,19 @@ func resolveWorktreeBaseRef(ctx context.Context, srcGitDir string, opts BaseRefR
 		{display: "origin/main", fullRef: "refs/remotes/origin/main"},
 		{display: "origin/master", fullRef: "refs/remotes/origin/master"},
 	} {
-		if sha, ok := revParseCommit(ctx, srcGitDir, cand.fullRef); ok {
-			return finalize(sha, cand.display, cand.fullRef, workspace.BaseRefSourceRemoteDefault), nil
+		if entry, ok := refs[cand.fullRef]; ok {
+			if sha, ok := entry.commitSHA(ctx, srcGitDir, cand.fullRef); ok {
+				return finalize(sha, cand.display, cand.fullRef, workspace.BaseRefSourceRemoteDefault), nil
+			}
 		}
 	}
 
 	// Step 2c: non-temporary baseline hintBranch on origin (e.g. develop / trunk).
-	hint := strings.TrimSpace(opts.HintBranch)
-	if hint != "" && gitx.IsSafeBranchName(hint) && !isTemporaryBranchName(hint) {
-		fullRef := "refs/remotes/origin/" + hint
-		if sha, ok := revParseCommit(ctx, srcGitDir, fullRef); ok {
-			return finalize(sha, "origin/"+hint, fullRef, workspace.BaseRefSourceRemoteHint), nil
+	if hintFullRef != "" {
+		if entry, ok := refs[hintFullRef]; ok {
+			if sha, ok := entry.commitSHA(ctx, srcGitDir, hintFullRef); ok {
+				return finalize(sha, "origin/"+hint, hintFullRef, workspace.BaseRefSourceRemoteHint), nil
+			}
 		}
 	}
 
@@ -249,8 +410,10 @@ func resolveWorktreeBaseRef(ctx context.Context, srcGitDir string, opts BaseRefR
 			{display: "main", fullRef: "refs/heads/main"},
 			{display: "master", fullRef: "refs/heads/master"},
 		} {
-			if sha, ok := revParseCommit(ctx, srcGitDir, cand.fullRef); ok {
-				return finalize(sha, cand.display, cand.fullRef, workspace.BaseRefSourceLocalDefault), nil
+			if entry, ok := refs[cand.fullRef]; ok {
+				if sha, ok := entry.commitSHA(ctx, srcGitDir, cand.fullRef); ok {
+					return finalize(sha, cand.display, cand.fullRef, workspace.BaseRefSourceLocalDefault), nil
+				}
 			}
 		}
 	}

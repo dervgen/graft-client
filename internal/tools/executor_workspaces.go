@@ -211,6 +211,12 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 				"purpose":      reusedWS.Purpose,
 				"reused":       true,
 			}
+			if reusedWS.BaseRef != "" {
+				respPayload["base_ref"] = reusedWS.BaseRef
+			}
+			if reusedWS.BaseRefSource != "" {
+				respPayload["base_ref_source"] = string(reusedWS.BaseRefSource)
+			}
 			if existingLease, hasLease := e.leases.Get(reusedWS.ID); hasLease && existingLease.LeaseHandleHash != "" {
 				respPayload["strict_lease"] = true
 				hint += " Strict lease is active: continue passing your original lease_handle on mutating, exec, and task_cancel calls."
@@ -239,7 +245,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 		}
 	}
 
-	ws, err := e.cfg.Forker.ForkWorkspace(ctx, ForkRequest{
+	forkReq := ForkRequest{
 		SourceWorkspaceID: srcID,
 		Repo:              repo,
 		Ref:               ref,
@@ -248,7 +254,15 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 		RoDeps:            roDeps,
 		CallerMaxMode:     ceiling,
 		Fetch:             fetch,
-	})
+	}
+	var ws workspace.Workspace
+	var baseRefNote string
+	if detailed, ok := e.cfg.Forker.(WorkspaceForkerWithMeta); ok {
+		res, fErr := detailed.ForkWorkspaceWithMeta(ctx, forkReq)
+		ws, baseRefNote, err = res.Workspace, res.BaseRefNote, fErr
+	} else {
+		ws, err = e.cfg.Forker.ForkWorkspace(ctx, forkReq)
+	}
 	if err != nil {
 		code := classifyForkError(err)
 		if code == toolspec.ErrCodeMirrorNotFound {
@@ -312,6 +326,9 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 	}
 	if ws.BaseRefSource != "" {
 		respPayload["base_ref_source"] = string(ws.BaseRefSource)
+	}
+	if baseRefNote != "" {
+		respPayload["base_ref_note"] = baseRefNote
 	}
 	if plainLeaseHandle != "" {
 		respPayload["strict_lease"] = true

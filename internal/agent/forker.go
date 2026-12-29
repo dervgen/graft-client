@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,7 +24,10 @@ const (
 	gitOutputLimitBytes = 64 * 1024
 )
 
-var _ tools.WorkspaceForker = (*localWorkspaceForker)(nil)
+var (
+	_ tools.WorkspaceForker         = (*localWorkspaceForker)(nil)
+	_ tools.WorkspaceForkerWithMeta = (*localWorkspaceForker)(nil)
+)
 
 type baselineFetcher func(ctx context.Context, wsID, ref, keyID string, ttl time.Duration) (string, string, workspace.Workspace, error)
 
@@ -109,20 +111,28 @@ func (f *localWorkspaceForker) listMirrors(_ context.Context) []string {
 }
 
 func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.ForkRequest) (workspace.Workspace, error) {
+	res, err := f.ForkWorkspaceWithMeta(ctx, req)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	return res.Workspace, nil
+}
+
+func (f *localWorkspaceForker) ForkWorkspaceWithMeta(ctx context.Context, req tools.ForkRequest) (tools.ForkResult, error) {
 	if f == nil || f.registry == nil || f.dataDir == "" {
-		return workspace.Workspace{}, fmt.Errorf("%w: forker not configured", tools.ErrForkInvalid)
+		return tools.ForkResult{}, fmt.Errorf("%w: forker not configured", tools.ErrForkInvalid)
 	}
 	srcID := strings.TrimSpace(req.SourceWorkspaceID)
 	repo := strings.TrimSpace(req.Repo)
 	if srcID == "" && repo == "" {
-		return workspace.Workspace{}, fmt.Errorf("%w: source_workspace_id or repo is required", tools.ErrForkInvalid)
+		return tools.ForkResult{}, fmt.Errorf("%w: source_workspace_id or repo is required", tools.ErrForkInvalid)
 	}
 	ref := strings.TrimSpace(req.Ref)
 	if ref != "" && !gitx.IsSafeRef(ref) {
-		return workspace.Workspace{}, fmt.Errorf("%w: unsafe git ref %q", tools.ErrForkInvalid, ref)
+		return tools.ForkResult{}, fmt.Errorf("%w: unsafe git ref %q", tools.ErrForkInvalid, ref)
 	}
 	if len(req.RoDeps) > maxForkRoDeps {
-		return workspace.Workspace{}, fmt.Errorf("%w: at most %d ro_deps allowed", tools.ErrForkInvalid, maxForkRoDeps)
+		return tools.ForkResult{}, fmt.Errorf("%w: at most %d ro_deps allowed", tools.ErrForkInvalid, maxForkRoDeps)
 	}
 
 	targetMode := req.Mode
@@ -130,68 +140,24 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		targetMode = workspace.ModeRead
 	}
 	if !targetMode.Valid() {
-		return workspace.Workspace{}, fmt.Errorf("%w: invalid mode %q", tools.ErrForkInvalid, targetMode)
+		return tools.ForkResult{}, fmt.Errorf("%w: invalid mode %q", tools.ErrForkInvalid, targetMode)
 	}
 	if req.CallerMaxMode != "" && !req.CallerMaxMode.Allows(targetMode) {
-		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds caller ceiling %q", tools.ErrForkModeDenied, targetMode, req.CallerMaxMode)
+		return tools.ForkResult{}, fmt.Errorf("%w: requested mode %q exceeds caller ceiling %q", tools.ErrForkModeDenied, targetMode, req.CallerMaxMode)
 	}
 
-	var src workspace.Workspace
-	var err error
-	if srcID != "" {
-		src, err = f.registry.Get(srcID)
-		if err != nil {
-			if errors.Is(err, workspace.ErrNotFound) {
-				return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q not found", tools.ErrForkMirrorNotFound, srcID)
-			}
-			return workspace.Workspace{}, fmt.Errorf("%w: %w", tools.ErrForkInvalid, err)
-		}
-	} else {
-		baselines, _ := f.registry.ListBaselines()
-		var fallback workspace.Workspace
-		hasFallback := false
-		foundEligible := false
-		for _, ws := range baselines {
-			if !strings.EqualFold(ws.Repo, repo) {
-				continue
-			}
-			if !hasFallback {
-				fallback = ws
-				hasFallback = true
-			}
-			if ws.Mode.Allows(targetMode) {
-				if !foundEligible || ws.SyncedAt.After(src.SyncedAt) {
-					src = ws
-					foundEligible = true
-				}
-			}
-		}
-		if !foundEligible {
-			if !hasFallback {
-				return workspace.Workspace{}, fmt.Errorf("%w: no baseline registered for repo %q", tools.ErrForkMirrorNotFound, repo)
-			}
-			src = fallback
-		}
+	src, err := resolveRegisteredBaseline(f.registry, srcID, repo, targetMode)
+	if err != nil {
+		return tools.ForkResult{}, err
 	}
 
-	fetchedSHA := ""
-	if req.Fetch {
-		if f.fetchFn == nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: fetch=true requires configured GitHub bridge", tools.ErrGitHubUnavailable)
-		}
-		_, newSHA, updated, fErr := f.fetchFn(ctx, src.ID, ref, "", defaultForkTTL)
-		if fErr != nil {
-			return workspace.Workspace{}, fErr
-		}
-		src = updated
-		fetchedSHA = strings.TrimSpace(newSHA)
+	// Preflight-before-network (Q-41-01): check mode ceiling and validate all ro_deps
+	// locally BEFORE invoking any external GitHub fetch.
+	if !src.EffectiveForkCeiling().Allows(targetMode) {
+		return tools.ForkResult{}, fmt.Errorf("%w: requested mode %q exceeds source workspace mode %q", tools.ErrForkModeDenied, targetMode, src.EffectiveForkCeiling())
 	}
 
-	if !src.Mode.Allows(targetMode) {
-		return workspace.Workspace{}, fmt.Errorf("%w: requested mode %q exceeds source workspace mode %q", tools.ErrForkModeDenied, targetMode, src.Mode)
-	}
-
-	// Validate ro_deps before creating any filesystem state.
+	// Validate ro_deps before creating any filesystem state or fetching upstream.
 	roDeps := make([]workspace.RoDepSpec, 0, len(req.RoDeps))
 	seenDeps := make(map[string]struct{}, len(req.RoDeps)+1)
 	if primaryMount := workspace.PrimaryWorkspaceMountName(src.Repo); primaryMount != "" {
@@ -208,24 +174,24 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 		depID = strings.TrimSpace(depID)
 		if depID == src.ID {
-			return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q cannot be mounted as ro_dep", tools.ErrForkInvalid, depID)
+			return tools.ForkResult{}, fmt.Errorf("%w: source workspace %q cannot be mounted as ro_dep", tools.ErrForkInvalid, depID)
 		}
 		depWS, dErr := f.registry.Get(depID)
 		if dErr != nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: ro_dep %q not found", tools.ErrForkInvalid, depID)
+			return tools.ForkResult{}, fmt.Errorf("%w: ro_dep %q not found", tools.ErrForkInvalid, depID)
 		}
 		mountName := strings.TrimSpace(alias)
 		if !hasAlias || mountName == "" {
 			mountName = filepath.Base(depWS.Root)
 			if err := workspace.ValidateRoDepMountName(mountName); err != nil {
-				return workspace.Workspace{}, fmt.Errorf("%w: ro_dep %q requires an explicit valid alias", tools.ErrForkInvalid, depID)
+				return tools.ForkResult{}, fmt.Errorf("%w: ro_dep %q requires an explicit valid alias", tools.ErrForkInvalid, depID)
 			}
 		} else if err := workspace.ValidateRoDepMountName(mountName); err != nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: invalid ro_dep mount name %q: %w", tools.ErrForkInvalid, mountName, err)
+			return tools.ForkResult{}, fmt.Errorf("%w: invalid ro_dep mount name %q: %w", tools.ErrForkInvalid, mountName, err)
 		}
 		key := strings.ToLower(mountName)
 		if _, dup := seenDeps[key]; dup {
-			return workspace.Workspace{}, fmt.Errorf("%w: ro_dep mount name %q collides with existing mount", tools.ErrForkInvalid, mountName)
+			return tools.ForkResult{}, fmt.Errorf("%w: ro_dep mount name %q collides with existing mount", tools.ErrForkInvalid, mountName)
 		}
 		seenDeps[key] = struct{}{}
 		roDeps = append(roDeps, workspace.RoDepSpec{
@@ -234,9 +200,27 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		})
 	}
 
+	fetchedSHA := ""
+	fetchedBranch := ""
+	if req.Fetch {
+		if f.fetchFn == nil {
+			return tools.ForkResult{}, fmt.Errorf("%w: fetch=true requires configured GitHub bridge", tools.ErrGitHubUnavailable)
+		}
+		_, newSHA, updated, fErr := f.fetchFn(ctx, src.ID, ref, "", defaultForkTTL)
+		if fErr != nil {
+			return tools.ForkResult{}, fErr
+		}
+		src = updated
+		fetchedSHA = strings.TrimSpace(newSHA)
+		fetchedBranch = strings.TrimSpace(updated.Branch)
+		if !src.EffectiveForkCeiling().Allows(targetMode) {
+			return tools.ForkResult{}, fmt.Errorf("%w: requested mode %q exceeds source workspace mode %q", tools.ErrForkModeDenied, targetMode, src.EffectiveForkCeiling())
+		}
+	}
+
 	b := make([]byte, 6)
 	if _, err := rand.Read(b); err != nil {
-		return workspace.Workspace{}, err
+		return tools.ForkResult{}, err
 	}
 	wsID := "ws_" + hex.EncodeToString(b)
 	wsBase := filepath.Join(f.dataDir, "workspaces")
@@ -244,7 +228,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		wsBase = abs
 	}
 	if err := os.MkdirAll(wsBase, 0o700); err != nil {
-		return workspace.Workspace{}, err
+		return tools.ForkResult{}, err
 	}
 	dstRoot := filepath.Join(wsBase, wsID)
 	srcRoot := src.Root
@@ -271,7 +255,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 
 	_, activeSessions := f.registry.ListBaselines()
 	if activeSessions >= maxWS {
-		return workspace.Workspace{}, fmt.Errorf("%w: active session workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrForkQuotaExceeded, maxWS)
+		return tools.ForkResult{}, fmt.Errorf("%w: active session workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrForkQuotaExceeded, maxWS)
 	}
 
 	unlockSrc := f.registry.Lock(src.ID)
@@ -283,24 +267,17 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		StdoutLimit: gitOutputLimitBytes,
 		StderrLimit: gitOutputLimitBytes,
 	}, "rev-parse", "--is-inside-work-tree"); err != nil {
-		return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q is not a git repository: %w", tools.ErrForkInvalid, src.ID, err)
+		return tools.ForkResult{}, fmt.Errorf("%w: source workspace %q is not a git repository: %w", tools.ErrForkInvalid, src.ID, err)
 	}
 
-	resolveOpts := BaseRefResolveOptions{
-		ExplicitRef: ref,
-		HintBranch:  src.Branch,
-	}
-	if req.Fetch && ref == "" && fetchedSHA != "" {
-		resolveOpts.ExplicitSHA = fetchedSHA
-	}
-	resolved, rErr := resolveWorktreeBaseRef(ctx, src.Root, resolveOpts)
+	resolved, rErr := resolveWorktreeBaseRef(ctx, src.Root, BaseRefResolveOptions{
+		ExplicitRef:   ref,
+		HintBranch:    src.Branch,
+		FetchedSHA:    fetchedSHA,
+		FetchedBranch: fetchedBranch,
+	})
 	if rErr != nil {
-		return workspace.Workspace{}, fmt.Errorf("%w: resolve source base ref: %w", tools.ErrForkInvalid, rErr)
-	}
-	if req.Fetch && ref == "" && fetchedSHA != "" && src.Branch != "" && src.Branch != "HEAD" {
-		resolved.Ref = "origin/" + src.Branch
-		resolved.FullRef = "refs/remotes/origin/" + src.Branch
-		resolved.Source = workspace.BaseRefSourceRemoteHead
+		return tools.ForkResult{}, fmt.Errorf("%w: resolve source base ref: %w", tools.ErrForkInvalid, rErr)
 	}
 	checkoutRef := resolved.SHA
 
@@ -326,7 +303,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 			StderrLimit: gitOutputLimitBytes,
 		}, "worktree", "add", "--detach", dstRoot, checkoutRef); err != nil {
 			rollbackWorktree()
-			return workspace.Workspace{}, fmt.Errorf("%w: git worktree add failed: %w", tools.ErrForkInvalid, err)
+			return tools.ForkResult{}, fmt.Errorf("%w: git worktree add failed: %w", tools.ErrForkInvalid, err)
 		}
 	} else {
 		// Isolate writable forks via --local --no-hardlinks so edits never leak into source.
@@ -340,10 +317,10 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 			cloneOpts.Dir = wsBase
 		}
 		if _, err := gitx.Run(ctx, cloneOpts, "clone", "--local", "--no-hardlinks", srcRoot, dstRoot); err != nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: git clone --local failed: %w", tools.ErrForkInvalid, err)
+			return tools.ForkResult{}, fmt.Errorf("%w: git clone --local failed: %w", tools.ErrForkInvalid, err)
 		}
 		if err := ensureLocalCommitReachable(ctx, srcRoot, dstRoot, resolved); err != nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: %w", tools.ErrForkInvalid, err)
+			return tools.ForkResult{}, fmt.Errorf("%w: %w", tools.ErrForkInvalid, err)
 		}
 		cloneHEAD := ""
 		if hRes, hErr := gitx.Run(ctx, gitx.Options{
@@ -353,13 +330,25 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}, "rev-parse", "HEAD"); hErr == nil {
 			cloneHEAD = strings.TrimSpace(hRes.Stdout)
 		}
-		if checkoutRef != "" && (ref != "" || checkoutRef != cloneHEAD) {
+		cloneBranch := ""
+		if cbRes, cbErr := gitx.Run(ctx, gitx.Options{
+			Dir:         dstRoot,
+			StdoutLimit: gitOutputLimitBytes,
+			StderrLimit: gitOutputLimitBytes,
+		}, "rev-parse", "--abbrev-ref", "HEAD"); cbErr == nil {
+			cloneBranch = strings.TrimSpace(cbRes.Stdout)
+		}
+		// Detach whenever commit differs, ref was explicitly supplied, or clone landed on
+		// a temporary/mismatched local branch at the same SHA as origin/main (Q-41-04).
+		branchMismatch := ref == "" && cloneBranch != "" && cloneBranch != "HEAD" &&
+			((resolved.BranchHint() != "" && cloneBranch != resolved.BranchHint()) || isTemporaryBranchName(cloneBranch))
+		if checkoutRef != "" && (ref != "" || checkoutRef != cloneHEAD || branchMismatch) {
 			if _, err := gitx.Run(ctx, gitx.Options{
 				Dir:         dstRoot,
 				StdoutLimit: gitOutputLimitBytes,
 				StderrLimit: gitOutputLimitBytes,
 			}, "checkout", "--detach", checkoutRef); err != nil {
-				return workspace.Workspace{}, fmt.Errorf("%w: git checkout %q failed: %w", tools.ErrForkInvalid, checkoutRef, err)
+				return tools.ForkResult{}, fmt.Errorf("%w: git checkout %q failed: %w", tools.ErrForkInvalid, checkoutRef, err)
 			}
 		}
 	}
@@ -415,8 +404,11 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		if targetMode == workspace.ModeRead {
 			rollbackWorktree()
 		}
-		return workspace.Workspace{}, err
+		return tools.ForkResult{}, err
 	}
 	cleanupDir = false
-	return ws, nil
+	return tools.ForkResult{
+		Workspace:   ws,
+		BaseRefNote: resolved.Note(),
+	}, nil
 }
