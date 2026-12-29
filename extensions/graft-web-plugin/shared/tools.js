@@ -8,7 +8,7 @@
   //   C  (3): package publish, irreversible merges & paid GPU VM allocation
   const AGENT_TOOLS = Object.freeze([
     // Tier A — Read-only & local/isolated (33)
-    Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", scope: "agent", summaryZh: "列出基线工作区、能力与只读沙箱状态/限额", summaryEn: "List baseline workspaces, capabilities, and read-only sandbox status/limits" }),
+    Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", scope: "agent", summaryZh: "列出基线/当前会话工作区（或 all=true 全量活跃 worktree）、能力与只读沙箱状态", summaryEn: "List baseline/current-session (or all=true active) worktrees, capabilities, and read-only sandbox status" }),
     Object.freeze({ name: "fork_workspace", title: "Fork Workspace", tier: "A", scope: "agent", summaryZh: "派生隔离会话工作区", summaryEn: "Fork isolated session workspace" }),
     Object.freeze({ name: "create_workdir", title: "Create Workdir", tier: "A", scope: "agent", summaryZh: "创建多仓隔离工作目录", summaryEn: "Create isolated multi-repo session workdir" }),
     Object.freeze({ name: "workspace_context", title: "Workspace Context", tier: "A", scope: "agent", summaryZh: "读取规则、技能、工具链与配方", summaryEn: "Read rules, skills, toolchains, and recipes" }),
