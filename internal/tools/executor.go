@@ -283,10 +283,11 @@ func (e *Executor) cfgSnapshot() ExecutorConfig {
 // ApplyRuntimeLimits atomically updates mutable runtime limits, capabilities, timeout,
 // and command allowlists during safe daemon hot-reload without restarting the process.
 // Pass nil slices to leave allowlists unchanged; explicit empty non-nil slices clear them.
-// Changes to MaxExecConcurrency or SandboxTmpfsBytes still require a daemon restart.
+// Pass sandboxTmpfsBytes >= 0 to update SandboxTmpfsBytes (0 = auto); pass < 0 to leave unchanged.
+// Changes to MaxExecConcurrency still require a daemon restart.
 func (e *Executor) ApplyRuntimeLimits(
 	maxMode workspace.PermissionMode,
-	maxMemBytes, maxWSBytes int64,
+	maxMemBytes, maxWSBytes, sandboxTmpfsBytes int64,
 	defaultTimeoutSec int,
 	caps *toolspec.CapabilityPolicy,
 	allowedCmds, profiles []string,
@@ -305,6 +306,9 @@ func (e *Executor) ApplyRuntimeLimits(
 	}
 	if maxWSBytes > 0 {
 		e.cfg.MaxWorkspaceBytes = maxWSBytes
+	}
+	if sandboxTmpfsBytes >= 0 {
+		e.cfg.SandboxTmpfsBytes = sandboxTmpfsBytes
 	}
 	if defaultTimeoutSec > 0 {
 		e.cfg.DefaultCommandWaitSeconds = defaultTimeoutSec

@@ -84,7 +84,7 @@ func TestLocalAPIConfigAllowedRootsAndGitHubGitLab(t *testing.T) {
 
 	// Save valid config with memory, disk, timeout, and AllowedRoots.
 	cfg := DefaultConfig()
-	cfg.Resources = ResourceConfig{MaxMemoryMB: 4096, TmpfsMB: 1024, MaxDiskGB: 50, CommandTimeoutSeconds: 300}
+	cfg.Resources = ResourceConfig{MaxMemoryMB: 4096, TmpfsMB: 4096, MaxDiskGB: 50, CommandTimeoutSeconds: 300}
 	cfg.AllowedRoots = []string{allowed}
 	cfg.Projects = []ProjectConfig{{Alias: "demo", Path: repoDir, DefaultMode: "exec", CheckoutStrategy: "clone"}}
 	if st, b := localReq(t, http.MethodPut, srv.URL+"/local/v1/config", tok, cfg); st != http.StatusOK {

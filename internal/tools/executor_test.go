@@ -816,3 +816,33 @@ func TestEditFileLifecycleDeleteRenameAndAutoDiff(t *testing.T) {
 		t.Fatalf("expected deleted=true & bounded auto_diff (<=8KiB), got truncated=%v len=%d", delParsed.AutoDiffTruncated, len(delParsed.AutoDiff))
 	}
 }
+
+func TestApplyRuntimeLimitsHotReloadsSandboxTmpfsBytes(t *testing.T) {
+	reg := workspace.NewRegistry()
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry:          reg,
+		MaxMode:           workspace.ModeExec,
+		SandboxTmpfsBytes: 512 * 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const tenGiB = int64(10240) * 1024 * 1024
+	execSvc.ApplyRuntimeLimits(workspace.ModeExec, 0, 0, tenGiB, 0, nil, nil, nil, nil)
+	if got := execSvc.snapshotConfig().SandboxTmpfsBytes; got != tenGiB {
+		t.Fatalf("SandboxTmpfsBytes after hot-reload = %d, want %d", got, tenGiB)
+	}
+
+	// Passing -1 preserves the current SandboxTmpfsBytes value.
+	execSvc.ApplyRuntimeLimits(workspace.ModeExec, 0, 0, -1, 0, nil, nil, nil, nil)
+	if got := execSvc.snapshotConfig().SandboxTmpfsBytes; got != tenGiB {
+		t.Fatalf("SandboxTmpfsBytes after -1 = %d, want %d (unchanged)", got, tenGiB)
+	}
+
+	// Passing 0 switches cleanly to auto mode (0 -> 10 GiB default in bwrap).
+	execSvc.ApplyRuntimeLimits(workspace.ModeExec, 0, 0, 0, 0, nil, nil, nil, nil)
+	if got := execSvc.snapshotConfig().SandboxTmpfsBytes; got != 0 {
+		t.Fatalf("SandboxTmpfsBytes after 0 = %d, want 0 (auto)", got)
+	}
+}

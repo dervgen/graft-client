@@ -59,7 +59,7 @@ func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
 			"--name", "dev-box",
 			"--max-mode", "exec",
 			"--max-memory-mb", "2048",
-			"--tmpfs-mb", "512",
+			"--tmpfs-mb", "4096",
 			"--max-disk-gb", "10",
 			"--timeout-seconds", "120",
 			"--max-concurrency", "4",
@@ -92,7 +92,7 @@ func TestConfigShowSetStatusDoctorAndValidation(t *testing.T) {
 		t.Fatalf("decode config show: %v\n%s", err, showOut)
 	}
 	if cfg.AgentName != "dev-box" || cfg.ConsoleURL != "https://graft.example.com" || cfg.MaxMode != "exec" ||
-		cfg.Resources.MaxMemoryMB != 2048 || cfg.Resources.TmpfsMB != 512 || cfg.Resources.MaxDiskGB != 10 ||
+		cfg.Resources.MaxMemoryMB != 2048 || cfg.Resources.TmpfsMB != 4096 || cfg.Resources.MaxDiskGB != 10 ||
 		cfg.Resources.CommandTimeoutSeconds != 120 || cfg.MaxExecConcurrency != 4 ||
 		cfg.Logging.Level != "debug" || cfg.Logging.RetentionDays != 3 || cfg.Logging.MaxFileMB != 10 ||
 		cfg.Logging.PayloadMode != "preview" || len(cfg.AllowedRoots) != 1 {

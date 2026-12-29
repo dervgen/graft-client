@@ -59,6 +59,8 @@ const (
 	DefaultAutoGCIntervalMinutes = 10
 	MinAutoGCIntervalMinutes     = 1
 	MaxAutoGCIntervalMinutes     = 1440
+	DefaultTmpfsMB               = 10240
+	MinLegacyTmpfsMB             = 2048
 )
 
 // EffectiveMaxWorkspaces returns the configured workspace cap, defaulting to 128.
@@ -238,7 +240,7 @@ func DefaultConfig() Config {
 		MaxExecConcurrency: 2,
 		Resources: ResourceConfig{
 			MaxMemoryMB:           2048,
-			TmpfsMB:               10240,
+			TmpfsMB:               DefaultTmpfsMB,
 			MaxDiskGB:             20,
 			CommandTimeoutSeconds: 120,
 			MaxWorkspaces:         DefaultMaxWorkspaces,
@@ -362,6 +364,11 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if cfg.Resources.MaxMemoryMB <= 0 {
 		cfg.Resources.MaxMemoryMB = 2048
+	}
+	if cfg.Resources.TmpfsMB > 0 && cfg.Resources.TmpfsMB < MinLegacyTmpfsMB {
+		// Lift legacy undersized tmpfs_mb values (e.g. 512/1024 from older configs) to 10 GiB
+		// so Go/Node/Rust/Bazel builds do not hit ENOSPC under /tmp. Preserve 0 (auto) and >= 2048.
+		cfg.Resources.TmpfsMB = DefaultTmpfsMB
 	}
 	if cfg.Resources.CommandTimeoutSeconds <= 0 {
 		cfg.Resources.CommandTimeoutSeconds = 120
