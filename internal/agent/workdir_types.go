@@ -184,6 +184,8 @@ type RoMountInput struct {
 	SHA               string
 	Ref               string
 	HintBranch        string
+	FetchedSHA        string
+	FetchedBranch     string
 }
 
 // WorktreeInput requests a writable repository worktree inside a Workdir.
@@ -195,6 +197,8 @@ type WorktreeInput struct {
 	SHA               string
 	Ref               string
 	HintBranch        string
+	FetchedSHA        string
+	FetchedBranch     string
 	Branch            string
 	Backend           StorageBackendKind
 }

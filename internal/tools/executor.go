@@ -72,9 +72,23 @@ type ForkRequest struct {
 	Fetch             bool
 }
 
+// ForkResult carries the created session workspace alongside optional
+// non-persisted resolution metadata (RFC-0041 Q-41-06).
+type ForkResult struct {
+	BaseRefNote string
+	Workspace   workspace.Workspace
+}
+
 // WorkspaceForker creates isolated session workspaces from baselines or bare mirrors.
 type WorkspaceForker interface {
 	ForkWorkspace(ctx context.Context, req ForkRequest) (workspace.Workspace, error)
+}
+
+// WorkspaceForkerWithMeta is an optional extension implemented by WorkspaceForker
+// providers that return additional base-resolution telemetry (e.g. BaseRefNote).
+type WorkspaceForkerWithMeta interface {
+	WorkspaceForker
+	ForkWorkspaceWithMeta(ctx context.Context, req ForkRequest) (ForkResult, error)
 }
 
 var (

@@ -340,8 +340,9 @@ func TestRFC0041WorkdirAndForkWorkspaceAvoidTempBranchAndHandleUnreachableOrigin
 		t.Fatalf("explicit ref=HEAD should not emit base_ref_note: %+v", am)
 	}
 
-	// 3c. add_worktree with fetch=true invokes fetchFn and fails closed when fetchFn is nil.
-	if _, err := adapter.AddWorktree(ctx, tools.AddWorktreeInput{
+	// 3c. add_worktree with fetch=true invokes fetchFn, preserves remote_head provenance (Q-41-03),
+	//     and fails closed when fetchFn is nil.
+	fetchedRes, err := adapter.AddWorktree(ctx, tools.AddWorktreeInput{
 		WorkdirID: wd.ID,
 		Worktree: tools.WorkdirWorktreeInput{
 			Repo:    "acme/alpha",
@@ -349,11 +350,27 @@ func TestRFC0041WorkdirAndForkWorkspaceAvoidTempBranchAndHandleUnreachableOrigin
 			Fetch:   true,
 			Backend: string(StorageBackendGitWorktree),
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("AddWorktree(fetch=true) failed: %v", err)
 	}
 	if fetchCalls != 1 {
 		t.Fatalf("expected 1 fetch call for fetch=true, got %d", fetchCalls)
+	}
+	fm := fetchedRes.(map[string]any)
+	if fm["base_ref"] != "origin/main" || fm["base_ref_source"] != string(workspace.BaseRefSourceRemoteHead) {
+		t.Fatalf("Q-41-03: AddWorktree(fetch=true) must preserve origin/main + remote_head, got %+v", fm)
+	}
+
+	// Q-41-06: CreateWorkdir response carries OutputSchema top-level fields alongside legacy workdir.
+	if cm["mode"] != string(workspace.ModeExec) || cm["purpose"] != "rfc0041-workdir" || cm["status"] != "active" {
+		t.Fatalf("Q-41-06: CreateWorkdir missing top-level OutputSchema fields: %+v", cm)
+	}
+	if _, ok := cm["worktrees"].([]ManagedWorktree); !ok {
+		t.Fatalf("Q-41-06: CreateWorkdir missing top-level worktrees slice: %T", cm["worktrees"])
+	}
+	if _, ok := cm["ro_mounts"].([]ManagedRoMount); !ok {
+		t.Fatalf("Q-41-06: CreateWorkdir missing top-level ro_mounts slice: %T", cm["ro_mounts"])
 	}
 
 	noFetchAdapter := &workdirToolsAdapter{mgr: mgr, reg: reg}
@@ -368,5 +385,225 @@ func TestRFC0041WorkdirAndForkWorkspaceAvoidTempBranchAndHandleUnreachableOrigin
 	var wte *tools.WorkdirToolError
 	if !errors.As(err, &wte) || wte.Code != toolspec.ErrCodeGitHubUnavailable {
 		t.Fatalf("expected E_GITHUB_UNAVAILABLE when fetch=true without fetchFn, got %v", err)
+	}
+}
+
+func TestRFC0041Wave5HardeningPreflightSnapshotNonPoisoningFetchRemoteRefAndSameSHADetach(t *testing.T) {
+	ctx := context.Background()
+	bareDir, localDir, originMainSHA := setupRemoteBackedRepo(t, "main")
+
+	// Create a remote-only branch "release-v2" on bareDir (not present as refs/heads/release-v2 on localDir).
+	second := filepath.Join(t.TempDir(), "second")
+	runTestGit(t, filepath.Dir(second), "clone", bareDir, second)
+	runTestGit(t, second, "config", "user.name", "test")
+	runTestGit(t, second, "config", "user.email", "test@example.com")
+	runTestGit(t, second, "checkout", "-b", "release-v2")
+	releaseSHA := commitFile(t, second, "release.txt", "v2\n", "release v2")
+	runTestGit(t, second, "push", "-u", "origin", "release-v2")
+
+	// Checkout a local temporary branch at the EXACT SAME commit as origin/main (Q-41-04).
+	runTestGit(t, localDir, "checkout", "-b", "feat/same-sha")
+
+	reg := workspace.NewRegistry()
+	now := time.Now().UTC()
+	for _, ws := range []workspace.Workspace{
+		{
+			ID: "ws_base_exec", Repo: "acme/alpha", Branch: "main", BaseSHA: originMainSHA,
+			Root: localDir, Mode: workspace.ModeExec, ForkCeiling: workspace.ModeExec,
+			Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		},
+		{
+			ID: "ws_base_ro", Repo: "acme/ro", Branch: "main", BaseSHA: originMainSHA,
+			Root: localDir, Mode: workspace.ModeExec, ForkCeiling: workspace.ModeRead,
+			Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		},
+	} {
+		if err := reg.Register(ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Q-41-04: writable fork when baseline is on feat/same-sha at same SHA as origin/main
+	//    must detach HEAD (not stay on branch feat/same-sha) and report Branch="main".
+	forker := newLocalWorkspaceForker(t.TempDir(), reg)
+	forkFetchCalls := 0
+	forker.fetchFn = func(_ context.Context, wsID, ref, _ string, _ time.Duration) (string, string, workspace.Workspace, error) {
+		forkFetchCalls++
+		ws, err := reg.Get(wsID)
+		return originMainSHA, originMainSHA, ws, err
+	}
+	resSame, err := forker.ForkWorkspaceWithMeta(ctx, tools.ForkRequest{
+		SourceWorkspaceID: "ws_base_exec",
+		Mode:              workspace.ModeWrite,
+		Purpose:           "same-sha-test",
+		CallerMaxMode:     workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatalf("ForkWorkspaceWithMeta(same-sha): %v", err)
+	}
+	gotHeadBranch := runTestGit(t, resSame.Workspace.Root, "rev-parse", "--abbrev-ref", "HEAD")
+	if gotHeadBranch != "HEAD" {
+		t.Fatalf("Q-41-04: expected detached HEAD in cloned fork, got branch %q", gotHeadBranch)
+	}
+	if resSame.Workspace.Branch != "main" || resSame.Workspace.BaseRef != "origin/main" {
+		t.Fatalf("Q-41-04: expected Branch=main BaseRef=origin/main, got %+v", resSame.Workspace)
+	}
+
+	// 2. Q-41-01 + Q-41-05: ForkWorkspace enforces ForkCeiling and ro_deps BEFORE calling fetchFn.
+	if _, err := forker.ForkWorkspace(ctx, tools.ForkRequest{
+		SourceWorkspaceID: "ws_base_ro",
+		Mode:              workspace.ModeWrite,
+		Purpose:           "exceed-ceiling",
+		CallerMaxMode:     workspace.ModeExec,
+		Fetch:             true,
+	}); !errors.Is(err, tools.ErrForkModeDenied) {
+		t.Fatalf("Q-41-05: expected ErrForkModeDenied from ForkCeiling=read, got %v", err)
+	}
+	if _, err := forker.ForkWorkspace(ctx, tools.ForkRequest{
+		SourceWorkspaceID: "ws_base_exec",
+		Mode:              workspace.ModeWrite,
+		Purpose:           "bad-ro-dep",
+		RoDeps:            []string{"ws_nonexistent"},
+		CallerMaxMode:     workspace.ModeExec,
+		Fetch:             true,
+	}); !errors.Is(err, tools.ErrForkInvalid) {
+		t.Fatalf("Q-41-01: expected ErrForkInvalid for bad ro_dep, got %v", err)
+	}
+	if forkFetchCalls != 0 {
+		t.Fatalf("Q-41-01: ForkWorkspace invoked fetchFn (%d times) before local preflight failed", forkFetchCalls)
+	}
+
+	// 3. Q-41-02 + Q-41-06: Commit a diverging temp commit on localDir; verify ForkWorkspaceWithMeta
+	//    emits BaseRefNote and HeadSnapshotStore.CurrentSnapshot is NOT poisoned by explicit ref="HEAD".
+	tempSHA := commitFile(t, localDir, "temp.txt", "temp\n", "temp commit")
+	resNote, err := forker.ForkWorkspaceWithMeta(ctx, tools.ForkRequest{
+		SourceWorkspaceID: "ws_base_exec",
+		Mode:              workspace.ModeWrite,
+		Purpose:           "note-check",
+		CallerMaxMode:     workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatalf("ForkWorkspaceWithMeta(note-check): %v", err)
+	}
+	if !strings.Contains(resNote.BaseRefNote, "origin/main") {
+		t.Fatalf("Q-41-06: expected BaseRefNote mentioning origin/main, got %q", resNote.BaseRefNote)
+	}
+
+	layout, err := EnsureSandboxLayout(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeSnapshotsWritableOnCleanup(t, layout)
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapTrunk, _, err := snaps.EnsureSnapshotWithOptions(ctx, "alpha", "acme/alpha", localDir, EnsureSnapshotOptions{})
+	if err != nil || snapTrunk.SHA != originMainSHA {
+		t.Fatalf("EnsureSnapshot trunk = (%+v, %v), want %s", snapTrunk, err, originMainSHA)
+	}
+	snapTemp, _, err := snaps.EnsureSnapshotWithOptions(ctx, "alpha", "acme/alpha", localDir, EnsureSnapshotOptions{Ref: "HEAD"})
+	if err != nil || snapTemp.SHA != tempSHA {
+		t.Fatalf("EnsureSnapshot explicit HEAD = (%+v, %v), want %s", snapTemp, err, tempSHA)
+	}
+	cur, ok := snaps.CurrentSnapshot("alpha")
+	if !ok || cur.SHA != originMainSHA {
+		t.Fatalf("Q-41-02: explicit ref=HEAD poisoned CurrentSnapshot: got %q, want trunk %q", cur.SHA, originMainSHA)
+	}
+
+	// 4. Q-41-01 + Q-41-03 on workdirToolsAdapter:
+	//    - unauthorized owner / missing workdir / duplicate alias with fetch=true must NOT call fetchFn;
+	//    - authorized fetch=true + ref="release-v2" (remote-only branch) resolves origin/release-v2 cleanly.
+	mgr, err := NewWorkdirManager(layout, snaps, StorageCapabilities{DefaultBackend: StorageBackendGitWorktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdFetchCalls := 0
+	adapter := &workdirToolsAdapter{
+		mgr: mgr,
+		reg: reg,
+		fetchFn: func(_ context.Context, wsID, ref, _ string, _ time.Duration) (string, string, workspace.Workspace, error) {
+			wdFetchCalls++
+			if ref == "release-v2" {
+				runTestGit(t, localDir, "fetch", "origin", "+refs/heads/release-v2:refs/remotes/origin/release-v2")
+				ws, gErr := reg.Get(wsID)
+				ws.Branch = "release-v2"
+				return originMainSHA, releaseSHA, ws, gErr
+			}
+			ws, gErr := reg.Get(wsID)
+			return originMainSHA, originMainSHA, ws, gErr
+		},
+	}
+
+	ownerA := tools.WithSessionOwner(ctx, tools.SessionOwner{SessionID: "sess_owner_a"})
+	ownerB := tools.WithSessionOwner(ctx, tools.SessionOwner{SessionID: "sess_owner_b"})
+
+	wdOut, err := adapter.CreateWorkdir(ownerA, tools.CreateWorkdirInput{
+		Purpose: "q41-preflight",
+		Mode:    workspace.ModeExec,
+		Worktrees: []tools.WorkdirWorktreeInput{
+			{SourceWorkspaceID: "ws_base_exec", Alias: "alpha", Backend: string(StorageBackendGitWorktree)},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkdir ownerA: %v", err)
+	}
+	wdID := wdOut.(map[string]any)["workdir_id"].(string)
+
+	// Unauthorized ownerB calling AddWorktree(fetch=true) must fail BEFORE network fetch.
+	if _, err := adapter.AddWorktree(ownerB, tools.AddWorktreeInput{
+		WorkdirID: wdID,
+		Worktree:  tools.WorkdirWorktreeInput{SourceWorkspaceID: "ws_base_exec", Alias: "hijack", Fetch: true},
+	}); err == nil {
+		t.Fatal("Q-41-01: expected session mismatch error for ownerB")
+	}
+	// Missing workdir with fetch=true must fail BEFORE network fetch.
+	if _, err := adapter.AddWorktree(ownerA, tools.AddWorktreeInput{
+		WorkdirID: "wd_000000000000",
+		Worktree:  tools.WorkdirWorktreeInput{SourceWorkspaceID: "ws_base_exec", Alias: "missing", Fetch: true},
+	}); err == nil {
+		t.Fatal("Q-41-01: expected not found error for missing workdir")
+	}
+	// Duplicate alias with fetch=true must fail BEFORE network fetch.
+	if _, err := adapter.AddWorktree(ownerA, tools.AddWorktreeInput{
+		WorkdirID: wdID,
+		Worktree:  tools.WorkdirWorktreeInput{SourceWorkspaceID: "ws_base_exec", Alias: "alpha", Fetch: true},
+	}); err == nil {
+		t.Fatal("Q-41-01: expected duplicate alias error")
+	}
+	// CreateWorkdir with mode exceeding ceiling + fetch=true must fail BEFORE network fetch.
+	if _, err := adapter.CreateWorkdir(ownerA, tools.CreateWorkdirInput{
+		Purpose: "ceiling-fail",
+		Mode:    workspace.ModeWrite,
+		Worktrees: []tools.WorkdirWorktreeInput{
+			{SourceWorkspaceID: "ws_base_ro", Fetch: true},
+		},
+	}); err == nil {
+		t.Fatal("Q-41-01: expected ceiling error on CreateWorkdir")
+	}
+	if wdFetchCalls != 0 {
+		t.Fatalf("Q-41-01: workdirToolsAdapter invoked fetchFn (%d times) before local preflight passed", wdFetchCalls)
+	}
+
+	// Q-41-03: fetch=true + ref="release-v2" (remote-only branch) resolves origin/release-v2.
+	relRes, err := adapter.AddWorktree(ownerA, tools.AddWorktreeInput{
+		WorkdirID: wdID,
+		Worktree: tools.WorkdirWorktreeInput{
+			SourceWorkspaceID: "ws_base_exec",
+			Alias:             "alpha-rel",
+			Ref:               "release-v2",
+			Fetch:             true,
+			Backend:           string(StorageBackendGitWorktree),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Q-41-03: AddWorktree(fetch=true, ref=release-v2) failed: %v", err)
+	}
+	rm := relRes.(map[string]any)
+	if rm["base_sha"] != releaseSHA || rm["base_ref"] != "origin/release-v2" || rm["base_ref_source"] != string(workspace.BaseRefSourceExplicitRef) {
+		t.Fatalf("Q-41-03: unexpected remote-only ref result: %+v", rm)
+	}
+	if wdFetchCalls != 1 {
+		t.Fatalf("expected 1 fetch call, got %d", wdFetchCalls)
 	}
 }

@@ -381,9 +381,11 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 			return ManagedWorkdir{}, fmt.Errorf("%w: invalid ro_mount alias %q: %w", ErrWorkdirInvalid, alias, err)
 		}
 		snap, resolved, err := m.snapshots.EnsureSnapshotWithOptions(ctx, alias, rmIn.Repo, rmIn.SourceGitDir, EnsureSnapshotOptions{
-			SHA:        rmIn.SHA,
-			Ref:        rmIn.Ref,
-			HintBranch: rmIn.HintBranch,
+			SHA:           rmIn.SHA,
+			Ref:           rmIn.Ref,
+			HintBranch:    rmIn.HintBranch,
+			FetchedSHA:    rmIn.FetchedSHA,
+			FetchedBranch: rmIn.FetchedBranch,
 		})
 		if err != nil {
 			rollback()
@@ -475,9 +477,11 @@ func (m *WorkdirManager) AddWorktree(ctx context.Context, workdirID string, in W
 
 	// Ensure immutable HEAD snapshot exists (resolving remote-aligned base per RFC-0041) and pin its RefCount.
 	snap, resolved, err := m.snapshots.EnsureSnapshotWithOptions(ctx, alias, in.Repo, srcGitDir, EnsureSnapshotOptions{
-		SHA:        in.SHA,
-		Ref:        in.Ref,
-		HintBranch: in.HintBranch,
+		SHA:           in.SHA,
+		Ref:           in.Ref,
+		HintBranch:    in.HintBranch,
+		FetchedSHA:    in.FetchedSHA,
+		FetchedBranch: in.FetchedBranch,
 	})
 	if err != nil {
 		return ManagedWorkdir{}, ManagedWorktree{}, err

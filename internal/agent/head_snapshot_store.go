@@ -224,9 +224,20 @@ func (s *HeadSnapshotStore) saveLocked() error {
 // EnsureSnapshotOptions configures zero-network resolution when materializing
 // an immutable read-only snapshot (RFC-0041).
 type EnsureSnapshotOptions struct {
-	SHA        string
-	Ref        string
-	HintBranch string
+	SHA           string
+	Ref           string
+	HintBranch    string
+	FetchedSHA    string
+	FetchedBranch string
+}
+
+// shouldUpdateCurrentSnapshot prevents explicit one-off overrides (ref="HEAD" on a
+// temporary branch or pinned historical sha) from hijacking Current[alias] (Q-41-02).
+func shouldUpdateCurrentSnapshot(src workspace.BaseRefSource, existingCurrent string) bool {
+	if existingCurrent == "" {
+		return true
+	}
+	return src != workspace.BaseRefSourceExplicitRef && src != workspace.BaseRefSourceExplicitSHA
 }
 
 // EnsureSnapshot guarantees an immutable read-only checkout exists at
@@ -266,9 +277,11 @@ func (s *HeadSnapshotStore) EnsureSnapshotWithOptions(ctx context.Context, alias
 	defer unlock()
 
 	resolved, err := resolveWorktreeBaseRef(ctx, absSrc, BaseRefResolveOptions{
-		ExplicitSHA: opts.SHA,
-		ExplicitRef: opts.Ref,
-		HintBranch:  opts.HintBranch,
+		ExplicitSHA:   opts.SHA,
+		ExplicitRef:   opts.Ref,
+		HintBranch:    opts.HintBranch,
+		FetchedSHA:    opts.FetchedSHA,
+		FetchedBranch: opts.FetchedBranch,
 	})
 	if err != nil {
 		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: resolve base commit for %q: %w", cleanAlias, err)
@@ -291,9 +304,8 @@ func (s *HeadSnapshotStore) EnsureSnapshotWithOptions(ctx context.Context, alias
 					existing.Repo = repo
 				}
 				bySHA[targetSHA] = existing
-				changed := s.current[cleanAlias] != targetSHA
-				s.current[cleanAlias] = targetSHA
-				if changed {
+				if shouldUpdateCurrentSnapshot(resolved.Source, s.current[cleanAlias]) && s.current[cleanAlias] != targetSHA {
+					s.current[cleanAlias] = targetSHA
 					_ = s.saveLocked()
 				}
 				s.mu.Unlock()
@@ -375,7 +387,9 @@ func (s *HeadSnapshotStore) EnsureSnapshotWithOptions(ctx context.Context, alias
 		}
 	}
 	bySHA[targetSHA] = rec
-	s.current[cleanAlias] = targetSHA
+	if shouldUpdateCurrentSnapshot(resolved.Source, s.current[cleanAlias]) {
+		s.current[cleanAlias] = targetSHA
+	}
 	err = s.saveLocked()
 	s.mu.Unlock()
 	if err != nil {
