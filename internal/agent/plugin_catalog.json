@@ -575,6 +575,7 @@
       "recommended_include": [
         "castra_list_nodes",
         "castra_list_jobs",
+        "castra_get_job",
         "castra_create_job",
         "castra_release_job",
         "castra_exec_job",
