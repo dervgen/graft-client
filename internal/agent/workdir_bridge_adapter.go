@@ -206,24 +206,10 @@ func (a *workdirToolsAdapter) CreateWorkdir(ctx context.Context, req tools.Creat
 	if !mode.Valid() {
 		return nil, wrapWorkdirToolError(fmt.Errorf("%w: invalid mode %q", ErrWorkdirInvalid, mode))
 	}
-	// Preflight-before-network (Q-41-01): check disk/quota and validate all mounts/worktrees locally first.
-	if err := a.mgr.CheckDiskAndQuotaPreflight(ctx, a.mgr.runningTaskChecker(nil)); err != nil {
-		return nil, wrapWorkdirToolError(err)
-	}
-	limit := a.mgr.MaxWorkdirs()
-	a.mgr.mu.RLock()
-	activeCount := 0
-	now := a.mgr.now().UTC()
-	for _, existing := range a.mgr.workdirs {
-		if !existing.IsExpired(now) {
-			activeCount++
-		}
-	}
-	a.mgr.mu.RUnlock()
-	if activeCount >= limit {
-		return nil, wrapWorkdirToolError(fmt.Errorf("%w: active workdir limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workdirs", ErrWorkdirQuotaExceeded, limit))
-	}
 
+	// Step 1 (pure side-effect-free validation, Q-41-01): validate all mounts,
+	// baselines, mode ceilings, aliases, branches, backends, and fetch capability
+	// BEFORE triggering disk GC preflight or any network fetch.
 	resolvedRO := make([]resolvedWorkdirSource, 0, len(req.RoMounts))
 	for _, rm := range req.RoMounts {
 		src, err := a.resolveSourceWorkspaceLocal(rm.SourceWorkspaceID, rm.Repo, rm.Alias, workspace.ModeRead)
@@ -269,6 +255,25 @@ func (a *workdirToolsAdapter) CreateWorkdir(ctx context.Context, req tools.Creat
 			return nil, wrapWorkdirToolError(fmt.Errorf("%w: fetch=true requires a registered source workspace or repo", ErrWorkdirInvalid))
 		}
 		resolvedWT = append(resolvedWT, src)
+	}
+
+	// Step 2: Run disk/quota preflight only after request parameters are verified valid,
+	// so invalid calls never trigger LRU eviction of active workdirs or upstream fetches.
+	if err := a.mgr.CheckDiskAndQuotaPreflight(ctx, a.mgr.runningTaskChecker(nil)); err != nil {
+		return nil, wrapWorkdirToolError(err)
+	}
+	limit := a.mgr.MaxWorkdirs()
+	a.mgr.mu.RLock()
+	activeCount := 0
+	now := a.mgr.now().UTC()
+	for _, existing := range a.mgr.workdirs {
+		if !existing.IsExpired(now) {
+			activeCount++
+		}
+	}
+	a.mgr.mu.RUnlock()
+	if activeCount >= limit {
+		return nil, wrapWorkdirToolError(fmt.Errorf("%w: active workdir limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workdirs", ErrWorkdirQuotaExceeded, limit))
 	}
 
 	// Execute optional upstream fetches only after all local preflight checks pass.
