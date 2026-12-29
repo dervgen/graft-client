@@ -194,18 +194,46 @@ func (a *workdirToolsAdapter) ListOwnedWorkdirs(ctx context.Context, includeStat
 	return out, nil
 }
 
-func (a *workdirToolsAdapter) ListAllActiveWorkdirs(ctx context.Context, includeStatus bool) (any, error) {
+func workdirSummaryMatchesRepo(wd WorkdirSummary, repoFilter string) bool {
+	if repoFilter == "" {
+		return true
+	}
+	for _, wt := range wd.Worktrees {
+		if strings.Contains(strings.ToLower(wt.Repo), repoFilter) || strings.Contains(strings.ToLower(wt.Alias), repoFilter) {
+			return true
+		}
+	}
+	for _, rm := range wd.RoMounts {
+		if strings.Contains(strings.ToLower(rm.Repo), repoFilter) || strings.Contains(strings.ToLower(rm.Alias), repoFilter) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *workdirToolsAdapter) ListAllActiveWorkdirs(ctx context.Context, includeStatus bool, repoFilter string, limit int) (any, int, bool, error) {
 	if a == nil || a.mgr == nil {
-		return []WorkdirSummary{}, nil
+		return []WorkdirSummary{}, 0, false, nil
 	}
 	owner := tools.SessionOwnerFromContext(ctx)
-	out := a.mgr.ListWorkdirs(ctx, includeStatus)
-	if out == nil {
-		out = []WorkdirSummary{}
+	all := a.mgr.ListWorkdirs(ctx, includeStatus)
+	cleanFilter := strings.ToLower(strings.TrimSpace(repoFilter))
+	out := make([]WorkdirSummary, 0, len(all))
+	for _, wd := range all {
+		if !workdirSummaryMatchesRepo(wd, cleanFilter) {
+			continue
+		}
+		out = append(out, wd)
 	}
 	markCurrentWorkdirSummary(out, a.mgr, owner)
 	sortWorkdirSummaries(out)
-	return out, nil
+	total := len(out)
+	truncated := false
+	if limit > 0 && total > limit {
+		out = out[:limit]
+		truncated = true
+	}
+	return out, total, truncated, nil
 }
 
 func (a *workdirToolsAdapter) CheckWorkdirAccess(ctx context.Context, workdirID string) error {

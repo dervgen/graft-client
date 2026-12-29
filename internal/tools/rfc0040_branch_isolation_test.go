@@ -360,4 +360,20 @@ func TestRFC0040Phase2_ListWorkspacesSessionScopedAndAllFlag(t *testing.T) {
 	if badLim := execSvc.Execute(ctxA, "list_workspaces", map[string]any{"all": true, "limit": 999}, workspace.ModeRead); !badLim.IsError || badLim.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
 		t.Fatalf("expected E_INVALID_PARAMS for limit=999, got %+v", badLim)
 	}
+
+	// 6. is_current follows newest LastUsedAt across owned workspaces even if bound earlier.
+	reg.Touch("ws_a1")
+	resTouched := execSvc.Execute(ctxA, "list_workspaces", map[string]any{}, workspace.ModeRead)
+	if resTouched.IsError {
+		t.Fatalf("list_workspaces after touch failed: %s", resTouched.Text)
+	}
+	var docTouched struct {
+		SessionWorkspaces []sessionWorkspaceView `json:"session_workspaces"`
+	}
+	if err := json.Unmarshal([]byte(resTouched.Text), &docTouched); err != nil {
+		t.Fatal(err)
+	}
+	if len(docTouched.SessionWorkspaces) != 2 || docTouched.SessionWorkspaces[0].ID != "ws_a1" || !docTouched.SessionWorkspaces[0].IsCurrent {
+		t.Fatalf("expected recently-used ws_a1 to become is_current=true first, got %+v", docTouched.SessionWorkspaces)
+	}
 }

@@ -112,9 +112,29 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 	}
 
 	caller := SessionOwnerFromContext(ctx)
-	ownedIDs, currentWSID := e.leases.OwnedWorkspaceIDs(caller)
+	ownedIDs, fallbackCurrentWSID := e.leases.OwnedWorkspaceIDs(caller)
 	if wantAll || len(ownedIDs) > 0 {
 		allWS := e.cfg.Registry.List()
+		// Determine is_current across owned active session workspaces by LastUsedAt DESC
+		// (matching markCurrentWorkdirSummary semantics rather than LeaseStore.BoundAt).
+		currentWSID := ""
+		var bestOwnedTime time.Time
+		for _, ws := range allWS {
+			if ws.Kind.Normalized() != workspace.KindSession || ws.IsExpired(now) || !ownedIDs[ws.ID] {
+				continue
+			}
+			t := ws.LastUsedAt
+			if t.IsZero() {
+				t = ws.CreatedAt
+			}
+			if currentWSID == "" || t.After(bestOwnedTime) || (t.Equal(bestOwnedTime) && ws.ID > currentWSID) {
+				currentWSID = ws.ID
+				bestOwnedTime = t
+			}
+		}
+		if currentWSID == "" {
+			currentWSID = fallbackCurrentWSID
+		}
 		sessionViews := make([]sessionWorkspaceView, 0)
 		for _, ws := range allWS {
 			if ws.Kind.Normalized() != workspace.KindSession || ws.IsExpired(now) {
@@ -195,8 +215,12 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 	}
 	if wantAll && e.cfg.Workdirs != nil {
 		if allLister, ok := e.cfg.Workdirs.(WorkdirAllLister); ok {
-			if wds, wErr := allLister.ListAllActiveWorkdirs(ctx, false); wErr == nil {
+			if wds, wdTotal, wdTruncated, wErr := allLister.ListAllActiveWorkdirs(ctx, false, repoFilter, limit); wErr == nil {
 				payload["workdirs"] = wds
+				if wdTruncated {
+					payload["total_workdir_count"] = wdTotal
+					payload["workdirs_truncated"] = true
+				}
 			}
 		} else if lister, ok := e.cfg.Workdirs.(WorkdirLister); ok {
 			if wds, wErr := lister.ListOwnedWorkdirs(ctx, false); wErr == nil {
