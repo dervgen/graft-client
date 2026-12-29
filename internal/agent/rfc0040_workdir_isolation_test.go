@@ -22,6 +22,8 @@ func TestRFC0040_ListOwnedWorkdirsFailClosedOnEmptyOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWorkdirManager: %v", err)
 	}
+	// Keep unit test hermetic on low-disk CI/dev runners (< 10 GiB soft watermark).
+	mgr.diskFreeFn = func(string) (uint64, error) { return 100 << 30, nil }
 
 	ctx := context.Background()
 	wdA, err := mgr.CreateWorkdir(ctx, CreateWorkdirRequest{
