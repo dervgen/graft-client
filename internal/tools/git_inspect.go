@@ -110,14 +110,93 @@ func (e *Executor) execGitInspect(ctx context.Context, ws workspace.Workspace, a
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "path is required for git_inspect action='blame'")
 		}
 		res = e.execGitBlame(gitCtx, ws, baseRef, cleanedPath, args)
+	case "branch_list":
+		res = e.execGitInspectBranchList(gitCtx, ws)
+	case "stash_list":
+		res = e.execGitInspectStashList(gitCtx, ws)
 	default:
-		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported git_inspect action %q: expected status, conflicts, diff_stat, diff, log, show, or blame", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported git_inspect action %q: expected status, conflicts, diff_stat, diff, log, show, blame, branch_list, or stash_list", action)
 	}
 	res.Telemetry.Action = action
 	if res.Telemetry.Engine == "" {
 		res.Telemetry.Engine = "git"
 	}
 	return res
+}
+
+func (e *Executor) execGitInspectBranchList(ctx context.Context, ws workspace.Workspace) CallResult {
+	stdout, stderr, err := runSafeHostGit(ctx, ws.Root, "branch", "--list", "--format=%(refname:short)|%(HEAD)|%(objectname:short)|%(upstream:short)")
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = stdout
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_inspect(branch_list) failed: %s", msg)
+	}
+	branches := make([]map[string]any, 0)
+	currentBranch := ""
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 3 {
+			continue
+		}
+		isCurrent := parts[1] == "*"
+		if isCurrent {
+			currentBranch = parts[0]
+		}
+		upstream := ""
+		if len(parts) >= 4 {
+			upstream = parts[3]
+		}
+		branches = append(branches, map[string]any{
+			"name":     parts[0],
+			"current":  isCurrent,
+			"sha":      parts[2],
+			"upstream": upstream,
+		})
+	}
+	return jsonResultWithTelemetry(map[string]any{
+		"workspace_id": ws.ID,
+		"action":       "branch_list",
+		"branch":       currentBranch,
+		"branches":     branches,
+		"count":        len(branches),
+		"output":       stdout,
+	}, toolspec.CallTelemetry{Action: "branch_list", Engine: "git"})
+}
+
+func (e *Executor) execGitInspectStashList(ctx context.Context, ws workspace.Workspace) CallResult {
+	stdout, stderr, err := runSafeHostGit(ctx, ws.Root, "stash", "list")
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = stdout
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_inspect(stash_list) failed: %s", msg)
+	}
+	stashes := make([]string, 0)
+	for _, line := range strings.Split(stdout, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			stashes = append(stashes, trimmed)
+		}
+	}
+	return jsonResultWithTelemetry(map[string]any{
+		"workspace_id": ws.ID,
+		"action":       "stash_list",
+		"stashes":      stashes,
+		"count":        len(stashes),
+		"output":       stdout,
+	}, toolspec.CallTelemetry{Action: "stash_list", Engine: "git"})
 }
 
 func (e *Executor) execGitStatus(ctx context.Context, ws workspace.Workspace, cleanedPath string) CallResult {

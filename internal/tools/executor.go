@@ -735,6 +735,16 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 		if lim := e.cfg.Sandbox.MaxWorkspaces(); lim > 0 {
 			payload["workspace_limit"] = lim
 		}
+		if optionalBool(args, "include_sandbox_status", false) {
+			if st, sErr := e.cfg.Sandbox.Status(ctx); sErr == nil {
+				payload["sandbox_status"] = st
+			}
+		}
+		if optionalBool(args, "include_limits", false) {
+			if lims, lErr := e.cfg.Sandbox.GetLimits(ctx); lErr == nil {
+				payload["sandbox_limits"] = lims
+			}
+		}
 	}
 	if optionalBool(args, "include_workdirs", false) && e.cfg.Workdirs != nil {
 		if lister, ok := e.cfg.Workdirs.(WorkdirLister); ok {

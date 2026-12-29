@@ -129,6 +129,53 @@ func runSafeHostGitRaw(ctx context.Context, dir string, args ...string) (string,
 	return res.Stdout, res.Stderr, err
 }
 
+func validateCleanGitStagePaths(ctx context.Context, gitCtx context.Context, wsRoot, action string, rawPaths []string, checkSensitiveStatus bool) ([]string, *CallResult) {
+	if len(rawPaths) == 0 {
+		res := errorResultWithCode(toolspec.ErrCodeInvalidParams, `parameter "paths" must be a non-empty array of workspace-relative paths`)
+		return nil, &res
+	}
+	if len(rawPaths) > maxGitManagePaths {
+		res := errorResultWithCode(toolspec.ErrCodeInvalidParams, "too many paths (%d > %d)", len(rawPaths), maxGitManagePaths)
+		return nil, &res
+	}
+	cleanPaths := make([]string, 0, len(rawPaths))
+	for _, p := range rawPaths {
+		cleaned, vErr := workspace.ValidateRelPath(p, true)
+		if vErr != nil {
+			res := errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(vErr), "%s", vErr.Error())
+			return nil, &res
+		}
+		if cleaned != "." && workspace.IsSensitivePath(cleaned) && !AllowSensitivePathOrWarn(ctx, cleaned) {
+			res := errorResultWithCode(toolspec.ErrCodeSensitivePath, "refusing to %s sensitive path %q", action, cleaned)
+			return nil, &res
+		}
+		cleanPaths = append(cleanPaths, cleaned)
+	}
+	if checkSensitiveStatus {
+		// Guard against directory/dot staging (e.g. `git add -- .`) smuggling sensitive files.
+		// Use raw output so leading space in porcelain entries (" M .env") is preserved.
+		statusOut, _, sErr := runSafeHostGitRaw(gitCtx, wsRoot, append([]string{"status", "--porcelain", "-z", "-uall", "--"}, cleanPaths...)...)
+		if sErr == nil && statusOut != "" {
+			tokens := strings.Split(statusOut, "\x00")
+			for i := 0; i < len(tokens); i++ {
+				entry := tokens[i]
+				if len(entry) < 4 {
+					continue
+				}
+				candidate := strings.TrimSpace(entry[3:])
+				if candidate != "" && workspace.IsSensitivePath(candidate) && !AllowSensitivePathOrWarn(ctx, candidate) {
+					res := errorResultWithCode(toolspec.ErrCodeSensitivePath, "refusing to stage sensitive path %q matched under %v", candidate, cleanPaths)
+					return nil, &res
+				}
+				if entry[0] == 'R' || entry[0] == 'C' || entry[1] == 'R' || entry[1] == 'C' {
+					i++ // skip rename/copy source path token in -z format
+				}
+			}
+		}
+	}
+	return cleanPaths, nil
+}
+
 func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {
 	action, err := requiredString(args, "action")
 	if err != nil {
@@ -216,43 +263,11 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		if pErr != nil {
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", pErr.Error())
 		}
-		if len(rawPaths) == 0 {
-			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"paths\" must be a non-empty array of workspace-relative paths")
-		}
-		if len(rawPaths) > maxGitManagePaths {
-			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "too many paths (%d > %d)", len(rawPaths), maxGitManagePaths)
-		}
-		cleanPaths := make([]string, 0, len(rawPaths))
-		for _, p := range rawPaths {
-			cleaned, vErr := workspace.ValidateRelPath(p, true)
-			if vErr != nil {
-				return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(vErr), "%s", vErr.Error())
-			}
-			if cleaned != "." && workspace.IsSensitivePath(cleaned) && !AllowSensitivePathOrWarn(ctx, cleaned) {
-				return errorResultWithCode(toolspec.ErrCodeSensitivePath, "refusing to %s sensitive path %q", action, cleaned)
-			}
-			cleanPaths = append(cleanPaths, cleaned)
+		cleanPaths, errRes := validateCleanGitStagePaths(ctx, gitCtx, wsRoot, action, rawPaths, action == "stage")
+		if errRes != nil {
+			return *errRes
 		}
 		if action == "stage" {
-			// Guard against directory/dot staging (e.g. `git add -- .`) smuggling sensitive files.
-			// Use raw output so leading space in porcelain entries (" M .env") is preserved.
-			statusOut, _, sErr := runSafeHostGitRaw(gitCtx, wsRoot, append([]string{"status", "--porcelain", "-z", "-uall", "--"}, cleanPaths...)...)
-			if sErr == nil && statusOut != "" {
-				tokens := strings.Split(statusOut, "\x00")
-				for i := 0; i < len(tokens); i++ {
-					entry := tokens[i]
-					if len(entry) < 4 {
-						continue
-					}
-					candidate := strings.TrimSpace(entry[3:])
-					if candidate != "" && workspace.IsSensitivePath(candidate) && !AllowSensitivePathOrWarn(ctx, candidate) {
-						return errorResultWithCode(toolspec.ErrCodeSensitivePath, "refusing to stage sensitive path %q matched under %v", candidate, cleanPaths)
-					}
-					if entry[0] == 'R' || entry[0] == 'C' || entry[1] == 'R' || entry[1] == 'C' {
-						i++ // skip rename/copy source path token in -z format
-					}
-				}
-			}
 			gitArgs = append([]string{"add", "--"}, cleanPaths...)
 		} else {
 			gitArgs = append([]string{"reset", "HEAD", "--"}, cleanPaths...)
@@ -261,6 +276,65 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		msg := strings.TrimSpace(message)
 		if msg == "" {
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"message\" is required for commit")
+		}
+		createBranch := strings.TrimSpace(optionalString(args, "create_branch", ""))
+		stageAll := optionalBool(args, "stage_all", false)
+		stagePaths, spErr := parseOptionalStringSlice(args, "stage_paths")
+		if spErr != nil {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", spErr.Error())
+		}
+		if stageAll && len(stagePaths) > 0 {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "stage_all and stage_paths are mutually exclusive")
+		}
+		if createBranch != "" {
+			if !gitx.IsSafeBranchName(createBranch) {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid create_branch name %q", createBranch)
+			}
+			if isProtectedLocalBranch(createBranch) {
+				return errorResultWithCode(toolspec.ErrCodeProtectedBranch, "refusing to create protected branch %q", createBranch)
+			}
+		}
+		var cleanStagePaths []string
+		if stageAll {
+			var errRes *CallResult
+			cleanStagePaths, errRes = validateCleanGitStagePaths(ctx, gitCtx, wsRoot, "stage", []string{"."}, true)
+			if errRes != nil {
+				return *errRes
+			}
+		} else if len(stagePaths) > 0 {
+			var errRes *CallResult
+			cleanStagePaths, errRes = validateCleanGitStagePaths(ctx, gitCtx, wsRoot, "stage", stagePaths, true)
+			if errRes != nil {
+				return *errRes
+			}
+		}
+		if createBranch != "" {
+			coArgs := []string{"checkout", "-b", createBranch}
+			if baseRef != "" {
+				coArgs = append(coArgs, baseRef)
+			}
+			if out, serr, bErr := runSafeHostGit(gitCtx, wsRoot, coArgs...); bErr != nil {
+				errMsg := serr
+				if errMsg == "" {
+					errMsg = out
+				}
+				if errMsg == "" {
+					errMsg = bErr.Error()
+				}
+				return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_manage(commit/create_branch) failed: %s", errMsg)
+			}
+		}
+		if len(cleanStagePaths) > 0 {
+			if out, serr, sErr := runSafeHostGit(gitCtx, wsRoot, append([]string{"add", "--"}, cleanStagePaths...)...); sErr != nil {
+				errMsg := serr
+				if errMsg == "" {
+					errMsg = out
+				}
+				if errMsg == "" {
+					errMsg = sErr.Error()
+				}
+				return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_manage(commit/stage) failed: %s", errMsg)
+			}
 		}
 		gitArgs = []string{"commit", "-m", msg}
 		if amend {

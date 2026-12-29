@@ -59,8 +59,48 @@ func (e *Executor) execFleetInspect(ctx context.Context, args map[string]any) Ca
 		return e.execFleetReadBatch(args)
 	case "diff_since":
 		return e.execFleetDiffSince(ctx, args)
+	case "fleet_list":
+		if e.cfg.Fleets == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet store is not configured")
+		}
+		return e.execFleetList()
+	case "fleet_get":
+		if e.cfg.Fleets == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet store is not configured")
+		}
+		return e.execFleetGet(args)
+	case "sync_status":
+		if e.cfg.Fleets == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet store is not configured")
+		}
+		return e.execFleetSyncStatus(args)
+	case "review_list":
+		if e.cfg.Reviews == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "review store is not configured")
+		}
+		return e.execReviewList()
+	case "review_get":
+		if e.cfg.Reviews == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "review store is not configured")
+		}
+		return e.execReviewGet(args)
+	case "review_summary":
+		if e.cfg.Reviews == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "review store is not configured")
+		}
+		return e.execReviewSummary(args)
+	case "review_next_batch":
+		if e.cfg.Reviews == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "review store is not configured")
+		}
+		return e.execReviewNextBatch(args)
+	case "review_export":
+		if e.cfg.Reviews == nil {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "review store is not configured")
+		}
+		return e.execReviewExport(args)
 	default:
-		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported fleet_inspect action %q: expected overview, search, read_batch, or diff_since", action)
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported fleet_inspect action %q: expected overview, search, read_batch, diff_since, fleet_list, fleet_get, sync_status, review_list, review_get, review_summary, review_next_batch, or review_export", action)
 	}
 }
 

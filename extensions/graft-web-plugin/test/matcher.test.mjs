@@ -34,6 +34,8 @@ test("classifyButtonLabel handles bilingual buttons and rejects negative labels"
   assert.equal(classifyButtonLabel("Always allow Read File"), "always");
   assert.equal(classifyButtonLabel("始终允许"), "always");
   assert.equal(classifyButtonLabel("始终允许此操作"), "always");
+  assert.equal(classifyButtonLabel("总是同意"), "always");
+  assert.equal(classifyButtonLabel("總是同意"), "always");
 
   assert.equal(classifyButtonLabel("Allow"), "single");
   assert.equal(classifyButtonLabel("Allow once"), "single");
