@@ -965,6 +965,12 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 		"parent_id":    ws.ParentID,
 		"purpose":      ws.Purpose,
 	}
+	if ws.BaseRef != "" {
+		respPayload["base_ref"] = ws.BaseRef
+	}
+	if ws.BaseRefSource != "" {
+		respPayload["base_ref_source"] = string(ws.BaseRefSource)
+	}
 	if plainLeaseHandle != "" {
 		respPayload["strict_lease"] = true
 		respPayload["lease_handle"] = plainLeaseHandle

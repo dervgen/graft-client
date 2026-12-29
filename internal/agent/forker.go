@@ -174,15 +174,17 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	}
 
+	fetchedSHA := ""
 	if req.Fetch {
 		if f.fetchFn == nil {
 			return workspace.Workspace{}, fmt.Errorf("%w: fetch=true requires configured GitHub bridge", tools.ErrGitHubUnavailable)
 		}
-		_, _, updated, fErr := f.fetchFn(ctx, src.ID, ref, "", defaultForkTTL)
+		_, newSHA, updated, fErr := f.fetchFn(ctx, src.ID, ref, "", defaultForkTTL)
 		if fErr != nil {
 			return workspace.Workspace{}, fErr
 		}
 		src = updated
+		fetchedSHA = strings.TrimSpace(newSHA)
 	}
 
 	if !src.Mode.Allows(targetMode) {
@@ -275,7 +277,7 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 	unlockSrc := f.registry.Lock(src.ID)
 	defer unlockSrc()
 
-	// Confirm source root is a git repository and resolve HEAD under source lock.
+	// Confirm source root is a git repository and resolve base commit under source lock (RFC-0041).
 	if _, err := gitx.Run(ctx, gitx.Options{
 		Dir:         src.Root,
 		StdoutLimit: gitOutputLimitBytes,
@@ -284,18 +286,23 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		return workspace.Workspace{}, fmt.Errorf("%w: source workspace %q is not a git repository: %w", tools.ErrForkInvalid, src.ID, err)
 	}
 
-	checkoutRef := ref
-	if checkoutRef == "" {
-		res, bErr := gitx.Run(ctx, gitx.Options{
-			Dir:         src.Root,
-			StdoutLimit: gitOutputLimitBytes,
-			StderrLimit: gitOutputLimitBytes,
-		}, "rev-parse", "HEAD")
-		if bErr != nil {
-			return workspace.Workspace{}, fmt.Errorf("%w: resolve source HEAD: %w", tools.ErrForkInvalid, bErr)
-		}
-		checkoutRef = strings.TrimSpace(res.Stdout)
+	resolveOpts := BaseRefResolveOptions{
+		ExplicitRef: ref,
+		HintBranch:  src.Branch,
 	}
+	if req.Fetch && ref == "" && fetchedSHA != "" {
+		resolveOpts.ExplicitSHA = fetchedSHA
+	}
+	resolved, rErr := resolveWorktreeBaseRef(ctx, src.Root, resolveOpts)
+	if rErr != nil {
+		return workspace.Workspace{}, fmt.Errorf("%w: resolve source base ref: %w", tools.ErrForkInvalid, rErr)
+	}
+	if req.Fetch && ref == "" && fetchedSHA != "" && src.Branch != "" && src.Branch != "HEAD" {
+		resolved.Ref = "origin/" + src.Branch
+		resolved.FullRef = "refs/remotes/origin/" + src.Branch
+		resolved.Source = workspace.BaseRefSourceRemoteHead
+	}
+	checkoutRef := resolved.SHA
 
 	rollbackWorktree := func() {
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -334,6 +341,9 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 		if _, err := gitx.Run(ctx, cloneOpts, "clone", "--local", "--no-hardlinks", srcRoot, dstRoot); err != nil {
 			return workspace.Workspace{}, fmt.Errorf("%w: git clone --local failed: %w", tools.ErrForkInvalid, err)
+		}
+		if err := ensureLocalCommitReachable(ctx, srcRoot, dstRoot, resolved); err != nil {
+			return workspace.Workspace{}, fmt.Errorf("%w: %w", tools.ErrForkInvalid, err)
 		}
 		cloneHEAD := ""
 		if hRes, hErr := gitx.Run(ctx, gitx.Options{
@@ -374,26 +384,32 @@ func (f *localWorkspaceForker) ForkWorkspace(ctx context.Context, req tools.Fork
 		}
 	}
 	if branch == "" && ref == "" {
-		branch = src.Branch
+		if hint := resolved.BranchHint(); hint != "" {
+			branch = hint
+		} else {
+			branch = src.Branch
+		}
 	}
 
 	now := f.now()
 	ws := workspace.Workspace{
-		ID:         wsID,
-		ParentID:   src.ID,
-		Repo:       src.Repo,
-		RepoURL:    src.RepoURL,
-		BoundKeyID: src.BoundKeyID,
-		Branch:     branch,
-		BaseSHA:    baseSHA,
-		Root:       dstRoot,
-		Mode:       targetMode,
-		Kind:       workspace.KindSession,
-		Purpose:    workspace.SanitizePurpose(req.Purpose),
-		RoDeps:     roDeps,
-		CreatedAt:  now,
-		LastUsedAt: now,
-		ExpiresAt:  now.Add(forkTTL),
+		ID:            wsID,
+		ParentID:      src.ID,
+		Repo:          src.Repo,
+		RepoURL:       src.RepoURL,
+		BoundKeyID:    src.BoundKeyID,
+		Branch:        branch,
+		BaseSHA:       baseSHA,
+		BaseRef:       resolved.Ref,
+		BaseRefSource: resolved.Source,
+		Root:          dstRoot,
+		Mode:          targetMode,
+		Kind:          workspace.KindSession,
+		Purpose:       workspace.SanitizePurpose(req.Purpose),
+		RoDeps:        roDeps,
+		CreatedAt:     now,
+		LastUsedAt:    now,
+		ExpiresAt:     now.Add(forkTTL),
 	}
 	if err := f.registry.RegisterCheckedRoDeps(ws); err != nil {
 		if targetMode == workspace.ModeRead {

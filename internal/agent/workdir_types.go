@@ -25,11 +25,14 @@ var (
 
 // ManagedRoMount describes one read-only repository snapshot mounted inside a Workdir.
 type ManagedRoMount struct {
-	Alias             string `json:"alias"`
-	Repo              string `json:"repo"`
-	SourceWorkspaceID string `json:"source_workspace_id,omitempty"`
-	PinnedHeadSHA     string `json:"pinned_head_sha"`
-	Root              string `json:"root"`
+	Alias             string                  `json:"alias"`
+	Repo              string                  `json:"repo"`
+	SourceWorkspaceID string                  `json:"source_workspace_id,omitempty"`
+	PinnedHeadSHA     string                  `json:"pinned_head_sha"`
+	BaseRef           string                  `json:"base_ref,omitempty"`
+	BaseRefSource     workspace.BaseRefSource `json:"base_ref_source,omitempty"`
+	BaseRefNote       string                  `json:"base_ref_note,omitempty"`
+	Root              string                  `json:"root"`
 }
 
 // ToWorkspaceRoMount converts a ManagedRoMount to the canonical graft-common/workspace RoMountSpec.
@@ -39,29 +42,34 @@ func (m ManagedRoMount) ToWorkspaceRoMount() workspace.RoMountSpec {
 		Repo:              m.Repo,
 		SourceWorkspaceID: m.SourceWorkspaceID,
 		BaseSHA:           m.PinnedHeadSHA,
+		BaseRef:           m.BaseRef,
+		BaseRefSource:     m.BaseRefSource,
 		Root:              m.Root,
 	}
 }
 
 // ManagedWorktree describes one writable repository worktree attached to a Workdir.
 type ManagedWorktree struct {
-	CreatedAt         time.Time          `json:"created_at"`
-	LastUsedAt        time.Time          `json:"last_used_at,omitzero"`
-	PinnedHeadSHA     string             `json:"pinned_head_sha,omitempty"`
-	Backend           StorageBackendKind `json:"backend"`
-	SourceWorkspaceID string             `json:"source_workspace_id,omitempty"`
-	SourceGitDir      string             `json:"source_git_dir,omitempty"`
-	Branch            string             `json:"branch"`
-	BaseSHA           string             `json:"base_sha"`
-	ID                string             `json:"id"`
-	Repo              string             `json:"repo"`
-	Root              string             `json:"root"`
-	UpperDir          string             `json:"upper_dir,omitempty"`
-	WorkDir           string             `json:"work_dir,omitempty"`
-	WorkdirID         string             `json:"workdir_id"`
-	PRState           string             `json:"pr_state,omitempty"`
-	Alias             string             `json:"alias"`
-	PRNumber          int                `json:"pr_number,omitempty"`
+	CreatedAt         time.Time               `json:"created_at"`
+	LastUsedAt        time.Time               `json:"last_used_at,omitzero"`
+	PinnedHeadSHA     string                  `json:"pinned_head_sha,omitempty"`
+	Backend           StorageBackendKind      `json:"backend"`
+	SourceWorkspaceID string                  `json:"source_workspace_id,omitempty"`
+	SourceGitDir      string                  `json:"source_git_dir,omitempty"`
+	Branch            string                  `json:"branch"`
+	BaseSHA           string                  `json:"base_sha"`
+	BaseRef           string                  `json:"base_ref,omitempty"`
+	BaseRefSource     workspace.BaseRefSource `json:"base_ref_source,omitempty"`
+	BaseRefNote       string                  `json:"base_ref_note,omitempty"`
+	ID                string                  `json:"id"`
+	Repo              string                  `json:"repo"`
+	Root              string                  `json:"root"`
+	UpperDir          string                  `json:"upper_dir,omitempty"`
+	WorkDir           string                  `json:"work_dir,omitempty"`
+	WorkdirID         string                  `json:"workdir_id"`
+	PRState           string                  `json:"pr_state,omitempty"`
+	Alias             string                  `json:"alias"`
+	PRNumber          int                     `json:"pr_number,omitempty"`
 }
 
 // ToWorkspaceWorktree converts a ManagedWorktree to the canonical graft-common/workspace Worktree.
@@ -74,6 +82,8 @@ func (wt ManagedWorktree) ToWorkspaceWorktree() workspace.Worktree {
 		SourceWorkspaceID: wt.SourceWorkspaceID,
 		Branch:            wt.Branch,
 		BaseSHA:           wt.BaseSHA,
+		BaseRef:           wt.BaseRef,
+		BaseRefSource:     wt.BaseRefSource,
 		Backend:           wt.Backend,
 		ID:                wt.ID,
 		Repo:              wt.Repo,
@@ -172,6 +182,8 @@ type RoMountInput struct {
 	SourceWorkspaceID string
 	SourceGitDir      string
 	SHA               string
+	Ref               string
+	HintBranch        string
 }
 
 // WorktreeInput requests a writable repository worktree inside a Workdir.
@@ -181,6 +193,8 @@ type WorktreeInput struct {
 	SourceWorkspaceID string
 	SourceGitDir      string
 	SHA               string
+	Ref               string
+	HintBranch        string
 	Branch            string
 	Backend           StorageBackendKind
 }

@@ -380,7 +380,11 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 			rollback()
 			return ManagedWorkdir{}, fmt.Errorf("%w: invalid ro_mount alias %q: %w", ErrWorkdirInvalid, alias, err)
 		}
-		snap, err := m.snapshots.EnsureSnapshot(ctx, alias, rmIn.Repo, rmIn.SourceGitDir, rmIn.SHA)
+		snap, resolved, err := m.snapshots.EnsureSnapshotWithOptions(ctx, alias, rmIn.Repo, rmIn.SourceGitDir, EnsureSnapshotOptions{
+			SHA:        rmIn.SHA,
+			Ref:        rmIn.Ref,
+			HintBranch: rmIn.HintBranch,
+		})
 		if err != nil {
 			rollback()
 			return ManagedWorkdir{}, err
@@ -395,6 +399,9 @@ func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirReq
 			Repo:              strings.TrimSpace(rmIn.Repo),
 			SourceWorkspaceID: strings.TrimSpace(rmIn.SourceWorkspaceID),
 			PinnedHeadSHA:     snap.SHA,
+			BaseRef:           resolved.Ref,
+			BaseRefSource:     resolved.Source,
+			BaseRefNote:       resolved.Note(),
 			Root:              snap.Root,
 		}
 	}
@@ -466,8 +473,12 @@ func (m *WorkdirManager) AddWorktree(ctx context.Context, workdirID string, in W
 		return ManagedWorkdir{}, ManagedWorktree{}, fmt.Errorf("%w: worktree alias %q already exists in %q", ErrWorkdirInvalid, alias, workdirID)
 	}
 
-	// Ensure immutable HEAD snapshot exists and pin its RefCount.
-	snap, err := m.snapshots.EnsureSnapshot(ctx, alias, in.Repo, srcGitDir, in.SHA)
+	// Ensure immutable HEAD snapshot exists (resolving remote-aligned base per RFC-0041) and pin its RefCount.
+	snap, resolved, err := m.snapshots.EnsureSnapshotWithOptions(ctx, alias, in.Repo, srcGitDir, EnsureSnapshotOptions{
+		SHA:        in.SHA,
+		Ref:        in.Ref,
+		HintBranch: in.HintBranch,
+	})
 	if err != nil {
 		return ManagedWorkdir{}, ManagedWorktree{}, err
 	}
@@ -521,6 +532,9 @@ func (m *WorkdirManager) AddWorktree(ctx context.Context, workdirID string, in W
 		SourceGitDir:      srcGitDir,
 		Branch:            branch,
 		BaseSHA:           snap.SHA,
+		BaseRef:           resolved.Ref,
+		BaseRefSource:     resolved.Source,
+		BaseRefNote:       resolved.Note(),
 		PinnedHeadSHA:     snap.SHA,
 		Backend:           mat.Backend,
 		Root:              mat.Root,
@@ -1060,29 +1074,33 @@ func (m *WorkdirManager) ResolveWorktreeWorkspace(ctx context.Context, id, repoA
 	}
 	if matchedWT != nil {
 		return workspace.Workspace{
-			ID:        matchedWT.ID,
-			Repo:      matchedWT.Repo,
-			Branch:    matchedWT.Branch,
-			BaseSHA:   matchedWT.BaseSHA,
-			Root:      matchedWT.Root,
-			Mode:      matchedWD.Mode,
-			Kind:      workspace.KindSession,
-			Purpose:   matchedWD.Purpose,
-			ParentID:  matchedWT.SourceWorkspaceID,
-			CreatedAt: matchedWT.CreatedAt,
-			ExpiresAt: matchedWD.ExpiresAt,
+			ID:            matchedWT.ID,
+			Repo:          matchedWT.Repo,
+			Branch:        matchedWT.Branch,
+			BaseSHA:       matchedWT.BaseSHA,
+			BaseRef:       matchedWT.BaseRef,
+			BaseRefSource: matchedWT.BaseRefSource,
+			Root:          matchedWT.Root,
+			Mode:          matchedWD.Mode,
+			Kind:          workspace.KindSession,
+			Purpose:       matchedWD.Purpose,
+			ParentID:      matchedWT.SourceWorkspaceID,
+			CreatedAt:     matchedWT.CreatedAt,
+			ExpiresAt:     matchedWD.ExpiresAt,
 		}, true, nil
 	}
 	return workspace.Workspace{
-		ID:        matchedWD.ID + ":" + matchedRO.Alias,
-		Repo:      matchedRO.Repo,
-		BaseSHA:   matchedRO.PinnedHeadSHA,
-		Root:      matchedRO.Root,
-		Mode:      workspace.ModeRead,
-		Kind:      workspace.KindBaseline,
-		ReadOnly:  true,
-		Immutable: true,
-		Purpose:   matchedWD.Purpose,
-		ParentID:  matchedRO.SourceWorkspaceID,
+		ID:            matchedWD.ID + ":" + matchedRO.Alias,
+		Repo:          matchedRO.Repo,
+		BaseSHA:       matchedRO.PinnedHeadSHA,
+		BaseRef:       matchedRO.BaseRef,
+		BaseRefSource: matchedRO.BaseRefSource,
+		Root:          matchedRO.Root,
+		Mode:          workspace.ModeRead,
+		Kind:          workspace.KindBaseline,
+		ReadOnly:      true,
+		Immutable:     true,
+		Purpose:       matchedWD.Purpose,
+		ParentID:      matchedRO.SourceWorkspaceID,
 	}, true, nil
 }

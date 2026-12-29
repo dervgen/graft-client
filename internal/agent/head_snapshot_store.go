@@ -221,53 +221,63 @@ func (s *HeadSnapshotStore) saveLocked() error {
 	return nil
 }
 
+// EnsureSnapshotOptions configures zero-network resolution when materializing
+// an immutable read-only snapshot (RFC-0041).
+type EnsureSnapshotOptions struct {
+	SHA        string
+	Ref        string
+	HintBranch string
+}
+
 // EnsureSnapshot guarantees an immutable read-only checkout exists at
 // <HeadsDir>/<alias>/<sha>/ for sourceGitDir and updates Current[alias] = sha.
-// If sha is empty, HEAD is resolved from sourceGitDir.
+// If sha is empty, resolves the local remote-aligned default branch (RFC-0041)
+// with offline fallback to local main/master/HEAD.
 // Repeated calls for an already-materialized SHA create zero new directories.
 func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sourceGitDir, sha string) (HeadSnapshotRecord, error) {
+	rec, _, err := s.EnsureSnapshotWithOptions(ctx, alias, repo, sourceGitDir, EnsureSnapshotOptions{SHA: sha})
+	return rec, err
+}
+
+// EnsureSnapshotWithOptions materializes an immutable read-only checkout and also
+// returns the ResolvedBaseRef provenance (base_ref, base_ref_source, source HEAD diff).
+func (s *HeadSnapshotStore) EnsureSnapshotWithOptions(ctx context.Context, alias, repo, sourceGitDir string, opts EnsureSnapshotOptions) (HeadSnapshotRecord, ResolvedBaseRef, error) {
 	if s == nil || s.layout == nil {
-		return HeadSnapshotRecord{}, fmt.Errorf("%w: head snapshot store not initialized", ErrSandboxInvalid)
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("%w: head snapshot store not initialized", ErrSandboxInvalid)
 	}
 	cleanAlias := strings.TrimSpace(alias)
 	if err := workspace.ValidateRoDepMountName(cleanAlias); err != nil {
-		return HeadSnapshotRecord{}, fmt.Errorf("%w: invalid alias %q: %w", ErrSandboxInvalid, alias, err)
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("%w: invalid alias %q: %w", ErrSandboxInvalid, alias, err)
 	}
 	srcDir := strings.TrimSpace(sourceGitDir)
 	if srcDir == "" {
-		return HeadSnapshotRecord{}, fmt.Errorf("%w: empty source git directory", ErrSandboxInvalid)
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("%w: empty source git directory", ErrSandboxInvalid)
 	}
 
 	absSrc, err := filepath.Abs(srcDir)
 	if err != nil {
-		return HeadSnapshotRecord{}, fmt.Errorf("%w: resolve source git directory: %w", ErrSandboxInvalid, err)
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("%w: resolve source git directory: %w", ErrSandboxInvalid, err)
 	}
 	if st, statErr := os.Stat(absSrc); statErr != nil || !st.IsDir() {
-		return HeadSnapshotRecord{}, fmt.Errorf("%w: source git directory not found: %q", ErrSandboxInvalid, srcDir)
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("%w: source git directory not found: %q", ErrSandboxInvalid, srcDir)
 	}
 
 	unlock := s.LockRepo(cleanAlias)
 	defer unlock()
 
-	targetSHA := strings.ToLower(strings.TrimSpace(sha))
-	if targetSHA == "" {
-		res, err := gitx.Run(ctx, gitx.Options{
-			Dir:         absSrc,
-			StdoutLimit: gitOutputLimitBytes,
-			StderrLimit: gitOutputLimitBytes,
-		}, "rev-parse", "HEAD")
-		if err != nil {
-			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: resolve HEAD for %q: %w", cleanAlias, err)
-		}
-		targetSHA = strings.ToLower(strings.TrimSpace(res.Stdout))
+	resolved, err := resolveWorktreeBaseRef(ctx, absSrc, BaseRefResolveOptions{
+		ExplicitSHA: opts.SHA,
+		ExplicitRef: opts.Ref,
+		HintBranch:  opts.HintBranch,
+	})
+	if err != nil {
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: resolve base commit for %q: %w", cleanAlias, err)
 	}
-	if err := ValidateGitSHA(targetSHA); err != nil {
-		return HeadSnapshotRecord{}, err
-	}
+	targetSHA := resolved.SHA
 
 	dstDir, err := s.layout.HeadSnapshotDir(cleanAlias, targetSHA)
 	if err != nil {
-		return HeadSnapshotRecord{}, err
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, err
 	}
 
 	// Fast path: already materialized on disk and tracked in store.
@@ -287,7 +297,7 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 					_ = s.saveLocked()
 				}
 				s.mu.Unlock()
-				return existing, nil
+				return existing, resolved, nil
 			}
 		}
 	}
@@ -295,10 +305,10 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 
 	aliasDir, err := s.layout.HeadAliasDir(cleanAlias)
 	if err != nil {
-		return HeadSnapshotRecord{}, err
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, err
 	}
 	if err := os.MkdirAll(aliasDir, 0o700); err != nil {
-		return HeadSnapshotRecord{}, fmt.Errorf("sandbox: create head alias dir: %w", err)
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: create head alias dir: %w", err)
 	}
 
 	// If the directory already exists on disk (e.g. crash right after rename before state flush),
@@ -306,7 +316,7 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 	if st, statErr := os.Stat(dstDir); statErr != nil || !st.IsDir() {
 		var rnd [4]byte
 		if _, err := rand.Read(rnd[:]); err != nil {
-			return HeadSnapshotRecord{}, err
+			return HeadSnapshotRecord{}, ResolvedBaseRef{}, err
 		}
 		tmpDir := filepath.Join(aliasDir, ".tmp-"+targetSHA+"-"+hex.EncodeToString(rnd[:]))
 		cleanupTmp := true
@@ -322,20 +332,20 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 			StdoutLimit:            gitOutputLimitBytes,
 			StderrLimit:            gitOutputLimitBytes,
 		}, "clone", "--shared", "--no-checkout", "--quiet", "--", absSrc, tmpDir); err != nil {
-			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: clone head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
+			return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: clone head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
 		}
 		if _, err := gitx.Run(ctx, gitx.Options{
 			Dir:         tmpDir,
 			StdoutLimit: gitOutputLimitBytes,
 			StderrLimit: gitOutputLimitBytes,
 		}, "checkout", "--detach", "--quiet", targetSHA); err != nil {
-			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: checkout head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
+			return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: checkout head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
 		}
 		if err := makeTreeReadOnly(tmpDir); err != nil {
-			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: chmod read-only %s@%s: %w", cleanAlias, targetSHA, err)
+			return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: chmod read-only %s@%s: %w", cleanAlias, targetSHA, err)
 		}
 		if err := os.Rename(tmpDir, dstDir); err != nil {
-			return HeadSnapshotRecord{}, fmt.Errorf("sandbox: publish head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
+			return HeadSnapshotRecord{}, ResolvedBaseRef{}, fmt.Errorf("sandbox: publish head snapshot %s@%s: %w", cleanAlias, targetSHA, err)
 		}
 		cleanupTmp = false
 	}
@@ -369,9 +379,9 @@ func (s *HeadSnapshotStore) EnsureSnapshot(ctx context.Context, alias, repo, sou
 	err = s.saveLocked()
 	s.mu.Unlock()
 	if err != nil {
-		return HeadSnapshotRecord{}, err
+		return HeadSnapshotRecord{}, ResolvedBaseRef{}, err
 	}
-	return rec, nil
+	return rec, resolved, nil
 }
 
 // CurrentSnapshot returns the currently active immutable HEAD snapshot for alias.

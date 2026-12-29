@@ -98,6 +98,7 @@ Authenticated via Bearer token (loopback TCP) or OS-verified local IPC socket (U
 
 ## 5. MCP & Desktop UI Integration
 
+- **Remote-Aligned Default Base Resolution (RFC-0041)**: `create_workdir`, `add_worktree`, and `fork_workspace` are strictly offline by default (`fetch=false`) and resolve their starting commit from the local remote-aligned default branch (`refs/remotes/origin/HEAD` → `origin/main` → `origin/master` → non-temporary `origin/<hintBranch>`, falling back to local `main`/`master`/`HEAD` only when no `origin` refs exist). Temporary local checkout branches on a baseline are never silently inherited unless explicitly requested via `ref="HEAD"` or a specific commit `sha`. Responses report `base_ref`, `base_ref_source`, and (when the source checkout `HEAD` was bypassed) `base_ref_note`.
 - **MCP (`sandbox_manage`)**: exposes 12 actions — `status`, `list`, `get_limits`, `list_trash` (read-only) and `cleanup`, `delete`, `pin`, `unpin`, `extend_ttl`, `gc_now`, `set_limits`, `purge_trash` (write). Host absolute paths are never exposed in MCP responses.
 - **Desktop UI (`desktop/`)**:
   - **Resources & Logging → Workspace Quotas & Auto-GC**: edit and validate all 6 quota & Auto-GC fields.

@@ -275,4 +275,41 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 			t.Fatalf("expected error for malformed ro_mounts entry %q, got ok", bad)
 		}
 	}
+
+	// 11. RFC-0041: create_workdir and add_worktree forward ref and fetch parameters cleanly.
+	if r := exec.Execute(ctx, "create_workdir", map[string]any{
+		"purpose": "rfc0041-ref-fetch",
+		"ro_mounts": []any{
+			map[string]any{"repo": "dervgen/common", "ref": "HEAD", "fetch": true},
+		},
+		"worktrees": []any{
+			map[string]any{"repo": "dervgen/app", "ref": "origin/main", "fetch": true},
+		},
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("create_workdir ref/fetch error: %s", r.Text)
+	}
+	if len(stub.lastCreate.RoMounts) != 1 || stub.lastCreate.RoMounts[0].Ref != "HEAD" || !stub.lastCreate.RoMounts[0].Fetch {
+		t.Fatalf("expected ro_mounts ref/fetch forwarded, got %+v", stub.lastCreate.RoMounts)
+	}
+	if len(stub.lastCreate.Worktrees) != 1 || stub.lastCreate.Worktrees[0].Ref != "origin/main" || !stub.lastCreate.Worktrees[0].Fetch {
+		t.Fatalf("expected worktrees ref/fetch forwarded, got %+v", stub.lastCreate.Worktrees)
+	}
+	if r := exec.Execute(ctx, "add_worktree", map[string]any{
+		"workdir_id": "wd_test_1",
+		"repo":       "dervgen/lib",
+		"ref":        "HEAD",
+		"fetch":      true,
+	}, workspace.ModeWrite); r.IsError {
+		t.Fatalf("add_worktree ref/fetch error: %s", r.Text)
+	}
+	if stub.lastAdd.Worktree.Ref != "HEAD" || !stub.lastAdd.Worktree.Fetch {
+		t.Fatalf("expected add_worktree ref/fetch forwarded, got %+v", stub.lastAdd.Worktree)
+	}
+	if r := exec.Execute(ctx, "add_worktree", map[string]any{
+		"workdir_id": "wd_test_1",
+		"repo":       "dervgen/lib",
+		"fetch":      "not-a-bool",
+	}, workspace.ModeWrite); !r.IsError {
+		t.Fatalf("expected error for non-boolean fetch in add_worktree")
+	}
 }

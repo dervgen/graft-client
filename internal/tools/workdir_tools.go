@@ -56,11 +56,17 @@ func parseWorkdirRoMounts(raw any) ([]WorkdirRoMountInput, error) {
 				out = append(out, WorkdirRoMountInput{SourceWorkspaceID: ref})
 			}
 		case map[string]any:
+			fetch, fErr := parseOptionalBool(v, "fetch", false)
+			if fErr != nil {
+				return nil, fmt.Errorf("ro_mounts[%d]: %w", i, fErr)
+			}
 			m := WorkdirRoMountInput{
 				Alias:             strings.TrimSpace(optionalString(v, "alias", "")),
 				Repo:              strings.TrimSpace(optionalString(v, "repo", "")),
 				SourceWorkspaceID: strings.TrimSpace(optionalString(v, "source_workspace_id", "")),
 				SHA:               strings.TrimSpace(optionalString(v, "sha", "")),
+				Ref:               strings.TrimSpace(optionalString(v, "ref", "")),
+				Fetch:             fetch,
 			}
 			if m.Alias == "" && m.Repo == "" && m.SourceWorkspaceID == "" {
 				return nil, fmt.Errorf("ro_mounts[%d] must specify source_workspace_id, repo, or alias", i)
@@ -78,13 +84,19 @@ func parseWorkdirWorktreeItem(m map[string]any) (WorkdirWorktreeInput, error) {
 	if backend == "" {
 		backend = strings.TrimSpace(optionalString(m, "storage_backend", ""))
 	}
+	fetch, err := parseOptionalBool(m, "fetch", false)
+	if err != nil {
+		return WorkdirWorktreeInput{}, err
+	}
 	wt := WorkdirWorktreeInput{
 		Alias:             strings.TrimSpace(optionalString(m, "alias", "")),
 		Repo:              strings.TrimSpace(optionalString(m, "repo", "")),
 		SourceWorkspaceID: strings.TrimSpace(optionalString(m, "source_workspace_id", "")),
 		SHA:               strings.TrimSpace(optionalString(m, "sha", "")),
+		Ref:               strings.TrimSpace(optionalString(m, "ref", "")),
 		Branch:            strings.TrimSpace(optionalString(m, "branch", "")),
 		Backend:           backend,
+		Fetch:             fetch,
 	}
 	if wt.Alias == "" && wt.Repo == "" && wt.SourceWorkspaceID == "" {
 		return WorkdirWorktreeInput{}, errors.New("worktree must specify source_workspace_id, repo, or alias")

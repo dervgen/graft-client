@@ -216,8 +216,9 @@ func (rb *RuntimeBridges) Close() {
 }
 
 type workdirToolsAdapter struct {
-	mgr *WorkdirManager
-	reg *workspace.Registry
+	mgr     *WorkdirManager
+	reg     *workspace.Registry
+	fetchFn baselineFetcher
 }
 
 func wrapWorkdirToolError(err error) error {
@@ -242,7 +243,13 @@ func wrapWorkdirToolError(err error) error {
 		code = toolspec.ErrCodeSandboxDiskLow
 	case errors.Is(err, ErrStorageBackendUnavailable):
 		code = toolspec.ErrCodeStorageBackendUnavail
-	case errors.Is(err, ErrWorkdirInvalid), errors.Is(err, ErrSandboxInvalid):
+	case errors.Is(err, tools.ErrGitHubUnavailable):
+		code = toolspec.ErrCodeGitHubUnavailable
+	case errors.Is(err, tools.ErrForkMirrorNotFound):
+		code = toolspec.ErrCodeMirrorNotFound
+	case errors.Is(err, tools.ErrForkModeDenied):
+		code = toolspec.ErrCodeModeDenied
+	case errors.Is(err, ErrWorkdirInvalid), errors.Is(err, ErrSandboxInvalid), errors.Is(err, tools.ErrForkInvalid):
 		code = toolspec.ErrCodeInvalidParams
 	default:
 		return err
@@ -250,23 +257,116 @@ func wrapWorkdirToolError(err error) error {
 	return &tools.WorkdirToolError{Code: code, Msg: err.Error()}
 }
 
-func (a *workdirToolsAdapter) resolveSourceGitDir(sourceWSID, repo, alias string) (string, string, string) {
-	resolvedAlias := strings.TrimSpace(alias)
+type resolvedWorkdirSource struct {
+	GitDir            string
+	Repo              string
+	Alias             string
+	SourceWorkspaceID string
+	HintBranch        string
+	FetchedSHA        string
+}
+
+func (a *workdirToolsAdapter) resolveSourceWorkspace(
+	ctx context.Context,
+	sourceWSID, repo, alias, ref string,
+	fetch bool,
+	targetMode workspace.PermissionMode,
+) (resolvedWorkdirSource, error) {
+	cleanID := strings.TrimSpace(sourceWSID)
 	resolvedRepo := strings.TrimSpace(repo)
-	if a == nil || a.reg == nil || strings.TrimSpace(sourceWSID) == "" {
-		return "", resolvedRepo, resolvedAlias
+	resolvedAlias := strings.TrimSpace(alias)
+	out := resolvedWorkdirSource{
+		Repo:              resolvedRepo,
+		Alias:             resolvedAlias,
+		SourceWorkspaceID: cleanID,
 	}
-	ws, err := a.reg.Get(strings.TrimSpace(sourceWSID))
-	if err != nil {
-		return "", resolvedRepo, resolvedAlias
+	if a == nil || a.reg == nil {
+		if fetch {
+			return resolvedWorkdirSource{}, fmt.Errorf("%w: fetch=true requires configured GitHub bridge", tools.ErrGitHubUnavailable)
+		}
+		return out, nil
 	}
+
+	var src workspace.Workspace
+	var found bool
+	if cleanID != "" {
+		ws, err := a.reg.Get(cleanID)
+		if err != nil {
+			if errors.Is(err, workspace.ErrNotFound) {
+				return resolvedWorkdirSource{}, fmt.Errorf("%w: source workspace %q not found", tools.ErrForkMirrorNotFound, cleanID)
+			}
+			return resolvedWorkdirSource{}, fmt.Errorf("%w: %w", ErrWorkdirInvalid, err)
+		}
+		src = ws
+		found = true
+	} else if resolvedRepo != "" {
+		baselines, _ := a.reg.ListBaselines()
+		var fallback workspace.Workspace
+		hasFallback := false
+		foundEligible := false
+		for _, ws := range baselines {
+			if !strings.EqualFold(ws.Repo, resolvedRepo) {
+				continue
+			}
+			if !hasFallback {
+				fallback = ws
+				hasFallback = true
+			}
+			if !targetMode.Valid() || ws.EffectiveForkCeiling().Allows(targetMode) {
+				if !foundEligible || ws.SyncedAt.After(src.SyncedAt) {
+					src = ws
+					foundEligible = true
+				}
+			}
+		}
+		if foundEligible {
+			found = true
+		} else if hasFallback {
+			src = fallback
+			found = true
+		} else {
+			return resolvedWorkdirSource{}, fmt.Errorf("%w: no baseline registered for repo %q", tools.ErrForkMirrorNotFound, resolvedRepo)
+		}
+	}
+
+	if !found {
+		if fetch {
+			return resolvedWorkdirSource{}, fmt.Errorf("%w: fetch=true requires a registered source workspace or repo", ErrWorkdirInvalid)
+		}
+		return out, nil
+	}
+
+	if targetMode.Valid() && !src.EffectiveForkCeiling().Allows(targetMode) {
+		return resolvedWorkdirSource{}, fmt.Errorf("%w: requested mode %q exceeds source workspace ceiling %q", tools.ErrForkModeDenied, targetMode, src.EffectiveForkCeiling())
+	}
+
+	fetchedSHA := ""
+	if fetch {
+		if a.fetchFn == nil {
+			return resolvedWorkdirSource{}, fmt.Errorf("%w: fetch=true requires configured GitHub bridge", tools.ErrGitHubUnavailable)
+		}
+		_, newSHA, updated, fErr := a.fetchFn(ctx, src.ID, strings.TrimSpace(ref), "", defaultForkTTL)
+		if fErr != nil {
+			return resolvedWorkdirSource{}, fErr
+		}
+		src = updated
+		fetchedSHA = strings.TrimSpace(newSHA)
+	}
+
 	if resolvedRepo == "" {
-		resolvedRepo = ws.Repo
+		resolvedRepo = src.Repo
 	}
 	if resolvedAlias == "" {
-		resolvedAlias = workspace.PrimaryWorkspaceMountName(ws.Repo)
+		resolvedAlias = workspace.PrimaryWorkspaceMountName(src.Repo)
 	}
-	return ws.Root, resolvedRepo, resolvedAlias
+	return resolvedWorkdirSource{
+		GitDir:            src.Root,
+		Repo:              resolvedRepo,
+		Alias:             resolvedAlias,
+		SourceWorkspaceID: src.ID,
+		HintBranch:        src.Branch,
+		FetchedSHA:        fetchedSHA,
+	}, nil
 }
 
 func (a *workdirToolsAdapter) ListOwnedWorkdirs(ctx context.Context, includeStatus bool) (any, error) {
@@ -339,24 +439,44 @@ func (a *workdirToolsAdapter) CreateWorkdir(ctx context.Context, req tools.Creat
 	}
 	roMounts := make([]RoMountInput, 0, len(req.RoMounts))
 	for _, rm := range req.RoMounts {
-		srcDir, repo, alias := a.resolveSourceGitDir(rm.SourceWorkspaceID, rm.Repo, rm.Alias)
+		src, err := a.resolveSourceWorkspace(ctx, rm.SourceWorkspaceID, rm.Repo, rm.Alias, rm.Ref, rm.Fetch, workspace.ModeRead)
+		if err != nil {
+			return nil, wrapWorkdirToolError(err)
+		}
+		sha := rm.SHA
+		ref := rm.Ref
+		if rm.Fetch && sha == "" && ref == "" && src.FetchedSHA != "" {
+			sha = src.FetchedSHA
+		}
 		roMounts = append(roMounts, RoMountInput{
-			Alias:             alias,
-			Repo:              repo,
-			SourceWorkspaceID: rm.SourceWorkspaceID,
-			SourceGitDir:      srcDir,
-			SHA:               rm.SHA,
+			Alias:             src.Alias,
+			Repo:              src.Repo,
+			SourceWorkspaceID: src.SourceWorkspaceID,
+			SourceGitDir:      src.GitDir,
+			SHA:               sha,
+			Ref:               ref,
+			HintBranch:        src.HintBranch,
 		})
 	}
 	worktrees := make([]WorktreeInput, 0, len(req.Worktrees))
 	for _, wt := range req.Worktrees {
-		srcDir, repo, alias := a.resolveSourceGitDir(wt.SourceWorkspaceID, wt.Repo, wt.Alias)
+		src, err := a.resolveSourceWorkspace(ctx, wt.SourceWorkspaceID, wt.Repo, wt.Alias, wt.Ref, wt.Fetch, req.Mode)
+		if err != nil {
+			return nil, wrapWorkdirToolError(err)
+		}
+		sha := wt.SHA
+		ref := wt.Ref
+		if wt.Fetch && sha == "" && ref == "" && src.FetchedSHA != "" {
+			sha = src.FetchedSHA
+		}
 		worktrees = append(worktrees, WorktreeInput{
-			Alias:             alias,
-			Repo:              repo,
-			SourceWorkspaceID: wt.SourceWorkspaceID,
-			SourceGitDir:      srcDir,
-			SHA:               wt.SHA,
+			Alias:             src.Alias,
+			Repo:              src.Repo,
+			SourceWorkspaceID: src.SourceWorkspaceID,
+			SourceGitDir:      src.GitDir,
+			SHA:               sha,
+			Ref:               ref,
+			HintBranch:        src.HintBranch,
 			Branch:            wt.Branch,
 			Backend:           StorageBackendKind(strings.TrimSpace(wt.Backend)),
 		})
@@ -392,24 +512,55 @@ func (a *workdirToolsAdapter) AddWorktree(ctx context.Context, req tools.AddWork
 	if a == nil || a.mgr == nil {
 		return nil, wrapWorkdirToolError(ErrWorkdirInvalid)
 	}
-	srcDir, repo, alias := a.resolveSourceGitDir(req.Worktree.SourceWorkspaceID, req.Worktree.Repo, req.Worktree.Alias)
+	targetMode := workspace.ModeWrite
+	if existingWD, gErr := a.mgr.GetWorkdir(req.WorkdirID); gErr == nil && existingWD.Mode.Valid() {
+		targetMode = existingWD.Mode
+	}
+	src, err := a.resolveSourceWorkspace(ctx, req.Worktree.SourceWorkspaceID, req.Worktree.Repo, req.Worktree.Alias, req.Worktree.Ref, req.Worktree.Fetch, targetMode)
+	if err != nil {
+		return nil, wrapWorkdirToolError(err)
+	}
+	sha := req.Worktree.SHA
+	ref := req.Worktree.Ref
+	if req.Worktree.Fetch && sha == "" && ref == "" && src.FetchedSHA != "" {
+		sha = src.FetchedSHA
+	}
 	wd, wt, err := a.mgr.AddWorktree(ctx, req.WorkdirID, WorktreeInput{
-		Alias:             alias,
-		Repo:              repo,
-		SourceWorkspaceID: req.Worktree.SourceWorkspaceID,
-		SourceGitDir:      srcDir,
-		SHA:               req.Worktree.SHA,
+		Alias:             src.Alias,
+		Repo:              src.Repo,
+		SourceWorkspaceID: src.SourceWorkspaceID,
+		SourceGitDir:      src.GitDir,
+		SHA:               sha,
+		Ref:               ref,
+		HintBranch:        src.HintBranch,
 		Branch:            req.Worktree.Branch,
 		Backend:           StorageBackendKind(strings.TrimSpace(req.Worktree.Backend)),
 	})
 	if err != nil {
 		return nil, wrapWorkdirToolError(err)
 	}
-	return map[string]any{
-		"workdir_id": wd.ID,
-		"worktree":   wt,
-		"workdir":    wd,
-	}, nil
+	resp := map[string]any{
+		"workdir_id":      wd.ID,
+		"worktree_id":     wt.ID,
+		"workspace_id":    wt.ID,
+		"alias":           wt.Alias,
+		"repo":            wt.Repo,
+		"branch":          wt.Branch,
+		"base_sha":        wt.BaseSHA,
+		"storage_backend": string(wt.Backend),
+		"worktree":        wt,
+		"workdir":         wd,
+	}
+	if wt.BaseRef != "" {
+		resp["base_ref"] = wt.BaseRef
+	}
+	if wt.BaseRefSource != "" {
+		resp["base_ref_source"] = string(wt.BaseRefSource)
+	}
+	if wt.BaseRefNote != "" {
+		resp["base_ref_note"] = wt.BaseRefNote
+	}
+	return resp, nil
 }
 
 func (a *workdirToolsAdapter) RemoveWorktree(ctx context.Context, req tools.RemoveWorktreeInput) (any, error) {
@@ -652,7 +803,11 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	}
 	var workdirsBridge tools.WorkdirBridge
 	if workdirs != nil {
-		workdirsBridge = &workdirToolsAdapter{mgr: workdirs, reg: reg}
+		adapter := &workdirToolsAdapter{mgr: workdirs, reg: reg}
+		if ghLocal != nil {
+			adapter.fetchFn = ghLocal.fetchBaseline
+		}
+		workdirsBridge = adapter
 	}
 	gomodCacheDir := devMgr.GomodCacheDir()
 	rawCaches := devMgr.SandboxCacheMounts()
