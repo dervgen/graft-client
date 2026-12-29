@@ -143,9 +143,23 @@ func parseNotesUpdate(args map[string]any) (workspace.NotesUpdate, error) {
 		upd.AppendFinding = trimmed
 		hasAny = true
 	}
+	if rawAppends, ok := args["append_findings"]; ok && rawAppends != nil {
+		items, err := parseOptionalStringSlice(args, "append_findings")
+		if err != nil {
+			return upd, err
+		}
+		if len(items) == 0 {
+			return upd, fmt.Errorf("append_findings must be a non-empty array of strings")
+		}
+		if len(items) > 50 {
+			return upd, fmt.Errorf("append_findings exceeds maximum 50 entries")
+		}
+		upd.AppendFindings = items
+		hasAny = true
+	}
 
 	if !hasAny {
-		return upd, fmt.Errorf("specify at least one of goal, plan, checklist, findings, or append_finding")
+		return upd, fmt.Errorf("specify at least one of goal, plan, checklist, findings, append_finding, or append_findings")
 	}
 	return upd, nil
 }

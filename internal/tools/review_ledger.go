@@ -49,6 +49,11 @@ func (e *Executor) execReviewLedger(args map[string]any, ceiling workspace.Permi
 			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: review_ledger(delete_finding) requires write mode (ceiling is %q)", ceiling)
 		}
 		return e.execReviewDeleteFinding(args)
+	case "batch_record":
+		if !ceiling.Allows(workspace.ModeWrite) {
+			return errorResultWithCode(toolspec.ErrCodeModeDenied, "permission denied: review_ledger(batch_record) requires write mode (ceiling is %q)", ceiling)
+		}
+		return e.execReviewBatchRecord(args)
 	default:
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported review_ledger action %q", action)
 	}
@@ -260,26 +265,18 @@ func (e *Executor) execReviewNextBatch(args map[string]any) CallResult {
 	}, toolspec.CallTelemetry{Action: "next_batch", Engine: "review_store"})
 }
 
-func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
-	reviewID, err := requiredString(args, "review_id")
-	if err != nil {
-		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
-	}
-	repo, err := requiredString(args, "repo")
-	if err != nil {
-		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
-	}
+func (e *Executor) parseReviewRepoUpdateMap(args map[string]any, repo string, existing *workspace.ReviewCampaign) (workspace.ReviewRepoUpdate, error) {
 	var upd workspace.ReviewRepoUpdate
 	var wsIDVal string
 	if rawVal, exists := args["workspace_id"]; exists && rawVal != nil {
 		raw, ok := rawVal.(string)
 		if !ok {
-			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "parameter \"workspace_id\" must be a string")
+			return upd, errors.New(`parameter "workspace_id" must be a string`)
 		}
 		if strings.TrimSpace(raw) != "" {
 			wsIDVal = strings.TrimSpace(raw)
 			if err := workspace.ValidateID(wsIDVal); err != nil {
-				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "invalid workspace_id: %s", err.Error())
+				return upd, errors.New("invalid workspace_id: " + err.Error())
 			}
 			upd.WorkspaceID = &wsIDVal
 		}
@@ -303,23 +300,21 @@ func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
 	if rawTags, has := args["tags"]; has && rawTags != nil {
 		tags, tErr := parseOptionalStringSlice(args, "tags")
 		if tErr != nil {
-			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", tErr.Error())
+			return upd, tErr
 		}
 		upd.Tags = &tags
 	}
 
 	// Auto-fill reviewed_sha / latest_sha from the workspace when marking reviewed.
-	if upd.WorkspaceID == nil {
-		if cur, gErr := e.cfg.Reviews.Get(strings.TrimSpace(reviewID)); gErr == nil {
-			for _, r := range cur.Repos {
-				if strings.EqualFold(r.Repo, strings.TrimSpace(repo)) && r.WorkspaceID != "" {
-					wsIDVal = r.WorkspaceID
-					break
-				}
+	if upd.WorkspaceID == nil && existing != nil {
+		for _, r := range existing.Repos {
+			if strings.EqualFold(r.Repo, strings.TrimSpace(repo)) && r.WorkspaceID != "" {
+				wsIDVal = r.WorkspaceID
+				break
 			}
 		}
 	}
-	if wsIDVal != "" {
+	if wsIDVal != "" && e.cfg.Registry != nil {
 		if ws, gErr := e.cfg.Registry.Get(wsIDVal); gErr == nil && ws.BaseSHA != "" {
 			lat := ws.BaseSHA
 			upd.LatestSHA = &lat
@@ -327,6 +322,26 @@ func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
 				upd.ReviewedSHA = &lat
 			}
 		}
+	}
+	return upd, nil
+}
+
+func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
+	reviewID, err := requiredString(args, "review_id")
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
+	repo, err := requiredString(args, "repo")
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
+	var existingPtr *workspace.ReviewCampaign
+	if cur, gErr := e.cfg.Reviews.Get(strings.TrimSpace(reviewID)); gErr == nil {
+		existingPtr = &cur
+	}
+	upd, err := e.parseReviewRepoUpdateMap(args, repo, existingPtr)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
 	updated, err := e.cfg.Reviews.UpdateRepo(strings.TrimSpace(reviewID), strings.TrimSpace(repo), upd)
@@ -340,6 +355,127 @@ func (e *Executor) execReviewUpdateRepo(args map[string]any) CallResult {
 		"saved":   true,
 		"summary": workspace.BuildReviewSummary(updated, e.liveReviewSHAs(updated)),
 	}, toolspec.CallTelemetry{Action: "update_repo", Engine: "review_store"})
+}
+
+func (e *Executor) execReviewBatchRecord(args map[string]any) CallResult {
+	reviewID, err := requiredString(args, "review_id")
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
+	trimmedID := strings.TrimSpace(reviewID)
+
+	var existingPtr *workspace.ReviewCampaign
+	if cur, gErr := e.cfg.Reviews.Get(trimmedID); gErr == nil {
+		existingPtr = &cur
+	}
+
+	var findings []workspace.ReviewFinding
+	if rawFindings, exists := args["findings"]; exists && rawFindings != nil {
+		items, ok := rawFindings.([]any)
+		if !ok {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, `parameter "findings" must be an array of objects`)
+		}
+		if len(items) > workspace.MaxBatchRecordFindings {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "findings batch size %d exceeds maximum %d", len(items), workspace.MaxBatchRecordFindings)
+		}
+		findings = make([]workspace.ReviewFinding, 0, len(items))
+		for idx, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "findings[%d] must be an object", idx)
+			}
+			repo, rErr := requiredString(m, "repo")
+			if rErr != nil {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "findings[%d]: %s", idx, rErr.Error())
+			}
+			title, tErr := requiredString(m, "title")
+			if tErr != nil {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "findings[%d]: %s", idx, tErr.Error())
+			}
+			findings = append(findings, workspace.ReviewFinding{
+				ID:             optionalString(m, "finding_id", ""),
+				Repo:           repo,
+				WorkspaceID:    optionalString(m, "workspace_id", ""),
+				Severity:       optionalString(m, "severity", "P2"),
+				Category:       optionalString(m, "category", "quality"),
+				Path:           optionalString(m, "path", ""),
+				Line:           optionalInt(m, "line", 0),
+				Title:          title,
+				Evidence:       optionalString(m, "evidence", ""),
+				Recommendation: optionalString(m, "recommendation", ""),
+				Status:         optionalString(m, "status", "open"),
+				IssueURL:       optionalString(m, "issue_url", ""),
+			})
+		}
+	}
+
+	var repoUpdates []workspace.ReviewRepoBatchUpdate
+	rawRepoUpdates, hasRU := args["repo_updates"]
+	if !hasRU || rawRepoUpdates == nil {
+		if alias, hasAlias := args["repos"]; hasAlias && alias != nil {
+			rawRepoUpdates = alias
+			hasRU = true
+		}
+	}
+	if hasRU && rawRepoUpdates != nil {
+		items, ok := rawRepoUpdates.([]any)
+		if !ok {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, `parameter "repo_updates" must be an array of objects`)
+		}
+		if len(items) > workspace.MaxBatchRecordRepos {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "repo_updates batch size %d exceeds maximum %d", len(items), workspace.MaxBatchRecordRepos)
+		}
+		repoUpdates = make([]workspace.ReviewRepoBatchUpdate, 0, len(items))
+		for idx, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "repo_updates[%d] must be an object", idx)
+			}
+			repo, rErr := requiredString(m, "repo")
+			if rErr != nil {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "repo_updates[%d]: %s", idx, rErr.Error())
+			}
+			upd, uErr := e.parseReviewRepoUpdateMap(m, repo, existingPtr)
+			if uErr != nil {
+				return errorResultWithCode(toolspec.ErrCodeInvalidParams, "repo_updates[%d]: %s", idx, uErr.Error())
+			}
+			repoUpdates = append(repoUpdates, workspace.ReviewRepoBatchUpdate{
+				Repo:   strings.TrimSpace(repo),
+				Update: upd,
+			})
+		}
+	}
+
+	deleteIDs, dErr := parseOptionalStringSlice(args, "delete_finding_ids")
+	if dErr != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", dErr.Error())
+	}
+
+	res, err := e.cfg.Reviews.BatchRecord(trimmedID, findings, repoUpdates, deleteIDs)
+	if err != nil {
+		if errors.Is(err, workspace.ErrReviewNotFound) {
+			return errorResultWithCode(toolspec.ErrCodeReviewNotFound, "%s", err.Error())
+		}
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
+	if e.cfg.Fleet != nil {
+		e.cfg.Fleet.RefreshMetrics()
+	}
+
+	savedIDs := make([]string, 0, len(res.SavedFindings))
+	for _, f := range res.SavedFindings {
+		savedIDs = append(savedIDs, f.ID)
+	}
+	return jsonResultWithTelemetry(map[string]any{
+		"saved":               true,
+		"review_id":           trimmedID,
+		"saved_count":         len(res.SavedFindings),
+		"saved_finding_ids":   savedIDs,
+		"saved_findings":      res.SavedFindings,
+		"updated_repos":       res.UpdatedRepos,
+		"deleted_finding_ids": res.DeletedFindingIDs,
+		"summary":             workspace.BuildReviewSummary(res.Campaign, e.liveReviewSHAs(res.Campaign)),
+	}, toolspec.CallTelemetry{Action: "batch_record", Engine: "review_store"})
 }
 
 func (e *Executor) execReviewUpsertFinding(args map[string]any) CallResult {
