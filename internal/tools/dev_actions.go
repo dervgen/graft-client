@@ -315,6 +315,11 @@ func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, a
 	if ecosystem == "go" && action == "sync_locked" && !offline {
 		return e.execControlledGoModDownload(ctx, ws, args, ceiling, argv)
 	}
+	// Mirror the same controlled host-side prewarm for pnpm lockfiles so offline bwrap
+	// installs/builds read the warmed content-addressable store and Corepack cache read-only.
+	if ecosystem == "pnpm" && action == "sync_locked" && !offline {
+		return e.execControlledPnpmSync(ctx, ws, args, ceiling, argv)
+	}
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryDeps, "manage_deps", false)
 }
 

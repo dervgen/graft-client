@@ -830,19 +830,19 @@ func TestApplyRuntimeLimitsHotReloadsSandboxTmpfsBytes(t *testing.T) {
 
 	const tenGiB = int64(10240) * 1024 * 1024
 	execSvc.ApplyRuntimeLimits(workspace.ModeExec, 0, 0, tenGiB, 0, nil, nil, nil, nil)
-	if got := execSvc.snapshotConfig().SandboxTmpfsBytes; got != tenGiB {
+	if got := execSvc.cfgSnapshot().SandboxTmpfsBytes; got != tenGiB {
 		t.Fatalf("SandboxTmpfsBytes after hot-reload = %d, want %d", got, tenGiB)
 	}
 
 	// Passing -1 preserves the current SandboxTmpfsBytes value.
 	execSvc.ApplyRuntimeLimits(workspace.ModeExec, 0, 0, -1, 0, nil, nil, nil, nil)
-	if got := execSvc.snapshotConfig().SandboxTmpfsBytes; got != tenGiB {
+	if got := execSvc.cfgSnapshot().SandboxTmpfsBytes; got != tenGiB {
 		t.Fatalf("SandboxTmpfsBytes after -1 = %d, want %d (unchanged)", got, tenGiB)
 	}
 
 	// Passing 0 switches cleanly to auto mode (0 -> 10 GiB default in bwrap).
 	execSvc.ApplyRuntimeLimits(workspace.ModeExec, 0, 0, 0, 0, nil, nil, nil, nil)
-	if got := execSvc.snapshotConfig().SandboxTmpfsBytes; got != 0 {
+	if got := execSvc.cfgSnapshot().SandboxTmpfsBytes; got != 0 {
 		t.Fatalf("SandboxTmpfsBytes after 0 = %d, want 0 (auto)", got)
 	}
 }
