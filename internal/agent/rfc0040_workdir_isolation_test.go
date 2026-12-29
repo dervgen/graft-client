@@ -94,4 +94,22 @@ func TestRFC0040_ListOwnedWorkdirsFailClosedOnEmptyOwner(t *testing.T) {
 	if !seenA[wdA.ID] || seenA[wdB.ID] {
 		t.Fatalf("expected Session A to see %q and not %q, got %v", wdA.ID, wdB.ID, seenA)
 	}
+
+	// 3. ListAllActiveWorkdirs (used by list_workspaces(all=true)) returns all 3 workdirs with wdA marked is_current and placed first.
+	rawAll, err := adapter.ListAllActiveWorkdirs(ctxA, false)
+	if err != nil {
+		t.Fatalf("ListAllActiveWorkdirs: %v", err)
+	}
+	listAll := rawAll.([]WorkdirSummary)
+	if len(listAll) != 3 {
+		t.Fatalf("expected 3 workdirs in ListAllActiveWorkdirs, got %d", len(listAll))
+	}
+	if listAll[0].ID != wdA.ID || !listAll[0].IsCurrent {
+		t.Fatalf("expected Session A workdir %q first with is_current=true, got %+v", wdA.ID, listAll[0])
+	}
+	for _, wd := range listAll[1:] {
+		if wd.IsCurrent {
+			t.Fatalf("non-current workdir %q unexpectedly marked is_current=true", wd.ID)
+		}
+	}
 }

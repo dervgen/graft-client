@@ -371,6 +371,35 @@ func (s *LeaseStore) Get(wsID string) (WorkspaceLease, bool) {
 	return lease, ok
 }
 
+// OwnedWorkspaceIDs returns the set of leased workspace IDs owned by caller
+// together with the most recently bound workspace ID (fail-closed when caller is empty).
+func (s *LeaseStore) OwnedWorkspaceIDs(caller SessionOwner) (owned map[string]bool, latestID string) {
+	if s == nil {
+		return nil, ""
+	}
+	clean := caller.Normalize()
+	if clean.IsEmpty() {
+		return nil, ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var bestTime time.Time
+	for id, lease := range s.leases {
+		if !lease.Owner.MatchesOwner(clean) {
+			continue
+		}
+		if owned == nil {
+			owned = make(map[string]bool, 4)
+		}
+		owned[id] = true
+		if latestID == "" || lease.BoundAt.After(bestTime) || (lease.BoundAt.Equal(bestTime) && id > latestID) {
+			latestID = id
+			bestTime = lease.BoundAt
+		}
+	}
+	return owned, latestID
+}
+
 // Delete removes the lease for wsID when a workspace is evicted or deleted.
 func (s *LeaseStore) Delete(wsID string) error {
 	if s == nil {

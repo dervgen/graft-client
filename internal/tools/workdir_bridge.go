@@ -141,6 +141,11 @@ type WorkdirLister interface {
 	ListOwnedWorkdirs(ctx context.Context, includeStatus bool) (any, error)
 }
 
+// WorkdirAllLister is an optional extension of WorkdirBridge for list_workspaces(all=true) (RFC-0040 Phase 2).
+type WorkdirAllLister interface {
+	ListAllActiveWorkdirs(ctx context.Context, includeStatus bool) (any, error)
+}
+
 // WorkdirWorkspaceResolver resolves an RFC-0026 worktree ID (wt_*) or workdir ID (wd_* + optional repo alias)
 // into a workspace.Workspace view so read-only, edit, and git tools can address managed worktrees directly.
 type WorkdirWorkspaceResolver interface {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,10 +13,28 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
+const (
+	defaultListWorkspacesSessionLimit = 50
+	maxListWorkspacesSessionLimit     = 200
+)
+
 type baselineWorkspaceView struct {
 	workspace.Workspace
 	AgeHours float64 `json:"age_hours"`
 	Stale    bool    `json:"stale,omitempty"`
+}
+
+type sessionWorkspaceView struct {
+	LastUsedAt time.Time                `json:"last_used_at,omitzero"`
+	ExpiresAt  time.Time                `json:"expires_at,omitzero"`
+	ID         string                   `json:"id"`
+	Repo       string                   `json:"repo,omitempty"`
+	Branch     string                   `json:"branch,omitempty"`
+	Purpose    string                   `json:"purpose,omitempty"`
+	ParentID   string                   `json:"parent_id,omitempty"`
+	Mode       workspace.PermissionMode `json:"mode"`
+	Pinned     bool                     `json:"pinned,omitempty"`
+	IsCurrent  bool                     `json:"is_current,omitempty"`
 }
 
 func (e *Executor) baselineStaleAfter() time.Duration {
@@ -46,6 +65,20 @@ func computeBaselineAge(ws workspace.Workspace, now time.Time, threshold time.Du
 }
 
 func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) CallResult {
+	wantAll, err := parseOptionalBool(args, "all", false)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
+	repoFilter := strings.ToLower(strings.TrimSpace(optionalString(args, "repo", "")))
+	limitPtr, err := parseOptionalBoundedInt(args, "limit", 1, maxListWorkspacesSessionLimit)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
+	limit := defaultListWorkspacesSessionLimit
+	if limitPtr != nil {
+		limit = *limitPtr
+	}
+
 	baselines, sessionCount := e.cfg.Registry.ListBaselines()
 	now := time.Now().UTC()
 	threshold := e.baselineStaleAfter()
@@ -77,6 +110,61 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 		"mirrors":              mirrors,
 		"capabilities":         e.cfg.Capabilities.ToMap(),
 	}
+
+	caller := SessionOwnerFromContext(ctx)
+	ownedIDs, currentWSID := e.leases.OwnedWorkspaceIDs(caller)
+	if wantAll || len(ownedIDs) > 0 {
+		allWS := e.cfg.Registry.List()
+		sessionViews := make([]sessionWorkspaceView, 0)
+		for _, ws := range allWS {
+			if ws.Kind.Normalized() != workspace.KindSession || ws.IsExpired(now) {
+				continue
+			}
+			if !wantAll && !ownedIDs[ws.ID] {
+				continue
+			}
+			if wantAll && repoFilter != "" && !strings.Contains(strings.ToLower(ws.Repo), repoFilter) {
+				continue
+			}
+			lastUsed := ws.LastUsedAt
+			if lastUsed.IsZero() {
+				lastUsed = ws.CreatedAt
+			}
+			sessionViews = append(sessionViews, sessionWorkspaceView{
+				LastUsedAt: lastUsed,
+				ExpiresAt:  ws.ExpiresAt,
+				ID:         ws.ID,
+				Repo:       ws.Repo,
+				Branch:     ws.Branch,
+				Purpose:    ws.Purpose,
+				ParentID:   ws.ParentID,
+				Mode:       ws.Mode,
+				Pinned:     ws.Pinned,
+				IsCurrent:  currentWSID != "" && ws.ID == currentWSID,
+			})
+		}
+		sort.Slice(sessionViews, func(i, j int) bool {
+			if sessionViews[i].IsCurrent != sessionViews[j].IsCurrent {
+				return sessionViews[i].IsCurrent
+			}
+			if !sessionViews[i].LastUsedAt.Equal(sessionViews[j].LastUsedAt) {
+				return sessionViews[i].LastUsedAt.After(sessionViews[j].LastUsedAt)
+			}
+			return sessionViews[i].ID < sessionViews[j].ID
+		})
+		if wantAll {
+			total := len(sessionViews)
+			payload["total_session_count"] = total
+			if total > limit {
+				sessionViews = sessionViews[:limit]
+				payload["truncated"] = true
+			}
+			payload["session_workspaces"] = sessionViews
+		} else if len(sessionViews) > 0 {
+			payload["session_workspaces"] = sessionViews
+		}
+	}
+
 	wantSandboxStatus := optionalBool(args, "include_sandbox_status", false)
 	wantSandboxLimits := optionalBool(args, "include_limits", false)
 	if e.cfg.Sandbox != nil {
@@ -105,7 +193,17 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 			payload["sandbox_limits_error"] = "sandbox manager is not configured"
 		}
 	}
-	if optionalBool(args, "include_workdirs", false) && e.cfg.Workdirs != nil {
+	if wantAll && e.cfg.Workdirs != nil {
+		if allLister, ok := e.cfg.Workdirs.(WorkdirAllLister); ok {
+			if wds, wErr := allLister.ListAllActiveWorkdirs(ctx, false); wErr == nil {
+				payload["workdirs"] = wds
+			}
+		} else if lister, ok := e.cfg.Workdirs.(WorkdirLister); ok {
+			if wds, wErr := lister.ListOwnedWorkdirs(ctx, false); wErr == nil {
+				payload["workdirs"] = wds
+			}
+		}
+	} else if optionalBool(args, "include_workdirs", false) && e.cfg.Workdirs != nil {
 		if lister, ok := e.cfg.Workdirs.(WorkdirLister); ok {
 			if wds, wErr := lister.ListOwnedWorkdirs(ctx, false); wErr == nil {
 				payload["workdirs"] = wds
