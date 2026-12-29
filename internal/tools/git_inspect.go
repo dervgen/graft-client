@@ -124,18 +124,7 @@ func (e *Executor) execGitInspect(ctx context.Context, ws workspace.Workspace, a
 	return res
 }
 
-func (e *Executor) execGitInspectBranchList(ctx context.Context, ws workspace.Workspace) CallResult {
-	stdout, stderr, err := runSafeHostGit(ctx, ws.Root, "branch", "--list", "--format=%(refname:short)|%(HEAD)|%(objectname:short)|%(upstream:short)")
-	if err != nil {
-		msg := stderr
-		if msg == "" {
-			msg = stdout
-		}
-		if msg == "" {
-			msg = err.Error()
-		}
-		return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_inspect(branch_list) failed: %s", msg)
-	}
+func parseGitBranchList(stdout string) ([]map[string]any, string) {
 	branches := make([]map[string]any, 0)
 	currentBranch := ""
 	for _, line := range strings.Split(stdout, "\n") {
@@ -162,6 +151,22 @@ func (e *Executor) execGitInspectBranchList(ctx context.Context, ws workspace.Wo
 			"upstream": upstream,
 		})
 	}
+	return branches, currentBranch
+}
+
+func (e *Executor) execGitInspectBranchList(ctx context.Context, ws workspace.Workspace) CallResult {
+	stdout, stderr, err := runSafeHostGit(ctx, ws.Root, "branch", "--list", "--format=%(refname:short)|%(HEAD)|%(objectname:short)|%(upstream:short)")
+	if err != nil {
+		msg := stderr
+		if msg == "" {
+			msg = stdout
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_inspect(branch_list) failed: %s", msg)
+	}
+	branches, currentBranch := parseGitBranchList(stdout)
 	return jsonResultWithTelemetry(map[string]any{
 		"workspace_id": ws.ID,
 		"action":       "branch_list",

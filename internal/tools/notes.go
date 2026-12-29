@@ -148,13 +148,19 @@ func parseNotesUpdate(args map[string]any) (workspace.NotesUpdate, error) {
 		if err != nil {
 			return upd, err
 		}
-		if len(items) == 0 {
-			return upd, fmt.Errorf("append_findings must be a non-empty array of strings")
+		clean := make([]string, 0, len(items))
+		for _, item := range items {
+			if trimmed := strings.TrimSpace(item); trimmed != "" {
+				clean = append(clean, trimmed)
+			}
 		}
-		if len(items) > 50 {
+		if len(clean) == 0 {
+			return upd, fmt.Errorf("append_findings must contain at least one non-empty string")
+		}
+		if len(clean) > 50 {
 			return upd, fmt.Errorf("append_findings exceeds maximum 50 entries")
 		}
-		upd.AppendFindings = items
+		upd.AppendFindings = clean
 		hasAny = true
 	}
 
