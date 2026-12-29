@@ -131,6 +131,47 @@ func (a *workdirToolsAdapter) fetchSourceWorkspace(
 	return src, nil
 }
 
+func workdirSummaryActivityTime(wd WorkdirSummary) time.Time {
+	if !wd.LastUsedAt.IsZero() {
+		return wd.LastUsedAt
+	}
+	return wd.CreatedAt
+}
+
+func sortWorkdirSummaries(items []WorkdirSummary) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].IsCurrent != items[j].IsCurrent {
+			return items[i].IsCurrent
+		}
+		ti, tj := workdirSummaryActivityTime(items[i]), workdirSummaryActivityTime(items[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return items[i].ID < items[j].ID
+	})
+}
+
+func markCurrentWorkdirSummary(items []WorkdirSummary, mgr *WorkdirManager, owner tools.SessionOwner) {
+	if owner.IsEmpty() || len(items) == 0 {
+		return
+	}
+	bestIdx := -1
+	var bestTime time.Time
+	for i := range items {
+		if !mgr.IsOwnedWorkdir(items[i].ID) || mgr.CheckOwner(items[i].ID, owner) != nil {
+			continue
+		}
+		t := workdirSummaryActivityTime(items[i])
+		if bestIdx < 0 || t.After(bestTime) || (t.Equal(bestTime) && items[i].ID > items[bestIdx].ID) {
+			bestIdx = i
+			bestTime = t
+		}
+	}
+	if bestIdx >= 0 {
+		items[bestIdx].IsCurrent = true
+	}
+}
+
 func (a *workdirToolsAdapter) ListOwnedWorkdirs(ctx context.Context, includeStatus bool) (any, error) {
 	if a == nil || a.mgr == nil {
 		return []WorkdirSummary{}, nil
@@ -148,6 +189,22 @@ func (a *workdirToolsAdapter) ListOwnedWorkdirs(ctx context.Context, includeStat
 		}
 		out = append(out, wd)
 	}
+	markCurrentWorkdirSummary(out, a.mgr, owner)
+	sortWorkdirSummaries(out)
+	return out, nil
+}
+
+func (a *workdirToolsAdapter) ListAllActiveWorkdirs(ctx context.Context, includeStatus bool) (any, error) {
+	if a == nil || a.mgr == nil {
+		return []WorkdirSummary{}, nil
+	}
+	owner := tools.SessionOwnerFromContext(ctx)
+	out := a.mgr.ListWorkdirs(ctx, includeStatus)
+	if out == nil {
+		out = []WorkdirSummary{}
+	}
+	markCurrentWorkdirSummary(out, a.mgr, owner)
+	sortWorkdirSummaries(out)
 	return out, nil
 }
 

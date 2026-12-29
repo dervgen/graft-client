@@ -233,6 +233,7 @@ type WorkdirSummary struct {
 	RoMounts   []ManagedRoMount         `json:"ro_mounts"`
 	DiskBytes  int64                    `json:"disk_bytes"`
 	Pinned     bool                     `json:"pinned,omitempty"`
+	IsCurrent  bool                     `json:"is_current,omitempty"`
 }
 
 // PruneWorkdirsOptions controls workdir and old-snapshot garbage collection.

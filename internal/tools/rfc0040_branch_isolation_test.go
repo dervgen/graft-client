@@ -222,3 +222,142 @@ func TestRFC0040_ExecForkPersistsPurposeAndBranchListIncludesScope(t *testing.T)
 		t.Fatalf("expected current_branch=feat/rfc0040-check, got %v", payload["current_branch"])
 	}
 }
+
+func TestRFC0040Phase2_ListWorkspacesSessionScopedAndAllFlag(t *testing.T) {
+	dir := t.TempDir()
+	reg := workspace.NewRegistry()
+	leaseStore, err := NewLeaseStore(filepath.Join(dir, "ws-leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	mkDir := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Register 1 baseline + 3 session workspaces across two sessions & two repos.
+	for _, ws := range []workspace.Workspace{
+		{ID: "base_app", Repo: "org/app", Branch: "main", Root: mkDir("base_app"), Mode: workspace.ModeRead, Kind: workspace.KindBaseline, Immutable: true, CreatedAt: now},
+		{ID: "ws_a1", Repo: "org/app", Branch: "feat/a1", Purpose: "task-a1", ParentID: "base_app", Root: mkDir("ws_a1"), Mode: workspace.ModeExec, Kind: workspace.KindSession, CreatedAt: now.Add(-3 * time.Minute), LastUsedAt: now.Add(-3 * time.Minute), ExpiresAt: now.Add(time.Hour)},
+		{ID: "ws_a2", Repo: "org/app", Branch: "feat/a2", Purpose: "task-a2", ParentID: "base_app", Root: mkDir("ws_a2"), Mode: workspace.ModeExec, Kind: workspace.KindSession, CreatedAt: now.Add(-1 * time.Minute), LastUsedAt: now.Add(-1 * time.Minute), ExpiresAt: now.Add(time.Hour)},
+		{ID: "ws_b1", Repo: "org/other", Branch: "fix/b1", Purpose: "task-b1", ParentID: "base_app", Root: mkDir("ws_b1"), Mode: workspace.ModeExec, Kind: workspace.KindSession, CreatedAt: now, LastUsedAt: now, ExpiresAt: now.Add(time.Hour)},
+	} {
+		if err := reg.Register(ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := leaseStore.Bind(WorkspaceLease{WorkspaceID: "ws_a1", Owner: SessionOwner{SessionID: "mcp_A"}, Repo: "org/app", Purpose: "task-a1", BoundAt: now.Add(-3 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := leaseStore.Bind(WorkspaceLease{WorkspaceID: "ws_a2", Owner: SessionOwner{SessionID: "mcp_A"}, Repo: "org/app", Purpose: "task-a2", BoundAt: now.Add(-1 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := leaseStore.Bind(WorkspaceLease{WorkspaceID: "ws_b1", Owner: SessionOwner{SessionID: "mcp_B"}, Repo: "org/other", Purpose: "task-b1", BoundAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry:   reg,
+		LeaseStore: leaseStore,
+		MaxMode:    workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execSvc.Close()
+
+	// 1. Default list_workspaces with empty owner hides ALL session workspaces (fail-closed).
+	resEmpty := execSvc.Execute(context.Background(), "list_workspaces", map[string]any{}, workspace.ModeRead)
+	if resEmpty.IsError {
+		t.Fatalf("list_workspaces empty failed: %s", resEmpty.Text)
+	}
+	var docEmpty map[string]any
+	if err := json.Unmarshal([]byte(resEmpty.Text), &docEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasSW := docEmpty["session_workspaces"]; hasSW {
+		t.Fatalf("empty owner default list_workspaces must not return session_workspaces: %s", resEmpty.Text)
+	}
+
+	// 2. Default list_workspaces for Session A returns ONLY A's session workspaces (ws_a2 is_current=true first, ws_a1 second), hiding ws_b1.
+	ctxA := WithSessionOwner(context.Background(), SessionOwner{SessionID: "mcp_A"})
+	resA := execSvc.Execute(ctxA, "list_workspaces", map[string]any{}, workspace.ModeRead)
+	if resA.IsError {
+		t.Fatalf("list_workspaces A failed: %s", resA.Text)
+	}
+	var docA struct {
+		SessionWorkspaces []sessionWorkspaceView `json:"session_workspaces"`
+	}
+	if err := json.Unmarshal([]byte(resA.Text), &docA); err != nil {
+		t.Fatal(err)
+	}
+	if len(docA.SessionWorkspaces) != 2 || docA.SessionWorkspaces[0].ID != "ws_a2" || !docA.SessionWorkspaces[0].IsCurrent || docA.SessionWorkspaces[1].ID != "ws_a1" || docA.SessionWorkspaces[1].IsCurrent {
+		t.Fatalf("unexpected Session A default session_workspaces: %+v", docA.SessionWorkspaces)
+	}
+
+	// 3. list_workspaces(all=true) returns ALL 3 session workspaces with ws_a2 marked is_current and placed first.
+	resAll := execSvc.Execute(ctxA, "list_workspaces", map[string]any{"all": true}, workspace.ModeRead)
+	if resAll.IsError {
+		t.Fatalf("list_workspaces(all=true) failed: %s", resAll.Text)
+	}
+	var docAll struct {
+		SessionWorkspaces []sessionWorkspaceView `json:"session_workspaces"`
+		TotalSessionCount int                    `json:"total_session_count"`
+		Truncated         bool                   `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(resAll.Text), &docAll); err != nil {
+		t.Fatal(err)
+	}
+	if docAll.TotalSessionCount != 3 || docAll.Truncated || len(docAll.SessionWorkspaces) != 3 {
+		t.Fatalf("unexpected all=true payload: %+v", docAll)
+	}
+	if docAll.SessionWorkspaces[0].ID != "ws_a2" || !docAll.SessionWorkspaces[0].IsCurrent {
+		t.Fatalf("expected current ws_a2 first in all=true, got %+v", docAll.SessionWorkspaces)
+	}
+	if docAll.SessionWorkspaces[1].ID != "ws_b1" || docAll.SessionWorkspaces[2].ID != "ws_a1" {
+		t.Fatalf("expected remaining sorted by last_used_at DESC (ws_b1, ws_a1), got %+v", docAll.SessionWorkspaces)
+	}
+
+	// 4. list_workspaces(all=true, repo="other") filters by repo substring; limit=1 truncates with total_session_count.
+	resRepo := execSvc.Execute(ctxA, "list_workspaces", map[string]any{"all": true, "repo": "OTHER"}, workspace.ModeRead)
+	if resRepo.IsError {
+		t.Fatalf("list_workspaces(all=true, repo=OTHER) failed: %s", resRepo.Text)
+	}
+	var docRepo struct {
+		SessionWorkspaces []sessionWorkspaceView `json:"session_workspaces"`
+		TotalSessionCount int                    `json:"total_session_count"`
+	}
+	if err := json.Unmarshal([]byte(resRepo.Text), &docRepo); err != nil {
+		t.Fatal(err)
+	}
+	if docRepo.TotalSessionCount != 1 || len(docRepo.SessionWorkspaces) != 1 || docRepo.SessionWorkspaces[0].ID != "ws_b1" {
+		t.Fatalf("unexpected repo-filtered all=true payload: %+v", docRepo)
+	}
+
+	resLim := execSvc.Execute(ctxA, "list_workspaces", map[string]any{"all": true, "limit": 1}, workspace.ModeRead)
+	if resLim.IsError {
+		t.Fatalf("list_workspaces(all=true, limit=1) failed: %s", resLim.Text)
+	}
+	var docLim struct {
+		SessionWorkspaces []sessionWorkspaceView `json:"session_workspaces"`
+		TotalSessionCount int                    `json:"total_session_count"`
+		Truncated         bool                   `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(resLim.Text), &docLim); err != nil {
+		t.Fatal(err)
+	}
+	if docLim.TotalSessionCount != 3 || !docLim.Truncated || len(docLim.SessionWorkspaces) != 1 || docLim.SessionWorkspaces[0].ID != "ws_a2" {
+		t.Fatalf("unexpected limit=1 payload: %+v", docLim)
+	}
+
+	// 5. Invalid parameter types fail closed with E_INVALID_PARAMS.
+	if badAll := execSvc.Execute(ctxA, "list_workspaces", map[string]any{"all": "yes"}, workspace.ModeRead); !badAll.IsError || badAll.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
+		t.Fatalf("expected E_INVALID_PARAMS for non-bool all, got %+v", badAll)
+	}
+	if badLim := execSvc.Execute(ctxA, "list_workspaces", map[string]any{"all": true, "limit": 999}, workspace.ModeRead); !badLim.IsError || badLim.Telemetry.ErrorCode != toolspec.ErrCodeInvalidParams {
+		t.Fatalf("expected E_INVALID_PARAMS for limit=999, got %+v", badLim)
+	}
+}
