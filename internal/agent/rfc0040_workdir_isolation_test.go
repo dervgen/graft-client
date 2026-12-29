@@ -96,13 +96,13 @@ func TestRFC0040_ListOwnedWorkdirsFailClosedOnEmptyOwner(t *testing.T) {
 	}
 
 	// 3. ListAllActiveWorkdirs (used by list_workspaces(all=true)) returns all 3 workdirs with wdA marked is_current and placed first.
-	rawAll, err := adapter.ListAllActiveWorkdirs(ctxA, false)
+	rawAll, totalAll, truncAll, err := adapter.ListAllActiveWorkdirs(ctxA, false, "", 50)
 	if err != nil {
 		t.Fatalf("ListAllActiveWorkdirs: %v", err)
 	}
 	listAll := rawAll.([]WorkdirSummary)
-	if len(listAll) != 3 {
-		t.Fatalf("expected 3 workdirs in ListAllActiveWorkdirs, got %d", len(listAll))
+	if len(listAll) != 3 || totalAll != 3 || truncAll {
+		t.Fatalf("expected 3 workdirs (total=3, truncated=false) in ListAllActiveWorkdirs, got len=%d total=%d trunc=%v", len(listAll), totalAll, truncAll)
 	}
 	if listAll[0].ID != wdA.ID || !listAll[0].IsCurrent {
 		t.Fatalf("expected Session A workdir %q first with is_current=true, got %+v", wdA.ID, listAll[0])
@@ -111,5 +111,22 @@ func TestRFC0040_ListOwnedWorkdirsFailClosedOnEmptyOwner(t *testing.T) {
 		if wd.IsCurrent {
 			t.Fatalf("non-current workdir %q unexpectedly marked is_current=true", wd.ID)
 		}
+	}
+
+	// 4. ListAllActiveWorkdirs honors limit truncation and repoFilter symmetry.
+	rawLim, totalLim, truncLim, err := adapter.ListAllActiveWorkdirs(ctxA, false, "", 1)
+	if err != nil {
+		t.Fatalf("ListAllActiveWorkdirs limit=1: %v", err)
+	}
+	listLim := rawLim.([]WorkdirSummary)
+	if len(listLim) != 1 || totalLim != 3 || !truncLim || listLim[0].ID != wdA.ID {
+		t.Fatalf("expected limit=1 to truncate 3->1 keeping current %q, got len=%d total=%d trunc=%v items=%+v", wdA.ID, len(listLim), totalLim, truncLim, listLim)
+	}
+	rawRepoMiss, totalRepoMiss, truncRepoMiss, err := adapter.ListAllActiveWorkdirs(ctxA, false, "nonexistent-repo", 50)
+	if err != nil {
+		t.Fatalf("ListAllActiveWorkdirs repoFilter: %v", err)
+	}
+	if len(rawRepoMiss.([]WorkdirSummary)) != 0 || totalRepoMiss != 0 || truncRepoMiss {
+		t.Fatalf("expected 0 workdirs for unmatched repoFilter, got total=%d trunc=%v", totalRepoMiss, truncRepoMiss)
 	}
 }
