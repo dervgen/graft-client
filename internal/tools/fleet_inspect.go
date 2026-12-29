@@ -44,11 +44,10 @@ func (e *Executor) execFleetInspect(ctx context.Context, args map[string]any) Ca
 	if !e.cfg.Capabilities.AllowMCPFleet {
 		return errorResultWithCode(toolspec.ErrCodeModeDenied, "fleet_inspect is disabled by server policy")
 	}
-	action, err := requiredString(args, "action")
-	if err != nil {
-		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "overview")))
+	if action == "" {
+		action = "overview"
 	}
-	action = strings.ToLower(strings.TrimSpace(action))
 
 	switch action {
 	case "overview":

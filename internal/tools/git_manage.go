@@ -224,6 +224,28 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 	}
 
 	var gitArgs []string
+	var compoundCreatedBranch string
+	var compoundPrevBranch string
+	var compoundStaged bool
+	rollbackCompoundCommit := func() string {
+		var notes []string
+		if compoundStaged {
+			if _, _, rErr := runSafeHostGit(gitCtx, wsRoot, "reset", "HEAD"); rErr == nil {
+				notes = append(notes, "unstaged")
+			}
+		}
+		if compoundCreatedBranch != "" && compoundPrevBranch != "" && compoundPrevBranch != "HEAD" {
+			if _, _, coErr := runSafeHostGit(gitCtx, wsRoot, "checkout", compoundPrevBranch); coErr == nil {
+				if _, _, delErr := runSafeHostGit(gitCtx, wsRoot, "branch", "-D", "--", compoundCreatedBranch); delErr == nil {
+					notes = append(notes, "rolled_back_branch="+compoundCreatedBranch)
+				}
+			}
+		}
+		if len(notes) == 0 {
+			return ""
+		}
+		return " [" + strings.Join(notes, ", ") + "]"
+	}
 	switch action {
 	case "branch_list":
 		gitArgs = []string{"branch", "--list", "--format=%(refname:short)|%(HEAD)|%(objectname:short)|%(upstream:short)"}
@@ -279,9 +301,13 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		}
 		createBranch := strings.TrimSpace(optionalString(args, "create_branch", ""))
 		stageAll := optionalBool(args, "stage_all", false)
+		rawStagePaths, hasStagePaths := args["stage_paths"]
 		stagePaths, spErr := parseOptionalStringSlice(args, "stage_paths")
 		if spErr != nil {
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", spErr.Error())
+		}
+		if hasStagePaths && rawStagePaths != nil && len(stagePaths) == 0 {
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, `parameter "stage_paths" must be a non-empty array when provided`)
 		}
 		if stageAll && len(stagePaths) > 0 {
 			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "stage_all and stage_paths are mutually exclusive")
@@ -309,6 +335,9 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 			}
 		}
 		if createBranch != "" {
+			if prev, _, pErr := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "--abbrev-ref", "HEAD"); pErr == nil {
+				compoundPrevBranch = strings.TrimSpace(prev)
+			}
 			coArgs := []string{"checkout", "-b", createBranch}
 			if baseRef != "" {
 				coArgs = append(coArgs, baseRef)
@@ -323,6 +352,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 				}
 				return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_manage(commit/create_branch) failed: %s", errMsg)
 			}
+			compoundCreatedBranch = createBranch
 		}
 		if len(cleanStagePaths) > 0 {
 			if out, serr, sErr := runSafeHostGit(gitCtx, wsRoot, append([]string{"add", "--"}, cleanStagePaths...)...); sErr != nil {
@@ -333,8 +363,9 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 				if errMsg == "" {
 					errMsg = sErr.Error()
 				}
-				return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_manage(commit/stage) failed: %s", errMsg)
+				return errorResultWithCode(toolspec.ErrCodeGitActionDenied, "git_manage(commit/stage) failed: %s%s", errMsg, rollbackCompoundCommit())
 			}
+			compoundStaged = true
 		}
 		gitArgs = []string{"commit", "-m", msg}
 		if amend {
@@ -422,7 +453,11 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		if errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
 			code = toolspec.ErrCodeCmdTimeout
 		}
-		return errorResultWithCode(code, "git_manage(%s) failed: %s", action, msg)
+		rollbackNote := ""
+		if action == "commit" && (compoundCreatedBranch != "" || compoundStaged) {
+			rollbackNote = rollbackCompoundCommit()
+		}
+		return errorResultWithCode(code, "git_manage(%s) failed: %s%s", action, msg, rollbackNote)
 	}
 
 	headSHA, _, _ := runSafeHostGit(gitCtx, wsRoot, "rev-parse", "HEAD")
@@ -457,28 +492,7 @@ func (e *Executor) execGitManage(ctx context.Context, ws workspace.Workspace, ar
 		resp["stderr"] = stderr
 	}
 	if action == "branch_list" {
-		branches := make([]map[string]any, 0)
-		for _, line := range strings.Split(stdout, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			parts := strings.Split(line, "|")
-			if len(parts) < 3 {
-				continue
-			}
-			branches = append(branches, map[string]any{
-				"name":    parts[0],
-				"current": parts[1] == "*",
-				"sha":     parts[2],
-				"upstream": func() string {
-					if len(parts) >= 4 {
-						return parts[3]
-					}
-					return ""
-				}(),
-			})
-		}
+		branches, _ := parseGitBranchList(stdout)
 		resp["branches"] = branches
 	}
 	return jsonResultWithTelemetry(resp, toolspec.CallTelemetry{

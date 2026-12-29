@@ -8,7 +8,7 @@
   //   C  (3): package publish, irreversible merges & paid GPU VM allocation
   const AGENT_TOOLS = Object.freeze([
     // Tier A — Read-only & local/isolated (33)
-    Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", scope: "agent", summaryZh: "列出基线工作区与能力", summaryEn: "List baseline workspaces and capabilities" }),
+    Object.freeze({ name: "list_workspaces", title: "List Workspaces", tier: "A", scope: "agent", summaryZh: "列出基线工作区、能力与只读沙箱状态/限额", summaryEn: "List baseline workspaces, capabilities, and read-only sandbox status/limits" }),
     Object.freeze({ name: "fork_workspace", title: "Fork Workspace", tier: "A", scope: "agent", summaryZh: "派生隔离会话工作区", summaryEn: "Fork isolated session workspace" }),
     Object.freeze({ name: "create_workdir", title: "Create Workdir", tier: "A", scope: "agent", summaryZh: "创建多仓隔离工作目录", summaryEn: "Create isolated multi-repo session workdir" }),
     Object.freeze({ name: "workspace_context", title: "Workspace Context", tier: "A", scope: "agent", summaryZh: "读取规则、技能、工具链与配方", summaryEn: "Read rules, skills, toolchains, and recipes" }),
@@ -16,9 +16,9 @@
     Object.freeze({ name: "read_file", title: "Read File", tier: "A", scope: "agent", summaryZh: "读取文件或图片", summaryEn: "Read text file or image" }),
     Object.freeze({ name: "search_text", title: "Search Text", tier: "A", scope: "agent", summaryZh: "搜索代码与文档", summaryEn: "Search code and documentation" }),
     Object.freeze({ name: "inspect_file", title: "Inspect File", tier: "A", scope: "agent", summaryZh: "纯 Go 文件元数据/哈希/行数/结构化查询", summaryEn: "Pure-Go file metadata, hash, wc, diff, and JSON/YAML query" }),
-    Object.freeze({ name: "git_inspect", title: "Inspect Git", tier: "A", scope: "agent", summaryZh: "查看 Git 状态与 Diff", summaryEn: "Inspect Git status and diffs" }),
+    Object.freeze({ name: "git_inspect", title: "Inspect Git", tier: "A", scope: "agent", summaryZh: "只读查看 Git 状态、Diff、分支与 Stash", summaryEn: "Inspect Git status, diffs, branches, and stashes" }),
     Object.freeze({ name: "edit_file", title: "Edit File", tier: "A", scope: "agent", summaryZh: "编辑隔离工作区文件", summaryEn: "Edit files in isolated workspace" }),
-    Object.freeze({ name: "workspace_notes", title: "Workspace Notes", tier: "A", scope: "agent", summaryZh: "读写工作区外挂便签", summaryEn: "Read or write workspace notes" }),
+    Object.freeze({ name: "workspace_notes", title: "Workspace Notes", tier: "A", scope: "agent", summaryZh: "批量持久化工作区外挂便签与发现", summaryEn: "Batch-persist workspace notes and findings" }),
     Object.freeze({ name: "run_tests", title: "Run Tests", tier: "A", scope: "agent", summaryZh: "运行分类受限的测试套件", summaryEn: "Run categorized test suites in sandbox" }),
     Object.freeze({ name: "run_check", title: "Run Checks", tier: "A", scope: "agent", summaryZh: "只读运行 Lint/类型/Vet/安全检查", summaryEn: "Run read-only lint, typecheck, vet, and security checks" }),
     Object.freeze({ name: "format_code", title: "Format Code", tier: "A", scope: "agent", summaryZh: "按白名单格式化代码", summaryEn: "Format source files with allowlisted formatter" }),
@@ -38,8 +38,8 @@
     Object.freeze({ name: "ssh_list_targets", title: "List SSH Targets", tier: "A", scope: "agent", summaryZh: "列出 SSH 靶机摘要", summaryEn: "List allowlisted SSH targets" }),
     Object.freeze({ name: "colab_list", title: "List Colab Accounts & Leases", tier: "A", scope: "agent", summaryZh: "列出 Colab 账号与租约", summaryEn: "List Colab accounts and active leases" }),
     Object.freeze({ name: "fleet_manage", title: "Manage Repo Fleets", tier: "A", scope: "agent", summaryZh: "管理 Fleet 与基线同步", summaryEn: "Manage repo fleets and baseline sync" }),
-    Object.freeze({ name: "fleet_inspect", title: "Inspect Repo Fleet", tier: "A", scope: "agent", summaryZh: "跨仓只读总览与搜索", summaryEn: "Read-only cross-repo overview and search" }),
-    Object.freeze({ name: "review_ledger", title: "Cross-Repo Review Ledger", tier: "A", scope: "agent", summaryZh: "读写跨仓审查账本", summaryEn: "Read or update cross-repo review ledger" }),
+    Object.freeze({ name: "fleet_inspect", title: "Inspect Repo Fleet", tier: "A", scope: "agent", summaryZh: "跨仓只读总览、搜索与审查账本查询", summaryEn: "Read-only cross-repo overview, search, and review ledger inspection" }),
+    Object.freeze({ name: "review_ledger", title: "Cross-Repo Review Ledger", tier: "A", scope: "agent", summaryZh: "批量落盘跨仓审查账本与仓库进度", summaryEn: "Batch-record cross-repo review ledger findings and repo status" }),
     Object.freeze({ name: "list_actions", title: "List Actions", tier: "A", scope: "agent", summaryZh: "列出本机扩展与仓库 Playbook 动作", summaryEn: "List local extensions and repo playbook actions" }),
 
     // Tier B — Destructive cleanup, deps/custom scripts, local actions, remote execution & external ops (18)

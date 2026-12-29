@@ -731,19 +731,32 @@ func (e *Executor) execListWorkspaces(ctx context.Context, args map[string]any) 
 		"mirrors":              mirrors,
 		"capabilities":         e.cfg.Capabilities.ToMap(),
 	}
+	wantSandboxStatus := optionalBool(args, "include_sandbox_status", false)
+	wantSandboxLimits := optionalBool(args, "include_limits", false)
 	if e.cfg.Sandbox != nil {
 		if lim := e.cfg.Sandbox.MaxWorkspaces(); lim > 0 {
 			payload["workspace_limit"] = lim
 		}
-		if optionalBool(args, "include_sandbox_status", false) {
+		if wantSandboxStatus {
 			if st, sErr := e.cfg.Sandbox.Status(ctx); sErr == nil {
 				payload["sandbox_status"] = st
+			} else {
+				payload["sandbox_status_error"] = sErr.Error()
 			}
 		}
-		if optionalBool(args, "include_limits", false) {
+		if wantSandboxLimits {
 			if lims, lErr := e.cfg.Sandbox.GetLimits(ctx); lErr == nil {
 				payload["sandbox_limits"] = lims
+			} else {
+				payload["sandbox_limits_error"] = lErr.Error()
 			}
+		}
+	} else {
+		if wantSandboxStatus {
+			payload["sandbox_status_error"] = "sandbox manager is not configured"
+		}
+		if wantSandboxLimits {
+			payload["sandbox_limits_error"] = "sandbox manager is not configured"
 		}
 	}
 	if optionalBool(args, "include_workdirs", false) && e.cfg.Workdirs != nil {

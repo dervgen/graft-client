@@ -76,11 +76,12 @@ func TestRFC0039FleetInspectReadOnlyAndReviewBatchRecord(t *testing.T) {
 		t.Fatalf("review_ledger(create): %s", res.Text)
 	}
 
-	// 1. Read-only fleet_inspect handles fleet_list, fleet_get, review_list, review_next_batch in ModeRead.
+	// 1. Read-only fleet_inspect handles default action ('overview'), fleet_list, fleet_get, review_list, review_next_batch in ModeRead.
 	for _, tc := range []struct {
 		name string
 		args map[string]any
 	}{
+		{"default_overview", map[string]any{"fleet_id": "core"}},
 		{"fleet_list", map[string]any{"action": "fleet_list"}},
 		{"fleet_get", map[string]any{"action": "fleet_get", "fleet_id": "core"}},
 		{"review_list", map[string]any{"action": "review_list"}},
@@ -91,6 +92,22 @@ func TestRFC0039FleetInspectReadOnlyAndReviewBatchRecord(t *testing.T) {
 		if res.IsError {
 			t.Fatalf("fleet_inspect(%s) failed in ModeRead: %s", tc.name, res.Text)
 		}
+	}
+
+	// list_workspaces surfaces explicit error fields instead of silent drop when sandbox is unconfigured.
+	lwRes := execSvc.Execute(ctx, "list_workspaces", map[string]any{
+		"include_sandbox_status": true,
+		"include_limits":         true,
+	}, workspace.ModeRead)
+	if lwRes.IsError {
+		t.Fatalf("list_workspaces failed: %s", lwRes.Text)
+	}
+	var lwPayload map[string]any
+	if err := json.Unmarshal([]byte(lwRes.Text), &lwPayload); err != nil {
+		t.Fatalf("unmarshal list_workspaces: %v", err)
+	}
+	if lwPayload["sandbox_status_error"] == nil || lwPayload["sandbox_limits_error"] == nil {
+		t.Fatalf("expected explicit sandbox_status_error and sandbox_limits_error, got %+v", lwPayload)
 	}
 
 	// 2. review_ledger(batch_record) denied in ModeRead.
@@ -213,7 +230,7 @@ func TestRFC0039WorkspaceNotesAppendFindingsAndGitReadOnlyAndCompoundCommit(t *t
 	defer execSvc.Close()
 	ctx := context.Background()
 
-	// 1. workspace_notes append_findings batch.
+	// 1. workspace_notes append_findings batch + rejects all-whitespace batch.
 	noteRes := execSvc.Execute(ctx, "workspace_notes", map[string]any{
 		"workspace_id":    "ws_git1",
 		"action":          "set",
@@ -221,6 +238,14 @@ func TestRFC0039WorkspaceNotesAppendFindingsAndGitReadOnlyAndCompoundCommit(t *t
 	}, workspace.ModeWrite)
 	if noteRes.IsError {
 		t.Fatalf("workspace_notes(append_findings) failed: %s", noteRes.Text)
+	}
+	blankNoteRes := execSvc.Execute(ctx, "workspace_notes", map[string]any{
+		"workspace_id":    "ws_git1",
+		"action":          "set",
+		"append_findings": []any{"   ", "\t"},
+	}, workspace.ModeWrite)
+	if !blankNoteRes.IsError {
+		t.Fatalf("expected error on all-whitespace append_findings")
 	}
 
 	// 2. git_inspect branch_list and stash_list in ModeRead.
@@ -232,6 +257,37 @@ func TestRFC0039WorkspaceNotesAppendFindingsAndGitReadOnlyAndCompoundCommit(t *t
 		if res.IsError {
 			t.Fatalf("git_inspect(%s) failed in ModeRead: %s", act, res.Text)
 		}
+	}
+
+	// 2b. Compound commit rejects explicit empty stage_paths and rolls back created branch when commit fails (nothing to commit).
+	emptyStageRes := execSvc.Execute(ctx, "git_manage", map[string]any{
+		"workspace_id": "ws_git1",
+		"action":       "commit",
+		"stage_paths":  []any{},
+		"message":      "empty stage_paths",
+	}, workspace.ModeWrite)
+	if !emptyStageRes.IsError {
+		t.Fatalf("expected error on empty stage_paths")
+	}
+	failCommitRes := execSvc.Execute(ctx, "git_manage", map[string]any{
+		"workspace_id":  "ws_git1",
+		"action":        "commit",
+		"create_branch": "feat/should-rollback",
+		"message":       "nothing staged so commit fails",
+	}, workspace.ModeWrite)
+	if !failCommitRes.IsError {
+		t.Fatalf("expected commit failure with nothing staged")
+	}
+	blAfterFail := execSvc.Execute(ctx, "git_inspect", map[string]any{
+		"workspace_id": "ws_git1",
+		"action":       "branch_list",
+	}, workspace.ModeRead)
+	var blOut map[string]any
+	if err := json.Unmarshal([]byte(blAfterFail.Text), &blOut); err != nil {
+		t.Fatalf("unmarshal branch_list: %v", err)
+	}
+	if blOut["branch"] != "main" {
+		t.Fatalf("expected rollback back to main after failed compound commit, got branch=%v (%s)", blOut["branch"], failCommitRes.Text)
 	}
 
 	// 3. Compound git_manage(commit) with create_branch + stage_paths in one call.
