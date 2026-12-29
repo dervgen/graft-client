@@ -287,6 +287,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 	adapter := &ToolsExecutorAdapter{
 		Executor:        execSvc,
 		Registry:        reg,
+		Workdirs:        bridges.Workdirs,
 		Redactor:        redactor,
 		PluginHost:      pluginHost,
 		PluginLifecycle: pluginLifecycle,

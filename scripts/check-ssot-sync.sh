@@ -72,6 +72,20 @@ if ! cmp -s "plugins/catalog.json" "internal/agent/plugin_catalog.json"; then
   fail=1
 fi
 
+# Verify extensions/graft-web-plugin/shared/tools.js stays in sync with graft-common/protocol/tools.json.
+if command -v node >/dev/null 2>&1 && [[ -f "extensions/graft-web-plugin/test/validate.mjs" ]]; then
+  if ! node extensions/graft-web-plugin/test/validate.mjs >/dev/null; then
+    echo "SSOT mismatch: extensions/graft-web-plugin/shared/tools.js failed validate.mjs drift check" >&2
+    fail=1
+  fi
+fi
+
+# Repository hygiene: forbid stray or committed .gotmp-* Go build cache directories.
+if compgen -G ".gotmp-*" >/dev/null; then
+  echo "Repository hygiene violation: .gotmp-* directory present in working tree; run 'just clean' and never commit Go build caches" >&2
+  fail=1
+fi
+
 if [[ "${fail}" -ne 0 ]]; then
   exit 1
 fi

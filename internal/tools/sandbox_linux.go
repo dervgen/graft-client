@@ -181,55 +181,6 @@ func buildResourceLimitedBwrapCmd(
 	}
 }
 
-func unsafeLocalEnv(gomodCacheDir string) []string {
-	env := make([]string, 0, 16)
-	hasPath := false
-	hasHome := false
-	hasGoCache := false
-	hasXDG := false
-	for _, key := range []string{"PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "GOCACHE", "GOMODCACHE"} {
-		val, ok := os.LookupEnv(key)
-		if !ok || val == "" {
-			continue
-		}
-		if key == "GOMODCACHE" && strings.TrimSpace(gomodCacheDir) != "" {
-			continue
-		}
-		switch key {
-		case "PATH":
-			hasPath = true
-		case "HOME":
-			hasHome = true
-		case "GOCACHE":
-			hasGoCache = true
-		case "XDG_CACHE_HOME":
-			hasXDG = true
-		}
-		env = append(env, key+"="+val)
-	}
-	if !hasPath {
-		env = append(env, "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin")
-	}
-	if !hasHome {
-		env = append(env, "HOME="+os.TempDir())
-	}
-	if !hasGoCache && !hasXDG && !hasHome {
-		env = append(env, "GOCACHE="+filepath.Join(os.TempDir(), "graft-gocache"))
-	}
-	env = append(env,
-		"NO_COLOR=1",
-		"TERM=dumb",
-		"CI=true",
-		"PYTHONDONTWRITEBYTECODE=1",
-		"GOPROXY=off",
-		"CGO_ENABLED=0",
-	)
-	if trimmed := strings.TrimSpace(gomodCacheDir); trimmed != "" {
-		env = append(env, "GOMODCACHE="+trimmed)
-	}
-	return env
-}
-
 // ProbeSandboxGoToolchain verifies that `go version` can be executed inside the
 // isolated Linux bwrap sandbox when both bwrap and a host Go toolchain are present.
 func ProbeSandboxGoToolchain(ctx context.Context) (ok bool, skip bool, msg string) {

@@ -20,6 +20,7 @@ import (
 type ToolsExecutorAdapter struct {
 	Executor        *tools.Executor
 	Registry        *workspace.Registry
+	Workdirs        *WorkdirManager
 	Redactor        *redact.Redactor
 	PluginHost      *PluginHost
 	PluginLifecycle *PluginLifecycleManager
@@ -276,25 +277,38 @@ func (a *ToolsExecutorAdapter) SandboxTier() protocol.SandboxTier {
 	return a.SandboxKind
 }
 
-// Workspaces returns non-sensitive summaries of local workspaces.
+// Workspaces returns non-sensitive summaries of local workspaces and active multi-repo workdirs
+// so control-plane heartbeat routing can resolve both workspace_id and workdir_id (wd_*).
 func (a *ToolsExecutorAdapter) Workspaces() []protocol.WorkspaceBrief {
-	if a.Registry == nil {
-		return nil
-	}
-	list := a.Registry.List()
-	out := make([]protocol.WorkspaceBrief, 0, len(list))
-	for _, ws := range list {
-		if len(out) >= protocol.MaxWorkspacesPerAgent {
-			break
+	var out []protocol.WorkspaceBrief
+	if a.Registry != nil {
+		list := a.Registry.List()
+		out = make([]protocol.WorkspaceBrief, 0, len(list))
+		for _, ws := range list {
+			if len(out) >= protocol.MaxWorkspacesPerAgent {
+				break
+			}
+			out = append(out, protocol.WorkspaceBrief{
+				ID:        ws.ID,
+				Repo:      ws.Repo,
+				Branch:    ws.Branch,
+				Mode:      string(ws.Mode),
+				Kind:      string(ws.Kind.Normalized()),
+				Immutable: ws.Immutable,
+			})
 		}
-		out = append(out, protocol.WorkspaceBrief{
-			ID:        ws.ID,
-			Repo:      ws.Repo,
-			Branch:    ws.Branch,
-			Mode:      string(ws.Mode),
-			Kind:      string(ws.Kind.Normalized()),
-			Immutable: ws.Immutable,
-		})
+	}
+	if a.Workdirs != nil && len(out) < protocol.MaxWorkspacesPerAgent {
+		for _, wd := range a.Workdirs.ListWorkdirs(context.Background(), false) {
+			if len(out) >= protocol.MaxWorkspacesPerAgent {
+				break
+			}
+			out = append(out, protocol.WorkspaceBrief{
+				ID:   wd.ID,
+				Mode: string(wd.Mode),
+				Kind: "workdir",
+			})
+		}
 	}
 	return out
 }
