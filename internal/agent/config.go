@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -346,6 +347,8 @@ func LoadConfig(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("agent: read config %q: %w", path, err)
 	}
+	// Strip UTF-8 BOM written by Windows PowerShell 5.1 / Notepad so agent.json parses cleanly.
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	cfg := DefaultConfig()
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("agent: parse config %q: %w", path, err)
