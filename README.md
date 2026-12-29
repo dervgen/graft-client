@@ -3,7 +3,7 @@
 **Open-source `graft` client (Apache-2.0)** — securely connects your local development machine (Windows / macOS / Linux) to **Gemini Web (`gemini.google.com`)** over an **outbound-only HTTPS tunnel**, allowing Gemini Web to read repositories, edit code, run tests, open PRs, and invoke local MCP plugins strictly within your permission boundaries while keeping **source code, credentials, audit databases, and logs 100% local**.
 
 > - **Hosted Control Plane & Online Docs**: [`https://graft.somlab.top`](https://graft.somlab.top/) · [Install Guide](https://graft.somlab.top/install.html) · [Best Practices](https://graft.somlab.top/best-practices.html) · [Contributing](CONTRIBUTING.md)
-> - **Key Highlights**: Single zero-CGO binary (`v1.18.0`) · Zero inbound ports · **54 core development tools** · **24 open-source MCP presets** (all off by default) · Automatic injection of `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index` (Antigravity-grade context experience)
+> - **Key Highlights**: Single zero-CGO binary (`v1.19.0`) · Zero inbound ports · **54 core development tools** · **24 open-source MCP presets** (all off by default) · Automatic injection of `AGENTS.md` / `global_rules` / `rule_hints` / `skills_index` (Antigravity-grade context experience)
 
 ---
 
@@ -58,7 +58,7 @@ Target configuration:
 Follow these 5 phases strictly. Pause and ask me to act whenever login, OAuth consent, or CAPTCHA appears. Never auto-fill passwords, read cookies, or echo any token/secret:
 
 [Phase 1: Install Local graft-agent & Initialize Global AGENTS.md]
-1. Detect the current OS and architecture, download and verify SHA256SUMS for graft-agent v1.18.0 (or build ./bin/graft-agent with CGO_ENABLED=0 from this repo), and run `graft-agent version` and `graft-agent doctor`.
+1. Detect the current OS and architecture, download and verify SHA256SUMS for graft-agent v1.19.0 (or build ./bin/graft-agent with CGO_ENABLED=0 from this repo), and run `graft-agent version` and `graft-agent doctor`.
 2. Configure the allowed root and default safety ceiling:
    `graft-agent config set --add-allowed-root "<workspace-root>" --max-mode write` (on Linux with bwrap installed, you may set `--max-mode exec`).
 3. Check the user global rules file (Windows `%APPDATA%\graft-agent\AGENTS.md`, macOS/Linux `~/.graft-agent/AGENTS.md`); if absent, write the compact default template from README.md (UTF-8 without BOM + LF, <= 2 KiB, zero secrets), and re-run `graft-agent doctor` to confirm `global_rules=... (loaded ...)`.
@@ -110,16 +110,16 @@ Changes take effect **without restarting `graft-agent`** via content-hash hot re
 
 ## 3. Manual 3-Step Quick Start (Without Antigravity)
 
-### Step 1: Install Prebuilt `graft-agent` (`v1.18.0`, Zero Runtime Dependencies)
+### Step 1: Install Prebuilt `graft-agent` (`v1.19.0`, Zero Runtime Dependencies)
 
-You can also download from [GitHub Releases `v1.18.0`](https://github.com/dervgen/graft-client/releases/tag/v1.18.0), or build from source with `CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent` (requires Go `1.27.4+`).
+You can also download from [GitHub Releases `v1.19.0`](https://github.com/dervgen/graft-client/releases/tag/v1.19.0), or build from source with `CGO_ENABLED=0 go build -trimpath -o ./bin/graft-agent ./cmd/graft-agent` (requires Go `1.27.4+`).
 
 - **macOS (`bash`)**:
   ```bash
   ARCH=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.18.0-darwin-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.18.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.18.0/SHA256SUMS"
+  PKG="graft-agent-1.19.0-darwin-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.19.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.19.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | shasum -a 256 -c -
   tar -xzf "${PKG}" && xattr -d com.apple.quarantine ./graft-agent 2>/dev/null || true
   install -d ~/.local/bin && install -m 0755 ./graft-agent ~/.local/bin/graft-agent
@@ -128,9 +128,9 @@ You can also download from [GitHub Releases `v1.18.0`](https://github.com/dervge
 - **Linux (`bash`)**:
   ```bash
   ARCH=$([ "$(uname -m)" = "aarch64" ] && echo arm64 || echo amd64)
-  PKG="graft-agent-1.18.0-linux-${ARCH}.tar.gz"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.18.0/${PKG}"
-  curl -fsSLO "https://graft.somlab.top/downloads/v1.18.0/SHA256SUMS"
+  PKG="graft-agent-1.19.0-linux-${ARCH}.tar.gz"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.19.0/${PKG}"
+  curl -fsSLO "https://graft.somlab.top/downloads/v1.19.0/SHA256SUMS"
   grep "  ${PKG}$" SHA256SUMS | sha256sum -c -
   tar -xzf "${PKG}" && sudo install -m 0755 ./graft-agent /usr/local/bin/graft-agent
   graft-agent version && graft-agent doctor
@@ -138,8 +138,8 @@ You can also download from [GitHub Releases `v1.18.0`](https://github.com/dervge
 - **Windows (`pwsh`)**:
   ```powershell
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
-  $pkg  = "graft-agent-1.18.0-windows-$arch.zip"
-  $base = "https://graft.somlab.top/downloads/v1.18.0"
+  $pkg  = "graft-agent-1.19.0-windows-$arch.zip"
+  $base = "https://graft.somlab.top/downloads/v1.19.0"
   Invoke-WebRequest "$base/$pkg" -OutFile $pkg
   Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
   $expected = ((Select-String -Path SHA256SUMS -SimpleMatch "  $pkg").Line -split '\s+')[0]
