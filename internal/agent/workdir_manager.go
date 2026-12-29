@@ -262,6 +262,22 @@ func (m *WorkdirManager) CheckOwner(workdirID string, caller tools.SessionOwner)
 	return checkWorkdirOwner(wd, cleanCaller)
 }
 
+// IsOwnedWorkdir reports whether workdirID exists (non-expired) and is explicitly
+// bound to a session owner or SessionID (RFC-0040 fail-closed discovery guard).
+func (m *WorkdirManager) IsOwnedWorkdir(workdirID string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	wd, ok := m.workdirs[workdirID]
+	now := m.now().UTC()
+	m.mu.RUnlock()
+	if !ok || wd.IsExpired(now) {
+		return false
+	}
+	return strings.TrimSpace(wd.SessionID) != "" || !wd.Owner.Normalize().IsEmpty()
+}
+
 // CreateWorkdir creates a new isolated multi-repo Workdir inside <DataDir>/sandbox/workdirs/,
 // attaches any requested read-only sibling snapshots, and materializes initial writable worktrees.
 func (m *WorkdirManager) CreateWorkdir(ctx context.Context, req CreateWorkdirRequest) (ManagedWorkdir, error) {

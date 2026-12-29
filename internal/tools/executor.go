@@ -943,6 +943,7 @@ func (e *Executor) execForkWorkspace(ctx context.Context, args map[string]any, c
 			SourceWorkspaceID: srcID,
 			Repo:              ws.Repo,
 			Ref:               ref,
+			Purpose:           purpose,
 			Mode:              string(ws.Mode),
 		}); bErr != nil {
 			if leaseHandleHash != "" {

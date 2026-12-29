@@ -26,6 +26,10 @@ const (
 	maxOwnerSessionIDLen = 128
 	maxOwnerClientIDLen  = 64
 	maskedLeaseHandle    = "[MASKED_HANDLE]"
+
+	// PooledForkReuseDebounce is the maximum age for idempotently reusing a fork
+	// on a pooled transport connection lacking ClientSessionID when purpose matches (RFC-0040).
+	PooledForkReuseDebounce = 60 * time.Second
 )
 
 var reLeaseHandle = regexp.MustCompile(`\bwlh_[0-9a-fA-F]{16,}\b`)
@@ -169,6 +173,7 @@ type WorkspaceLease struct {
 	SourceWorkspaceID string       `json:"source_workspace_id,omitempty"`
 	Repo              string       `json:"repo,omitempty"`
 	Ref               string       `json:"ref,omitempty"`
+	Purpose           string       `json:"purpose,omitempty"`
 	Mode              string       `json:"mode,omitempty"`
 }
 
@@ -454,6 +459,21 @@ func (s *LeaseStore) FindReusableFork(
 	requestedMode workspace.PermissionMode,
 	reg *workspace.Registry,
 ) (workspace.Workspace, bool, error) {
+	return s.FindReusableForkWithPurpose(caller, srcID, repo, ref, "", requestedMode, reg, false)
+}
+
+// FindReusableForkWithPurpose extends FindReusableFork with RFC-0040 pooled-client
+// purpose + debounce isolation. When pooled is true and caller has no explicit
+// ClientSessionID, reuse occurs only within PooledForkReuseDebounce when
+// (source/repo, ref, mode, purpose) all match; otherwise a fresh isolated fork is
+// allowed without emitting ErrSessionMismatch.
+func (s *LeaseStore) FindReusableForkWithPurpose(
+	caller SessionOwner,
+	srcID, repo, ref, purpose string,
+	requestedMode workspace.PermissionMode,
+	reg *workspace.Registry,
+	pooled bool,
+) (workspace.Workspace, bool, error) {
 	if s == nil || reg == nil {
 		return workspace.Workspace{}, false, nil
 	}
@@ -487,6 +507,30 @@ func (s *LeaseStore) FindReusableFork(
 	ws, err := reg.Get(best.WorkspaceID)
 	if err != nil || ws.Kind != workspace.KindSession || ws.Immutable || ws.IsExpired(now) {
 		return workspace.Workspace{}, false, nil //nolint:nilerr // stale lease workspace simply falls back to creating a fresh fork
+	}
+
+	if pooled && clean.ClientSessionID == "" {
+		if best.BoundAt.IsZero() || now.Sub(best.BoundAt) > PooledForkReuseDebounce {
+			return workspace.Workspace{}, false, nil
+		}
+		if srcID != "" && best.SourceWorkspaceID != "" && best.SourceWorkspaceID != srcID {
+			return workspace.Workspace{}, false, nil
+		}
+		if repo != "" && ws.Repo != "" && !strings.EqualFold(ws.Repo, repo) {
+			return workspace.Workspace{}, false, nil
+		}
+		if ref != "" && best.Ref != "" && best.Ref != ref {
+			return workspace.Workspace{}, false, nil
+		}
+		if requestedMode != "" && ws.Mode != requestedMode {
+			return workspace.Workspace{}, false, nil
+		}
+		wantPurpose := workspace.SanitizePurpose(purpose)
+		bestPurpose := workspace.SanitizePurpose(best.Purpose)
+		if wantPurpose == "" || bestPurpose == "" || !strings.EqualFold(bestPurpose, wantPurpose) {
+			return workspace.Workspace{}, false, nil
+		}
+		return ws, true, nil
 	}
 
 	if srcID != "" && best.SourceWorkspaceID != "" && best.SourceWorkspaceID != srcID {
