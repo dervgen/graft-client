@@ -30,15 +30,19 @@ fi
 
 tools_json="protocol/tools.json"
 if [[ ! -f "${tools_json}" ]]; then
-  common_dir="$(go list -m -f '{{.Dir}}' github.com/dervgen/graft-common 2>/dev/null || true)"
-  if [[ -z "${common_dir}" || ! -f "${common_dir}/protocol/tools.json" ]]; then
-    go mod download github.com/dervgen/graft-common >/dev/null 2>&1 || true
+  if [[ -n "${GRAFT_COMMON_DIR:-}" && -f "${GRAFT_COMMON_DIR}/protocol/tools.json" ]]; then
+    tools_json="${GRAFT_COMMON_DIR}/protocol/tools.json"
+  else
     common_dir="$(go list -m -f '{{.Dir}}' github.com/dervgen/graft-common 2>/dev/null || true)"
-  fi
-  if [[ -n "${common_dir}" && -f "${common_dir}/protocol/tools.json" ]]; then
-    tools_json="${common_dir}/protocol/tools.json"
-  elif [[ -f "../graft-common/protocol/tools.json" ]]; then
-    tools_json="../graft-common/protocol/tools.json"
+    if [[ -z "${common_dir}" || ! -f "${common_dir}/protocol/tools.json" ]]; then
+      go mod download github.com/dervgen/graft-common >/dev/null 2>&1 || true
+      common_dir="$(go list -m -f '{{.Dir}}' github.com/dervgen/graft-common 2>/dev/null || true)"
+    fi
+    if [[ -n "${common_dir}" && -f "${common_dir}/protocol/tools.json" ]]; then
+      tools_json="${common_dir}/protocol/tools.json"
+    elif [[ -f "../graft-common/protocol/tools.json" ]]; then
+      tools_json="../graft-common/protocol/tools.json"
+    fi
   fi
 fi
 

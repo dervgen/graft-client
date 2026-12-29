@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/redact"
 )
 
 func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {

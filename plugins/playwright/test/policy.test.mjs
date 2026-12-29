@@ -48,7 +48,7 @@ test("permanently blocks gemini.google.com, OAuth redirect, trailing-dot, IPv6/I
     "http://[fc00::1]/",
     "http://[fd00:ec2::254]/latest/meta-data/",
     "http://[fe80::1]/",
-    "http://100.64.0.5/",
+    "http://100.64.250.5/",
     "http://[2002:a9fe:a9fe::]/",
     "http://[2001:0000::1]/",
     "http://[64:ff9b:1::1]/",
@@ -241,7 +241,7 @@ test("validateCDPEndpoint enforces strict http loopback origins with explicit po
     "http://user:pass@127.0.0.1:9222",
     "http://0.0.0.0:9222",
     "http://10.0.0.5:9222",
-    "http://100.64.0.2:9222",
+    "http://100.64.250.2:9222",
     "http://169.254.169.254:9222",
     "http://example.com:9222",
   ]) {

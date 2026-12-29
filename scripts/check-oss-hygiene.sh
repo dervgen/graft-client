@@ -5,19 +5,31 @@ set -euo pipefail
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${root_dir}"
 
+scan_paths=()
+for candidate in \
+  cmd internal extensions plugins desktop deploy scripts skills docs \
+  README.md PLAYBOOK.md AGENTS.md CLAUDE.md go.mod .gitattributes .gitignore; do
+  if [[ -e "${candidate}" ]]; then
+    scan_paths+=("${candidate}")
+  fi
+done
+
 fail=0
 check_absent() {
   local pattern="$1"
   local label="$2"
-  if grep -rnE \
+  local matches=""
+  matches="$(grep -rnE \
     --exclude-dir=node_modules \
     --exclude-dir=dist \
     --exclude-dir=dist-electron \
     "${pattern}" \
-    cmd internal protocol extensions plugins desktop scripts skills docs README.md PLAYBOOK.md AGENTS.md CLAUDE.md go.mod .gitattributes .gitignore 2>/dev/null \
+    "${scan_paths[@]}" 2>/dev/null \
     | grep -v "check-oss-hygiene.sh" \
     | grep -v "100\\.64\\.0\\.0/10" \
-    | grep -v "demo_local_token_not_for_production"; then
+    | grep -v "demo_local_token_not_for_production" || true)"
+  if [[ -n "${matches}" ]]; then
+    printf '%s\n' "${matches}" >&2
     echo "OSS hygiene violation (${label}): matched ${pattern}" >&2
     fail=1
   fi
@@ -31,6 +43,9 @@ if [[ -n "${GRAFT_OSS_DENY_PATTERNS:-}" ]]; then
     check_absent "${extra_pattern}" "extra deny pattern"
   done <<< "${GRAFT_OSS_DENY_PATTERNS}"
 fi
+check_absent "FAKE_SENTINEL" "internal test sentinel marker"
+check_absent "([A-Za-z0-9-]+\\.)+dervgen\\.com" "private internal service domain"
+check_absent "100\\.64\\.0\\.[0-9]+" "private mesh CGNAT host IP"
 check_absent "-----BEGIN (RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----" "embedded private key"
 check_absent "(^|[^A-Za-z0-9_])(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}([^A-Za-z0-9_]|$)" "embedded GitHub token"
 check_absent "(^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}([^A-Za-z0-9_]|$)" "embedded GitHub fine-grained token"

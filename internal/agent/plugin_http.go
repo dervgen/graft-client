@@ -18,9 +18,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/netguard"
-	"github.com/dervgen/solum/core/redact"
 	solummcp "github.com/dervgen/solum/mcp"
 	solummcpclient "github.com/dervgen/solum/mcp/client"
 )
@@ -81,6 +81,9 @@ func dialPluginValidatedIPWithPolicy(ctx context.Context, network, addr string, 
 	if err != nil {
 		return nil, err
 	}
+	if isBlockedPluginHost(host) {
+		return nil, fmt.Errorf("plugin_http: target %q is permanently blocked", host)
+	}
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, err
@@ -91,18 +94,16 @@ func dialPluginValidatedIPWithPolicy(ctx context.Context, network, addr string, 
 	var allowed []net.IP
 	for _, ia := range ips {
 		ip := ia.IP
-		if isBlockedPluginHost(ip.String()) {
+		parsed, ok := netip.AddrFromSlice(ip)
+		if !ok || netguard.IsMetadataOrSpecialAddr(parsed) || isBlockedPluginHost(ip.String()) {
 			return nil, fmt.Errorf("plugin_http: target %q resolved to permanently blocked IP %s", host, ip)
 		}
 		if loopbackOnly {
 			if !ip.IsLoopback() {
 				return nil, fmt.Errorf("plugin_http: bridge target %q resolved to non-loopback IP %s", host, ip)
 			}
-		} else {
-			parsed, ok := netip.AddrFromSlice(ip)
-			if !ok || netguard.IsDisallowedAddr(parsed, policy) {
-				return nil, fmt.Errorf("plugin_http: target %q resolved to disallowed IP %s", host, ip)
-			}
+		} else if netguard.IsDisallowedAddr(parsed, policy) {
+			return nil, fmt.Errorf("plugin_http: target %q resolved to disallowed IP %s", host, ip)
 		}
 		allowed = append(allowed, ip)
 	}
@@ -222,7 +223,7 @@ func isBlockedPluginHost(host string) bool {
 		return true
 	}
 	switch h {
-	case "gemini.google.com", "bard.google.com", "metadata.google.internal", "metadata.goog":
+	case "gemini.google.com", "bard.google.com", "metadata.google.internal", "metadata.goog", "metadata", "instance-data":
 		return true
 	}
 	if strings.HasSuffix(h, ".gemini.google.com") || strings.HasSuffix(h, ".bard.google.com") || strings.HasSuffix(h, ".metadata.google.internal") {
@@ -231,11 +232,17 @@ func isBlockedPluginHost(host string) bool {
 	if strings.HasPrefix(h, "oauth-redirect") && strings.HasSuffix(h, ".googleusercontent.com") {
 		return true
 	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return netguard.IsMetadataOrSpecialAddr(addr)
+	}
+	if netguard.IsNumericOrHexHost(h) {
+		return true
+	}
 	if ip := net.ParseIP(h); ip != nil {
-		if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		if addr, ok := netip.AddrFromSlice(ip); ok && netguard.IsMetadataOrSpecialAddr(addr) {
 			return true
 		}
-		if ip.String() == "169.254.169.254" || ip.String() == "169.254.170.2" {
+		if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 			return true
 		}
 	}

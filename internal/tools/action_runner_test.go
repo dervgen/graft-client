@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/redact"
 )
 
 type stubActionProvider struct {

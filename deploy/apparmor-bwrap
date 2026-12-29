@@ -1,0 +1,23 @@
+# Ubuntu 24.04+ AppArmor profile for Bubblewrap (/usr/bin/bwrap)
+#
+# Ubuntu 24.04 enables kernel.apparmor_restrict_unprivileged_userns=1 by default,
+# which blocks unprivileged bwrap sandboxes with:
+#   bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted
+#
+# Install on Ubuntu 24.04+ hosts:
+#   sudo install -m 0644 deploy/apparmor-bwrap /etc/apparmor.d/bwrap
+#   sudo apparmor_parser -r /etc/apparmor.d/bwrap
+#
+# Verify:
+#   bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc -- /bin/true
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/bwrap>
+}

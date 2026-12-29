@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/solum/core/netguard"
-	"github.com/dervgen/solum/core/redact"
 )
 
 func TestPluginCatalogSyncAndPresets(t *testing.T) {
@@ -578,9 +578,10 @@ func TestRFC0038PluginMeshNetguardAndNegativeGuards(t *testing.T) {
 		t.Fatal("BuildPluginConfigFromPreset must preserve allow_cgnat_mesh")
 	}
 
-	meshIP := netip.MustParseAddr("100.64.0.5")
+	meshIP := netip.MustParseAddr("100.64.250.5")
 	privateLAN := netip.MustParseAddr("10.0.0.5")
 	metaV4 := netip.MustParseAddr("169.254.169.254")
+	aliMetaV4 := netip.MustParseAddr("100.100.100.200")
 	metaV6 := netip.MustParseAddr("fd00:ec2::254")
 
 	strictPol, err := buildPluginNetguardPolicy(false, nil)
@@ -588,7 +589,7 @@ func TestRFC0038PluginMeshNetguardAndNegativeGuards(t *testing.T) {
 		t.Fatalf("strict policy: %v", err)
 	}
 	if !netguard.IsDisallowedAddr(meshIP, strictPol) {
-		t.Fatal("strict policy must reject 100.64.0.5")
+		t.Fatal("strict policy must reject 100.64.250.5")
 	}
 
 	meshPol, err := buildPluginNetguardPolicy(true, nil)
@@ -596,23 +597,56 @@ func TestRFC0038PluginMeshNetguardAndNegativeGuards(t *testing.T) {
 		t.Fatalf("mesh policy: %v", err)
 	}
 	if netguard.IsDisallowedAddr(meshIP, meshPol) {
-		t.Fatal("allow_cgnat_mesh policy must permit RFC 6598 100.64.0.5")
+		t.Fatal("allow_cgnat_mesh policy must permit RFC 6598 100.64.250.5")
 	}
 	if !netguard.IsDisallowedAddr(privateLAN, meshPol) {
 		t.Fatal("allow_cgnat_mesh must still reject unconfigured RFC 1918 10.0.0.5")
 	}
-	if !netguard.IsDisallowedAddr(metaV4, meshPol) || !netguard.IsDisallowedAddr(metaV6, meshPol) {
-		t.Fatal("NEG-46-01: allow_cgnat_mesh must NEVER exempt cloud metadata IPs")
+	if !netguard.IsDisallowedAddr(metaV4, meshPol) || !netguard.IsDisallowedAddr(aliMetaV4, meshPol) || !netguard.IsDisallowedAddr(metaV6, meshPol) {
+		t.Fatal("NEG-382-03: allow_cgnat_mesh must NEVER exempt cloud metadata IPs (169.254.169.254, 100.100.100.200, fd00:ec2::254)")
 	}
 
-	for _, badCIDR := range []string{"169.254.0.0/16", "169.254.169.254/32", "0.0.0.0/8", "fe80::/10"} {
+	// NEG-382-03: Alibaba Cloud metadata (100.100.100.200/32) and AWS IPv6 metadata (fd00:ec2::254)
+	// must be rejected at URL validation, config validation, client construction, and dial time
+	// even when allow_cgnat_mesh=true and allowed_origins explicitly lists them.
+	for _, tc := range []struct {
+		url    string
+		origin string
+		dial   string
+	}{
+		{url: "https://100.100.100.200/mcp", origin: "https://100.100.100.200", dial: "100.100.100.200:443"},
+		{url: "https://[fd00:ec2::254]/mcp", origin: "https://[fd00:ec2::254]", dial: "[fd00:ec2::254]:443"},
+		{url: "https://[::ffff:100.100.100.200]/mcp", origin: "https://[::ffff:100.100.100.200]", dial: "[::ffff:100.100.100.200]:443"},
+	} {
+		if _, err := ValidatePluginURL(tc.url, []string{tc.origin}); err == nil {
+			t.Fatalf("NEG-382-03: expected ValidatePluginURL to reject metadata URL %q", tc.url)
+		}
+		metaCfg := PluginConfig{
+			Transport:      TransportStreamableHTTP,
+			URL:            tc.url,
+			AllowedOrigins: []string{tc.origin},
+			AllowCGNATMesh: true,
+		}
+		if err := ValidatePluginConfig("castra", metaCfg); err == nil {
+			t.Fatalf("NEG-382-03: expected ValidatePluginConfig(allow_cgnat_mesh=true) to reject metadata URL %q", tc.url)
+		}
+		if _, err := newPluginHTTPClient("castra", metaCfg, 0, nil, nil, nil); err == nil {
+			t.Fatalf("NEG-382-03: expected newPluginHTTPClient(allow_cgnat_mesh=true) to reject metadata URL %q", tc.url)
+		}
+		if conn, err := dialPluginValidatedIPWithPolicy(context.Background(), "tcp", tc.dial, false, meshPol); err == nil {
+			_ = conn.Close()
+			t.Fatalf("NEG-382-03: expected dialPluginValidatedIPWithPolicy(allow_cgnat_mesh=true) to reject metadata addr %q", tc.dial)
+		}
+	}
+
+	for _, badCIDR := range []string{"169.254.0.0/16", "169.254.169.254/32", "100.100.100.200/32", "fd00:ec2::254/128", "fd00:ec2::/32", "0.0.0.0/8", "fe80::/10"} {
 		badCfg := PluginConfig{
 			Transport:    TransportStreamableHTTP,
 			URL:          "https://castra.internal.example/mcp",
 			AllowedCIDRs: []string{badCIDR},
 		}
 		if err := ValidatePluginConfig("castra", badCfg); err == nil {
-			t.Fatalf("NEG-46-01: expected ValidatePluginConfig to reject dangerous CIDR %q", badCIDR)
+			t.Fatalf("NEG-382-03: expected ValidatePluginConfig to reject dangerous CIDR %q", badCIDR)
 		}
 	}
 }

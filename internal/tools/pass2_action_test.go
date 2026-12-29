@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/redact"
 )
 
 // TestActionAsyncHelperProcess acts as a cross-platform subprocess for workspace-less async

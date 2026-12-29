@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 func TestPluginOAuthStoreEncryptedPersistenceAndRedaction(t *testing.T) {

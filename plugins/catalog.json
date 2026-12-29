@@ -198,7 +198,7 @@
         "asset_import": "B",
         "asset_export": "B"
       },
-      "install_hint": "Build @dervgen/forgekit-mcp-server and pass dist/cli.js via --arg (use --mode attach to connect to a running desktop instance, or switch to transport=streamable_http with --url https://forge.dervgen.com/mcp for remote Gateway mode). On Windows avoid npx.cmd shim."
+      "install_hint": "Build @dervgen/forgekit-mcp-server and pass dist/cli.js via --arg (use --mode attach to connect to a running desktop instance, or switch to transport=streamable_http with --url https://forge.example.com/mcp for remote Gateway mode). On Windows avoid npx.cmd shim."
     },
     {
       "id": "comfyui",
@@ -566,8 +566,8 @@
       "default_max_tier": "B",
       "timeout_seconds": 60,
       "max_tools": 16,
-      "default_url": "https://castra.dervgen.com/mcp",
-      "allowed_origins": ["https://castra.dervgen.com"],
+      "default_url": "https://castra.example.com/mcp",
+      "allowed_origins": ["https://castra.example.com"],
       "allow_cgnat_mesh": true,
       "secret_header_env": {
         "Authorization": "CASTRA_AUTH_HEADER"
@@ -591,7 +591,7 @@
         "*delete*": "C",
         "*ssh_exec*": "C"
       },
-      "install_hint": "Export CASTRA_AUTH_HEADER='Bearer <passport-jwt-or-service-token>' on the agent host and enable the preset (override --url if self-hosting Castra on a custom domain). Legacy devenv-* HostExtension aliases remain compatible via castractl/fleetctl."
+      "install_hint": "Export CASTRA_AUTH_HEADER='Bearer <oidc-jwt-or-service-token>' on the agent host and pass --url https://<your-castra-host>/mcp when enabling the preset for a self-hosted Castra control plane."
     }
   ]
 }
