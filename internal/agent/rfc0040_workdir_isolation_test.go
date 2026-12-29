@@ -129,4 +129,65 @@ func TestRFC0040_ListOwnedWorkdirsFailClosedOnEmptyOwner(t *testing.T) {
 	if len(rawRepoMiss.([]WorkdirSummary)) != 0 || totalRepoMiss != 0 || truncRepoMiss {
 		t.Fatalf("expected 0 workdirs for unmatched repoFilter, got total=%d trunc=%v", totalRepoMiss, truncRepoMiss)
 	}
+
+	// 5. Positive repoFilter match against attached worktrees & ro_mounts excludes unrelated workdirs.
+	mgr.mu.Lock()
+	if cur, ok := mgr.workdirs[wdA.ID]; ok {
+		if cur.Worktrees == nil {
+			cur.Worktrees = make(map[string]ManagedWorktree)
+		}
+		cur.Worktrees["alpha"] = ManagedWorktree{ID: "wt_alpha", Repo: "org/alpha-svc", Alias: "alpha"}
+		mgr.workdirs[wdA.ID] = cur
+	}
+	if cur, ok := mgr.workdirs[wdB.ID]; ok {
+		if cur.RoMounts == nil {
+			cur.RoMounts = make(map[string]ManagedRoMount)
+		}
+		cur.RoMounts["beta"] = ManagedRoMount{Repo: "org/beta-lib", Alias: "beta"}
+		mgr.workdirs[wdB.ID] = cur
+	}
+	mgr.mu.Unlock()
+
+	rawAlpha, totalAlpha, truncAlpha, err := adapter.ListAllActiveWorkdirs(ctxA, false, "ALPHA", 50)
+	if err != nil {
+		t.Fatalf("ListAllActiveWorkdirs repo=ALPHA: %v", err)
+	}
+	listAlpha := rawAlpha.([]WorkdirSummary)
+	if len(listAlpha) != 1 || totalAlpha != 1 || truncAlpha || listAlpha[0].ID != wdA.ID || !listAlpha[0].IsCurrent {
+		t.Fatalf("expected only %q (is_current=true) for repo=ALPHA, got len=%d total=%d trunc=%v items=%+v", wdA.ID, len(listAlpha), totalAlpha, truncAlpha, listAlpha)
+	}
+	rawBeta, totalBeta, truncBeta, err := adapter.ListAllActiveWorkdirs(ctxA, false, "beta-lib", 50)
+	if err != nil {
+		t.Fatalf("ListAllActiveWorkdirs repo=beta-lib: %v", err)
+	}
+	listBeta := rawBeta.([]WorkdirSummary)
+	if len(listBeta) != 1 || totalBeta != 1 || truncBeta || listBeta[0].ID != wdB.ID || listBeta[0].IsCurrent {
+		t.Fatalf("expected only %q (is_current=false) for repo=beta-lib, got len=%d total=%d trunc=%v items=%+v", wdB.ID, len(listBeta), totalBeta, truncBeta, listBeta)
+	}
+
+	// 6. Consecutive CreateWorkdir calls under the same SessionOwner with different purposes
+	// always allocate distinct isolated workdirs with zero ErrSessionMismatch.
+	wdA2, err := mgr.CreateWorkdir(ctx, CreateWorkdirRequest{
+		Purpose: "second-independent-task",
+		Mode:    workspace.ModeExec,
+		Owner:   tools.SessionOwner{SessionID: "mcp_sess_a"},
+	})
+	if err != nil {
+		t.Fatalf("second CreateWorkdir for Session A failed: %v", err)
+	}
+	if wdA2.ID == wdA.ID {
+		t.Fatalf("expected distinct workdir ID for second CreateWorkdir, got duplicate %q", wdA2.ID)
+	}
+	rawOwnedA2, err := adapter.ListOwnedWorkdirs(ctxA, false)
+	if err != nil {
+		t.Fatalf("ListOwnedWorkdirs after second create: %v", err)
+	}
+	ownedA2 := rawOwnedA2.([]WorkdirSummary)
+	seenA2 := make(map[string]bool, len(ownedA2))
+	for _, wd := range ownedA2 {
+		seenA2[wd.ID] = true
+	}
+	if !seenA2[wdA.ID] || !seenA2[wdA2.ID] || seenA2[wdB.ID] {
+		t.Fatalf("expected Session A to see both %q and %q (and never %q), got %v", wdA.ID, wdA2.ID, wdB.ID, seenA2)
+	}
 }

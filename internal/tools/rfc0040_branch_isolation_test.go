@@ -377,3 +377,107 @@ func TestRFC0040Phase2_ListWorkspacesSessionScopedAndAllFlag(t *testing.T) {
 		t.Fatalf("expected recently-used ws_a1 to become is_current=true first, got %+v", docTouched.SessionWorkspaces)
 	}
 }
+
+type mockWorkdirAllBridge struct {
+	items          []map[string]any
+	lastRepoFilter string
+	lastLimit      int
+	total          int
+	truncated      bool
+}
+
+func (m *mockWorkdirAllBridge) CheckWorkdirAccess(context.Context, string) error { return nil }
+
+func (m *mockWorkdirAllBridge) ResolveWorkdirSandbox(string, string) (WorkdirSandboxSpec, error) {
+	return WorkdirSandboxSpec{}, nil
+}
+
+func (m *mockWorkdirAllBridge) CreateWorkdir(context.Context, CreateWorkdirInput) (any, error) {
+	return nil, nil
+}
+
+func (m *mockWorkdirAllBridge) AddWorktree(context.Context, AddWorktreeInput) (any, error) {
+	return nil, nil
+}
+
+func (m *mockWorkdirAllBridge) RemoveWorktree(context.Context, RemoveWorktreeInput) (any, error) {
+	return nil, nil
+}
+
+func (m *mockWorkdirAllBridge) DeleteWorkdir(context.Context, DeleteWorkdirInput) (any, error) {
+	return nil, nil
+}
+
+func (m *mockWorkdirAllBridge) PruneWorkdirs(context.Context, PruneWorkdirsInput) (any, error) {
+	return nil, nil
+}
+
+func (m *mockWorkdirAllBridge) ListAllActiveWorkdirs(_ context.Context, _ bool, repoFilter string, limit int) (any, int, bool, error) {
+	m.lastRepoFilter = repoFilter
+	m.lastLimit = limit
+	return m.items, m.total, m.truncated, nil
+}
+
+func TestRFC0040Hardening_ListWorkspacesAllForwardsRepoLimitToWorkdirs(t *testing.T) {
+	baseDir := t.TempDir()
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{ID: "base_app", Repo: "org/app", Branch: "main", Root: baseDir, Mode: workspace.ModeExec, Kind: workspace.KindBaseline, Immutable: true}); err != nil {
+		t.Fatal(err)
+	}
+	bridge := &mockWorkdirAllBridge{
+		items:     []map[string]any{{"id": "wd_1", "is_current": true}},
+		total:     3,
+		truncated: true,
+	}
+	execSvc, err := NewExecutor(ExecutorConfig{
+		Registry: reg,
+		Workdirs: bridge,
+		MaxMode:  workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer execSvc.Close()
+
+	// 1. Truncated workdirs under all=true emit workdirs_truncated=true and total_workdir_count,
+	// and forward lowercased repoFilter + limit to WorkdirAllLister.
+	resTrunc := execSvc.Execute(context.Background(), "list_workspaces", map[string]any{
+		"all":   true,
+		"repo":  "Alpha",
+		"limit": 1,
+	}, workspace.ModeRead)
+	if resTrunc.IsError {
+		t.Fatalf("list_workspaces(all=true, limit=1) failed: %s", resTrunc.Text)
+	}
+	if bridge.lastRepoFilter != "alpha" || bridge.lastLimit != 1 {
+		t.Fatalf("expected repoFilter='alpha' and limit=1 forwarded to WorkdirAllLister, got repoFilter=%q limit=%d", bridge.lastRepoFilter, bridge.lastLimit)
+	}
+	var docTrunc map[string]any
+	if err := json.Unmarshal([]byte(resTrunc.Text), &docTrunc); err != nil {
+		t.Fatal(err)
+	}
+	if docTrunc["workdirs_truncated"] != true || docTrunc["total_workdir_count"] != float64(3) {
+		t.Fatalf("expected workdirs_truncated=true and total_workdir_count=3, got %s", resTrunc.Text)
+	}
+
+	// 2. Non-truncated workdirs omit workdirs_truncated and total_workdir_count.
+	bridge.truncated = false
+	bridge.total = 1
+	resFull := execSvc.Execute(context.Background(), "list_workspaces", map[string]any{
+		"all":   true,
+		"limit": 10,
+	}, workspace.ModeRead)
+	if resFull.IsError {
+		t.Fatalf("list_workspaces(all=true, limit=10) failed: %s", resFull.Text)
+	}
+	var docFull map[string]any
+	if err := json.Unmarshal([]byte(resFull.Text), &docFull); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasTrunc := docFull["workdirs_truncated"]; hasTrunc {
+		t.Fatalf("expected workdirs_truncated omitted when not truncated, got %s", resFull.Text)
+	}
+	if _, hasTot := docFull["total_workdir_count"]; hasTot {
+		t.Fatalf("expected total_workdir_count omitted when not truncated, got %s", resFull.Text)
+	}
+}
