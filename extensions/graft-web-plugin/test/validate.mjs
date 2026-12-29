@@ -274,8 +274,15 @@ for (const rtcFn of [
   assert.equal(typeof probeClient[rtcFn], "function", `console-client missing ${rtcFn}`);
 }
 
-// 8. Static tr("...") keys in sidepanel/panel.js and workbench/*.js exist in both locales.
-for (const relJs of ["sidepanel/panel.js", "workbench/workbench.js", "workbench/workbench-port.js"]) {
+// 8. Static tr("...") keys in sidepanel/panel*.js and workbench/*.js exist in both locales.
+for (const relJs of [
+  "sidepanel/panel.js",
+  "sidepanel/panel-render-tasks.js",
+  "sidepanel/panel-render-policy.js",
+  "sidepanel/panel-events.js",
+  "workbench/workbench.js",
+  "workbench/workbench-port.js",
+]) {
   const jsSrc = fs.readFileSync(path.join(extDir, relJs), "utf8");
   for (const m of jsSrc.matchAll(/\btr\(\s*"([a-zA-Z0-9_]+)"/g)) {
     const key = m[1];
