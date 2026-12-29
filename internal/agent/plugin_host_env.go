@@ -13,7 +13,7 @@ import (
 
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/protocol"
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 var allowedPluginEnvKeys = []string{

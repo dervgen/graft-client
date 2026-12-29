@@ -44,6 +44,8 @@ linters:
           deny:
             - pkg: "github.com/dervgen/cloudbase"
               desc: "retired in PLAN-0328; use github.com/dervgen/solum/*"
+            - pkg: "github.com/dervgen/solum/core/redact"
+              desc: "use github.com/dervgen/graft-common/redact so all 6 Graft credential patterns stay registered (X382-01)"
             - pkg: "go.uber.org/automaxprocs"
               desc: "Go 1.26+ natively supports cgroup GOMAXPROCS; use solum/core/runtimeguard"
             - pkg: "github.com/lib/pq"
@@ -66,7 +68,6 @@ linters:
       asserts: true
     gosec:
       excludes:
-        - G104
         # Local dev agent intentionally invokes allowlisted host/sandbox binaries and operates on path-jailed workspace files.
         - G204
         - G304

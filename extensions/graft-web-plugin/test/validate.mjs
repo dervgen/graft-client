@@ -149,12 +149,38 @@ for (const abs of walk(extDir)) {
 }
 
 // 5. Zero-drift cross-check against github.com/dervgen/graft-common/toolspec/catalog*.go.
-const commonDir = execFileSync(
-  "go",
-  ["list", "-m", "-f", "{{.Dir}}", "github.com/dervgen/graft-common"],
-  { cwd: repoRoot, encoding: "utf8" },
-).trim();
-assert.ok(commonDir, "failed to resolve github.com/dervgen/graft-common via go list -m");
+function resolveGraftCommonDir() {
+  const envDir = (process.env.GRAFT_COMMON_DIR || "").trim();
+  if (envDir) {
+    const resolved = path.resolve(envDir);
+    assert.ok(
+      fs.existsSync(path.join(resolved, "protocol/tools.json")),
+      `GRAFT_COMMON_DIR (${resolved}) does not contain protocol/tools.json`,
+    );
+    return resolved;
+  }
+  try {
+    const fromGo = execFileSync(
+      "go",
+      ["list", "-m", "-f", "{{.Dir}}", "github.com/dervgen/graft-common"],
+      { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+    if (fromGo && fs.existsSync(path.join(fromGo, "protocol/tools.json"))) {
+      return fromGo;
+    }
+  } catch {
+    // Offline fallback below when go module cache is unavailable.
+  }
+  const siblingDir = path.resolve(repoRoot, "../graft-common");
+  if (fs.existsSync(path.join(siblingDir, "protocol/tools.json"))) {
+    return siblingDir;
+  }
+  assert.fail(
+    "failed to resolve github.com/dervgen/graft-common via GRAFT_COMMON_DIR, go list -m, or ../graft-common",
+  );
+}
+
+const commonDir = resolveGraftCommonDir();
 const toolspecDir = path.join(commonDir, "toolspec");
 const catalogFiles = fs
   .readdirSync(toolspecDir)

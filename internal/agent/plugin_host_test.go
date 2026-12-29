@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/dervgen/graft-common/protocol"
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 // TestHelperMCPStdioServer acts as an in-process mock MCP stdio plugin subprocess.

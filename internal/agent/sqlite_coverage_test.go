@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 func TestLocalAPISQLiteAuditEndpointsAndClear(t *testing.T) {

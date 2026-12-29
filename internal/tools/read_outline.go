@@ -790,7 +790,7 @@ func (e *Executor) execReadRanges(ws workspace.Workspace, relPath string, rawRan
 				if totalLinesReturned >= hardReadMaxLines || totalBytesReturned+len(formatted)-1 > hardReadMaxBytes {
 					if counts[idx] == 0 && totalBytesReturned == 0 {
 						truncatedFormatted := truncateLineForByteBudget(totalLines, cleanLine, hardReadMaxBytes)
-						builders[idx].WriteString(truncatedFormatted)
+						_, _ = builders[idx].WriteString(truncatedFormatted)
 						counts[idx]++
 						actualEnds[idx] = totalLines
 						totalLinesReturned++
@@ -800,7 +800,7 @@ func (e *Executor) execReadRanges(ws workspace.Workspace, relPath string, rawRan
 					globalTruncated = true
 					continue
 				}
-				builders[idx].WriteString(formatted)
+				_, _ = builders[idx].WriteString(formatted)
 				counts[idx]++
 				actualEnds[idx] = totalLines
 				totalLinesReturned++

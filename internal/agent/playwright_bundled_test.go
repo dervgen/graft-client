@@ -15,8 +15,8 @@ import (
 	"testing"
 
 	playwrightassets "github.com/dervgen/graft-client/plugins/playwright"
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/redact"
 )
 
 func TestMaterializeBundledPlaywrightAndLifecycleCatalogKeys(t *testing.T) {
@@ -162,7 +162,7 @@ func TestPlaywrightConfigValidationAndLoopbackCDPProbe(t *testing.T) {
 	for _, bad := range []string{
 		"https://127.0.0.1:9222",
 		"http://10.0.0.5:9222",
-		"http://100.64.0.2:9222",
+		"http://100.64.250.2:9222",
 		"http://169.254.169.254:9222",
 		"http://0.0.0.0:9222",
 		"http://127.0.0.1",

@@ -357,6 +357,29 @@ func TestDetectBwrapRuntimeFailureClassification(t *testing.T) {
 	}
 }
 
+func TestDeployAppArmorBwrapProfileExistsAndValid(t *testing.T) {
+	profilePath := filepath.Join("..", "..", "deploy", "apparmor-bwrap")
+	raw, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatalf("expected %s to exist and be readable: %v", profilePath, err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "\r\n") {
+		t.Fatalf("%s must use LF line endings", profilePath)
+	}
+	for _, want := range []string{
+		"abi <abi/4.0>,",
+		"include <tunables/global>",
+		"profile bwrap /usr/bin/bwrap flags=(unconfined)",
+		"userns,",
+		"include if exists <local/bwrap>",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("%s missing expected AppArmor directive %q", profilePath, want)
+		}
+	}
+}
+
 func TestCollectToolchainCandidatesPrioritizesCoreHelpersAndGOROOT(t *testing.T) {
 	goroot := t.TempDir()
 	goBin := filepath.Join(goroot, "bin", "go")

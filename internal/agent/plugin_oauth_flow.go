@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 func isResourceLoopback(rawResource string) bool {

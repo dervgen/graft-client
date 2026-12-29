@@ -13,7 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 func TestActivitySQLiteSessionsCommandsFilesPRs(t *testing.T) {

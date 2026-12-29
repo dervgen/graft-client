@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 const (

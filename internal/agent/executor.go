@@ -11,8 +11,8 @@ import (
 	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/mcpscope"
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/redact"
 )
 
 // ToolsExecutorAdapter bridges internal/tools.Executor into agent.LocalExecutor,

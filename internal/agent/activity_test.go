@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/protocol"
-	"github.com/dervgen/solum/core/redact"
+	"github.com/dervgen/graft-common/redact"
 )
 
 func TestActivityStoreRedactionFiltersRotationAndClear(t *testing.T) {
@@ -324,5 +324,126 @@ func TestLocalAPIOperationsLogsAndRunnerRecording(t *testing.T) {
 	opsCnt, logsCnt := act.Stats()
 	if opsCnt != 0 || logsCnt != 0 {
 		t.Fatalf("expected empty logs after DELETE, got ops=%d logs=%d", opsCnt, logsCnt)
+	}
+}
+
+func TestGraftDomainRedactionRegression(t *testing.T) {
+	// X382-01: Default graft-common/redact.NewRedactor() (with zero RegisterSecret calls)
+	// must redact all 6 Graft credential classes across strings, ActivityStore, and slog.
+	red := redact.NewRedactor()
+
+	// Construct synthetic tokens dynamically so OSS hygiene scanners do not flag literal fixtures.
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{
+			name:   "graft_client_secret",
+			input:  "client_secret=" + "gcs_" + "AbCdEfGhIjKlMnOpQrSt",
+			secret: "AbCdEfGhIjKlMnOpQrSt",
+		},
+		{
+			name:   "graft_agent_token",
+			input:  "bearer " + "gagt1_" + "AgentSecretVal123456",
+			secret: "AgentSecretVal123456",
+		},
+		{
+			name:   "graft_plugin_token",
+			input:  "bearer " + "gplg1_" + "PluginSecretVal12345",
+			secret: "PluginSecretVal12345",
+		},
+		{
+			name:   "graft_api_key",
+			input:  "x-api-key=" + "gkey1_" + "ApiKeySecretVal12345",
+			secret: "ApiKeySecretVal12345",
+		},
+		{
+			name:   "graft_access_token",
+			input:  "jwt=" + "grft1." + "eyJzdWIiOiJ1c2VyIn0." + "SignAturePayload9876",
+			secret: "SignAturePayload9876",
+		},
+		{
+			name:   "graft_refresh_token",
+			input:  "refresh=" + "grftr1_" + "RefreshSecretToken123456",
+			secret: "RefreshSecretToken123456",
+		},
+		{
+			name:   "oauth_auth_code",
+			input:  "code=" + "code_" + "0123456789abcdef01234567",
+			secret: "0123456789abcdef01234567",
+		},
+		{
+			name:   "oauth_redirect_ticket",
+			input:  "ticket=" + "rdt_" + "fedcba9876543210fedcba98",
+			secret: "fedcba9876543210fedcba98",
+		},
+		{
+			name:   "oidc_session_cookie",
+			input:  "Cookie: graft_oidc_sess=SessCookieVal987654321; theme=dark",
+			secret: "SessCookieVal987654321",
+		},
+		{
+			name:   "oidc_tx_cookie",
+			input:  "Set-Cookie: graft_oidc_tx=TxCookieVal123456789; HttpOnly",
+			secret: "TxCookieVal123456789",
+		},
+	}
+
+	dir := filepath.Join(t.TempDir(), "logs")
+	st, err := NewActivityStore(dir, LoggingConfig{
+		RetentionDays: 3,
+		MaxFileMB:     1,
+		PayloadMode:   "preview",
+		Level:         "info",
+	}, red)
+	if err != nil {
+		t.Fatalf("NewActivityStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(st.NewLogHandler(&logBuf))
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scrubbed := red.RedactString(tc.input)
+			if strings.Contains(scrubbed, tc.secret) {
+				t.Fatalf("RedactString leaked %s secret: %q", tc.name, scrubbed)
+			}
+			if !strings.Contains(scrubbed, "[REDACTED]") {
+				t.Fatalf("RedactString missing [REDACTED] marker for %s: %q", tc.name, scrubbed)
+			}
+			if err := st.RecordOperation(OperationRecord{
+				Event:         "tool_call",
+				CallID:        "call_redact_" + tc.name,
+				SessionID:     "sess_redact",
+				Tool:          "read_file",
+				Status:        "completed",
+				ArgvPreview:   tc.input,
+				ResultPreview: tc.input,
+			}); err != nil {
+				t.Fatalf("RecordOperation %d (%s): %v", i, tc.name, err)
+			}
+			logger.Info("redaction check "+tc.input, "case", tc.name)
+		})
+	}
+
+	ops, total, err := st.QueryOperations(OperationFilter{Limit: len(cases) + 5})
+	if err != nil || total != len(cases) {
+		t.Fatalf("QueryOperations: total=%d want=%d err=%v", total, len(cases), err)
+	}
+	for _, op := range ops {
+		for _, tc := range cases {
+			if strings.Contains(op.ArgvPreview, tc.secret) || strings.Contains(op.ResultPreview, tc.secret) {
+				t.Fatalf("ActivityStore persisted unredacted %s secret: %+v", tc.name, op)
+			}
+		}
+	}
+	logOut := logBuf.String()
+	for _, tc := range cases {
+		if strings.Contains(logOut, tc.secret) {
+			t.Fatalf("slog handler leaked %s secret: %s", tc.name, logOut)
+		}
 	}
 }

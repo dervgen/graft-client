@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
-	"github.com/dervgen/solum/core/redact"
 )
 
 func (e *Executor) execRunCommandStatus(ctx context.Context, ws workspace.Workspace, args map[string]any) CallResult {

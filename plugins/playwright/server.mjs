@@ -3,6 +3,7 @@
 // Loaded on demand by graft-agent PluginHost; keeps Go graft-agent zero-CGO and dependency-free.
 
 import dns from "node:dns/promises";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
@@ -578,6 +579,15 @@ function runStdio() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(fsSync.realpathSync(process.argv[1])).href;
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isDirectEntry()) {
   runStdio();
 }

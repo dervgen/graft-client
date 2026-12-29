@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/solum/core/atomicfile"
-	"github.com/dervgen/solum/core/redact"
 )
 
 const (

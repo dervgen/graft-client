@@ -21,8 +21,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/solum/core/atomicfile"
-	"github.com/dervgen/solum/core/redact"
 	"github.com/dervgen/solum/core/trace"
 )
 
