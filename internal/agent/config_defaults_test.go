@@ -40,3 +40,59 @@ func TestDefaultConfigEnablesSSHAndColabWithExplicitOptOut(t *testing.T) {
 			loadedOptOut.Capabilities.AllowSSH, loadedOptOut.Capabilities.AllowColab)
 	}
 }
+
+func TestLoadConfigLiftsLegacyUndersizedTmpfsMB(t *testing.T) {
+	tmp := t.TempDir()
+	cases := []struct {
+		name    string
+		rawJSON string
+		wantMB  int
+	}{
+		{
+			name:    "legacy_512_lifted_to_10240",
+			rawJSON: `{"resources":{"tmpfs_mb":512}}`,
+			wantMB:  DefaultTmpfsMB,
+		},
+		{
+			name:    "legacy_1024_lifted_to_10240",
+			rawJSON: `{"resources":{"tmpfs_mb":1024}}`,
+			wantMB:  DefaultTmpfsMB,
+		},
+		{
+			name:    "explicit_zero_auto_preserved",
+			rawJSON: `{"resources":{"tmpfs_mb":0}}`,
+			wantMB:  0,
+		},
+		{
+			name:    "boundary_2048_preserved",
+			rawJSON: `{"resources":{"tmpfs_mb":2048}}`,
+			wantMB:  2048,
+		},
+		{
+			name:    "explicit_4096_preserved",
+			rawJSON: `{"resources":{"tmpfs_mb":4096}}`,
+			wantMB:  4096,
+		},
+		{
+			name:    "omitted_defaults_to_10240",
+			rawJSON: `{"resources":{"max_memory_mb":4096}}`,
+			wantMB:  DefaultTmpfsMB,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgPath := filepath.Join(tmp, tc.name+".json")
+			if err := os.WriteFile(cfgPath, []byte(tc.rawJSON), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			loaded, err := LoadConfig(cfgPath)
+			if err != nil {
+				t.Fatalf("LoadConfig: %v", err)
+			}
+			if loaded.Resources.TmpfsMB != tc.wantMB {
+				t.Fatalf("LoadConfig(%s) TmpfsMB = %d, want %d", tc.rawJSON, loaded.Resources.TmpfsMB, tc.wantMB)
+			}
+		})
+	}
+}

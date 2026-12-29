@@ -198,7 +198,7 @@ func TestLocalAPIPutConfigMergesAndProtectsPrivilegedFields(t *testing.T) {
 	orig.Labels = []string{"gpu", "linux"}
 	orig.Permissions = []PermissionRule{{Action: "read_file", Resource: "*.env", Effect: EffectDeny}}
 	orig.Plugins = map[string]PluginConfig{"demo": {Enabled: false, Command: "node", MaxTier: "A"}}
-	orig.Resources = ResourceConfig{MaxMemoryMB: 4096, TmpfsMB: 1024, MaxDiskGB: 50, CommandTimeoutSeconds: 180}
+	orig.Resources = ResourceConfig{MaxMemoryMB: 4096, TmpfsMB: 4096, MaxDiskGB: 50, CommandTimeoutSeconds: 180}
 	if err := SaveConfig(cfgPath, orig); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestLocalAPIPutConfigMergesAndProtectsPrivilegedFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.AgentName != "renamed-box" || after.Resources.MaxMemoryMB != 8192 || after.Resources.TmpfsMB != 1024 || after.Resources.MaxDiskGB != 50 {
+	if after.AgentName != "renamed-box" || after.Resources.MaxMemoryMB != 8192 || after.Resources.TmpfsMB != 4096 || after.Resources.MaxDiskGB != 50 {
 		t.Fatalf("unexpected merged resources/name: %+v", after)
 	}
 	if !after.Capabilities.AllowSSH || !after.Capabilities.AllowColab ||
