@@ -270,8 +270,8 @@ func TestBwrapSandboxExecutesGoAndRuffWhenInstalled(t *testing.T) {
 		name string
 		arg  string
 	}{
-		{"golangci-lint", "version"},
-		{"ruff", "version"},
+		{"golangci-lint", "./..."},
+		{"ruff", "."},
 	} {
 		if _, lpErr := exec.LookPath(optTool.name); lpErr != nil {
 			continue

@@ -7,8 +7,9 @@ git_commit := `c=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown"); if
 update_pubkeys := env_var_or_default("GRAFT_UPDATE_PUBKEYS", "")
 update_manifest_url := env_var_or_default("GRAFT_UPDATE_MANIFEST_URL", "https://graft.somlab.top/downloads/channels/%s/manifest.json")
 # Prefer an external temp root (GRAFT_GOTMP_ROOT or TMPDIR/tmp) whenever >= 2 GiB is free so repo working trees stay clean;
-# fall back to $PWD/.gotmp-$$ (gitignored + EXIT-trapped) only inside compact bwrap tmpfs sandboxes.
-gotmp_setup := 'base="${GRAFT_GOTMP_ROOT:-${TMPDIR:-/tmp}}" && if [ -z "${GRAFT_GOTMP_ROOT:-}" ] && [ "$(df -Pk "$base" 2>/dev/null | awk "NR==2{print \$4+0}")" -lt 2097152 ]; then d="$PWD/.gotmp-$$"; else d="$(mktemp -d "$base/graft-client-gotmp.XXXXXX")"; fi && mkdir -p "$d/c" "$d/t" "$d/l" && trap "chmod -R u+w \"$d\" 2>/dev/null || true; rm -rf \"$d\"" EXIT'
+# use a short directory prefix (gc.XXXXXX) so AF_UNIX t.TempDir() sockets never overflow the 108-byte sun_path limit,
+# and fall back to $PWD/.gotmp-$$ (gitignored + EXIT-trapped) only inside compact bwrap tmpfs sandboxes.
+gotmp_setup := 'base="${GRAFT_GOTMP_ROOT:-${TMPDIR:-/tmp}}" && if [ -z "${GRAFT_GOTMP_ROOT:-}" ] && [ "$(df -Pk "$base" 2>/dev/null | awk "NR==2{print \$4+0}")" -lt 2097152 ]; then d="$PWD/.gotmp-$$"; else d="$(mktemp -d "$base/gc.XXXXXX")"; fi && mkdir -p "$d/c" "$d/t" "$d/l" && trap "chmod -R u+w \"$d\" 2>/dev/null || true; rm -rf \"$d\"" EXIT'
 
 default:
     @just --list
@@ -20,21 +21,21 @@ fmt-check:
     test -z "$(gofmt -s -l cmd internal plugins scripts)"
 
 vet:
-    {{gotmp_setup}} && GOCACHE="$d/c" GOTMPDIR="$d/t" go vet -buildvcs=false ./...
+    {{gotmp_setup}} && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" go vet -buildvcs=false ./...
 
 lint:
-    {{gotmp_setup}} && GOCACHE="$d/c" GOTMPDIR="$d/t" GOLANGCI_LINT_CACHE="$d/l" golangci-lint run ./...
+    {{gotmp_setup}} && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" GOLANGCI_LINT_CACHE="${GOLANGCI_LINT_CACHE:-$d/l}" golangci-lint run ./...
 
-# Keep GOTMPDIR/TMPDIR outside $PWD on hosts with ample /tmp so t.TempDir() avoids AF_UNIX 108-byte sun_path overflow and .git parent leakage;
-# inside compact bwrap tmpfs sandboxes (/tmp < 3 GiB free and short $PWD), route TMPDIR into $d/t alongside GOTMPDIR.
+# Keep TMPDIR short (/tmp) on normal hosts so t.TempDir() avoids AF_UNIX 108-byte sun_path overflow and .git parent leakage;
+# only route TMPDIR into $d/t inside compact bwrap tmpfs sandboxes (< 1 GiB free on /tmp and short $d).
 test:
-    {{gotmp_setup}} && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 3145728 ] && [ "${#d}" -lt 32 ]; then tmp_env="$d/t"; fi && GOCACHE="$d/c" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
+    {{gotmp_setup}} && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 1048576 ] && [ "${#d}" -lt 20 ]; then tmp_env="$d/t"; fi && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
 
 test-race:
-    {{gotmp_setup}} && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 3145728 ] && [ "${#d}" -lt 32 ]; then tmp_env="$d/t"; fi && GOCACHE="$d/c" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
+    {{gotmp_setup}} && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 1048576 ] && [ "${#d}" -lt 20 ]; then tmp_env="$d/t"; fi && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
 
 build-all:
-    {{gotmp_setup}} && GOCACHE="$d/c" GOTMPDIR="$d/t" bash -euo pipefail -c '\
+    {{gotmp_setup}} && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" bash -euo pipefail -c '\
       CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false ./... && \
       CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false ./... && \
       CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false ./... && \
