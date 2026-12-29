@@ -195,7 +195,7 @@ func TestResolvePnpmSyncDirsAndCacheDirs(t *testing.T) {
 			{HostDir: "/host/corepack", MountPath: "/var/lib/graft/cache/npm/corepack", EnvVar: "COREPACK_HOME"},
 		},
 	})
-	if storeDir != "/host/store" || corepackDir != "/host/corepack" {
+	if storeDir != filepath.Clean("/host/store") || corepackDir != filepath.Clean("/host/corepack") {
 		t.Fatalf("resolvePnpmCacheDirs explicit = (%q, %q)", storeDir, corepackDir)
 	}
 	fbStore, fbCorepack := resolvePnpmCacheDirs(ExecutorConfig{DataDir: "/data/fallback"})

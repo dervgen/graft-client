@@ -237,8 +237,8 @@ func TestSharedBareMirrorGitCloneReferenceIfAbleAlternates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected .git/objects/info/alternates to exist after --reference-if-able clone: %v", err)
 	}
-	wantObjDir := filepath.Join(refMirror, "objects")
-	if !strings.Contains(string(altBytes), wantObjDir) {
+	wantObjDir := filepath.ToSlash(filepath.Join(refMirror, "objects"))
+	if !strings.Contains(filepath.ToSlash(string(altBytes)), wantObjDir) {
 		t.Fatalf("expected alternates to reference %q, got %q", wantObjDir, string(altBytes))
 	}
 }

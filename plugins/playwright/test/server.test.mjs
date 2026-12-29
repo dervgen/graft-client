@@ -726,3 +726,13 @@ test("cdp_endpoint attach enforces loopback-only, skips forbidden tabs, and disc
   assert.equal(cdpDisconnected, true);
   assert.equal(hostContextClosed, false);
 });
+
+test("trace_session status resolves default trace_dir without explicit policy.trace_dir", async () => {
+  const srv = createPlaywrightServer({ policy: {}, env: {} });
+  const res = await srv.handleToolCall("trace_session", { action: "status" });
+  assert.equal(res.isError, undefined);
+  const parsed = JSON.parse(res.content[0].text);
+  assert.equal(parsed.active, false);
+  assert.match(parsed.trace_dir, /artifacts[\\/]playwright-traces$/);
+  assert.equal(/plugins[\\/]artifacts/.test(parsed.trace_dir), false);
+});

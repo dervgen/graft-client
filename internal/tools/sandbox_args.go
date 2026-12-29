@@ -17,6 +17,7 @@ import (
 	"github.com/dervgen/graft-client/internal/remoterun"
 	"github.com/dervgen/graft-client/internal/sandbox"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/pal/proc"
 )
 
 const (
@@ -532,7 +533,42 @@ func runCapturedCommand(ctx context.Context, cmd *exec.Cmd, cmdLabel string, out
 	cmd.Stderr = outBuf
 	workspace.ConfigureCommandCancellation(cmd, cmdWaitDelay)
 
-	err := cmd.Run()
+	var jobMu sync.Mutex
+	var closeJob func()
+	var jobClosed bool
+	releaseJob := func() {
+		jobMu.Lock()
+		fn := closeJob
+		already := jobClosed
+		jobClosed = true
+		jobMu.Unlock()
+		if !already && fn != nil {
+			fn()
+		}
+	}
+	origCancel := cmd.Cancel
+	cmd.Cancel = func() error {
+		releaseJob()
+		if origCancel != nil {
+			return origCancel()
+		}
+		return nil
+	}
+
+	err := cmd.Start()
+	if err == nil {
+		cleanup := proc.AttachWorkerJob(cmd)
+		jobMu.Lock()
+		if jobClosed {
+			jobMu.Unlock()
+			cleanup()
+		} else {
+			closeJob = cleanup
+			jobMu.Unlock()
+		}
+		err = cmd.Wait()
+		releaseJob()
+	}
 	duration := time.Since(start)
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 	killed := !timedOut && errors.Is(ctx.Err(), context.Canceled)

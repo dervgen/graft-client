@@ -3,6 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_TRACE_MAX_FILES,
   MAX_TRACE_FILES,
@@ -159,7 +160,7 @@ export function defaultTraceDir(policy, env) {
   if (typeof env.GRAFT_PLUGIN_DATA_DIR === "string" && env.GRAFT_PLUGIN_DATA_DIR.trim()) {
     return path.join(path.resolve(env.GRAFT_PLUGIN_DATA_DIR.trim()), "artifacts", "playwright-traces");
   }
-  const pluginDir = path.dirname(fileURLToPath(import.meta.url));
+  const pluginDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   return path.resolve(pluginDir, "..", "..", "artifacts", "playwright-traces");
 }
 

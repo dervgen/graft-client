@@ -355,7 +355,7 @@ func TestRunCommandSandboxEnforcementAndLocalGoTest(t *testing.T) {
 			"tool":         "go",
 			"targets":      []any{"version"},
 		}, workspace.ModeExec)
-		if !resStrict.IsError || !strings.Contains(resStrict.Text, "bwrap") {
+		if !resStrict.IsError || !strings.Contains(resStrict.Text, "allow_unsandboxed_exec=true") {
 			t.Fatalf("expected non-Linux strict mode to refuse run_check without --unsafe-no-sandbox, got %+v", resStrict)
 		}
 	}
