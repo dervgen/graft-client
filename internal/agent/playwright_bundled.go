@@ -181,12 +181,18 @@ func MaterializeBundledPlaywright(dataDir string) (string, error) {
 		{name: playwrightServerFile, content: playwrightassets.ServerMJS},
 		{name: "policy.mjs", content: playwrightassets.PolicyMJS},
 		{name: "package.json", content: playwrightassets.PackageJSON},
+		{name: filepath.Join("lib", "schemas.mjs"), content: playwrightassets.LibSchemasMJS},
+		{name: filepath.Join("lib", "http_pin.mjs"), content: playwrightassets.LibHTTPPinMJS},
+		{name: filepath.Join("lib", "tool_handlers.mjs"), content: playwrightassets.LibToolHandlersMJS},
 	}
 	for _, asset := range assets {
 		if len(asset.content) == 0 {
 			return "", fmt.Errorf("playwright: embedded asset %q is empty", asset.name)
 		}
 		dst := filepath.Join(dir, asset.name)
+		if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr != nil {
+			return "", fmt.Errorf("playwright: create asset dir %q: %w", filepath.Dir(dst), mkErr)
+		}
 		existing, rErr := atomicfile.ReadFileNoFollow(dst, int64(len(asset.content))+4096)
 		if rErr == nil && sha256.Sum256(existing) == sha256.Sum256(asset.content) {
 			continue
