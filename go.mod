@@ -3,7 +3,7 @@ module github.com/dervgen/graft-client
 go 1.27.4
 
 require (
-	github.com/dervgen/graft-common v0.17.1
+	github.com/dervgen/graft-common v0.17.2
 	github.com/dervgen/solum/core v0.3.0
 	github.com/dervgen/solum/mcp v0.3.1
 	github.com/dervgen/solum/pal v0.3.0

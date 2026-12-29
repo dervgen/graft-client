@@ -148,15 +148,22 @@ for (const abs of walk(extDir)) {
   }
 }
 
-// 5. Zero-drift cross-check against github.com/dervgen/graft-common/toolspec/catalog.go.
+// 5. Zero-drift cross-check against github.com/dervgen/graft-common/toolspec/catalog*.go.
 const commonDir = execFileSync(
   "go",
   ["list", "-m", "-f", "{{.Dir}}", "github.com/dervgen/graft-common"],
   { cwd: repoRoot, encoding: "utf8" },
 ).trim();
 assert.ok(commonDir, "failed to resolve github.com/dervgen/graft-common via go list -m");
-const catalogPath = path.join(commonDir, "toolspec/catalog.go");
-const catalogText = fs.readFileSync(catalogPath, "utf8");
+const toolspecDir = path.join(commonDir, "toolspec");
+const catalogFiles = fs
+  .readdirSync(toolspecDir)
+  .filter((name) => /^catalog.*\.go$/.test(name) && !name.endsWith("_test.go") && !name.endsWith("_policy.go"))
+  .sort();
+assert.ok(catalogFiles.length > 0, "no toolspec/catalog*.go files found");
+const catalogText = catalogFiles
+  .map((name) => fs.readFileSync(path.join(toolspecDir, name), "utf8"))
+  .join("\n");
 const activeCatalogText = catalogText
   .replace(/func Legacy\w+Catalog\(\)[\s\S]*?\n\}/g, "");
 const catalogTools = new Map();

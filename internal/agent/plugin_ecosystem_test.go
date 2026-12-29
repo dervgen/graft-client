@@ -34,16 +34,17 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPluginCatalog: %v", err)
 	}
-	want := []string{
-		"playwright", "chrome-devtools", "blender", "unity", "unreal",
-		"godot", "houdini", "forgekit", "comfyui", "context7", "postgres", "sqlite",
-		"figma", "stitch", "meshy", "tripo",
-		"notion", "linear", "jira", "obsidian",
-		"gdrive", "gcp", "colab", "castra",
+	ssotPresets := protocol.CuratedPluginPresets()
+	if len(doc.Presets) != len(ssotPresets) {
+		t.Fatalf("expected %d curated presets matching graft-common/protocol SSOT, got %d", len(ssotPresets), len(doc.Presets))
 	}
-	if len(doc.Presets) != len(want) {
-		t.Fatalf("expected %d curated presets, got %d", len(want), len(doc.Presets))
+	for i, ssot := range ssotPresets {
+		got := doc.Presets[i]
+		if got.ID != ssot.ID || got.Name != ssot.Name || got.Category != ssot.Category || got.DefaultMaxTier != ssot.DefaultMaxTier {
+			t.Fatalf("catalog.json preset[%d] (%+v) drifted from graft-common/protocol SSOT (%+v)", i, got, ssot)
+		}
 	}
+	want := protocol.CuratedPluginPresetIDs()
 	bundledIDs := map[string]bool{
 		"playwright": true,
 		"gdrive":     true,

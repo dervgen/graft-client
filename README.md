@@ -16,7 +16,7 @@ flowchart LR
   subgraph Local["Developer Machine (Source · Secrets · SQLite Audit DB 100% Local)"]
     Agent["graft-agent (CLI, Required)\nSingle Zero-CGO Binary · Outbound-Only HTTPS"]
     Rules["~/.graft-agent/AGENTS.md\nRepo AGENTS.md / .agents/rules\n(First-Hop & Path Deduplicated Injection)"]
-    Opt["Optional Components\ndesktop/ Electron UI · 23 MCP Plugins"]
+    Opt["Optional Components\ndesktop/ Electron UI · 24 MCP Plugins"]
   end
 
   Web -- "Streamable HTTP (/mcp/dev/v1)" --> Console
