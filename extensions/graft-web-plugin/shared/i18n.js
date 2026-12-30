@@ -296,6 +296,7 @@
       wbApproveBtn: "允许",
       wbDenyBtn: "拒绝",
       wbKillBtn: "终止",
+      wbPriorityHeading: "待批项与在途任务",
     }),
     en: Object.freeze({
       appName: "graft",
@@ -588,6 +589,7 @@
       wbApproveBtn: "Allow",
       wbDenyBtn: "Deny",
       wbKillBtn: "Kill",
+      wbPriorityHeading: "Approvals & Active Calls",
     }),
   });
 

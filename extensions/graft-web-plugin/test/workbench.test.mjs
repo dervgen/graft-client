@@ -403,3 +403,260 @@ test("gemini-mirror attaches zero MutationObserver while idle and disconnects wh
   messageListener({ type: "WORKBENCH_SET_WATCH", watch: false }, { id: "ext_test_id" }, (r) => replies.push(r));
   assert.equal(disconnectCalls, 1, "watch:false must immediately disconnect MutationObserver");
 });
+
+test("workbench-port buildPriorityActionNodes accepts approval_id and avoids duplication in fallback mode", () => {
+  const wbPort = require("../workbench/workbench-port.js");
+  const i18n = require("../shared/i18n.js");
+  const doc = makeMiniDoc();
+  const tr = (k, p) => i18n.t("en", k, p);
+  const decided = [];
+  const killed = [];
+  const snapshot = {
+    pending_approvals: [
+      { approval_id: "apr_live_1", agent_id: "agt_1", agent_name: "gcp-build-01", tool: "github_merge_pr", risk_tier: "C" },
+    ],
+    active_calls: [
+      { call_id: "call_live_1", agent_id: "agt_1", agent_name: "gcp-build-01", workspace_id: "ws_1", tool: "run_tests" },
+    ],
+    recent_calls: [
+      { call_id: "call_old_1", agent_id: "agt_1", agent_name: "gcp-build-01", tool: "read_file", status: "ok", duration_ms: 15 },
+    ],
+  };
+
+  const priorityNodes = wbPort.buildPriorityActionNodes(doc, snapshot, tr, {
+    onDecideApproval: (id, dec) => decided.push([id, dec]),
+    onKillCall: (id) => killed.push(id),
+  });
+  assert.equal(priorityNodes.length, 2, "must render approval_id ticket and active_call");
+  const aprButtons = priorityNodes[0].querySelectorAll("button");
+  assert.equal(aprButtons.length, 2);
+  aprButtons[0].click();
+  aprButtons[1].click();
+  assert.deepEqual(decided, [
+    ["apr_live_1", "allow"],
+    ["apr_live_1", "deny"],
+  ]);
+  const killBtn = priorityNodes[1].querySelector("button");
+  killBtn.click();
+  assert.deepEqual(killed, ["call_live_1"]);
+
+  const recentOnly = wbPort.buildSnapshotFallbackNodes(
+    doc,
+    snapshot,
+    tr,
+    { onDecideApproval: () => {}, onKillCall: () => {} },
+    { includePriority: false },
+  );
+  assert.equal(recentOnly.length, 1, "includePriority:false must render recent_calls without duplicating priority actions");
+  assert.match(recentOnly[0].textContent, /read_file/);
+});
+
+test("workbench controller renders 4 valid mode chips, keeps priority approvals visible while P2P connected, flags webrtc_view_disabled, and handles subtab keyboard navigation", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const { fileURLToPath } = await import("node:url");
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const wbSrc = fs.readFileSync(path.resolve(dir, "../workbench/workbench.js"), "utf8");
+
+  const byId = new Map();
+  const subtabBtns = [];
+  const createTracked = (tag, id = "", extra = {}) => {
+    const el = makeElement(tag);
+    el.id = id;
+    el.hidden = Boolean(extra.hidden);
+    el.dataset = extra.dataset || {};
+    const listeners = new Map();
+    Object.defineProperty(el, "textContent", {
+      configurable: true,
+      get() {
+        return el.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join("");
+      },
+      set(val) {
+        el.replaceChildren(String(val));
+      },
+    });
+    el.addEventListener = (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    };
+    el.dispatch = (type, ev = {}) => {
+      for (const fn of listeners.get(type) || []) fn(ev);
+    };
+    el.focus = () => {
+      el._focused = true;
+    };
+    el.classList = {
+      toggle: (cls, force) => {
+        const set = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
+        const shouldHave = force === undefined ? !set.has(cls) : Boolean(force);
+        if (shouldHave) set.add(cls);
+        else set.delete(cls);
+        el.className = [...set].join(" ");
+        return shouldHave;
+      },
+      add: (cls) => el.classList.toggle(cls, true),
+      remove: (cls) => el.classList.toggle(cls, false),
+      contains: (cls) => String(el.className || "").split(/\s+/).includes(cls),
+    };
+    if (id) byId.set(id, el);
+    return el;
+  };
+
+  for (const id of [
+    "wb-mode-bar",
+    "wb-btn-sync",
+    "wb-btn-focus-tab",
+    "wb-btn-lang",
+    "wb-toast-region",
+    "wb-convs-count",
+    "wb-conv-list",
+    "wb-agents-count",
+    "wb-agent-list",
+    "wb-dom-degraded-banner",
+    "wb-chat-stream",
+    "wb-reader-drawer",
+    "wb-reader-title",
+    "wb-reader-lang",
+    "wb-reader-mode-rendered",
+    "wb-reader-mode-source",
+    "wb-reader-mode-split",
+    "wb-reader-close",
+    "wb-reader-rendered",
+    "wb-reader-source",
+    "wb-prompt-form",
+    "wb-prompt-input",
+    "wb-btn-draft",
+    "wb-btn-send",
+    "wb-feedback",
+    "wb-priority-section",
+    "wb-priority-count",
+    "wb-priority-list",
+    "wb-artifacts-count",
+    "wb-artifacts-list",
+    "wb-rtc-badge",
+    "wb-rtc-agent-label",
+    "wb-btn-rtc-retry",
+    "wb-btn-rtc-disconnect",
+    "wb-rtc-resources",
+    "wb-rtc-records",
+  ]) {
+    createTracked("div", id);
+  }
+  for (const sub of ["sessions", "operations", "commands", "files", "prs", "logs"]) {
+    const btn = createTracked("button", `wb-subtab-${sub}`, { dataset: { subtab: sub } });
+    btn.className = sub === "sessions" ? "wb-subtab active" : "wb-subtab";
+    subtabBtns.push(btn);
+  }
+
+  let capturedRtcHooks = null;
+  const runtimeMessages = [];
+  const storageSnapshot = {
+    agents: [
+      { id: "agt_live", name: "gcp-build-01", status: "online", os: "linux", sandbox_tier: "linux_bwrap", capabilities_ext: ["webrtc_view_v1"] },
+      { id: "agt_off", name: "win-dev", status: "online", os: "windows", sandbox_tier: "unsandboxed_trusted", capabilities_ext: ["webrtc_view_disabled"] },
+    ],
+    pending_approvals: [{ approval_id: "apr_p0_1", agent_id: "agt_live", tool: "github_merge_pr", risk_tier: "C" }],
+    active_calls: [{ call_id: "call_p0_1", agent_id: "agt_live", tool: "run_tests", workspace_id: "ws_1" }],
+    recent_calls: [],
+  };
+
+  const sandbox = {
+    globalThis: null,
+    location: { search: "" },
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    document: {
+      documentElement: { lang: "en" },
+      getElementById: (id) => byId.get(id) || null,
+      querySelectorAll: (sel) => (sel === ".wb-subtab" ? subtabBtns : []),
+      createElement: (tag) => createTracked(tag),
+      createTextNode: (txt) => ({ nodeType: 3, nodeValue: String(txt), textContent: String(txt) }),
+    },
+    chrome: {
+      runtime: {
+        sendMessage: async (msg) => {
+          runtimeMessages.push(msg);
+          if (msg.type === "LIST_GEMINI_TABS") {
+            return {
+              ok: true,
+              tabs: [{ tabId: 7, cid: "chat_inherit_1", title: "Inherit Chat", url: "https://gemini.google.com/app/chat_inherit_1", active: true }],
+            };
+          }
+          if (msg.type === "WORKBENCH_PULL_TAB") {
+            return { ok: true, snapshot: { degraded: false, turns: [] }, meta: { cid: "chat_inherit_1" } };
+          }
+          return { ok: true };
+        },
+        connect: () => ({ onMessage: { addListener: () => {} }, onDisconnect: { addListener: () => {} }, postMessage: () => {} }),
+      },
+      storage: {
+        local: {
+          get: async () => ({
+            settings: { defaultMode: "auto", language: "en" },
+            conversations: { chat_inherit_1: { cid: "chat_inherit_1", mode: "inherit", url: "https://gemini.google.com/app/chat_inherit_1" } },
+            consoleAuth: { baseURL: "https://graft.example.com", token: "gplg1_tok" },
+            consoleSnapshot: storageSnapshot,
+          }),
+          set: async () => {},
+        },
+        onChanged: { addListener: () => {} },
+      },
+    },
+    WebAntigravityI18n: require("../shared/i18n.js"),
+    WebAntigravityTools: require("../shared/tools.js"),
+    WebAntigravityModes: require("../shared/modes.js"),
+    GraftSafeMarkdown: require("../shared/safe-markdown.js"),
+    GraftWorkbenchPort: require("../workbench/workbench-port.js"),
+    GraftRTCTaskClient: {
+      CODE_REMOTE_VIEW_DISABLED,
+      createRTCTaskClient: (opts) => {
+        capturedRtcHooks = opts;
+        return {
+          isLatched: () => false,
+          connect: async () => ({ connected: true }),
+          disconnect: async () => {},
+        };
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(wbSrc, sandbox, { filename: "workbench.js" });
+  await new Promise((r) => setTimeout(r, 25));
+
+  // 1. Mode bar has strictly 4 valid modes (no inherit/undefined chip) and highlights defaultMode="auto".
+  const modeBtns = byId.get("wb-mode-bar").childNodes;
+  assert.equal(modeBtns.length, 4, "mode bar must render strictly 4 valid modes");
+  assert.deepEqual(modeBtns.map((b) => b.textContent), ["Review", "Ask", "Auto", "Turbo"]);
+  assert.equal(modeBtns[2].getAttribute("aria-pressed"), "true", "inherit conversation must fall back to global defaultMode");
+
+  // 2. Agent with capabilities_ext=["webrtc_view_disabled"] shows Rejected badge proactively.
+  const agentItems = byId.get("wb-agent-list").childNodes;
+  assert.equal(agentItems.length, 2);
+  assert.match(agentItems[1].textContent, /Rejected by Agent/);
+
+  // 3. Pinned priority approvals & active calls stay visible even when WebRTC transitions to connected.
+  capturedRtcHooks.onStateChange({ state: "connected", agentId: "agt_live" });
+  assert.equal(byId.get("wb-priority-section").hidden, false, "priority section must stay visible while P2P connected");
+  assert.equal(byId.get("wb-priority-count").textContent, "2");
+  const priorityButtons = byId.get("wb-priority-list").querySelectorAll("button");
+  priorityButtons[0].dispatch("click");
+  assert.ok(
+    runtimeMessages.some((m) => m.type === "CONSOLE_DECIDE_APPROVAL" && m.approvalId === "apr_p0_1" && m.decision === "allow"),
+    "clicking Allow in pinned priority zone while P2P connected must dispatch CONSOLE_DECIDE_APPROVAL",
+  );
+
+  // 4. Subtab keyboard navigation updates ARIA attributes and aria-labelledby.
+  subtabBtns[0].dispatch("keydown", { key: "ArrowRight", preventDefault: () => {} });
+  assert.equal(subtabBtns[1].getAttribute("aria-selected"), "true");
+  assert.equal(subtabBtns[1].getAttribute("tabindex"), "0");
+  assert.equal(subtabBtns[0].getAttribute("aria-selected"), "false");
+  assert.equal(subtabBtns[0].getAttribute("tabindex"), "-1");
+  assert.equal(byId.get("wb-rtc-records").getAttribute("aria-labelledby"), "wb-subtab-operations");
+  assert.equal(subtabBtns[1]._focused, true);
+
+  subtabBtns[1].dispatch("keydown", { key: "End", preventDefault: () => {} });
+  assert.equal(subtabBtns[5].getAttribute("aria-selected"), "true");
+  assert.equal(byId.get("wb-rtc-records").getAttribute("aria-labelledby"), "wb-subtab-logs");
+});

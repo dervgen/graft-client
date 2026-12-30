@@ -783,6 +783,12 @@ function sanitizeConsoleSnapshot(raw) {
         os: typeof a.os === "string" ? a.os.slice(0, 24) : "",
         sandbox_tier: typeof a.sandbox_tier === "string" ? a.sandbox_tier.slice(0, 40) : "",
         version: typeof a.version === "string" ? a.version.slice(0, 32) : "",
+        capabilities_ext: Array.isArray(a.capabilities_ext)
+          ? a.capabilities_ext
+              .filter((cap) => typeof cap === "string" && cap.trim().length > 0)
+              .slice(0, 32)
+              .map((cap) => cap.trim().slice(0, 64))
+          : [],
         plugin_tools: Array.isArray(a.plugin_tools) ? a.plugin_tools.slice(0, 64) : [],
       }))
     : [];
@@ -790,6 +796,8 @@ function sanitizeConsoleSnapshot(raw) {
     ? raw.active_calls.slice(0, 64).map((c) => ({
         call_id: typeof c.call_id === "string" ? c.call_id.slice(0, 64) : "",
         agent_id: typeof c.agent_id === "string" ? c.agent_id.slice(0, 64) : "",
+        agent_name: typeof c.agent_name === "string" ? c.agent_name.slice(0, 64) : "",
+        workspace_id: typeof c.workspace_id === "string" ? c.workspace_id.slice(0, 64) : "",
         tool: typeof c.tool === "string" ? c.tool.slice(0, 80) : "",
         risk_tier: typeof c.risk_tier === "string" ? c.risk_tier.slice(0, 16) : "",
         started_at: typeof c.started_at === "string" ? c.started_at.slice(0, 40) : "",
@@ -799,16 +807,28 @@ function sanitizeConsoleSnapshot(raw) {
     ? raw.pending_approvals.slice(0, 32).map((p) => ({
         approval_id: typeof p.approval_id === "string" ? p.approval_id.slice(0, 64) : "",
         agent_id: typeof p.agent_id === "string" ? p.agent_id.slice(0, 64) : "",
+        agent_name: typeof p.agent_name === "string" ? p.agent_name.slice(0, 64) : "",
         tool: typeof p.tool === "string" ? p.tool.slice(0, 80) : "",
         risk_tier: typeof p.risk_tier === "string" ? p.risk_tier.slice(0, 16) : "",
         reason: typeof p.reason === "string" ? p.reason.slice(0, 160) : "",
         expires_at: typeof p.expires_at === "string" ? p.expires_at.slice(0, 40) : "",
       }))
     : [];
+  const recent_calls = Array.isArray(raw.recent_calls)
+    ? raw.recent_calls.slice(0, 32).map((r) => ({
+        call_id: typeof r.call_id === "string" ? r.call_id.slice(0, 64) : "",
+        agent_id: typeof r.agent_id === "string" ? r.agent_id.slice(0, 64) : "",
+        agent_name: typeof r.agent_name === "string" ? r.agent_name.slice(0, 64) : "",
+        tool: typeof r.tool === "string" ? r.tool.slice(0, 80) : "",
+        status: typeof r.status === "string" ? r.status.slice(0, 24) : "",
+        duration_ms: typeof r.duration_ms === "number" && Number.isFinite(r.duration_ms) ? r.duration_ms : 0,
+      }))
+    : [];
   return {
     agents,
     active_calls,
     pending_approvals,
+    recent_calls,
     policy_revision:
       typeof raw.policy_revision === "number" && Number.isFinite(raw.policy_revision)
         ? raw.policy_revision

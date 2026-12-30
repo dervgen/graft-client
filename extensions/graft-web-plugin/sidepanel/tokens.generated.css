@@ -16,8 +16,16 @@
   --accent-dark: #5258e2;
   --accent-on-light: #ffffff;
   --accent-on-dark: #ffffff;
+  --accent-ink-light: #4338ca;
+  --accent-ink-dark: #8e96ff;
   --accent-bg-light: #eef0ff;
   --accent-bg-dark: #20234d;
+  --ok-light: #166534;
+  --ok-dark: #b6f0d3;
+  --ok-bg-light: #ecfdf5;
+  --ok-bg-dark: #162420;
+  --ok-border-light: #86efac;
+  --ok-border-dark: #2b6b53;
   --turbo-light: #1e40af;
   --turbo-dark: #93c5fd;
   --turbo-bg-light: #eff6ff;

@@ -160,20 +160,21 @@
     return [];
   }
 
-  function buildSnapshotFallbackNodes(doc, snapshot, tr, handlers) {
+  function buildPriorityActionNodes(doc, snapshot, tr, handlers) {
     const nodes = [];
     if (!snapshot || typeof snapshot !== "object") return nodes;
 
     const approvals = Array.isArray(snapshot.pending_approvals) ? snapshot.pending_approvals : [];
     for (const apr of approvals.slice(0, 12)) {
-      if (!apr || !apr.id) continue;
+      const approvalId = apr && (apr.approval_id || apr.id);
+      if (!approvalId) continue;
       const item = doc.createElement("div");
       item.className = "wb-item";
       const top = doc.createElement("div");
       top.className = "wb-item-row";
       const title = doc.createElement("span");
       title.className = "wb-item-title wb-mono";
-      title.textContent = apr.tool || apr.id;
+      title.textContent = apr.tool || approvalId;
       const badge = doc.createElement("span");
       badge.className = "wb-badge wb-badge-warn";
       badge.textContent = apr.risk_tier ? `Tier ${apr.risk_tier}` : "approval";
@@ -183,7 +184,7 @@
       actRow.className = "wb-item-row";
       const sub = doc.createElement("span");
       sub.className = "wb-item-sub wb-mono";
-      sub.textContent = apr.agent_name || apr.agent_id || apr.id;
+      sub.textContent = apr.agent_name || apr.agent_id || approvalId;
       const btns = doc.createElement("div");
       btns.className = "wb-rtc-btns";
 
@@ -191,13 +192,13 @@
       allowBtn.type = "button";
       allowBtn.className = "wb-btn-xs wb-btn-primary";
       allowBtn.textContent = tr("wbApproveBtn");
-      allowBtn.addEventListener("click", () => handlers.onDecideApproval(apr.id, "allow"));
+      allowBtn.addEventListener("click", () => handlers.onDecideApproval(approvalId, "allow"));
 
       const denyBtn = doc.createElement("button");
       denyBtn.type = "button";
       denyBtn.className = "wb-btn-xs wb-btn-danger";
       denyBtn.textContent = tr("wbDenyBtn");
-      denyBtn.addEventListener("click", () => handlers.onDecideApproval(apr.id, "deny"));
+      denyBtn.addEventListener("click", () => handlers.onDecideApproval(approvalId, "deny"));
 
       btns.append(allowBtn, denyBtn);
       actRow.append(sub, btns);
@@ -229,6 +230,17 @@
       nodes.push(item);
     }
 
+    return nodes;
+  }
+
+  function buildSnapshotFallbackNodes(doc, snapshot, tr, handlers, opts = {}) {
+    const nodes = [];
+    if (!snapshot || typeof snapshot !== "object") return nodes;
+
+    if (opts.includePriority !== false) {
+      nodes.push(...buildPriorityActionNodes(doc, snapshot, tr, handlers));
+    }
+
     const recentCalls = Array.isArray(snapshot.recent_calls) ? snapshot.recent_calls : [];
     for (const rec of recentCalls.slice(0, 15)) {
       if (!rec) continue;
@@ -257,6 +269,7 @@
     createPortBridge,
     buildResourcePairs,
     buildRecordRows,
+    buildPriorityActionNodes,
     buildSnapshotFallbackNodes,
   });
 

@@ -9,7 +9,11 @@
   --muted: var(--muted-light);
   --accent: var(--accent-light);
   --accent-on: var(--accent-on-light);
+  --accent-ink: var(--accent-ink-light);
   --accent-bg: var(--accent-bg-light);
+  --ok: var(--ok-light);
+  --ok-bg: var(--ok-bg-light);
+  --ok-border: var(--ok-border-light);
   --turbo: var(--turbo-light);
   --turbo-bg: var(--turbo-bg-light);
   --warn: var(--warn-light);
@@ -30,7 +34,11 @@
     --muted: var(--muted-dark);
     --accent: var(--accent-dark);
     --accent-on: var(--accent-on-dark);
+    --accent-ink: var(--accent-ink-dark);
     --accent-bg: var(--accent-bg-dark);
+    --ok: var(--ok-dark);
+    --ok-bg: var(--ok-bg-dark);
+    --ok-border: var(--ok-border-dark);
     --turbo: var(--turbo-dark);
     --turbo-bg: var(--turbo-bg-dark);
     --warn: var(--warn-dark);
@@ -50,7 +58,11 @@
     --muted: light-dark(var(--muted-light), var(--muted-dark));
     --accent: light-dark(var(--accent-light), var(--accent-dark));
     --accent-on: light-dark(var(--accent-on-light), var(--accent-on-dark));
+    --accent-ink: light-dark(var(--accent-ink-light), var(--accent-ink-dark));
     --accent-bg: light-dark(var(--accent-bg-light), var(--accent-bg-dark));
+    --ok: light-dark(var(--ok-light), var(--ok-dark));
+    --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
+    --ok-border: light-dark(var(--ok-border-light), var(--ok-border-dark));
     --turbo: light-dark(var(--turbo-light), var(--turbo-dark));
     --turbo-bg: light-dark(var(--turbo-bg-light), var(--turbo-bg-dark));
     --warn: light-dark(var(--warn-light), var(--warn-dark));
@@ -130,7 +142,7 @@ body {
   border-radius: var(--radius-full);
   border: 1px solid var(--accent);
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--text-xs);
   font-weight: 600;
   white-space: nowrap;
@@ -232,7 +244,15 @@ body {
 .wb-view-btn.active {
   border-color: var(--accent);
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.wb-section[hidden],
+.wb-reader-drawer[hidden],
+.wb-res-grid[hidden],
+.wb-degraded-banner[hidden],
+.wb-btn-xs[hidden] {
+  display: none;
 }
 
 /* Non-blocking top-right floating toast stack (pointer-events: none on container) */
@@ -362,9 +382,9 @@ body {
 }
 
 .wb-badge-ok {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent);
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok);
 }
 
 .wb-badge-warn {
@@ -648,7 +668,7 @@ body {
 }
 
 .wb-subtab.active {
-  color: var(--accent);
+  color: var(--accent-ink);
   border-bottom-color: var(--accent);
 }
 
@@ -709,7 +729,7 @@ body {
 }
 
 .wb-md-link {
-  color: var(--accent);
+  color: var(--accent-ink);
   text-decoration: underline;
 }
 
@@ -766,7 +786,9 @@ body {
 }
 
 button:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+a:focus-visible,
+.wb-item-clickable:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -774,5 +796,77 @@ textarea:focus-visible {
 @media (max-width: 1024px) {
   .wb-shell {
     grid-template-columns: 220px minmax(0, 1fr) 300px;
+  }
+}
+
+@media (max-width: 820px) {
+  body {
+    overflow: auto;
+  }
+
+  .wb-topbar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .wb-topbar-actions {
+    flex-wrap: wrap;
+  }
+
+  .wb-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb-pane-left,
+  .wb-pane-right {
+    border-right: none;
+    border-left: none;
+    border-bottom: 1px solid var(--border);
+    overflow: visible;
+  }
+}
+
+@media (pointer: coarse) {
+  .wb-btn,
+  .wb-btn-xs,
+  .wb-mode-chip,
+  .wb-subtab,
+  .wb-item-clickable {
+    min-height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .wb-item,
+  .wb-turn,
+  .wb-badge,
+  .wb-count-pill,
+  .wb-e2e-pill,
+  .wb-toast,
+  .wb-res-card {
+    border: 1px solid CanvasText;
+  }
+
+  .wb-subtab.active {
+    border-bottom-color: Highlight;
+  }
+
+  .wb-mode-chip.active,
+  .wb-mode-chip.active-turbo,
+  .wb-mode-chip.active-review,
+  .wb-view-btn.active,
+  .wb-item-active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

@@ -14,14 +14,15 @@
   const wbPortMod = globalThis.GraftWorkbenchPort;
 
   const { resolveLocale, t } = i18nMod;
-  const { STORAGE_KEYS, cloneDefaults, normalizeSettings } = toolsMod;
-  const { CONV_MODES, normalizeConversations } = modesMod;
+  const { STORAGE_KEYS, VALID_MODES, cloneDefaults, normalizeSettings } = toolsMod;
+  const { normalizeConversations } = modesMod;
   const { renderMarkdownToFragment, extractArtifactsFromTurns } = mdMod;
   const { CODE_REMOTE_VIEW_DISABLED, createRTCTaskClient } = rtcMod;
   const {
     createPortBridge,
     buildResourcePairs,
     buildRecordRows,
+    buildPriorityActionNodes,
     buildSnapshotFallbackNodes,
   } = wbPortMod;
 
@@ -81,6 +82,9 @@
     btnDraft: document.getElementById("wb-btn-draft"),
     btnSend: document.getElementById("wb-btn-send"),
     feedback: document.getElementById("wb-feedback"),
+    prioritySection: document.getElementById("wb-priority-section"),
+    priorityCount: document.getElementById("wb-priority-count"),
+    priorityList: document.getElementById("wb-priority-list"),
     artifactsCount: document.getElementById("wb-artifacts-count"),
     artifactsList: document.getElementById("wb-artifacts-list"),
     rtcBadge: document.getElementById("wb-rtc-badge"),
@@ -254,12 +258,12 @@
 
   function effectiveModeForSelected() {
     const tab = selectedTab();
-    if (tab && tab.isDraft && tab.draftMode && tab.draftMode !== "inherit") {
+    if (tab && tab.isDraft && tab.draftMode && VALID_MODES.includes(tab.draftMode)) {
       return tab.draftMode;
     }
     const cid = (tab && tab.cid) || state.selectedCid;
     const entry = cid && state.conversations[cid];
-    if (entry && CONV_MODES.includes(entry.mode)) {
+    if (entry && VALID_MODES.includes(entry.mode)) {
       return entry.mode;
     }
     return state.settings.defaultMode || "auto";
@@ -275,16 +279,18 @@
       auto: "modeAuto",
       turbo: "modeTurbo",
     };
-    for (const m of CONV_MODES) {
+    for (const m of VALID_MODES) {
       const btn = document.createElement("button");
       btn.type = "button";
+      const isActive = m === activeMode;
       let cls = "wb-mode-chip";
-      if (m === activeMode) {
+      if (isActive) {
         if (m === "turbo") cls += " active-turbo";
         else if (m === "review") cls += " active-review";
         else cls += " active";
       }
       btn.className = cls;
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
       btn.textContent = tr(modeKeys[m]);
       btn.addEventListener("click", async () => {
         const tab = selectedTab();
@@ -506,7 +512,25 @@
     els.artifactsList.replaceChildren(...items);
   }
 
+  const consoleActionHandlers = {
+    onDecideApproval: (approvalId, decision) => {
+      void sendRuntimeMessage({ type: "CONSOLE_DECIDE_APPROVAL", approvalId, decision });
+    },
+    onKillCall: (callId) => {
+      void sendRuntimeMessage({ type: "CONSOLE_KILL_CALL", callId });
+    },
+  };
+
+  function renderPriorityActions() {
+    if (!els.prioritySection || !els.priorityList || !els.priorityCount) return;
+    const nodes = buildPriorityActionNodes(document, state.consoleSnapshot, tr, consoleActionHandlers);
+    els.priorityCount.textContent = String(nodes.length);
+    els.prioritySection.hidden = nodes.length === 0;
+    els.priorityList.replaceChildren(...nodes);
+  }
+
   function renderInspector() {
+    renderPriorityActions();
     if (!els.rtcBadge || !els.rtcRecords) return;
     const st = state.rtcStatus;
     if (st === "connected") {
@@ -553,17 +577,18 @@
     }
 
     for (const btn of els.subtabBtns) {
-      btn.classList.toggle("active", btn.dataset.subtab === state.activeSubtab);
+      const isActive = btn.dataset.subtab === state.activeSubtab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.setAttribute("tabindex", isActive ? "0" : "-1");
+      if (isActive && btn.id) {
+        els.rtcRecords.setAttribute("aria-labelledby", btn.id);
+      }
     }
 
     if (st !== "connected") {
-      const snapNodes = buildSnapshotFallbackNodes(document, state.consoleSnapshot, tr, {
-        onDecideApproval: (approvalId, decision) => {
-          void sendRuntimeMessage({ type: "CONSOLE_DECIDE_APPROVAL", approvalId, decision });
-        },
-        onKillCall: (callId) => {
-          void sendRuntimeMessage({ type: "CONSOLE_KILL_CALL", callId });
-        },
+      const snapNodes = buildSnapshotFallbackNodes(document, state.consoleSnapshot, tr, consoleActionHandlers, {
+        includePriority: false,
       });
       if (snapNodes.length > 0) {
         els.rtcRecords.replaceChildren(...snapNodes);
@@ -744,12 +769,29 @@
       }
     });
 
-    for (const btn of els.subtabBtns) {
+    for (let idx = 0; idx < els.subtabBtns.length; idx += 1) {
+      const btn = els.subtabBtns[idx];
       btn.addEventListener("click", () => {
         const sub = btn.dataset.subtab;
         if (SUBTABS.includes(sub)) {
           state.activeSubtab = sub;
           renderInspector();
+        }
+      });
+      btn.addEventListener("keydown", (event) => {
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % els.subtabBtns.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + els.subtabBtns.length) % els.subtabBtns.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = els.subtabBtns.length - 1;
+        if (nextIdx < 0) return;
+        event.preventDefault();
+        const target = els.subtabBtns[nextIdx];
+        const sub = target && target.dataset && target.dataset.subtab;
+        if (SUBTABS.includes(sub)) {
+          state.activeSubtab = sub;
+          renderInspector();
+          if (typeof target.focus === "function") target.focus();
         }
       });
     }
