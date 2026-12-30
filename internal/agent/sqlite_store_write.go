@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -491,26 +492,179 @@ INSERT OR IGNORE INTO pull_requests (
 	return int(aff), nil
 }
 
+func (s *ActivityStore) pruneBatchLimit() int {
+	if s.pruneBatchSize > 0 {
+		return s.pruneBatchSize
+	}
+	return defaultAuditPruneBatchSize
+}
+
+func (s *ActivityStore) deleteSQLiteBatches(ctx context.Context, maxBatches, batchSize int, query string, args ...any) (int64, bool) {
+	if maxBatches <= 0 {
+		maxBatches = defaultAuditPruneMaxBatch
+	}
+	var totalDeleted int64
+	hasMore := false
+	for batch := 0; batch < maxBatches; batch++ {
+		if s.closed {
+			break
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			slog.Warn("agent: failed to begin sqlite prune batch tx", "error", err)
+			break
+		}
+		tag, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			_ = tx.Rollback()
+			slog.Warn("agent: failed sqlite prune batch", "error", err)
+			break
+		}
+		n, _ := tag.RowsAffected()
+		if err := tx.Commit(); err != nil {
+			slog.Warn("agent: failed to commit sqlite prune batch", "error", err)
+			break
+		}
+		totalDeleted += n
+		if n < int64(batchSize) {
+			break
+		}
+		if batch == maxBatches-1 {
+			hasMore = true
+		}
+	}
+	return totalDeleted, hasMore
+}
+
+func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, deleteBatchQuery string, maxRows, batchSize, maxBatches int) (int64, bool) {
+	if maxRows <= 0 {
+		return 0, false
+	}
+	if maxBatches <= 0 {
+		maxBatches = defaultAuditPruneMaxBatch
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, countQuery).Scan(&count); err != nil {
+		slog.Warn("agent: failed to count sqlite table for capacity prune", "table", table, "error", err)
+		return 0, false
+	}
+	excess := count - maxRows
+	if excess <= 0 {
+		return 0, false
+	}
+	var totalDeleted int64
+	for batch := 0; batch < maxBatches && excess > 0; batch++ {
+		if s.closed {
+			break
+		}
+		limit := batchSize
+		if excess < limit {
+			limit = excess
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			slog.Warn("agent: failed to begin capacity prune tx", "table", table, "error", err)
+			break
+		}
+		tag, err := tx.ExecContext(ctx, deleteBatchQuery, limit)
+		if err != nil {
+			_ = tx.Rollback()
+			slog.Warn("agent: failed capacity prune batch", "table", table, "error", err)
+			break
+		}
+		n, _ := tag.RowsAffected()
+		if err := tx.Commit(); err != nil {
+			slog.Warn("agent: failed to commit capacity prune tx", "table", table, "error", err)
+			break
+		}
+		totalDeleted += n
+		if n == 0 {
+			break
+		}
+		excess -= int(n)
+	}
+	return totalDeleted, excess > 0
+}
+
 func (s *ActivityStore) pruneExpiredSQLite() {
-	if s == nil || s.db == nil || s.cfg.RetentionDays <= 0 {
-		return
+	_ = s.pruneExpiredSQLiteWithBudget(defaultAuditPruneMaxBatch)
+}
+
+func (s *ActivityStore) pruneExpiredSQLiteWithBudget(maxBatches int) bool {
+	if s == nil || s.db == nil {
+		return false
 	}
-	cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
-	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout)
+	if maxBatches <= 0 {
+		maxBatches = defaultAuditPruneMaxBatch
+	}
+	batchSize := s.pruneBatchLimit()
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout*2)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		slog.Warn("agent: failed to begin sqlite prune tx", "error", err)
-		return
+
+	var totalDeleted int64
+	hasMore := false
+	if s.cfg.RetentionDays > 0 {
+		cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
+		// Incremental age-based pruning in bounded batches (cascades to command_runs & file_accesses).
+		n, more := s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+DELETE FROM operations WHERE id IN (
+    SELECT id FROM operations WHERE created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?
+)`, cutoff, batchSize)
+		totalDeleted += n
+		hasMore = hasMore || more
+		n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+DELETE FROM command_runs WHERE id IN (
+    SELECT id FROM command_runs WHERE finished_at < ? ORDER BY finished_at ASC, id ASC LIMIT ?
+)`, cutoff, batchSize)
+		totalDeleted += n
+		hasMore = hasMore || more
+		n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+DELETE FROM file_accesses WHERE id IN (
+    SELECT id FROM file_accesses WHERE created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?
+)`, cutoff, batchSize)
+		totalDeleted += n
+		hasMore = hasMore || more
 	}
-	defer func() { _ = tx.Rollback() }()
-	tag, err := tx.ExecContext(ctx, "DELETE FROM operations WHERE created_at < ?", cutoff)
-	if err != nil {
-		slog.Warn("agent: failed to prune expired operations", "error", err)
-		return
+
+	// Capacity-based incremental pruning for command_runs, file_accesses, and operations.
+	n, more := s.pruneTableToCap(ctx, "command_runs",
+		"SELECT COUNT(*) FROM command_runs",
+		"DELETE FROM command_runs WHERE id IN (SELECT id FROM command_runs ORDER BY finished_at ASC, id ASC LIMIT ?)",
+		s.maxCommandRuns, batchSize, maxBatches)
+	totalDeleted += n
+	hasMore = hasMore || more
+	n, more = s.pruneTableToCap(ctx, "file_accesses",
+		"SELECT COUNT(*) FROM file_accesses",
+		"DELETE FROM file_accesses WHERE id IN (SELECT id FROM file_accesses ORDER BY created_at ASC, id ASC LIMIT ?)",
+		s.maxFileAccesses, batchSize, maxBatches)
+	totalDeleted += n
+	hasMore = hasMore || more
+	n, more = s.pruneTableToCap(ctx, "operations",
+		"SELECT COUNT(*) FROM operations",
+		"DELETE FROM operations WHERE id IN (SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?)",
+		s.maxOperations, batchSize, maxBatches)
+	totalDeleted += n
+	hasMore = hasMore || more
+
+	// Soft file-size ceiling: trim oldest operations incrementally if agent.db exceeds maxDBBytes.
+	if s.maxDBBytes > 0 && s.dbPath != "" {
+		if fi, err := os.Stat(s.dbPath); err == nil && fi.Size() > s.maxDBBytes {
+			n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+DELETE FROM operations WHERE id IN (
+    SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?
+)`, batchSize)
+			totalDeleted += n
+			hasMore = hasMore || more
+		}
 	}
-	deleted, _ := tag.RowsAffected()
-	if deleted > 0 {
+
+	if totalDeleted > 0 {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			slog.Warn("agent: failed to begin sqlite post-prune tx", "error", err)
+			return hasMore
+		}
+		defer func() { _ = tx.Rollback() }()
 		if _, err := tx.ExecContext(ctx, `
 UPDATE sessions SET
     op_count = (SELECT COUNT(*) FROM operations o WHERE o.session_id = sessions.session_id),
@@ -518,19 +672,32 @@ UPDATE sessions SET
     file_count = (SELECT COUNT(*) FROM file_accesses f WHERE f.session_id = sessions.session_id),
     pr_count = (SELECT COUNT(*) FROM pull_requests p WHERE p.session_id = sessions.session_id)`); err != nil {
 			slog.Warn("agent: failed to recompute session counters after prune", "error", err)
-			return
+			return hasMore
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `
+		if s.cfg.RetentionDays > 0 {
+			cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
+			if _, err := tx.ExecContext(ctx, `
 DELETE FROM sessions
 WHERE last_active_at < ?
   AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id = sessions.session_id)`, cutoff); err != nil {
-		slog.Warn("agent: failed to prune expired sessions", "error", err)
-		return
+				slog.Warn("agent: failed to prune expired sessions", "error", err)
+				return hasMore
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			slog.Warn("agent: failed to commit sqlite post-prune tx", "error", err)
+			return hasMore
+		}
+		var busy, logPages, checkpointed int
+		_ = s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed)
+	} else if s.cfg.RetentionDays > 0 {
+		cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
+		_, _ = s.db.ExecContext(ctx, `
+DELETE FROM sessions
+WHERE last_active_at < ?
+  AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id = sessions.session_id)`, cutoff)
 	}
-	if err := tx.Commit(); err != nil {
-		slog.Warn("agent: failed to commit sqlite prune tx", "error", err)
-	}
+	return hasMore
 }
 
 // backfillLegacyOperations imports existing operations.jsonl (+ rotated backups) once in a single tx.
