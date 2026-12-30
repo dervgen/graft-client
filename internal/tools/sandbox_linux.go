@@ -23,6 +23,19 @@ func runSandboxedCommand(ctx context.Context, cfg ExecutorConfig, wsRoot, primar
 	return runSandboxedCommandWithWorkdir(ctx, cfg, wsRoot, primaryMount, roDeps, nil, argv, outBuf)
 }
 
+func isNodeOrMetaSandboxCmd(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(argv[0])))
+	switch base {
+	case "pnpm", "npm", "npx", "yarn", "bun", "node", "corepack", "just", "make", "task", "turbo":
+		return true
+	default:
+		return false
+	}
+}
+
 var (
 	bwrapUsableOnce sync.Once
 	bwrapUsablePath string

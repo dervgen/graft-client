@@ -41,6 +41,7 @@ type ResourceConfig struct {
 	WorkspaceTTLHours     int   `json:"workspace_ttl_hours,omitempty"`
 	WorkspaceIdleTTLHours int   `json:"workspace_idle_ttl_hours,omitempty"`
 	AutoGCIntervalMinutes int   `json:"auto_gc_interval_minutes,omitempty"`
+	LRUActiveGraceMinutes int   `json:"lru_active_grace_minutes,omitempty"`
 }
 
 // Default and bounded workspace capacity and auto-GC settings.
@@ -60,6 +61,9 @@ const (
 	DefaultAutoGCIntervalMinutes = 10
 	MinAutoGCIntervalMinutes     = 1
 	MaxAutoGCIntervalMinutes     = 1440
+	DefaultLRUActiveGraceMinutes = 30
+	MinLRUActiveGraceMinutes     = 1
+	MaxLRUActiveGraceMinutes     = 1440
 	DefaultTmpfsMB               = 10240
 	MinLegacyTmpfsMB             = 2048
 )
@@ -103,6 +107,15 @@ func (r ResourceConfig) EffectiveAutoGCInterval() time.Duration {
 		return time.Duration(r.AutoGCIntervalMinutes) * time.Minute
 	}
 	return time.Duration(DefaultAutoGCIntervalMinutes) * time.Minute
+}
+
+// EffectiveLRUActiveGrace returns the active grace window protecting recently used
+// session workspaces and workdirs from soft-watermark/quota LRU eviction (default 30m).
+func (r ResourceConfig) EffectiveLRUActiveGrace() time.Duration {
+	if r.LRUActiveGraceMinutes > 0 {
+		return time.Duration(r.LRUActiveGraceMinutes) * time.Minute
+	}
+	return time.Duration(DefaultLRUActiveGraceMinutes) * time.Minute
 }
 
 // EffectiveAutoCleanupMergedPR reports whether merged PRs/branches trigger automatic cleanup
@@ -249,6 +262,7 @@ func DefaultConfig() Config {
 			WorkspaceTTLHours:     DefaultWorkspaceTTLHours,
 			WorkspaceIdleTTLHours: DefaultWorkspaceIdleTTLHours,
 			AutoGCIntervalMinutes: DefaultAutoGCIntervalMinutes,
+			LRUActiveGraceMinutes: DefaultLRUActiveGraceMinutes,
 			AutoCleanupMergedPR:   &autoCleanupMerged,
 		},
 		Logging: LoggingConfig{
@@ -394,6 +408,9 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.Resources.AutoGCIntervalMinutes == 0 {
 		cfg.Resources.AutoGCIntervalMinutes = DefaultAutoGCIntervalMinutes
 	}
+	if cfg.Resources.LRUActiveGraceMinutes == 0 {
+		cfg.Resources.LRUActiveGraceMinutes = DefaultLRUActiveGraceMinutes
+	}
 	if cfg.Resources.AutoCleanupMergedPR == nil {
 		defaultAuto := true
 		cfg.Resources.AutoCleanupMergedPR = &defaultAuto
@@ -485,6 +502,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.Resources.AutoGCIntervalMinutes != 0 && (cfg.Resources.AutoGCIntervalMinutes < MinAutoGCIntervalMinutes || cfg.Resources.AutoGCIntervalMinutes > MaxAutoGCIntervalMinutes) {
 		return fmt.Errorf("agent: resources.auto_gc_interval_minutes must be between %d and %d (got %d)", MinAutoGCIntervalMinutes, MaxAutoGCIntervalMinutes, cfg.Resources.AutoGCIntervalMinutes)
+	}
+	if cfg.Resources.LRUActiveGraceMinutes != 0 && (cfg.Resources.LRUActiveGraceMinutes < MinLRUActiveGraceMinutes || cfg.Resources.LRUActiveGraceMinutes > MaxLRUActiveGraceMinutes) {
+		return fmt.Errorf("agent: resources.lru_active_grace_minutes must be between %d and %d (got %d)", MinLRUActiveGraceMinutes, MaxLRUActiveGraceMinutes, cfg.Resources.LRUActiveGraceMinutes)
 	}
 	if cfg.Logging.RetentionDays != 0 && (cfg.Logging.RetentionDays < protocol.MinLogRetentionDays || cfg.Logging.RetentionDays > MaxLogRetentionDays) {
 		return fmt.Errorf("agent: logging.retention_days must be between %d and %d (got %d)", protocol.MinLogRetentionDays, MaxLogRetentionDays, cfg.Logging.RetentionDays)

@@ -153,6 +153,29 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 
 	b.cloneMu.Lock()
 	defer b.cloneMu.Unlock()
+
+	repoURL := fmt.Sprintf("%s/%s/%s", normalizeHostURL(acc.Summary.Host), owner, repo)
+	if kind == workspace.KindBaseline && !isSHA {
+		if existing, ok := findReusableBaseline(b.registry, fullName, repoURL, ref); ok {
+			now := b.now()
+			if !existing.Mode.Allows(mode) {
+				existing.Mode = mode
+			}
+			existing.Immutable = existing.Immutable || req.Immutable || kind == workspace.KindBaseline
+			existing.LastUsedAt = now
+			if exp := now.Add(ttl); exp.After(existing.ExpiresAt) {
+				existing.ExpiresAt = exp
+			}
+			if existing.Purpose == "" && strings.TrimSpace(req.Purpose) != "" {
+				existing.Purpose = workspace.SanitizePurpose(req.Purpose)
+			}
+			if err := b.registry.Register(existing); err != nil {
+				return workspace.Workspace{}, err
+			}
+			return existing, nil
+		}
+	}
+
 	if maxWS > 0 && b.registry.CountActive() >= maxWS {
 		return workspace.Workspace{}, fmt.Errorf("%w: active workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrGitHubQuota, maxWS)
 	}
@@ -254,7 +277,7 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		Repo:       fullName,
 		Branch:     branch,
 		BaseSHA:    baseSHA,
-		RepoURL:    fmt.Sprintf("%s/%s/%s", normalizeHostURL(acc.Summary.Host), owner, repo),
+		RepoURL:    repoURL,
 		BoundKeyID: acc.Summary.ID,
 		Root:       dstRoot,
 		Mode:       mode,
@@ -271,6 +294,60 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	}
 	cleanupDir = false
 	return ws, nil
+}
+
+// findReusableBaseline searches reg for an existing baseline matching (repo/repoURL, branch)
+// whose directory still exists on disk. When multiple baselines match (e.g. legacy read + exec
+// duplicates), the highest-privilege mode is preferred so callers converge onto a single baseline.
+func findReusableBaseline(reg *workspace.Registry, repo, repoURL, ref string) (workspace.Workspace, bool) {
+	if reg == nil {
+		return workspace.Workspace{}, false
+	}
+	wantRepoKey := normalizeSandboxRepoKey(repo)
+	wantURLKey := normalizeRepoURLKey(repoURL)
+	wantBranch := strings.TrimSpace(ref)
+
+	modeRank := func(m workspace.PermissionMode) int {
+		switch m {
+		case workspace.ModeExec:
+			return 3
+		case workspace.ModeWrite:
+			return 2
+		case workspace.ModeRead:
+			return 1
+		default:
+			return 0
+		}
+	}
+
+	var best workspace.Workspace
+	found := false
+	for _, ws := range reg.ListAll() {
+		if ws.Kind.Normalized() != workspace.KindBaseline || ws.Root == "" {
+			continue
+		}
+		if wantURLKey != "" && ws.RepoURL != "" {
+			if normalizeRepoURLKey(ws.RepoURL) != wantURLKey {
+				continue
+			}
+		} else if wantRepoKey != "" && normalizeSandboxRepoKey(ws.Repo) != wantRepoKey && normalizeSandboxRepoKey(ws.RepoURL) != wantRepoKey {
+			continue
+		}
+		if wantBranch != "" {
+			if ws.Branch != wantBranch {
+				continue
+			}
+		}
+		if info, err := os.Stat(ws.Root); err != nil || !info.IsDir() {
+			continue
+		}
+		if !found || modeRank(ws.Mode) > modeRank(best.Mode) ||
+			(modeRank(ws.Mode) == modeRank(best.Mode) && ws.ID < best.ID) {
+			best = ws
+			found = true
+		}
+	}
+	return best, found
 }
 
 func (b *localGitHubBridge) resolveWorkspaceAndAccount(wsID, repoURL, keyID string) (workspace.Workspace, gitAccountRecord, string, string, string, error) {

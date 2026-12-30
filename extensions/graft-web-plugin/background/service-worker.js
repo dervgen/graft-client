@@ -734,7 +734,7 @@ function getConsoleClient() {
     chrome.runtime && typeof chrome.runtime.getManifest === "function"
       ? chrome.runtime.getManifest()
       : null;
-  const clientVersion = manifest && manifest.version ? manifest.version : "0.2.0";
+  const clientVersion = manifest && manifest.version ? manifest.version : "0.3.0";
   return consoleClientMod.createConsoleClient(undefined, { clientVersion });
 }
 
@@ -800,6 +800,8 @@ function sanitizeConsoleSnapshot(raw) {
         workspace_id: typeof c.workspace_id === "string" ? c.workspace_id.slice(0, 64) : "",
         tool: typeof c.tool === "string" ? c.tool.slice(0, 80) : "",
         risk_tier: typeof c.risk_tier === "string" ? c.risk_tier.slice(0, 16) : "",
+        started_at_ms:
+          typeof c.started_at_ms === "number" && Number.isFinite(c.started_at_ms) ? c.started_at_ms : 0,
         started_at: typeof c.started_at === "string" ? c.started_at.slice(0, 40) : "",
       }))
     : [];
@@ -811,6 +813,9 @@ function sanitizeConsoleSnapshot(raw) {
         tool: typeof p.tool === "string" ? p.tool.slice(0, 80) : "",
         risk_tier: typeof p.risk_tier === "string" ? p.risk_tier.slice(0, 16) : "",
         reason: typeof p.reason === "string" ? p.reason.slice(0, 160) : "",
+        summary: typeof p.summary === "string" ? p.summary.slice(0, 240) : "",
+        expires_at_ms:
+          typeof p.expires_at_ms === "number" && Number.isFinite(p.expires_at_ms) ? p.expires_at_ms : 0,
         expires_at: typeof p.expires_at === "string" ? p.expires_at.slice(0, 40) : "",
       }))
     : [];
@@ -821,6 +826,8 @@ function sanitizeConsoleSnapshot(raw) {
         agent_name: typeof r.agent_name === "string" ? r.agent_name.slice(0, 64) : "",
         tool: typeof r.tool === "string" ? r.tool.slice(0, 80) : "",
         status: typeof r.status === "string" ? r.status.slice(0, 24) : "",
+        started_at_ms:
+          typeof r.started_at_ms === "number" && Number.isFinite(r.started_at_ms) ? r.started_at_ms : 0,
         duration_ms: typeof r.duration_ms === "number" && Number.isFinite(r.duration_ms) ? r.duration_ms : 0,
       }))
     : [];

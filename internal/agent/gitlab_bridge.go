@@ -537,6 +537,35 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 
 	b.cloneMu.Lock()
 	defer b.cloneMu.Unlock()
+
+	kind := workspace.KindSession
+	if strings.EqualFold(strings.TrimSpace(req.Kind), string(workspace.KindBaseline)) {
+		kind = workspace.KindBaseline
+	}
+	normHost := normalizeHostURL(acc.Summary.Host)
+	repoURL := normHost + "/" + nsPath
+	ref := strings.TrimSpace(req.Ref)
+	if kind == workspace.KindBaseline && (ref == "" || !githubSHAPattern.MatchString(ref)) {
+		if existing, ok := findReusableBaseline(b.registry, repoURL, repoURL, ref); ok {
+			now := b.now()
+			if !existing.Mode.Allows(mode) {
+				existing.Mode = mode
+			}
+			existing.Immutable = existing.Immutable || req.Immutable || kind == workspace.KindBaseline
+			existing.LastUsedAt = now
+			if exp := now.Add(ttl); exp.After(existing.ExpiresAt) {
+				existing.ExpiresAt = exp
+			}
+			if existing.Purpose == "" && strings.TrimSpace(req.Purpose) != "" {
+				existing.Purpose = workspace.SanitizePurpose(req.Purpose)
+			}
+			if err := b.registry.Register(existing); err != nil {
+				return workspace.Workspace{}, err
+			}
+			return existing, nil
+		}
+	}
+
 	if maxWS > 0 && b.registry.CountActive() >= maxWS {
 		return workspace.Workspace{}, fmt.Errorf("%w: active workspace limit (%d) reached; run sandbox_manage(action='cleanup') or increase max_workspaces", tools.ErrGitHubQuota, maxWS)
 	}
@@ -560,13 +589,12 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 		}
 	}()
 
-	normHost := normalizeHostURL(acc.Summary.Host)
 	cloneURL := normHost + "/" + nsPath + ".git"
 	args := []string{"clone", "--depth", "1"}
 	if refMirror, ok := ResolveSharedBareMirrorForPath(b.sharedMirrorRootsSnapshot(), nsPath); ok {
 		args = append(args, "--reference-if-able", refMirror)
 	}
-	if ref := strings.TrimSpace(req.Ref); ref != "" {
+	if ref != "" {
 		if !workspace.IsSafeGitRef(ref) {
 			return workspace.Workspace{}, fmt.Errorf("%w: invalid ref %q", tools.ErrGitHubInvalid, ref)
 		}
@@ -592,12 +620,7 @@ func (b *localGitLabBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	}
 	shaRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "HEAD")
 	brRes, _ := gitx.Run(ctx, gitx.Options{Dir: dst, StdoutLimit: 4096, StderrLimit: 4096}, "rev-parse", "--abbrev-ref", "HEAD")
-	kind := workspace.KindSession
-	if strings.EqualFold(strings.TrimSpace(req.Kind), string(workspace.KindBaseline)) {
-		kind = workspace.KindBaseline
-	}
 	now := b.now()
-	repoURL := normHost + "/" + nsPath
 	ws := workspace.Workspace{
 		ID:         wsID,
 		Repo:       repoURL,

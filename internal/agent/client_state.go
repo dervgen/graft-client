@@ -44,6 +44,18 @@ func (r *Runner) HealthWarnings() []string {
 	return ht.Codes()
 }
 
+// HealthTracker returns the Runner's HealthTracker, initializing it lazily if needed.
+func (r *Runner) HealthTracker() *HealthTracker {
+	r.mu.Lock()
+	ht := r.healthTracker
+	if ht == nil {
+		ht = NewHealthTracker(nil)
+		r.healthTracker = ht
+	}
+	r.mu.Unlock()
+	return ht
+}
+
 // Dependencies returns the Runner's DependencyTracker (lazily initialized on NewRunner).
 func (r *Runner) Dependencies() *DependencyTracker {
 	r.mu.Lock()

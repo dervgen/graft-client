@@ -383,19 +383,6 @@ func ensurePnpmStoreExecModesNormalizedOnce(storeDir string) {
 	}
 }
 
-func isNodeOrMetaSandboxCmd(argv []string) bool {
-	if len(argv) == 0 {
-		return false
-	}
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(argv[0])))
-	switch base {
-	case "pnpm", "npm", "npx", "yarn", "bun", "node", "corepack", "just", "make", "task", "turbo":
-		return true
-	default:
-		return false
-	}
-}
-
 // execControlledPnpmSync handles manage_deps(ecosystem="pnpm", action="sync_locked", offline=false)
 // on the host using an allowlisted HTTPS registry, stripped credentials, and `--ignore-scripts`.
 // Regular build/test/check tools stay 100% offline inside linux_bwrap, reading the warmed pnpm

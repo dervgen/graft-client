@@ -12,19 +12,14 @@
   const mdMod = globalThis.GraftSafeMarkdown;
   const rtcMod = globalThis.GraftRTCTaskClient;
   const wbPortMod = globalThis.GraftWorkbenchPort;
+  const wbRenderMod = globalThis.GraftWorkbenchRender;
 
   const { resolveLocale, t } = i18nMod;
   const { STORAGE_KEYS, VALID_MODES, cloneDefaults, normalizeSettings } = toolsMod;
   const { normalizeConversations } = modesMod;
   const { renderMarkdownToFragment, extractArtifactsFromTurns } = mdMod;
   const { CODE_REMOTE_VIEW_DISABLED, createRTCTaskClient } = rtcMod;
-  const {
-    createPortBridge,
-    buildResourcePairs,
-    buildRecordRows,
-    buildPriorityActionNodes,
-    buildSnapshotFallbackNodes,
-  } = wbPortMod;
+  const { createPortBridge } = wbPortMod;
 
   const SUBTABS = ["sessions", "operations", "commands", "files", "prs", "logs"];
   const TOAST_AUTO_DISMISS_MS = 8000;
@@ -56,45 +51,7 @@
     activeSubtab: "sessions",
   };
 
-  const els = {
-    modeBar: document.getElementById("wb-mode-bar"),
-    btnSync: document.getElementById("wb-btn-sync"),
-    btnFocusTab: document.getElementById("wb-btn-focus-tab"),
-    btnLang: document.getElementById("wb-btn-lang"),
-    toastRegion: document.getElementById("wb-toast-region"),
-    convsCount: document.getElementById("wb-convs-count"),
-    convList: document.getElementById("wb-conv-list"),
-    agentsCount: document.getElementById("wb-agents-count"),
-    agentList: document.getElementById("wb-agent-list"),
-    degradedBanner: document.getElementById("wb-dom-degraded-banner"),
-    chatStream: document.getElementById("wb-chat-stream"),
-    readerDrawer: document.getElementById("wb-reader-drawer"),
-    readerTitle: document.getElementById("wb-reader-title"),
-    readerLang: document.getElementById("wb-reader-lang"),
-    readerModeRendered: document.getElementById("wb-reader-mode-rendered"),
-    readerModeSource: document.getElementById("wb-reader-mode-source"),
-    readerModeSplit: document.getElementById("wb-reader-mode-split"),
-    readerClose: document.getElementById("wb-reader-close"),
-    readerRendered: document.getElementById("wb-reader-rendered"),
-    readerSource: document.getElementById("wb-reader-source"),
-    promptForm: document.getElementById("wb-prompt-form"),
-    promptInput: document.getElementById("wb-prompt-input"),
-    btnDraft: document.getElementById("wb-btn-draft"),
-    btnSend: document.getElementById("wb-btn-send"),
-    feedback: document.getElementById("wb-feedback"),
-    prioritySection: document.getElementById("wb-priority-section"),
-    priorityCount: document.getElementById("wb-priority-count"),
-    priorityList: document.getElementById("wb-priority-list"),
-    artifactsCount: document.getElementById("wb-artifacts-count"),
-    artifactsList: document.getElementById("wb-artifacts-list"),
-    rtcBadge: document.getElementById("wb-rtc-badge"),
-    rtcAgentLabel: document.getElementById("wb-rtc-agent-label"),
-    btnRtcRetry: document.getElementById("wb-btn-rtc-retry"),
-    btnRtcDisconnect: document.getElementById("wb-btn-rtc-disconnect"),
-    rtcResources: document.getElementById("wb-rtc-resources"),
-    subtabBtns: Array.from(document.querySelectorAll(".wb-subtab")),
-    rtcRecords: document.getElementById("wb-rtc-records"),
-  };
+  const els = wbRenderMod.queryWorkbenchElements(document);
 
   let rtcClient = null;
 
@@ -120,45 +77,14 @@
     }
   }
 
-  function showFloatingToast({ tone = "warn", title, body }) {
-    if (!els.toastRegion) return;
-    const toast = document.createElement("div");
-    toast.className = tone === "danger" ? "wb-toast wb-toast-danger" : "wb-toast wb-toast-warn";
-
-    const copy = document.createElement("div");
-    copy.className = "wb-toast-copy";
-    const titleEl = document.createElement("div");
-    titleEl.className = "wb-toast-title";
-    titleEl.textContent = title || "";
-    const bodyEl = document.createElement("div");
-    bodyEl.className = "wb-toast-body";
-    bodyEl.textContent = body || "";
-    copy.append(titleEl, bodyEl);
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "wb-btn-xs";
-    closeBtn.setAttribute("aria-label", tr("wbToastDismissLabel"));
-    closeBtn.textContent = "×";
-
-    let timer = null;
-    const removeToast = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (toast.parentElement) {
-        toast.parentElement.removeChild(toast);
-      }
-    };
-    closeBtn.addEventListener("click", removeToast);
-    timer = setTimeout(removeToast, TOAST_AUTO_DISMISS_MS);
-
-    toast.append(copy, closeBtn);
-    els.toastRegion.append(toast);
-    while (els.toastRegion.children.length > 4) {
-      els.toastRegion.removeChild(els.toastRegion.children[0]);
-    }
+  function notifyToast({ tone = "warn", title, body }) {
+    wbRenderMod.showFloatingToast(document, els.toastRegion, {
+      tone,
+      title,
+      body,
+      tr,
+      autoDismissMs: TOAST_AUTO_DISMISS_MS,
+    });
   }
 
   function agentLabelById(agentId) {
@@ -186,19 +112,19 @@
       onNotice: (notice) => {
         const label = agentLabelById(notice.agentId);
         if (notice.kind === CODE_REMOTE_VIEW_DISABLED) {
-          showFloatingToast({
+          notifyToast({
             tone: "warn",
             title: tr("wbToastRemoteDisabledTitle"),
             body: tr("wbToastRemoteDisabledBody", { agent: label }),
           });
         } else if (notice.kind === "rejected_by_user") {
-          showFloatingToast({
+          notifyToast({
             tone: "warn",
             title: tr("wbToastRejectedTitle"),
             body: tr("wbToastRejectedBody", { agent: label, reason: notice.reason || "rejected_by_user" }),
           });
         } else {
-          showFloatingToast({
+          notifyToast({
             tone: "danger",
             title: tr("wbToastRtcErrorTitle"),
             body: `${label}: ${notice.reason || notice.code || "error"}`,
@@ -209,25 +135,7 @@
   }
 
   function recomputeArtifacts() {
-    const turns = (state.chatSnapshot && Array.isArray(state.chatSnapshot.turns) && state.chatSnapshot.turns) || [];
-    const fromTurns = extractArtifactsFromTurns(turns);
-    const seenPaths = new Set(fromTurns.filter((a) => a.path).map((a) => a.path));
-    const fromRTCFiles = [];
-    for (const f of state.rtcData.files || []) {
-      if (!f || typeof f.path !== "string" || seenPaths.has(f.path)) continue;
-      seenPaths.add(f.path);
-      const isMd = f.path.toLowerCase().endsWith(".md");
-      fromRTCFiles.push({
-        id: `rtc_file_${f.id || f.path}`,
-        kind: isMd ? "markdown_path" : "file_path",
-        title: f.path,
-        path: f.path,
-        language: isMd ? "markdown" : f.path.split(".").pop() || "text",
-        content: `# ${f.path}\n\n- Access: \`${f.access_kind || "read"}\`\n- Workspace: \`${f.workspace_id || "-"}\`\n- Repo: \`${f.repo || "-"}\`\n- Recorded: \`${f.created_at || "-"}\``,
-        isMarkdown: true,
-      });
-    }
-    state.artifacts = [...fromTurns, ...fromRTCFiles].slice(0, 80);
+    state.artifacts = wbRenderMod.mergeArtifacts(state.chatSnapshot, state.rtcData.files, extractArtifactsFromTurns);
   }
 
   function openReader(artifact) {
@@ -237,19 +145,7 @@
   }
 
   function applyStaticI18n() {
-    const loc = locale();
-    document.documentElement.lang = loc;
-    for (const el of document.querySelectorAll("[data-i18n]")) {
-      const key = el.getAttribute("data-i18n");
-      if (key) el.textContent = tr(key);
-    }
-    if (els.btnLang) {
-      els.btnLang.textContent = tr("langToggleShort");
-      els.btnLang.title = tr("langToggleTitle");
-    }
-    if (els.promptInput) {
-      els.promptInput.placeholder = tr("wbPromptPlaceholder");
-    }
+    wbRenderMod.applyStaticI18n(document, els, locale(), tr);
   }
 
   function selectedTab() {
@@ -270,366 +166,142 @@
   }
 
   function renderModeBar() {
-    if (!els.modeBar) return;
-    const activeMode = effectiveModeForSelected();
-    const nodes = [];
-    const modeKeys = {
-      review: "modeReview",
-      ask: "modeAsk",
-      auto: "modeAuto",
-      turbo: "modeTurbo",
-    };
-    for (const m of VALID_MODES) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const isActive = m === activeMode;
-      let cls = "wb-mode-chip";
-      if (isActive) {
-        if (m === "turbo") cls += " active-turbo";
-        else if (m === "review") cls += " active-review";
-        else cls += " active";
-      }
-      btn.className = cls;
-      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
-      btn.textContent = tr(modeKeys[m]);
-      btn.addEventListener("click", async () => {
-        const tab = selectedTab();
-        if (tab && tab.isDraft) {
-          await sendRuntimeMessage({ type: "SET_DRAFT_MODE", tabId: tab.tabId, mode: m });
+    const tab = selectedTab();
+    const hasTarget = Boolean((tab && tab.isDraft) || (tab && tab.cid) || state.selectedCid);
+    wbRenderMod.renderModeBar(document, els.modeBar, {
+      validModes: VALID_MODES,
+      activeMode: effectiveModeForSelected(),
+      hasTarget,
+      tr,
+      onSelectMode: async (m) => {
+        const curTab = selectedTab();
+        if (curTab && curTab.isDraft) {
+          const res = await sendRuntimeMessage({ type: "SET_DRAFT_MODE", tabId: curTab.tabId, mode: m });
+          if (res && res.ok === false) {
+            setFeedback(res.error || "mode_update_failed");
+          }
           await refreshGeminiTabs();
           return;
         }
-        const cid = (tab && tab.cid) || state.selectedCid;
+        const cid = (curTab && curTab.cid) || state.selectedCid;
         if (!cid) return;
-        await sendRuntimeMessage({
+        const res = await sendRuntimeMessage({
           type: "SET_CONVERSATION_MODE",
           cid,
-          url: (tab && tab.url) || `https://gemini.google.com/app/${cid}`,
+          url: (curTab && curTab.url) || `https://gemini.google.com/app/${cid}`,
           mode: m,
           watched: m === "turbo",
         });
-      });
-      nodes.push(btn);
-    }
-    els.modeBar.replaceChildren(...nodes);
+        if (res && res.ok === false) {
+          setFeedback(res.error || "mode_update_failed");
+        }
+      },
+    });
   }
 
   function renderConversationsList() {
-    if (!els.convList || !els.convsCount) return;
-    els.convsCount.textContent = String(state.geminiTabs.length);
-    if (state.geminiTabs.length === 0) {
-      const li = document.createElement("li");
-      li.className = "wb-empty";
-      li.textContent = tr("wbConvsEmpty");
-      els.convList.replaceChildren(li);
-      return;
-    }
-    const items = [];
-    for (const tab of state.geminiTabs) {
-      const li = document.createElement("li");
-      li.className =
-        tab.tabId === state.selectedTabId
-          ? "wb-item wb-item-clickable wb-item-active"
-          : "wb-item wb-item-clickable";
-      const row = document.createElement("div");
-      row.className = "wb-item-row";
-      const title = document.createElement("span");
-      title.className = "wb-item-title";
-      title.textContent = tab.title || (tab.isDraft ? tr("draftConvTitle") : tr("convUntitled"));
-      const badge = document.createElement("span");
-      badge.className = "wb-badge";
-      badge.textContent = tab.cid ? tab.cid.slice(0, 8) : "draft";
-      row.append(title, badge);
-
-      const sub = document.createElement("div");
-      sub.className = "wb-item-sub wb-mono";
-      sub.textContent = tab.url;
-      li.append(row, sub);
-      li.addEventListener("click", () => {
+    wbRenderMod.renderConversationsList(document, {
+      convList: els.convList,
+      convsCount: els.convsCount,
+      geminiTabs: state.geminiTabs,
+      selectedTabId: state.selectedTabId,
+      tr,
+      onSelectTab: (tab) => {
         state.selectedTabId = tab.tabId;
         state.selectedCid = tab.cid || "";
         renderConversationsList();
         renderModeBar();
         void pullSelectedTabSnapshot();
-      });
-      items.push(li);
-    }
-    els.convList.replaceChildren(...items);
+      },
+    });
   }
 
   function renderAgentsList() {
-    if (!els.agentList || !els.agentsCount) return;
-    if (!state.consoleAuth) {
-      els.agentsCount.textContent = "0";
-      const li = document.createElement("li");
-      li.className = "wb-empty";
-      li.textContent = tr("wbAgentsUnpaired");
-      els.agentList.replaceChildren(li);
-      return;
-    }
-    const agents = (
-      (state.consoleSnapshot && Array.isArray(state.consoleSnapshot.agents) && state.consoleSnapshot.agents) ||
-      []
-    ).filter((a) => a && a.status === "online");
-    els.agentsCount.textContent = String(agents.length);
-    if (agents.length === 0) {
-      const li = document.createElement("li");
-      li.className = "wb-empty";
-      li.textContent = tr("wbAgentsEmpty");
-      els.agentList.replaceChildren(li);
-      return;
-    }
-    const nodes = [];
-    for (const ag of agents) {
-      const li = document.createElement("li");
-      li.className = ag.id === state.selectedAgentId ? "wb-item wb-item-active" : "wb-item";
-      const row = document.createElement("div");
-      row.className = "wb-item-row";
-      const nameEl = document.createElement("span");
-      nameEl.className = "wb-item-title";
-      nameEl.textContent = ag.name || ag.id;
-      const latched = rtcClient && rtcClient.isLatched(ag.id);
-      const capsExt = Array.isArray(ag.capabilities_ext) ? ag.capabilities_ext : [];
-      const disabledCap = capsExt.includes("webrtc_view_disabled");
-
-      const statusBadge = document.createElement("span");
-      statusBadge.className =
-        latched || disabledCap
-          ? "wb-badge wb-badge-warn"
-          : ag.id === state.selectedAgentId && state.rtcStatus === "connected"
-            ? "wb-badge wb-badge-ok"
-            : "wb-badge";
-      statusBadge.textContent =
-        latched || disabledCap
-          ? tr("wbRtcStateLatched")
-          : `${ag.os || "host"} · ${ag.sandbox_tier || "sandbox"}`;
-      row.append(nameEl, statusBadge);
-
-      const actionRow = document.createElement("div");
-      actionRow.className = "wb-item-row";
-      const idSpan = document.createElement("span");
-      idSpan.className = "wb-item-sub wb-mono";
-      idSpan.textContent = ag.id;
-
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "wb-btn-xs wb-btn-primary";
-      btn.textContent = latched ? tr("wbRtcRetryBtn") : tr("wbRtcConnectBtn");
-      btn.addEventListener("click", () => {
-        state.selectedAgentId = ag.id;
+    wbRenderMod.renderAgentsList(document, {
+      agentList: els.agentList,
+      agentsCount: els.agentsCount,
+      consoleAuth: state.consoleAuth,
+      consoleSnapshot: state.consoleSnapshot,
+      selectedAgentId: state.selectedAgentId,
+      rtcStatus: state.rtcStatus,
+      rtcClient,
+      tr,
+      onConnectAgent: (agentId) => {
+        state.selectedAgentId = agentId;
         if (rtcClient) {
-          void rtcClient.connect(ag.id, { manual: true });
+          void rtcClient.connect(agentId, { manual: true });
         }
-      });
-      actionRow.append(idSpan, btn);
-      li.append(row, actionRow);
-      nodes.push(li);
-    }
-    els.agentList.replaceChildren(...nodes);
+      },
+    });
   }
 
   function renderChatStream() {
-    if (!els.chatStream || !els.degradedBanner) return;
-    const snap = state.chatSnapshot;
-    els.degradedBanner.hidden = !(snap && snap.degraded);
-
-    const turns = (snap && Array.isArray(snap.turns) && snap.turns) || [];
-    if (turns.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "wb-empty";
-      empty.textContent = tr("wbChatEmpty");
-      els.chatStream.replaceChildren(empty);
-      return;
-    }
-
-    const cards = [];
-    for (const turn of turns) {
-      const article = document.createElement("article");
-      article.className = turn.role === "user" ? "wb-turn wb-turn-user" : "wb-turn";
-      const role = document.createElement("div");
-      role.className = "wb-turn-role";
-      role.textContent = turn.role === "user" ? tr("wbRoleUser") : tr("wbRoleModel");
-      const body = renderMarkdownToFragment(document, turn.text, {
-        openReaderLabel: tr("wbOpenReaderBtn"),
-        onOpenArtifact: (art) => openReader(art),
-      });
-      article.append(role, body);
-      cards.push(article);
-    }
-    els.chatStream.replaceChildren(...cards);
+    wbRenderMod.renderChatStream(document, {
+      chatStream: els.chatStream,
+      degradedBanner: els.degradedBanner,
+      chatSnapshot: state.chatSnapshot,
+      tr,
+      renderMarkdownToFragment,
+      onOpenArtifact: (art) => openReader(art),
+    });
   }
 
   function renderReader() {
-    if (!els.readerDrawer) return;
-    const art = state.readerArtifact;
-    if (!art) {
-      els.readerDrawer.hidden = true;
-      return;
-    }
-    els.readerDrawer.hidden = false;
-    els.readerTitle.textContent = art.title || art.path || "artifact";
-    els.readerLang.textContent = art.language || "markdown";
-
-    const view = state.readerView;
-    els.readerModeRendered.classList.toggle("active", view === "rendered");
-    els.readerModeSource.classList.toggle("active", view === "source");
-    els.readerModeSplit.classList.toggle("active", view === "split");
-
-    const rawContent = art.content || (art.path ? `# ${art.path}` : "");
-    els.readerRendered.hidden = view === "source";
-    els.readerSource.hidden = view === "rendered";
-    els.readerRendered.replaceChildren(renderMarkdownToFragment(document, rawContent));
-    els.readerSource.textContent = rawContent;
+    wbRenderMod.renderReader(document, els, {
+      readerArtifact: state.readerArtifact,
+      readerView: state.readerView,
+      renderMarkdownToFragment,
+    });
   }
 
   function renderArtifacts() {
-    if (!els.artifactsList || !els.artifactsCount) return;
-    els.artifactsCount.textContent = String(state.artifacts.length);
-    if (state.artifacts.length === 0) {
-      const li = document.createElement("li");
-      li.className = "wb-empty";
-      li.textContent = tr("wbArtifactsEmpty");
-      els.artifactsList.replaceChildren(li);
-      return;
-    }
-    const items = [];
-    for (const art of state.artifacts) {
-      const li = document.createElement("li");
-      li.className = "wb-item wb-item-clickable";
-      const row = document.createElement("div");
-      row.className = "wb-item-row";
-      const title = document.createElement("span");
-      title.className = "wb-item-title wb-mono";
-      title.textContent = art.title;
-      const badge = document.createElement("span");
-      badge.className = art.isMarkdown ? "wb-badge wb-badge-ok" : "wb-badge";
-      badge.textContent = art.language || "file";
-      row.append(title, badge);
-      li.append(row);
-      li.addEventListener("click", () => openReader(art));
-      items.push(li);
-    }
-    els.artifactsList.replaceChildren(...items);
+    wbRenderMod.renderArtifacts(document, {
+      artifactsList: els.artifactsList,
+      artifactsCount: els.artifactsCount,
+      artifacts: state.artifacts,
+      tr,
+      onOpenArtifact: (art) => openReader(art),
+    });
   }
 
   const consoleActionHandlers = {
-    onDecideApproval: (approvalId, decision) => {
-      void sendRuntimeMessage({ type: "CONSOLE_DECIDE_APPROVAL", approvalId, decision });
+    onDecideApproval: async (approvalId, decision) => {
+      const res = await sendRuntimeMessage({ type: "CONSOLE_DECIDE_APPROVAL", approvalId, decision });
+      if (!res || res.ok === false) {
+        const msg = (res && res.error) || "approval_failed";
+        setFeedback(msg);
+        notifyToast({ tone: "danger", title: tr("wbPriorityHeading"), body: `${decision} (${approvalId}): ${msg}` });
+        return { ok: false, error: msg };
+      }
+      return res;
     },
-    onKillCall: (callId) => {
-      void sendRuntimeMessage({ type: "CONSOLE_KILL_CALL", callId });
+    onKillCall: async (callId) => {
+      const res = await sendRuntimeMessage({ type: "CONSOLE_KILL_CALL", callId });
+      if (!res || res.ok === false) {
+        const msg = (res && res.error) || "kill_failed";
+        setFeedback(msg);
+        notifyToast({ tone: "danger", title: tr("wbPriorityHeading"), body: `kill (${callId}): ${msg}` });
+        return { ok: false, error: msg };
+      }
+      return res;
+    },
+    onActionError: (msg) => {
+      setFeedback(msg || "action_failed");
     },
   };
 
-  function renderPriorityActions() {
-    if (!els.prioritySection || !els.priorityList || !els.priorityCount) return;
-    const nodes = buildPriorityActionNodes(document, state.consoleSnapshot, tr, consoleActionHandlers);
-    els.priorityCount.textContent = String(nodes.length);
-    els.prioritySection.hidden = nodes.length === 0;
-    els.priorityList.replaceChildren(...nodes);
-  }
-
   function renderInspector() {
-    renderPriorityActions();
-    if (!els.rtcBadge || !els.rtcRecords) return;
-    const st = state.rtcStatus;
-    if (st === "connected") {
-      els.rtcBadge.className = "wb-badge wb-badge-ok";
-      els.rtcBadge.textContent = tr("wbRtcStateConnected");
-    } else if (st === "connecting") {
-      els.rtcBadge.className = "wb-badge";
-      els.rtcBadge.textContent = tr("wbRtcStateConnecting");
-    } else if (st === "latched") {
-      els.rtcBadge.className = "wb-badge wb-badge-warn";
-      els.rtcBadge.textContent = tr("wbRtcStateLatched");
-    } else if (st === "error") {
-      els.rtcBadge.className = "wb-badge wb-badge-danger";
-      els.rtcBadge.textContent = tr("wbRtcStateDisconnected");
-    } else {
-      els.rtcBadge.className = "wb-badge";
-      els.rtcBadge.textContent = tr("wbRtcStateDisconnected");
-    }
-
-    els.rtcAgentLabel.textContent = state.selectedAgentId ? agentLabelById(state.selectedAgentId) : "-";
-    els.btnRtcRetry.hidden = !(state.selectedAgentId && st !== "connected" && st !== "connecting");
-    els.btnRtcDisconnect.hidden = !(st === "connected" || st === "connecting");
-
-    const res = state.rtcData.resources;
-    const pairs = st === "connected" ? buildResourcePairs(res) : [];
-    if (pairs.length > 0) {
-      els.rtcResources.hidden = false;
-      const cards = pairs.map(([label, val]) => {
-        const c = document.createElement("div");
-        c.className = "wb-res-card";
-        const l = document.createElement("span");
-        l.className = "wb-res-label";
-        l.textContent = label;
-        const v = document.createElement("span");
-        v.className = "wb-res-val wb-mono";
-        v.textContent = val;
-        c.append(l, v);
-        return c;
-      });
-      els.rtcResources.replaceChildren(...cards);
-    } else {
-      els.rtcResources.hidden = true;
-      els.rtcResources.replaceChildren();
-    }
-
-    for (const btn of els.subtabBtns) {
-      const isActive = btn.dataset.subtab === state.activeSubtab;
-      btn.classList.toggle("active", isActive);
-      btn.setAttribute("aria-selected", isActive ? "true" : "false");
-      btn.setAttribute("tabindex", isActive ? "0" : "-1");
-      if (isActive && btn.id) {
-        els.rtcRecords.setAttribute("aria-labelledby", btn.id);
-      }
-    }
-
-    if (st !== "connected") {
-      const snapNodes = buildSnapshotFallbackNodes(document, state.consoleSnapshot, tr, consoleActionHandlers, {
-        includePriority: false,
-      });
-      if (snapNodes.length > 0) {
-        els.rtcRecords.replaceChildren(...snapNodes);
-        return;
-      }
-      const hint = document.createElement("div");
-      hint.className = "wb-empty";
-      hint.textContent = tr("wbRtcIdleHint");
-      els.rtcRecords.replaceChildren(hint);
-      return;
-    }
-
-    const rows = buildRecordRows(state.activeSubtab, state.rtcData);
-
-    if (rows.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "wb-empty";
-      empty.textContent = tr("wbRtcEmptyRecords");
-      els.rtcRecords.replaceChildren(empty);
-      return;
-    }
-
-    const domRows = rows.slice(0, 60).map((r) => {
-      const item = document.createElement("div");
-      item.className = "wb-item";
-      const top = document.createElement("div");
-      top.className = "wb-item-row";
-      const tEl = document.createElement("span");
-      tEl.className = "wb-item-title wb-mono";
-      tEl.textContent = r.title;
-      const bEl = document.createElement("span");
-      bEl.className = "wb-badge";
-      bEl.textContent = r.badge;
-      top.append(tEl, bEl);
-      const sEl = document.createElement("div");
-      sEl.className = "wb-item-sub wb-mono";
-      sEl.textContent = r.sub;
-      item.append(top, sEl);
-      return item;
+    wbRenderMod.renderInspector(document, els, {
+      rtcStatus: state.rtcStatus,
+      selectedAgentId: state.selectedAgentId,
+      rtcData: state.rtcData,
+      activeSubtab: state.activeSubtab,
+      consoleSnapshot: state.consoleSnapshot,
+      agentLabelById,
+      tr,
+      consoleActionHandlers,
+      wbPortMod,
     });
-    els.rtcRecords.replaceChildren(...domRows);
   }
 
   function renderAll() {
@@ -729,7 +401,13 @@
       const nextLang = locale() === "zh-CN" ? "en" : "zh-CN";
       state.settings = normalizeSettings({ ...state.settings, language: nextLang });
       await chrome.storage.local.set({ [STORAGE_KEYS.settings]: state.settings });
-      renderAll();
+      applyStaticI18n();
+      renderModeBar();
+      renderConversationsList();
+      renderAgentsList();
+      renderReader();
+      renderArtifacts();
+      renderInspector();
     });
 
     for (const [btn, viewMode] of [
@@ -769,31 +447,62 @@
       }
     });
 
-    for (let idx = 0; idx < els.subtabBtns.length; idx += 1) {
-      const btn = els.subtabBtns[idx];
-      btn.addEventListener("click", () => {
-        const sub = btn.dataset.subtab;
-        if (SUBTABS.includes(sub)) {
-          state.activeSubtab = sub;
-          renderInspector();
-        }
-      });
-      btn.addEventListener("keydown", (event) => {
-        let nextIdx = -1;
-        if (event.key === "ArrowRight") nextIdx = (idx + 1) % els.subtabBtns.length;
-        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + els.subtabBtns.length) % els.subtabBtns.length;
-        else if (event.key === "Home") nextIdx = 0;
-        else if (event.key === "End") nextIdx = els.subtabBtns.length - 1;
-        if (nextIdx < 0) return;
-        event.preventDefault();
-        const target = els.subtabBtns[nextIdx];
-        const sub = target && target.dataset && target.dataset.subtab;
-        if (SUBTABS.includes(sub)) {
-          state.activeSubtab = sub;
-          renderInspector();
-          if (typeof target.focus === "function") target.focus();
-        }
-      });
+    wbRenderMod.bindSubtabControls(els.subtabBtns, SUBTABS, (sub) => {
+      state.activeSubtab = sub;
+      renderInspector();
+    });
+  }
+
+  function handleStorageChanged(changes, areaName) {
+    if (areaName !== "local" || !changes || typeof changes !== "object") return;
+    let touchedSettings = false;
+    let langChanged = false;
+    let touchedConvs = false;
+    let touchedConsole = false;
+
+    if (changes[STORAGE_KEYS.settings]) {
+      const prevLang = locale();
+      state.settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
+      touchedSettings = true;
+      langChanged = prevLang !== locale();
+    }
+    if (changes[STORAGE_KEYS.conversations]) {
+      state.conversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
+      touchedConvs = true;
+    }
+    if (changes[STORAGE_KEYS.consoleAuth]) {
+      state.consoleAuth = changes[STORAGE_KEYS.consoleAuth].newValue || null;
+      if (!state.consoleAuth && rtcClient) {
+        void rtcClient.disconnect("console_disconnected");
+      }
+      touchedConsole = true;
+    }
+    if (changes[STORAGE_KEYS.consoleSnapshot]) {
+      state.consoleSnapshot = changes[STORAGE_KEYS.consoleSnapshot].newValue || null;
+      touchedConsole = true;
+    }
+
+    // Targeted partial rendering by changed key: never rebuild chatStream on storage updates
+    // so active user text selections and scroll position stay intact.
+    if (langChanged) {
+      applyStaticI18n();
+      renderModeBar();
+      renderConversationsList();
+      renderAgentsList();
+      renderReader();
+      renderArtifacts();
+      renderInspector();
+      return;
+    }
+    if (touchedSettings || touchedConvs) {
+      renderModeBar();
+    }
+    if (touchedConvs) {
+      renderConversationsList();
+    }
+    if (touchedConsole) {
+      renderAgentsList();
+      renderInspector();
     }
   }
 
@@ -825,7 +534,6 @@
 
     if (chrome.runtime && typeof chrome.runtime.connect === "function") {
       try {
-        // Keep Console SSE active while Workbench is open, and subscribe to live DOM mirror frames.
         chrome.runtime.connect({ name: "graft-sidepanel-console" });
         const mirrorPort = chrome.runtime.connect({ name: "graft-workbench-mirror" });
         if (mirrorPort && mirrorPort.onMessage && typeof mirrorPort.onMessage.addListener === "function") {
@@ -844,25 +552,7 @@
     }
 
     if (chrome.storage && chrome.storage.onChanged) {
-      chrome.storage.onChanged.addListener((changes, areaName) => {
-        if (areaName !== "local") return;
-        if (changes[STORAGE_KEYS.settings]) {
-          state.settings = normalizeSettings(changes[STORAGE_KEYS.settings].newValue);
-        }
-        if (changes[STORAGE_KEYS.conversations]) {
-          state.conversations = normalizeConversations(changes[STORAGE_KEYS.conversations].newValue);
-        }
-        if (changes[STORAGE_KEYS.consoleAuth]) {
-          state.consoleAuth = changes[STORAGE_KEYS.consoleAuth].newValue || null;
-          if (!state.consoleAuth && rtcClient) {
-            void rtcClient.disconnect("console_disconnected");
-          }
-        }
-        if (changes[STORAGE_KEYS.consoleSnapshot]) {
-          state.consoleSnapshot = changes[STORAGE_KEYS.consoleSnapshot].newValue || null;
-        }
-        renderAll();
-      });
+      chrome.storage.onChanged.addListener(handleStorageChanged);
     }
 
     bindEvents();

@@ -308,6 +308,7 @@ for (const relJs of [
   "sidepanel/panel-events.js",
   "workbench/workbench.js",
   "workbench/workbench-port.js",
+  "workbench/workbench-render.js",
 ]) {
   const jsSrc = fs.readFileSync(path.join(extDir, relJs), "utf8");
   for (const m of jsSrc.matchAll(/\btr\(\s*"([a-zA-Z0-9_]+)"/g)) {

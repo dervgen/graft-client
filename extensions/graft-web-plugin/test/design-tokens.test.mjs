@@ -47,6 +47,9 @@ test("web-plugin tokens.generated.css stays synced with protocol/design-tokens.j
   );
 
   const tokIdx = html.indexOf('href="tokens.generated.css"');
+  const themeIdx = html.indexOf('href="theme-vars.css"');
   const panIdx = html.indexOf('href="panel.css"');
-  assert.ok(tokIdx >= 0 && panIdx > tokIdx, "panel.html must link tokens.generated.css before panel.css");
+  assert.ok(tokIdx >= 0 && themeIdx > tokIdx && panIdx > themeIdx, "panel.html must link tokens.generated.css -> theme-vars.css -> panel.css");
+  assert.ok(!panelCss.includes("@supports (color: light-dark("), "panel.css must not duplicate shared theme-vars.css light-dark rules");
+  assert.ok(!workbenchCss.includes("@supports (color: light-dark("), "workbench.css must not duplicate shared theme-vars.css light-dark rules");
 });

@@ -49,11 +49,11 @@ func TestTieredGC_DiskWatermarkLRUAndHardThreshold(t *testing.T) {
 		t.Fatalf("CreateWorkdir newest: %v", err)
 	}
 
-	// Simulate soft disk watermark breach (< 10 GiB) and verify LRU evicts wdOld first,
-	// skips wdPinned, and preserves wdNew once free space rises above soft watermark.
+	// Simulate soft disk watermark breach (< 10 GiB) after wdOld exceeds the 30m active grace
+	// window and verify LRU evicts wdOld first, skips wdPinned, and preserves wdNew.
 	freeBytes = uint64(5) << 30
 	evictions := 0
-	res, err := mgr.RunTieredGC(ctx, baseTime.Add(15*time.Minute), TieredGCOptions{
+	res, err := mgr.RunTieredGC(ctx, baseTime.Add(45*time.Minute), TieredGCOptions{
 		SoftDiskFreeBytes: defaultSoftDiskFreeBytes,
 		DiskFreeFn: func(string) (uint64, error) {
 			if evictions > 0 {
@@ -195,7 +195,7 @@ func TestTieredGC_DryRunTier4SkipsDirtyWorkdir(t *testing.T) {
 	}
 	mgr.mu.Unlock()
 
-	res, err := mgr.RunTieredGC(ctx, baseTime.Add(10*time.Minute), TieredGCOptions{
+	res, err := mgr.RunTieredGC(ctx, baseTime.Add(45*time.Minute), TieredGCOptions{
 		DryRun:            true,
 		SoftDiskFreeBytes: defaultSoftDiskFreeBytes,
 		DiskFreeFn:        func(string) (uint64, error) { return uint64(5) << 30, nil },

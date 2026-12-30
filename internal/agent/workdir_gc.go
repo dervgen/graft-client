@@ -21,10 +21,13 @@ import (
 const (
 	defaultAutoGCInterval     = 10 * time.Minute
 	defaultTrashRetention     = 48 * time.Hour
+	defaultLRUActiveGrace     = 30 * time.Minute
 	defaultSoftDiskFreeBytes  = uint64(10) << 30 // 10 GiB soft watermark
 	defaultHardDiskFreeBytes  = uint64(2) << 30  // 2 GiB hard watermark
 	quotaWatermarkNumerator   = 4
 	quotaWatermarkDenominator = 5
+	skipReasonActiveGrace     = "active_grace_protected"
+	healthCodeDiskSoftLow     = "disk-soft-low"
 )
 
 // ErrSandboxDiskLow aliases workspace.ErrSandboxDiskLow and is returned when sandbox disk
@@ -39,15 +42,17 @@ type TieredGCOptions struct {
 	HardDiskFreeBytes uint64
 	TrashRetention    time.Duration
 	SnapshotIdleTTL   time.Duration
+	ActiveGrace       time.Duration
 	DryRun            bool
 	CleanOnly         bool
 }
 
 // TieredGCResult summarizes all resources reclaimed during one tiered GC pass.
 type TieredGCResult struct {
-	ArchivedPatches  []string `json:"archived_patches,omitempty"`
-	PurgedTrashFiles []string `json:"purged_trash_files,omitempty"`
-	LRUEvicted       []string `json:"lru_evicted,omitempty"`
+	ArchivedPatches  []string             `json:"archived_patches,omitempty"`
+	PurgedTrashFiles []string             `json:"purged_trash_files,omitempty"`
+	LRUEvicted       []string             `json:"lru_evicted,omitempty"`
+	Skipped          []SandboxSkippedItem `json:"skipped,omitempty"`
 	PruneWorkdirsResult
 	DiskFreeBytes uint64 `json:"disk_free_bytes"`
 }
@@ -85,6 +90,10 @@ func (m *WorkdirManager) RunTieredGC(
 	snapTTL := opts.SnapshotIdleTTL
 	if snapTTL <= 0 {
 		snapTTL = defaultSnapshotIdleTTL
+	}
+	activeGrace := opts.ActiveGrace
+	if activeGrace <= 0 {
+		activeGrace = m.effectiveActiveGrace()
 	}
 	diskFn := opts.DiskFreeFn
 	if diskFn == nil {
@@ -206,6 +215,13 @@ func (m *WorkdirManager) RunTieredGC(
 			if hasRunningTasks != nil && hasRunningTasks(wd.ID) {
 				continue
 			}
+			if activeGrace > 0 && now.Sub(wd.activityTime()) < activeGrace {
+				res.Skipped = append(res.Skipped, SandboxSkippedItem{
+					ID:     wd.ID,
+					Reason: skipReasonActiveGrace,
+				})
+				continue
+			}
 			candidates = append(candidates, wd)
 		}
 		sort.Slice(candidates, func(i, j int) bool {
@@ -242,6 +258,27 @@ func (m *WorkdirManager) RunTieredGC(
 			if df, dfErr := diskFn(m.layout.Root); dfErr == nil {
 				diskFree = df
 				res.DiskFreeBytes = df
+			}
+		}
+	}
+
+	if !opts.DryRun && callerOwner.IsEmpty() && diskErr == nil {
+		m.mu.RLock()
+		ht := m.healthTracker
+		m.mu.RUnlock()
+		if ht != nil {
+			if diskFree > 0 && diskFree < softDisk {
+				ht.SetWithSeverity(
+					healthCodeDiskSoftLow,
+					"warn",
+					fmt.Sprintf("sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workdirs protected by %s grace",
+						float64(diskFree)/float64(1<<30),
+						float64(softDisk)/float64(1<<30),
+						activeGrace,
+					),
+				)
+			} else if diskFree >= softDisk {
+				ht.Clear(healthCodeDiskSoftLow)
 			}
 		}
 	}

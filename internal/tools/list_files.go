@@ -86,7 +86,11 @@ func (e *Executor) execListFiles(ctx context.Context, ws workspace.Workspace, ar
 		entries, totalMatched, hasMore, listErr = listFilesViaGit(ctx, ws.Root, root, cleaned, globPattern, maxDepth, offset, maxEntries)
 		truncated = hasMore
 	}
-	if listErr != nil || includeIgnored || !isGitRepo || entryType != "files" {
+	fallbackToWalk := listErr != nil || includeIgnored || !isGitRepo || entryType != "files"
+	if !fallbackToWalk && len(entries) == 0 && totalMatched == 0 && !hasMore && !isEmptyDir(root, cleaned) {
+		fallbackToWalk = true
+	}
+	if fallbackToWalk {
 		engine = "walk"
 		totalMatched = -1
 		entries, hasMore, listErr = listEntriesViaWalk(ctx, ws.Root, root, cleaned, globPattern, maxDepth, entryType, includeIgnored, isGitRepo, offset, maxEntries)
@@ -136,11 +140,22 @@ func (e *Executor) execListFiles(ctx context.Context, ws workspace.Workspace, ar
 	})
 }
 
+// gitListFilesPathspecs scopes git ls-files strictly to cleaned using :(literal) when targeting
+// a subdirectory, avoiding hundreds of :(exclude,icase,glob) pathspecs that break subdirectory
+// scoping on Git <= 2.43. Sensitive and internal paths are still filtered in Go via
+// workspace.IsGitInternal and workspace.IsSensitivePath before any path is returned.
+func gitListFilesPathspecs(cleaned string) []string {
+	if cleaned == "" || cleaned == "." {
+		return nil
+	}
+	return []string{"--", ":(literal)" + cleaned}
+}
+
 func listFilesViaGit(ctx context.Context, wsRoot string, root *os.Root, cleaned, globPattern string, maxDepth, offset, maxEntries int) ([]string, int, bool, error) {
 	gitCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	gitArgs := append([]string{"ls-files", "-z", "--cached", "--others", "--exclude-standard"}, gitScopedPathspecs(cleaned)...)
+	gitArgs := append([]string{"ls-files", "-z", "--cached", "--others", "--exclude-standard"}, gitListFilesPathspecs(cleaned)...)
 	out, gitTrunc, err := runSafeGit(gitCtx, wsRoot, gitArgs...)
 	if err != nil {
 		return nil, -1, false, err

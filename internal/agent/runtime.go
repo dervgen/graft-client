@@ -323,6 +323,7 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		runner.TriggerHeartbeat()
 	}
 	if bridges.SandboxManager != nil {
+		bridges.SandboxManager.SetHealthTracker(runner.HealthTracker())
 		cfgPath := strings.TrimSpace(opts.ConfigPath)
 		bridges.SandboxManager.SetApplyLimitsHandler(func(nextRes ResourceConfig) (ResourceConfig, error) {
 			if cfgPath != "" {
@@ -335,6 +336,9 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 				curCfg.Resources.WorkspaceTTLHours = nextRes.WorkspaceTTLHours
 				curCfg.Resources.WorkspaceIdleTTLHours = nextRes.WorkspaceIdleTTLHours
 				curCfg.Resources.AutoGCIntervalMinutes = nextRes.AutoGCIntervalMinutes
+				if nextRes.LRUActiveGraceMinutes > 0 {
+					curCfg.Resources.LRUActiveGraceMinutes = nextRes.LRUActiveGraceMinutes
+				}
 				curCfg.Resources.AutoCleanupMergedPR = nextRes.AutoCleanupMergedPR
 				if vErr := ValidateConfig(curCfg); vErr != nil {
 					return ResourceConfig{}, vErr
@@ -352,6 +356,9 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 			bridges.ApplyResourceLimits(nextRes)
 			return nextRes, nil
 		})
+	}
+	if bridges.Workdirs != nil && bridges.SandboxManager == nil {
+		bridges.Workdirs.SetHealthTracker(runner.HealthTracker())
 	}
 	runner.SetPolicyPath(filepath.Join(stateDir, "policy.json"))
 	sealPriv, sealPub, sealErr := LoadOrCreateSealingKey(stateDir)
