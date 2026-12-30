@@ -53,6 +53,11 @@ func runSandboxedCommandWithWorkdir(ctx context.Context, cfg ExecutorConfig, wsR
 			releaseCache := cfg.AcquireCacheReadLock()
 			defer releaseCache()
 		}
+		if isNodeOrMetaSandboxCmd(argv) {
+			if storeDir, _ := resolvePnpmCacheDirs(cfg); storeDir != "" {
+				ensurePnpmStoreExecModesNormalizedOnce(storeDir)
+			}
+		}
 		var managedDirs, managedPaths []string
 		if cfg.ManagedToolchainProvider != nil {
 			managedDirs, managedPaths = cfg.ManagedToolchainProvider()

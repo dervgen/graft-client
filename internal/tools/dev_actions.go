@@ -319,6 +319,11 @@ func (e *Executor) execManageDeps(ctx context.Context, ws workspace.Workspace, a
 	if ecosystem == "pnpm" && action == "sync_locked" && !offline {
 		return e.execControlledPnpmSync(ctx, ws, args, ceiling, argv)
 	}
+	if ecosystem == "pnpm" && offline {
+		if storeDir, _ := resolvePnpmCacheDirs(e.cfgSnapshot()); storeDir != "" {
+			ensurePnpmStoreExecModesNormalizedOnce(storeDir)
+		}
+	}
 	return e.execCategorizedArgv(ctx, ws, args, ceiling, argv, CategoryDeps, "manage_deps", false)
 }
 

@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -71,15 +74,54 @@ func validateControlledGoProxy(raw string, allowDirect bool) (string, error) {
 	return strings.Join(cleaned, ","), nil
 }
 
+func resolveHostFallbackHomeDir() string {
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
+	}
+	if u, err := user.Current(); err == nil && strings.TrimSpace(u.HomeDir) != "" {
+		return strings.TrimSpace(u.HomeDir)
+	}
+	return strings.TrimSpace(os.TempDir())
+}
+
 func buildControlledGoModEnv(gomodCacheDir, goProxy, goSumDB string) []string {
-	env := make([]string, 0, 16)
+	env := make([]string, 0, 20)
+	hasHome := false
+	hasUserProfile := false
+	hasGoCache := false
 	for _, k := range []string{"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "GOCACHE", "LANG", "LC_ALL", "SYSTEMROOT"} {
 		if v := lookupEnvTrim(k); v != "" {
+			if k == "HOME" {
+				hasHome = true
+			}
+			if k == "USERPROFILE" {
+				hasUserProfile = true
+			}
+			if k == "GOCACHE" {
+				hasGoCache = true
+			}
 			env = append(env, k+"="+v)
 		}
 	}
+	fallbackHome := resolveHostFallbackHomeDir()
+	if runtime.GOOS == "windows" {
+		if !hasUserProfile && fallbackHome != "" {
+			env = append(env, "USERPROFILE="+fallbackHome)
+		}
+	} else if !hasHome && fallbackHome != "" {
+		env = append(env, "HOME="+fallbackHome)
+	}
 	if trimmed := strings.TrimSpace(gomodCacheDir); trimmed != "" {
-		env = append(env, "GOMODCACHE="+trimmed)
+		cleanMod := filepath.Clean(trimmed)
+		env = append(env,
+			"GOMODCACHE="+cleanMod,
+			"GOPATH="+filepath.Join(filepath.Dir(cleanMod), "gopath"),
+		)
+		if !hasGoCache {
+			env = append(env, "GOCACHE="+filepath.Join(filepath.Dir(cleanMod), "gocache"))
+		}
+	} else if fallbackHome != "" {
+		env = append(env, "GOPATH="+filepath.Join(fallbackHome, "go"))
 	}
 	if strings.TrimSpace(goSumDB) == "" || strings.ContainsAny(goSumDB, "\x00\r\n ") {
 		goSumDB = defaultControlledGoSumDB
