@@ -86,6 +86,14 @@
     </main>
 
     <aside id="wb-right-pane" class="wb-pane wb-pane-right" aria-label="Tasks, Files, and Agent Inspector">
+      <section id="wb-priority-section" class="wb-section" hidden>
+        <div class="wb-section-head">
+          <h2 data-i18n="wbPriorityHeading">Approvals &amp; Active Calls</h2>
+          <span id="wb-priority-count" class="wb-count-pill">0</span>
+        </div>
+        <div id="wb-priority-list" class="wb-list wb-list-compact"></div>
+      </section>
+
       <section class="wb-section">
         <div class="wb-section-head">
           <h2 data-i18n="wbArtifactsHeading">Artifacts &amp; Files</h2>
@@ -111,15 +119,15 @@
         <div id="wb-rtc-resources" class="wb-res-grid" hidden></div>
 
         <nav class="wb-subtabs" role="tablist" aria-label="Agent records">
-          <button type="button" class="wb-subtab active" data-subtab="sessions" data-i18n="wbSubTabSessions">Tasks</button>
-          <button type="button" class="wb-subtab" data-subtab="operations" data-i18n="wbSubTabOps">Ops</button>
-          <button type="button" class="wb-subtab" data-subtab="commands" data-i18n="wbSubTabCmds">Cmds</button>
-          <button type="button" class="wb-subtab" data-subtab="files" data-i18n="wbSubTabFiles">Files</button>
-          <button type="button" class="wb-subtab" data-subtab="prs" data-i18n="wbSubTabPrs">PRs</button>
-          <button type="button" class="wb-subtab" data-subtab="logs" data-i18n="wbSubTabLogs">Logs</button>
+          <button type="button" class="wb-subtab active" role="tab" id="wb-subtab-sessions" data-subtab="sessions" aria-selected="true" aria-controls="wb-rtc-records" tabindex="0" data-i18n="wbSubTabSessions">Tasks</button>
+          <button type="button" class="wb-subtab" role="tab" id="wb-subtab-operations" data-subtab="operations" aria-selected="false" aria-controls="wb-rtc-records" tabindex="-1" data-i18n="wbSubTabOps">Ops</button>
+          <button type="button" class="wb-subtab" role="tab" id="wb-subtab-commands" data-subtab="commands" aria-selected="false" aria-controls="wb-rtc-records" tabindex="-1" data-i18n="wbSubTabCmds">Cmds</button>
+          <button type="button" class="wb-subtab" role="tab" id="wb-subtab-files" data-subtab="files" aria-selected="false" aria-controls="wb-rtc-records" tabindex="-1" data-i18n="wbSubTabFiles">Files</button>
+          <button type="button" class="wb-subtab" role="tab" id="wb-subtab-prs" data-subtab="prs" aria-selected="false" aria-controls="wb-rtc-records" tabindex="-1" data-i18n="wbSubTabPrs">PRs</button>
+          <button type="button" class="wb-subtab" role="tab" id="wb-subtab-logs" data-subtab="logs" aria-selected="false" aria-controls="wb-rtc-records" tabindex="-1" data-i18n="wbSubTabLogs">Logs</button>
         </nav>
 
-        <div id="wb-rtc-records" class="wb-rtc-records"></div>
+        <div id="wb-rtc-records" class="wb-rtc-records" role="tabpanel" aria-labelledby="wb-subtab-sessions"></div>
       </section>
     </aside>
   </div>

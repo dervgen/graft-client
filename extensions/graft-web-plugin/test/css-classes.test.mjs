@@ -100,4 +100,10 @@ test("every static CSS class in workbench.html, workbench.js, workbench-port.js,
   const tokIdx = html.indexOf('href="../sidepanel/tokens.generated.css"');
   const wbIdx = html.indexOf('href="workbench.css"');
   assert.ok(tokIdx >= 0 && wbIdx > tokIdx, "workbench.html must link tokens.generated.css before workbench.css");
+  assert.ok(css.includes("@media (max-width: 820px)"), "workbench.css must support narrow-viewport collapse");
+  assert.ok(css.includes("@media (pointer: coarse)"), "workbench.css must define coarse-pointer touch targets");
+  assert.ok(css.includes("@media (prefers-reduced-motion: reduce)"), "workbench.css must respect prefers-reduced-motion");
+  assert.ok(css.includes("@media (forced-colors: active)"), "workbench.css must support forced-colors");
+  assert.equal((html.match(/class="wb-subtab[^"]*"\s+role="tab"/g) || []).length, 6, "all 6 workbench subtabs must declare role=tab");
+  assert.ok(html.includes('id="wb-rtc-records" class="wb-rtc-records" role="tabpanel"'), "workbench records container must declare role=tabpanel");
 });
