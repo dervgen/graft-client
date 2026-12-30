@@ -160,21 +160,75 @@
     return [];
   }
 
+  function runGuardedAction(buttons, actionFn, onError) {
+    if (buttons.some((b) => b && b.disabled)) return;
+    let res;
+    try {
+      res = actionFn();
+    } catch (err) {
+      if (typeof onError === "function") {
+        onError(String(err && err.message ? err.message : err));
+      }
+      return;
+    }
+    if (!res || (typeof res !== "object" && typeof res !== "function") || !("then" in res)) {
+      if (res && typeof res === "object" && res.ok === false && typeof onError === "function") {
+        onError(res.error || "action_failed");
+      }
+      return;
+    }
+    for (const b of buttons) {
+      if (!b) continue;
+      b.disabled = true;
+      b.setAttribute("aria-busy", "true");
+    }
+    void (async () => {
+      try {
+        const outcome = await res;
+        if (outcome && outcome.ok === false) {
+          for (const b of buttons) {
+            if (!b) continue;
+            b.disabled = false;
+            b.removeAttribute("aria-busy");
+          }
+          if (typeof onError === "function") {
+            onError(outcome.error || "action_failed");
+          }
+        } else {
+          for (const b of buttons) {
+            if (b) b.removeAttribute("aria-busy");
+          }
+        }
+      } catch (err) {
+        for (const b of buttons) {
+          if (!b) continue;
+          b.disabled = false;
+          b.removeAttribute("aria-busy");
+        }
+        if (typeof onError === "function") {
+          onError(String(err && err.message ? err.message : err));
+        }
+      }
+    })();
+  }
+
   function buildPriorityActionNodes(doc, snapshot, tr, handlers) {
     const nodes = [];
     if (!snapshot || typeof snapshot !== "object") return nodes;
+    const onError = handlers && typeof handlers.onActionError === "function" ? handlers.onActionError : null;
 
     const approvals = Array.isArray(snapshot.pending_approvals) ? snapshot.pending_approvals : [];
     for (const apr of approvals.slice(0, 12)) {
       const approvalId = apr && (apr.approval_id || apr.id);
       if (!approvalId) continue;
+      const toolLabel = apr.tool || approvalId;
       const item = doc.createElement("div");
       item.className = "wb-item";
       const top = doc.createElement("div");
       top.className = "wb-item-row";
       const title = doc.createElement("span");
       title.className = "wb-item-title wb-mono";
-      title.textContent = apr.tool || approvalId;
+      title.textContent = toolLabel;
       const badge = doc.createElement("span");
       badge.className = "wb-badge wb-badge-warn";
       badge.textContent = apr.risk_tier ? `Tier ${apr.risk_tier}` : "approval";
@@ -184,7 +238,8 @@
       actRow.className = "wb-item-row";
       const sub = doc.createElement("span");
       sub.className = "wb-item-sub wb-mono";
-      sub.textContent = apr.agent_name || apr.agent_id || approvalId;
+      const agentText = apr.agent_name || apr.agent_id || approvalId;
+      sub.textContent = apr.summary ? `${agentText} · ${apr.summary}` : agentText;
       const btns = doc.createElement("div");
       btns.className = "wb-rtc-btns";
 
@@ -192,13 +247,21 @@
       allowBtn.type = "button";
       allowBtn.className = "wb-btn-xs wb-btn-primary";
       allowBtn.textContent = tr("wbApproveBtn");
-      allowBtn.addEventListener("click", () => handlers.onDecideApproval(approvalId, "allow"));
+      allowBtn.setAttribute("aria-label", `${tr("wbApproveBtn")} ${toolLabel} (${approvalId})`);
 
       const denyBtn = doc.createElement("button");
       denyBtn.type = "button";
       denyBtn.className = "wb-btn-xs wb-btn-danger";
       denyBtn.textContent = tr("wbDenyBtn");
-      denyBtn.addEventListener("click", () => handlers.onDecideApproval(approvalId, "deny"));
+      denyBtn.setAttribute("aria-label", `${tr("wbDenyBtn")} ${toolLabel} (${approvalId})`);
+
+      const rowBtns = [allowBtn, denyBtn];
+      allowBtn.addEventListener("click", () => {
+        runGuardedAction(rowBtns, () => handlers.onDecideApproval(approvalId, "allow"), onError);
+      });
+      denyBtn.addEventListener("click", () => {
+        runGuardedAction(rowBtns, () => handlers.onDecideApproval(approvalId, "deny"), onError);
+      });
 
       btns.append(allowBtn, denyBtn);
       actRow.append(sub, btns);
@@ -209,18 +272,22 @@
     const activeCalls = Array.isArray(snapshot.active_calls) ? snapshot.active_calls : [];
     for (const call of activeCalls.slice(0, 12)) {
       if (!call || !call.call_id) continue;
+      const callTool = call.tool || call.call_id;
       const item = doc.createElement("div");
       item.className = "wb-item";
       const top = doc.createElement("div");
       top.className = "wb-item-row";
       const title = doc.createElement("span");
       title.className = "wb-item-title wb-mono";
-      title.textContent = call.tool || call.call_id;
+      title.textContent = callTool;
       const killBtn = doc.createElement("button");
       killBtn.type = "button";
       killBtn.className = "wb-btn-xs wb-btn-danger";
       killBtn.textContent = tr("wbKillBtn");
-      killBtn.addEventListener("click", () => handlers.onKillCall(call.call_id));
+      killBtn.setAttribute("aria-label", `${tr("wbKillBtn")} ${callTool} (${call.call_id})`);
+      killBtn.addEventListener("click", () => {
+        runGuardedAction([killBtn], () => handlers.onKillCall(call.call_id), onError);
+      });
       top.append(title, killBtn);
 
       const sub = doc.createElement("div");

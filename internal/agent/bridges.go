@@ -199,6 +199,7 @@ func (rb *RuntimeBridges) ApplyResourceLimits(res ResourceConfig) {
 	}
 	if rb.Workdirs != nil {
 		rb.Workdirs.SetLimits(maxWD, wsTTL)
+		rb.Workdirs.SetLRUActiveGrace(norm.EffectiveLRUActiveGrace())
 	}
 	if rb.SandboxManager != nil {
 		rb.SandboxManager.UpdatePolicy(norm)
@@ -341,6 +342,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	}
 	if workdirs != nil {
 		workdirs.SetLimits(initRes.EffectiveMaxWorkdirs(), initRes.EffectiveWorkspaceTTL())
+		workdirs.SetLRUActiveGrace(initRes.EffectiveLRUActiveGrace())
 	}
 	var rrStore *remoterun.Store
 	if cfg.DataDir != "" {

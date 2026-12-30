@@ -37,6 +37,7 @@ type SandboxLimitsView struct {
 	WorkspaceTTLHours     int  `json:"workspace_ttl_hours"`
 	WorkspaceIdleTTLHours int  `json:"workspace_idle_ttl_hours"`
 	AutoGCIntervalMinutes int  `json:"auto_gc_interval_minutes"`
+	LRUActiveGraceMinutes int  `json:"lru_active_grace_minutes"`
 	AutoCleanupMergedPR   bool `json:"auto_cleanup_merged_pr"`
 }
 
@@ -133,6 +134,7 @@ type SandboxManager struct {
 	onApplyLimits   func(next ResourceConfig) (ResourceConfig, error)
 	diskFreeFn      func(string) (uint64, error)
 	now             func() time.Time
+	healthTracker   *HealthTracker
 	logger          *slog.Logger
 	lastPRCheck     map[string]time.Time
 	lastGCResult    *SandboxCleanupResult
@@ -187,6 +189,9 @@ func normalizeResourcePolicy(p ResourceConfig) ResourceConfig {
 	if out.AutoGCIntervalMinutes <= 0 {
 		out.AutoGCIntervalMinutes = DefaultAutoGCIntervalMinutes
 	}
+	if out.LRUActiveGraceMinutes <= 0 {
+		out.LRUActiveGraceMinutes = DefaultLRUActiveGraceMinutes
+	}
 	if out.AutoCleanupMergedPR == nil {
 		v := true
 		out.AutoCleanupMergedPR = &v
@@ -202,8 +207,19 @@ func limitsViewFromPolicy(p ResourceConfig) SandboxLimitsView {
 		WorkspaceTTLHours:     n.WorkspaceTTLHours,
 		WorkspaceIdleTTLHours: n.WorkspaceIdleTTLHours,
 		AutoGCIntervalMinutes: n.AutoGCIntervalMinutes,
+		LRUActiveGraceMinutes: n.LRUActiveGraceMinutes,
 		AutoCleanupMergedPR:   n.EffectiveAutoCleanupMergedPR(),
 	}
+}
+
+// SetHealthTracker binds a HealthTracker so auto-GC can report or clear disk-soft-low warnings.
+func (s *SandboxManager) SetHealthTracker(ht *HealthTracker) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.healthTracker = ht
+	s.mu.Unlock()
 }
 
 // SetRunningTaskChecker wires live background-task checks so active workspaces are never evicted.
@@ -862,9 +878,33 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 			if quotaLimit < 1 {
 				quotaLimit = 1
 			}
+			activeGrace := pol.EffectiveLRUActiveGrace()
 			needsLRU := activeCount >= quotaLimit || (diskErr == nil && diskFree > 0 && diskFree < defaultSoftDiskFreeBytes)
 			if needsLRU {
-				cands := s.registry.EvictionCandidates(now)
+				roRefd := s.registry.ReferencedByRoDeps(now)
+				skippedSet := make(map[string]bool, len(res.Skipped))
+				for _, sk := range res.Skipped {
+					skippedSet[sk.ID] = true
+				}
+				for _, ws := range allWS {
+					if removedSet[ws.ID] || skippedSet[ws.ID] || ws.IsExpired(now) {
+						continue
+					}
+					if ws.Kind.Normalized() != workspace.KindSession || ws.Immutable || ws.Pinned || roRefd[ws.ID] {
+						continue
+					}
+					if !matchesRepo(ws) || s.isRunning(ws.ID) {
+						continue
+					}
+					if activeGrace > 0 && now.Sub(ws.ActivityTime()) < activeGrace {
+						res.Skipped = append(res.Skipped, SandboxSkippedItem{
+							ID:     ws.ID,
+							Reason: skipReasonActiveGrace,
+						})
+						skippedSet[ws.ID] = true
+					}
+				}
+				cands := s.registry.EvictionCandidatesWithGrace(now, activeGrace)
 				for _, cand := range cands {
 					if activeCount < quotaLimit && (diskErr != nil || diskFree >= defaultSoftDiskFreeBytes) {
 						break
@@ -896,10 +936,16 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 					res.ReclaimedBytes += sz
 					removedSet[cand.ID] = true
 					activeCount--
-					if s.diskFreeFn != nil && s.dataDir != "" {
-						if df, err := s.diskFreeFn(s.dataDir); err == nil {
-							diskFree = df
-							res.DiskFreeBytes = df
+					if s.diskFreeFn != nil {
+						root := s.dataDir
+						if s.layout != nil && s.layout.Root != "" {
+							root = s.layout.Root
+						}
+						if root != "" {
+							if df, err := s.diskFreeFn(root); err == nil {
+								diskFree = df
+								res.DiskFreeBytes = df
+							}
 						}
 					}
 				}
@@ -949,12 +995,14 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 			}
 		case "auto", "clean", "all", "idle":
 			gcRes, gcErr := s.workdirs.RunTieredGC(ctx, now, TieredGCOptions{
-				DryRun:    req.DryRun,
-				CleanOnly: res.Scope == "clean",
+				DryRun:      req.DryRun,
+				CleanOnly:   res.Scope == "clean",
+				ActiveGrace: pol.EffectiveLRUActiveGrace(),
 			}, runCheck)
 			if gcErr == nil {
 				res.RemovedWorkdirs = append(res.RemovedWorkdirs, gcRes.RemovedWorkdirs...)
 				res.LRUEvicted = append(res.LRUEvicted, gcRes.LRUEvicted...)
+				res.Skipped = append(res.Skipped, gcRes.Skipped...)
 				for _, p := range gcRes.ArchivedPatches {
 					res.ArchivedPatches = append(res.ArchivedPatches, filepath.Base(p))
 				}
@@ -970,6 +1018,10 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 		}
 	}
 
+	if !req.DryRun && (res.Scope == "auto" || res.Scope == "all") {
+		s.syncDiskSoftLowHealth(pol, &res)
+	}
+
 	if recordHistory && !req.DryRun {
 		cp := res
 		s.mu.Lock()
@@ -978,6 +1030,48 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 		s.mu.Unlock()
 	}
 	return res, nil
+}
+
+func (s *SandboxManager) syncDiskSoftLowHealth(pol ResourceConfig, res *SandboxCleanupResult) {
+	s.mu.RLock()
+	ht := s.healthTracker
+	s.mu.RUnlock()
+	if ht == nil {
+		return
+	}
+	diskFree := res.DiskFreeBytes
+	var diskErr error
+	if s.diskFreeFn != nil {
+		root := s.dataDir
+		if s.layout != nil && s.layout.Root != "" {
+			root = s.layout.Root
+		}
+		if root != "" {
+			if df, err := s.diskFreeFn(root); err == nil {
+				diskFree = df
+				res.DiskFreeBytes = df
+			} else if diskFree == 0 {
+				diskErr = err
+			}
+		}
+	}
+	if diskErr != nil || diskFree == 0 {
+		return
+	}
+	if diskFree >= defaultSoftDiskFreeBytes {
+		ht.Clear(healthCodeDiskSoftLow)
+		return
+	}
+	activeGrace := pol.EffectiveLRUActiveGrace()
+	ht.SetWithSeverity(
+		healthCodeDiskSoftLow,
+		"warn",
+		fmt.Sprintf("sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workspaces protected by %s grace (clean unused caches or baselines)",
+			float64(diskFree)/float64(1<<30),
+			float64(defaultSoftDiskFreeBytes)/float64(1<<30),
+			activeGrace,
+		),
+	)
 }
 
 func (s *SandboxManager) shouldCheckRemotePR(wsID string, now time.Time) bool {
@@ -1218,6 +1312,7 @@ func (s *SandboxManager) GetLimits(_ context.Context) (any, error) {
 			"workspace_ttl_hours":      map[string]int{"min": MinWorkspaceTTLHours, "max": MaxWorkspaceTTLHours, "default": DefaultWorkspaceTTLHours},
 			"workspace_idle_ttl_hours": map[string]int{"min": MinWorkspaceIdleTTLHours, "max": MaxWorkspaceIdleTTLHours, "default": DefaultWorkspaceIdleTTLHours},
 			"auto_gc_interval_minutes": map[string]int{"min": MinAutoGCIntervalMinutes, "max": MaxAutoGCIntervalMinutes, "default": DefaultAutoGCIntervalMinutes},
+			"lru_active_grace_minutes": map[string]int{"min": MinLRUActiveGraceMinutes, "max": MaxLRUActiveGraceMinutes, "default": DefaultLRUActiveGraceMinutes},
 		},
 	}, nil
 }

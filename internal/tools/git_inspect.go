@@ -615,7 +615,7 @@ func resolveGitBaseRef(ctx context.Context, wsRoot, baseRef string) string {
 
 func gitScopedPathspecs(cleanedPath string) []string {
 	scoped := cleanedPath
-	if scoped != "." && strings.HasPrefix(scoped, ":") {
+	if scoped != "." && (strings.HasPrefix(scoped, ":") || strings.ContainsAny(scoped, "*?[")) {
 		scoped = ":(literal)" + scoped
 	}
 	specs := []string{"--", scoped}

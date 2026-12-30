@@ -544,9 +544,9 @@ test("RFC-0036 NEG-EXT-06: zero network calls when unpaired, opt-in Console pair
               capabilities_ext: ["sse_hello_v1", "webrtc_view_disabled"],
               plugin_tools: [{ name: "ext_blender_look", plugin: "blender", risk_tier: "B" }],
             }],
-            active_calls: [{ call_id: "call_9", agent_id: "agt_1", agent_name: "win-dev", workspace_id: "ws_9", tool: "run_tests", risk_tier: "C" }],
-            pending_approvals: [{ approval_id: "apr_9", agent_id: "agt_1", agent_name: "win-dev", tool: "github_merge_pr", risk_tier: "C" }],
-            recent_calls: [{ call_id: "call_8", agent_id: "agt_1", agent_name: "win-dev", tool: "read_file", status: "ok", duration_ms: 42 }],
+            active_calls: [{ call_id: "call_9", agent_id: "agt_1", agent_name: "win-dev", workspace_id: "ws_9", tool: "run_tests", risk_tier: "C", started_at_ms: 1735550001000 }],
+            pending_approvals: [{ approval_id: "apr_9", agent_id: "agt_1", agent_name: "win-dev", tool: "github_merge_pr", risk_tier: "C", summary: "merge PR #12", expires_at_ms: 1735550300000 }],
+            recent_calls: [{ call_id: "call_8", agent_id: "agt_1", agent_name: "win-dev", tool: "read_file", status: "ok", started_at_ms: 1735549999000, duration_ms: 42 }],
             policy_revision: 3,
           }),
         };
@@ -599,8 +599,12 @@ test("RFC-0036 NEG-EXT-06: zero network calls when unpaired, opt-in Console pair
     "sanitizeConsoleSnapshot must preserve capabilities_ext for pre-connect webrtc_view_disabled detection",
   );
   assert.equal(sw.storageData.consoleSnapshot.pending_approvals[0].approval_id, "apr_9");
+  assert.equal(sw.storageData.consoleSnapshot.pending_approvals[0].summary, "merge PR #12");
+  assert.equal(sw.storageData.consoleSnapshot.pending_approvals[0].expires_at_ms, 1735550300000);
   assert.equal(sw.storageData.consoleSnapshot.active_calls[0].workspace_id, "ws_9");
+  assert.equal(sw.storageData.consoleSnapshot.active_calls[0].started_at_ms, 1735550001000);
   assert.equal(sw.storageData.consoleSnapshot.recent_calls[0].call_id, "call_8");
+  assert.equal(sw.storageData.consoleSnapshot.recent_calls[0].started_at_ms, 1735549999000);
   assert.equal(sw.badges.at(-1).text, "!1", "pending approval must show !1 badge");
   assert.ok(streamSignal && !streamSignal.aborted, "SSE stream must open while Side Panel port is connected");
 

@@ -35,6 +35,7 @@ type WorkdirManager struct {
 	backends        map[StorageBackendKind]WorktreeBackend
 	now             func() time.Time
 	diskFreeFn      func(string) (uint64, error)
+	healthTracker   *HealthTracker
 	layout          *SandboxLayout
 	workdirs        map[string]ManagedWorkdir
 	wdLocks         map[string]*repoLockEntry
@@ -44,6 +45,7 @@ type WorkdirManager struct {
 	hardDiskBytes   uint64
 	maxWorkdirs     int
 	defaultTTL      time.Duration
+	activeGrace     time.Duration
 	mu              sync.RWMutex
 }
 
@@ -60,6 +62,42 @@ func (m *WorkdirManager) SetLimits(maxWorkdirs int, defaultTTL time.Duration) {
 		m.defaultTTL = defaultTTL
 	}
 	m.mu.Unlock()
+}
+
+// SetLRUActiveGrace dynamically updates the active grace window protecting recently used
+// workdirs from soft-watermark/quota LRU eviction.
+func (m *WorkdirManager) SetLRUActiveGrace(grace time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if grace > 0 {
+		m.activeGrace = grace
+	}
+	m.mu.Unlock()
+}
+
+// SetHealthTracker binds a HealthTracker used to report non-fatal disk-soft-low warnings.
+func (m *WorkdirManager) SetHealthTracker(ht *HealthTracker) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.healthTracker = ht
+	m.mu.Unlock()
+}
+
+func (m *WorkdirManager) effectiveActiveGrace() time.Duration {
+	if m == nil {
+		return defaultLRUActiveGrace
+	}
+	m.mu.RLock()
+	grace := m.activeGrace
+	m.mu.RUnlock()
+	if grace <= 0 {
+		return defaultLRUActiveGrace
+	}
+	return grace
 }
 
 // MaxWorkdirs returns the active workdir capacity limit (defaulting to DefaultMaxWorkdirs).

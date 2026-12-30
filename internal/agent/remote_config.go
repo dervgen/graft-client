@@ -151,6 +151,7 @@ func EnforcementMap(hasBwrap bool) map[string]string {
 		"workspace_ttl_hours":      "enforced",
 		"workspace_idle_ttl_hours": "enforced",
 		"auto_gc_interval_minutes": "enforced",
+		"lru_active_grace_minutes": "enforced",
 		"auto_cleanup_merged_pr":   "enforced",
 		"max_exec_concurrency":     "enforced",
 		"allowed_roots":            "host_path_jail",

@@ -609,6 +609,7 @@ test("workbench controller renders 4 valid mode chips, keeps priority approvals 
     WebAntigravityModes: require("../shared/modes.js"),
     GraftSafeMarkdown: require("../shared/safe-markdown.js"),
     GraftWorkbenchPort: require("../workbench/workbench-port.js"),
+    GraftWorkbenchRender: require("../workbench/workbench-render.js"),
     GraftRTCTaskClient: {
       CODE_REMOTE_VIEW_DISABLED,
       createRTCTaskClient: (opts) => {
@@ -659,4 +660,227 @@ test("workbench controller renders 4 valid mode chips, keeps priority approvals 
   subtabBtns[1].dispatch("keydown", { key: "End", preventDefault: () => {} });
   assert.equal(subtabBtns[5].getAttribute("aria-selected"), "true");
   assert.equal(byId.get("wb-rtc-records").getAttribute("aria-labelledby"), "wb-subtab-logs");
+});
+
+test("NEG-TUI-09: storage.onChanged for settings/consoleSnapshot/logs must NOT replace chatStream turn DOM nodes", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const vm = await import("node:vm");
+  const { fileURLToPath } = await import("node:url");
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const wbSrc = fs.readFileSync(path.resolve(dir, "../workbench/workbench.js"), "utf8");
+
+  const byId = new Map();
+  const subtabBtns = [];
+  const createTracked = (tag, id = "", extra = {}) => {
+    const el = makeElement(tag);
+    el.id = id;
+    el.hidden = Boolean(extra.hidden);
+    el.dataset = extra.dataset || {};
+    const listeners = new Map();
+    Object.defineProperty(el, "textContent", {
+      configurable: true,
+      get() {
+        return el.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent)).join("");
+      },
+      set(val) {
+        el.replaceChildren(String(val));
+      },
+    });
+    el.addEventListener = (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    };
+    el.dispatch = (type, ev = {}) => {
+      for (const fn of listeners.get(type) || []) fn(ev);
+    };
+    el.focus = () => {
+      el._focused = true;
+    };
+    el.classList = {
+      toggle: (cls, force) => {
+        const set = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
+        const shouldHave = force === undefined ? !set.has(cls) : Boolean(force);
+        if (shouldHave) set.add(cls);
+        else set.delete(cls);
+        el.className = [...set].join(" ");
+        return shouldHave;
+      },
+      add: (cls) => el.classList.toggle(cls, true),
+      remove: (cls) => el.classList.toggle(cls, false),
+      contains: (cls) => String(el.className || "").split(/\s+/).includes(cls),
+    };
+    if (id) byId.set(id, el);
+    return el;
+  };
+
+  for (const id of [
+    "wb-mode-bar", "wb-btn-sync", "wb-btn-focus-tab", "wb-btn-lang", "wb-toast-region",
+    "wb-convs-count", "wb-conv-list", "wb-agents-count", "wb-agent-list", "wb-dom-degraded-banner",
+    "wb-chat-stream", "wb-reader-drawer", "wb-reader-title", "wb-reader-lang",
+    "wb-reader-mode-rendered", "wb-reader-mode-source", "wb-reader-mode-split", "wb-reader-close",
+    "wb-reader-rendered", "wb-reader-source", "wb-prompt-form", "wb-prompt-input",
+    "wb-btn-draft", "wb-btn-send", "wb-feedback", "wb-priority-section", "wb-priority-count",
+    "wb-priority-list", "wb-artifacts-count", "wb-artifacts-list", "wb-rtc-badge",
+    "wb-rtc-agent-label", "wb-btn-rtc-retry", "wb-btn-rtc-disconnect", "wb-rtc-resources", "wb-rtc-records",
+  ]) {
+    createTracked("div", id);
+  }
+  for (const sub of ["sessions", "operations", "commands", "files", "prs", "logs"]) {
+    const btn = createTracked("button", `wb-subtab-${sub}`, { dataset: { subtab: sub } });
+    btn.className = sub === "sessions" ? "wb-subtab active" : "wb-subtab";
+    subtabBtns.push(btn);
+  }
+
+  let storageChangedCb = null;
+  const sandbox = {
+    globalThis: null,
+    location: { search: "" },
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    document: {
+      documentElement: { lang: "en" },
+      getElementById: (id) => byId.get(id) || null,
+      querySelectorAll: (sel) => (sel === ".wb-subtab" ? subtabBtns : []),
+      createElement: (tag) => createTracked(tag),
+      createTextNode: (txt) => ({ nodeType: 3, nodeValue: String(txt), textContent: String(txt) }),
+    },
+    chrome: {
+      runtime: {
+        sendMessage: async (msg) => {
+          if (msg.type === "LIST_GEMINI_TABS") {
+            return { ok: true, tabs: [{ tabId: 9, cid: "chat_sel_1", title: "Selection Chat", url: "https://gemini.google.com/app/chat_sel_1", active: true }] };
+          }
+          if (msg.type === "WORKBENCH_PULL_TAB") {
+            return {
+              ok: true,
+              snapshot: { degraded: false, turns: [{ role: "user", text: "Hello selection" }, { role: "model", text: "Keep my DOM node stable" }] },
+              meta: { cid: "chat_sel_1" },
+            };
+          }
+          return { ok: true };
+        },
+        connect: () => ({ onMessage: { addListener: () => {} }, onDisconnect: { addListener: () => {} }, postMessage: () => {} }),
+      },
+      storage: {
+        local: {
+          get: async () => ({
+            settings: { defaultMode: "auto", language: "en" },
+            conversations: {},
+            consoleAuth: { baseURL: "https://graft.example.com", token: "gplg1_tok" },
+            consoleSnapshot: { agents: [], active_calls: [], pending_approvals: [], recent_calls: [] },
+          }),
+          set: async () => {},
+        },
+        onChanged: {
+          addListener: (fn) => { storageChangedCb = fn; },
+        },
+      },
+    },
+    WebAntigravityI18n: require("../shared/i18n.js"),
+    WebAntigravityTools: require("../shared/tools.js"),
+    WebAntigravityModes: require("../shared/modes.js"),
+    GraftSafeMarkdown: require("../shared/safe-markdown.js"),
+    GraftWorkbenchPort: require("../workbench/workbench-port.js"),
+    GraftWorkbenchRender: require("../workbench/workbench-render.js"),
+    GraftRTCTaskClient: {
+      CODE_REMOTE_VIEW_DISABLED,
+      createRTCTaskClient: () => ({
+        isLatched: () => false,
+        connect: async () => ({ connected: true }),
+        disconnect: async () => {},
+      }),
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(wbSrc, sandbox, { filename: "workbench.js" });
+  await new Promise((r) => setTimeout(r, 25));
+
+  const chatStream = byId.get("wb-chat-stream");
+  assert.equal(chatStream.childNodes.length, 2, "expected 2 rendered chat turns");
+  const firstTurnBefore = chatStream.childNodes[0];
+  const secondTurnBefore = chatStream.childNodes[1];
+
+  assert.equal(typeof storageChangedCb, "function", "expected chrome.storage.onChanged listener");
+  storageChangedCb({ logs: { newValue: [{ action: "approve" }] } }, "local");
+  assert.strictEqual(chatStream.childNodes[0], firstTurnBefore, "NEG-TUI-09: logs change must not rebuild chatStream");
+
+  storageChangedCb({ settings: { newValue: { defaultMode: "turbo", language: "en" } } }, "local");
+  assert.strictEqual(chatStream.childNodes[0], firstTurnBefore, "NEG-TUI-09: settings change must not rebuild chatStream");
+
+  storageChangedCb({
+    consoleSnapshot: {
+      newValue: {
+        agents: [{ id: "agt_1", name: "box", status: "online" }],
+        active_calls: [{ call_id: "c1", agent_id: "agt_1", tool: "run_tests" }],
+        pending_approvals: [],
+        recent_calls: [],
+      },
+    },
+  }, "local");
+  assert.strictEqual(chatStream.childNodes[0], firstTurnBefore, "NEG-TUI-09: consoleSnapshot change must not rebuild chatStream");
+  assert.strictEqual(chatStream.childNodes[1], secondTurnBefore, "NEG-TUI-09: second turn DOM node must stay identical");
+
+  // Also verify keyboard activation (tabindex/role/Enter/Space) on conversation items & artifacts,
+  // plus Allow/Deny/Kill descriptive aria-label, anti-double-click pending lock, and failure feedback.
+  const convItems = byId.get("wb-conv-list").childNodes;
+  assert.equal(convItems[0].getAttribute("tabindex"), "0");
+  assert.equal(convItems[0].getAttribute("role"), "button");
+
+  const wbPort = require("../workbench/workbench-port.js");
+  const i18n = require("../shared/i18n.js");
+  const tr = (k, p) => i18n.t("en", k, p);
+  const doc = makeMiniDoc();
+  let resolveApprove;
+  let approveCalls = 0;
+  let killCalls = 0;
+  const errors = [];
+  const pNodes = wbPort.buildPriorityActionNodes(
+    doc,
+    {
+      pending_approvals: [
+        { approval_id: "apr_lock_1", agent_id: "agt_1", tool: "github_merge_pr", risk_tier: "C", summary: "merge PR #99" },
+      ],
+      active_calls: [
+        { call_id: "call_lock_1", agent_id: "agt_1", tool: "run_tests", workspace_id: "ws_1" },
+      ],
+    },
+    tr,
+    {
+      onDecideApproval: () => {
+        approveCalls += 1;
+        return new Promise((r) => { resolveApprove = r; });
+      },
+      onKillCall: async () => {
+        killCalls += 1;
+        return { ok: false, error: "call_not_found" };
+      },
+      onActionError: (msg) => errors.push(msg),
+    },
+  );
+  const [allowBtn, denyBtn] = pNodes[0].querySelectorAll("button");
+  assert.match(allowBtn.getAttribute("aria-label"), /github_merge_pr.*apr_lock_1/);
+  assert.match(denyBtn.getAttribute("aria-label"), /github_merge_pr.*apr_lock_1/);
+  assert.match(pNodes[0].textContent, /merge PR #99/);
+  allowBtn.click();
+  allowBtn.click();
+  denyBtn.click();
+  assert.equal(approveCalls, 1, "anti-double-click pending lock must prevent duplicate approval calls while in flight");
+  assert.equal(allowBtn.disabled, true);
+  assert.equal(denyBtn.disabled, true);
+  assert.equal(allowBtn.getAttribute("aria-busy"), "true");
+  resolveApprove({ ok: false, error: "approval_expired" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(allowBtn.disabled, false, "failed approval must re-enable button");
+  assert.equal(errors[0], "approval_expired");
+
+  const killBtn = pNodes[1].querySelector("button");
+  assert.match(killBtn.getAttribute("aria-label"), /run_tests.*call_lock_1/);
+  killBtn.click();
+  killBtn.click();
+  assert.equal(killCalls, 1, "anti-double-click pending lock must prevent duplicate kill calls");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(killBtn.disabled, false, "failed kill must re-enable button");
+  assert.equal(errors[1], "call_not_found");
 });
