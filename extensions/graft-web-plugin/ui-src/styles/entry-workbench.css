@@ -1,0 +1,81 @@
+@layer tecton-tokens, base, tecton-components, app;
+
+@import "../../sidepanel/tokens.generated.css" layer(tecton-tokens);
+@import "../../sidepanel/theme-vars.css" layer(tecton-tokens);
+
+@layer tecton-tokens {
+  :root {
+    --tk-surface-canvas: var(--bg);
+    --tk-surface-panel: var(--surface);
+    --tk-surface-elevated: var(--surface-alt);
+    --tk-border-subtle: var(--border);
+    --tk-text-primary: var(--text);
+    --tk-text-muted: var(--muted);
+    --tk-accent-fill: var(--accent);
+    --tk-accent-on: var(--accent-on);
+    --tk-accent-ink: var(--accent-ink);
+    --tk-accent-bg: var(--accent-bg);
+    --tk-status-ok-ink: var(--ok);
+    --tk-status-ok-bg: var(--ok-bg);
+    --tk-status-ok-border: var(--ok-border);
+    --tk-status-warn-ink: var(--warn);
+    --tk-status-warn-bg: var(--warn-bg);
+    --tk-status-danger-ink: var(--danger);
+    --tk-status-danger-bg: var(--danger-bg);
+  }
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    background: var(--tk-surface-canvas);
+    color: var(--tk-text-primary);
+  }
+}
+
+@layer tecton-components {
+  .tk-wb-harness {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr) 360px;
+    min-height: 100vh;
+    background: var(--tk-surface-canvas);
+    color: var(--tk-text-primary);
+  }
+
+  .tk-wb-priority-zone {
+    border-bottom: 1px solid var(--tk-border-subtle);
+    background: var(--tk-surface-panel);
+  }
+
+  .tk-wb-md-link {
+    color: var(--tk-accent-ink);
+    text-decoration: underline;
+  }
+}
+
+@layer app {
+  @media (max-width: 820px) {
+    .tk-wb-harness {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .tk-wb-harness * {
+      transition-duration: 0ms;
+      animation-duration: 0ms;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .tk-wb-priority-zone {
+      border-color: CanvasText;
+    }
+  }
+}

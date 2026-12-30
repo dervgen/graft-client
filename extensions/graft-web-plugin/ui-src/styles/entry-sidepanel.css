@@ -1,0 +1,76 @@
+@layer tecton-tokens, base, tecton-components, app;
+
+@import "../../sidepanel/tokens.generated.css" layer(tecton-tokens);
+@import "../../sidepanel/theme-vars.css" layer(tecton-tokens);
+
+@layer tecton-tokens {
+  :root {
+    --tk-surface-canvas: var(--bg);
+    --tk-surface-panel: var(--surface);
+    --tk-surface-elevated: var(--surface-alt);
+    --tk-border-subtle: var(--border);
+    --tk-text-primary: var(--text);
+    --tk-text-muted: var(--muted);
+    --tk-accent-fill: var(--accent);
+    --tk-accent-on: var(--accent-on);
+    --tk-accent-ink: var(--accent-ink);
+    --tk-accent-bg: var(--accent-bg);
+    --tk-status-ok-ink: var(--ok);
+    --tk-status-ok-bg: var(--ok-bg);
+    --tk-status-ok-border: var(--ok-border);
+    --tk-status-warn-ink: var(--warn);
+    --tk-status-warn-bg: var(--warn-bg);
+    --tk-status-danger-ink: var(--danger);
+    --tk-status-danger-bg: var(--danger-bg);
+  }
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    background: var(--tk-surface-canvas);
+    color: var(--tk-text-primary);
+  }
+}
+
+@layer tecton-components {
+  .tk-sp-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--tk-border-subtle);
+  }
+
+  .tk-sp-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--tk-accent-bg);
+    color: var(--tk-accent-ink);
+    font-size: 11px;
+    font-weight: 600;
+  }
+}
+
+@layer app {
+  .tk-sp-shell {
+    min-width: 300px;
+    max-width: 100%;
+  }
+
+  @media (pointer: coarse) {
+    .tk-sp-shell button,
+    .tk-sp-shell [role="tab"] {
+      min-height: 36px;
+    }
+  }
+}
