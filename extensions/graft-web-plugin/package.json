@@ -1,0 +1,16 @@
+{
+  "name": "graft-web-plugin",
+  "version": "0.3.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Chrome MV3 Side Panel & Antigravity 3-Pane Workbench for graft-client (Phase 0 P0-B OSS-clean 4-layer Tecton scaffold; zero private registry dependencies).",
+  "scripts": {
+    "build": "node scripts/build-mv3.mjs",
+    "test": "node --test test/*.test.mjs",
+    "validate": "node test/validate.mjs --require-dist",
+    "check": "node scripts/build-mv3.mjs && node --test test/*.test.mjs && node test/validate.mjs --require-dist"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

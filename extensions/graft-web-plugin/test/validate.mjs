@@ -98,22 +98,55 @@ for (const rel of ["content/page-bridge.js", "content/content.js", "content/gemi
 }
 
 // 4. Encoding (UTF-8 no BOM, LF) and MV3 CSP safety across text files.
-function walk(dir) {
+function walk(dir, skipDirs = new Set()) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && skipDirs.has(entry.name)) continue;
     const abs = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walk(abs));
+    if (entry.isDirectory()) out.push(...walk(abs, skipDirs));
     else out.push(abs);
   }
   return out;
 }
 
 const i18n = require("../shared/i18n.js");
-const textExts = new Set([".js", ".mjs", ".html", ".css", ".json", ".md"]);
-for (const abs of walk(extDir)) {
+const textExts = new Set([".js", ".mjs", ".ts", ".tsx", ".html", ".css", ".json", ".md"]);
+const FRAMEWORK_FORBIDDEN_RE =
+  /(?:from\s+["'](?:react|react-dom|zustand|@dervgen\/tecton-)|require\(\s*["'](?:react|react-dom|zustand|@dervgen\/tecton-)|@dervgen\/tecton-)/;
+
+function assertHtmlCspClean(rel, text, checkI18n = false) {
+  assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(text), `${rel} contains inline <script>`);
+  assert.ok(!/<style[\s>]/i.test(text), `${rel} contains inline <style>`);
+  assert.ok(!/\son[a-z]+\s*=/i.test(text), `${rel} contains inline event handler`);
+  assert.ok(!/\sstyle\s*=/i.test(text), `${rel} contains inline style attribute`);
+  assert.ok(
+    /style-src\s+'self'/i.test(text) && /script-src\s+'self'/i.test(text),
+    `${rel} must declare strict MV3 CSP with script-src 'self' and style-src 'self'`,
+  );
+  if (checkI18n) {
+    for (const m of text.matchAll(/\bdata-i18n="([^"]+)"/g)) {
+      const key = m[1];
+      assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES["zh-CN"], key), `missing zh-CN i18n key: ${key}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `missing en i18n key: ${key}`);
+    }
+  }
+}
+
+function assertCodeSafe(rel, text, enforceAsyncAwait = false) {
+  assert.ok(!/\beval\s*\(/.test(text), `${rel} must not call eval()`);
+  assert.ok(!/\bnew\s+Function\s*\(/.test(text), `${rel} must not call new Function()`);
+  assert.ok(!/\.innerHTML\s*=/.test(text), `${rel} must not assign innerHTML`);
+  assert.ok(!/\bdangerouslySetInnerHTML\b/.test(text), `${rel} must not use dangerouslySetInnerHTML`);
+  if (enforceAsyncAwait) {
+    assert.ok(!/\.then\s*\(/.test(text), `${rel} should use async/await instead of .then()`);
+  }
+}
+
+for (const abs of walk(extDir, new Set(["dist", "node_modules"]))) {
   const ext = path.extname(abs);
   if (!textExts.has(ext)) continue;
   const rel = path.relative(extDir, abs);
+  const relPosix = rel.replaceAll(path.sep, "/");
   const buf = fs.readFileSync(abs);
   assert.ok(
     !(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf),
@@ -123,9 +156,7 @@ for (const abs of walk(extDir)) {
   assert.ok(!text.includes("\r\n"), `${rel} must use LF line endings`);
 
   if (ext === ".html") {
-    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(text), `${rel} contains inline <script>`);
-    assert.ok(!/\son[a-z]+\s*=/i.test(text), `${rel} contains inline event handler`);
-    assert.ok(!/\sstyle\s*=/i.test(text), `${rel} contains inline style attribute`);
+    assertHtmlCspClean(rel, text, true);
     for (const m of text.matchAll(/<script[^>]*\bsrc="([^"]+)"/gi)) {
       const target = path.resolve(path.dirname(abs), m[1]);
       assert.ok(fs.existsSync(target), `${rel} references missing script ${m[1]}`);
@@ -134,17 +165,19 @@ for (const abs of walk(extDir)) {
       const target = path.resolve(path.dirname(abs), m[1]);
       assert.ok(fs.existsSync(target), `${rel} references missing asset ${m[1]}`);
     }
-    for (const m of text.matchAll(/\bdata-i18n="([^"]+)"/g)) {
-      const key = m[1];
-      assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES["zh-CN"], key), `missing zh-CN i18n key: ${key}`);
-      assert.ok(Object.prototype.hasOwnProperty.call(i18n.MESSAGES.en, key), `missing en i18n key: ${key}`);
-    }
   }
-  if ((ext === ".js" || ext === ".mjs") && !rel.startsWith(`test${path.sep}`)) {
-    assert.ok(!/\beval\s*\(/.test(text), `${rel} must not call eval()`);
-    assert.ok(!/\bnew\s+Function\s*\(/.test(text), `${rel} must not call new Function()`);
-    assert.ok(!/\.innerHTML\s*=/.test(text), `${rel} must not assign innerHTML`);
-    assert.ok(!/\.then\s*\(/.test(text), `${rel} should use async/await instead of .then()`);
+  if ((ext === ".js" || ext === ".mjs" || ext === ".ts" || ext === ".tsx") && !relPosix.startsWith("test/")) {
+    assertCodeSafe(rel, text, ext === ".js" || ext === ".mjs");
+    if (
+      relPosix.startsWith("background/") ||
+      relPosix.startsWith("content/") ||
+      relPosix.startsWith("shared/")
+    ) {
+      assert.ok(
+        !FRAMEWORK_FORBIDDEN_RE.test(text),
+        `${rel} (runtime core) must remain 100% zero-framework (no React/Zustand/Tecton coupling)`,
+      );
+    }
   }
 }
 
@@ -318,4 +351,67 @@ for (const relJs of [
   }
 }
 
-console.log(`validate OK: ${AGENT_TOOLS.length} agent + ${TOOLS.length - AGENT_TOOLS.length} control/config (${ALL_STATIC_TOOLS.length} total static) tools synced with catalog.go, protocol/tools.json, mcpscope/mapping.go, contract.json + MV3 + i18n + zero-RPC + icons + LF verified.`);
+// 9. Phase 0 OSS-clean scaffold, 4-Layer CSS contract, and MV3 dist/ build verification.
+assertFileExists("package.json");
+assertFileExists("tsconfig.json");
+assertFileExists("scripts/build-mv3.mjs");
+assertFileExists("ui-src/lib/chrome-bridge.ts");
+assertFileExists("ui-src/lib/safe-markdown-ast.ts");
+assertFileExists("ui-src/lib/safe-markdown-react.tsx");
+assertFileExists("icons/graft-mark-transparent.svg");
+
+const pkgRaw = fs.readFileSync(path.join(extDir, "package.json"), "utf8");
+assert.ok(!/dervgen\.com/i.test(pkgRaw), "extensions/graft-web-plugin/package.json must not contain private registry domains");
+assert.ok(!fs.existsSync(path.join(extDir, ".npmrc")), "extensions/graft-web-plugin/.npmrc must not be committed");
+
+const CANONICAL_4LAYER = "@layer tecton-tokens, base, tecton-components, app;";
+for (const relCss of ["ui-src/styles/entry-sidepanel.css", "ui-src/styles/entry-workbench.css"]) {
+  const abs = assertFileExists(relCss);
+  const css = fs.readFileSync(abs, "utf8");
+  assert.ok(
+    css.trimStart().startsWith(CANONICAL_4LAYER),
+    `${relCss} must declare canonical 4-layer order "${CANONICAL_4LAYER}" first`,
+  );
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(css), `${relCss} must not hardcode raw hex colors`);
+  assert.ok(!/@layer\s+utilities\b/.test(css), `${relCss} must stay Non-Tailwind (no @layer utilities)`);
+}
+
+const requireDist = process.argv.includes("--require-dist");
+const distDir = path.join(extDir, "dist");
+if (requireDist) {
+  assert.ok(fs.existsSync(distDir), "dist/ missing; run `node extensions/graft-web-plugin/scripts/build-mv3.mjs` first");
+}
+if (fs.existsSync(distDir)) {
+  for (const distReq of [
+    "manifest.json",
+    "sidepanel/panel.html",
+    "workbench/workbench.html",
+    "styles/entry-sidepanel.css",
+    "styles/entry-workbench.css",
+    "build-manifest.json",
+  ]) {
+    assert.ok(fs.existsSync(path.join(distDir, distReq)), `dist/${distReq} missing from MV3 build output`);
+  }
+  for (const abs of walk(distDir)) {
+    const ext = path.extname(abs);
+    const relPosix = path.relative(distDir, abs).replaceAll(path.sep, "/");
+    if (ext === ".html") {
+      assertHtmlCspClean(`dist/${relPosix}`, fs.readFileSync(abs, "utf8"), false);
+    } else if (ext === ".js" || ext === ".mjs") {
+      const code = fs.readFileSync(abs, "utf8");
+      assertCodeSafe(`dist/${relPosix}`, code, false);
+      if (
+        relPosix.startsWith("background/") ||
+        relPosix.startsWith("content/") ||
+        relPosix.startsWith("shared/")
+      ) {
+        assert.ok(
+          !FRAMEWORK_FORBIDDEN_RE.test(code),
+          `dist/${relPosix} (runtime core) must contain zero React/Zustand/Tecton coupling`,
+        );
+      }
+    }
+  }
+}
+
+console.log(`validate OK: ${AGENT_TOOLS.length} agent + ${TOOLS.length - AGENT_TOOLS.length} control/config (${ALL_STATIC_TOOLS.length} total static) tools synced with catalog.go, protocol/tools.json, mcpscope/mapping.go, contract.json + MV3 + Phase0 4-layer + dist CSP + zero-framework runtime core + i18n + zero-RPC + icons + LF verified.`);

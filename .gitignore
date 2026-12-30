@@ -12,6 +12,8 @@ coverage.txt
 /desktop/node_modules/
 /desktop/dist/
 /desktop/dist-electron/
+/extensions/graft-web-plugin/dist/
+/extensions/graft-web-plugin/node_modules/
 /plugins/playwright/node_modules/
 *.tsbuildinfo
 *.zip

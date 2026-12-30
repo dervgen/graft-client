@@ -48,8 +48,9 @@ desktop-check:
     cd desktop && pnpm install --frozen-lockfile && pnpm run lint && pnpm run typecheck && pnpm run check && pnpm run build && pnpm run test
 
 ext-check:
+    node extensions/graft-web-plugin/scripts/build-mv3.mjs
     node --test extensions/graft-web-plugin/test/*.test.mjs
-    node extensions/graft-web-plugin/test/validate.mjs
+    node extensions/graft-web-plugin/test/validate.mjs --require-dist
 
 ext-e2e:
     node extensions/graft-web-plugin/test/e2e-chrome.mjs
