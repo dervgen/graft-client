@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -137,7 +138,23 @@ func cmdDoctor(args []string) error {
 	fmt.Printf("config=%s\n", *cfgPath)
 	fmt.Printf("data_dir=%s\n", cfg.DataDir)
 	fmt.Printf("logs_dir=%s\n", logsDir)
-	fmt.Printf("audit_db=%s\n", filepath.Join(logsDir, "agent.db"))
+	auditDBPath := filepath.Join(logsDir, "agent.db")
+	fmt.Printf("audit_db=%s\n", auditDBPath)
+	if _, statErr := os.Stat(auditDBPath); statErr == nil {
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		dbErr := agent.VerifyAuditSQLiteIntegrity(dbCtx, auditDBPath)
+		dbCancel()
+		switch {
+		case dbErr == nil:
+			fmt.Println("audit_db_integrity=ok")
+		case errors.Is(dbErr, agent.ErrAuditDBCorrupted):
+			fmt.Printf("audit_db_integrity=corrupted_quarantined (%v)\n", dbErr)
+		default:
+			fmt.Printf("audit_db_integrity=error (%v)\n", dbErr)
+		}
+	} else {
+		fmt.Println("audit_db_integrity=absent")
+	}
 	fmt.Printf("operations_file=%s\n", filepath.Join(logsDir, "operations.jsonl"))
 	fmt.Printf("log_file=%s\n", filepath.Join(logsDir, "agent.log"))
 	globalRulesStatus := "absent"

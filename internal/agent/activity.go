@@ -27,17 +27,23 @@ import (
 )
 
 const (
-	operationsFileName        = "operations.jsonl"
-	agentLogFileName          = "agent.log"
-	maxRotatedBackups         = 4
-	maxScanLineBytes          = 4 << 20
-	maxPreviewBytes           = 2048
-	maxFullPayloadBytes       = 16 * 1024
-	defaultOpsQueryLimit      = 50
-	defaultLogQueryLimit      = 200
-	maxQueryLimit             = 1000
-	maxAccessedPaths          = 64
-	defaultActivityPruneEvery = time.Hour
+	operationsFileName         = "operations.jsonl"
+	agentLogFileName           = "agent.log"
+	maxRotatedBackups          = 4
+	maxScanLineBytes           = 4 << 20
+	maxPreviewBytes            = 2048
+	maxFullPayloadBytes        = 16 * 1024
+	defaultOpsQueryLimit       = 50
+	defaultLogQueryLimit       = 200
+	maxQueryLimit              = 1000
+	maxAccessedPaths           = 64
+	defaultActivityPruneEvery  = time.Hour
+	defaultAuditMaxOperations  = 50000
+	defaultAuditMaxCommandRuns = 20000
+	defaultAuditMaxFileAccess  = 100000
+	defaultAuditMaxDBBytes     = 64 << 20
+	defaultAuditPruneBatchSize = 500
+	defaultAuditPruneMaxBatch  = 20
 )
 
 // OperationRecord captures one locally audited graft-agent action (tool execution,
@@ -115,23 +121,28 @@ type activityListenerEntry struct {
 // under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
-	lastPrunedAt  time.Time
-	now           func() time.Time
-	db            *sql.DB
-	redactor      *redact.Redactor
-	logPath       string
-	opsPath       string
-	dbPath        string
-	dir           string
-	listeners     []activityListenerEntry
-	cfg           LoggingConfig
-	pruneWG       sync.WaitGroup
-	listenerSeq   int64
-	mu            sync.RWMutex
-	pruneInFlight atomic.Bool
-	closed        bool
-	dbQuarantined bool
-	hasSQLite     bool
+	lastPrunedAt    time.Time
+	now             func() time.Time
+	db              *sql.DB
+	redactor        *redact.Redactor
+	logPath         string
+	opsPath         string
+	dbPath          string
+	dir             string
+	listeners       []activityListenerEntry
+	cfg             LoggingConfig
+	pruneWG         sync.WaitGroup
+	listenerSeq     int64
+	maxDBBytes      int64
+	maxOperations   int
+	maxCommandRuns  int
+	maxFileAccesses int
+	pruneBatchSize  int
+	mu              sync.RWMutex
+	pruneInFlight   atomic.Bool
+	closed          bool
+	dbQuarantined   bool
+	hasSQLite       bool
 }
 
 func normalizeLoggingConfig(cfg LoggingConfig) LoggingConfig {
@@ -171,33 +182,44 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) 
 	}
 	dbPath := filepath.Join(cleanDir, auditDBFileName)
 	dbQuarantined := false
-	db, err := openAuditSQLite(dbPath)
+	db, err := openAuditSQLiteForActivity(dbPath)
 	if err != nil {
 		if errors.Is(err, ErrAuditDBCorrupted) {
 			// openAuditSQLite quarantined the corrupted file to .corrupt.<ts>; reopen a clean DB
 			// so daemon/CLI startup degrades visibly instead of crashing.
 			dbQuarantined = true
-			db, err = openAuditSQLite(dbPath)
+			db, err = openAuditSQLiteForActivity(dbPath)
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
 	st := &ActivityStore{
-		dir:           cleanDir,
-		dbPath:        dbPath,
-		db:            db,
-		hasSQLite:     true,
-		dbQuarantined: dbQuarantined,
-		opsPath:       filepath.Join(cleanDir, operationsFileName),
-		logPath:       filepath.Join(cleanDir, agentLogFileName),
-		cfg:           cfg,
-		redactor:      redactor,
-		now:           func() time.Time { return time.Now().UTC() },
+		dir:             cleanDir,
+		dbPath:          dbPath,
+		db:              db,
+		hasSQLite:       true,
+		dbQuarantined:   dbQuarantined,
+		opsPath:         filepath.Join(cleanDir, operationsFileName),
+		logPath:         filepath.Join(cleanDir, agentLogFileName),
+		cfg:             cfg,
+		redactor:        redactor,
+		now:             func() time.Time { return time.Now().UTC() },
+		maxDBBytes:      defaultAuditMaxDBBytes,
+		maxOperations:   defaultAuditMaxOperations,
+		maxCommandRuns:  defaultAuditMaxCommandRuns,
+		maxFileAccesses: defaultAuditMaxFileAccess,
+		pruneBatchSize:  defaultAuditPruneBatchSize,
 	}
 	st.backfillLegacyOperations()
+	// Run at most one bounded startup prune batch (<= 500 rows) so cold startup stays O(1),
+	// and hand off any remaining backlog asynchronously under pruneWG (drained in Close()).
 	st.mu.Lock()
-	warnings := st.pruneExpiredAllLocked()
+	warnings, hasMore := st.pruneExpiredLockedWithBudget(1)
+	if hasMore {
+		st.lastPrunedAt = time.Time{}
+		st.scheduleAsyncPruneLocked()
+	}
 	st.mu.Unlock()
 	emitPruneWarnings(warnings)
 	return st, nil
@@ -293,8 +315,13 @@ func emitPruneWarnings(warnings []string) {
 }
 
 func (s *ActivityStore) pruneExpiredAllLocked() []string {
+	warnings, _ := s.pruneExpiredLockedWithBudget(defaultAuditPruneMaxBatch)
+	return warnings
+}
+
+func (s *ActivityStore) pruneExpiredLockedWithBudget(maxBatches int) ([]string, bool) {
 	var warnings []string
-	s.pruneExpiredSQLite()
+	hasMore := s.pruneExpiredSQLiteWithBudget(maxBatches)
 	s.pruneExpiredLocked(s.opsPath)
 	s.pruneExpiredLocked(s.logPath)
 	if s.cfg.RetentionDays > 0 {
@@ -307,7 +334,7 @@ func (s *ActivityStore) pruneExpiredAllLocked() []string {
 		}
 	}
 	s.lastPrunedAt = s.now()
-	return warnings
+	return warnings, hasMore
 }
 
 func (s *ActivityStore) scheduleAsyncPruneLocked() {

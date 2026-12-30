@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -523,4 +525,222 @@ func TestSQLiteBackgroundTasksRetentionAndFKIndexContract(t *testing.T) {
 	if totalTermCount != bgTaskMaxTerminalRows {
 		t.Fatalf("expected terminal tasks capped at %d, got %d", bgTaskMaxTerminalRows, totalTermCount)
 	}
+}
+
+// TestNEG395_02_SQLiteO1StartupAndCorruptQuarantine verifies PLAN-0395 NEG-395-02:
+//  1. A multi-page SQLite audit database opens in O(1) milliseconds on clean cold start with
+//     ZERO full-table PRAGMA quick_check(1) scans.
+//  2. Dirty shutdown (clean_shutdown='0') triggers bounded PRAGMA quick_check(1) recovery.
+//  3. Explicit VerifyAuditSQLiteIntegrity (`graft-agent doctor`) triggers bounded PRAGMA quick_check(1).
+//  4. Truncated or corrupted SQLite headers are immediately caught in O(1), quarantined to
+//     .corrupt.<ts>, and return ErrAuditDBCorrupted.
+//  5. Incremental capacity/age pruning caps operations, command_runs, and file_accesses and
+//     drains cleanly under pruneWG in ActivityStore.Close().
+func TestNEG395_02_SQLiteO1StartupAndCorruptQuarantine(t *testing.T) {
+	t.Run("large_multipage_db_clean_startup_zero_quick_check", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore initial: %v", err)
+		}
+
+		// Populate a multi-page (> 4 MiB) SQLite database inside a single transaction.
+		payload := strings.Repeat("A", 1800)
+		nowStr := formatSQLiteTime(time.Now().UTC())
+		tx, err := st.db.Begin()
+		if err != nil {
+			t.Fatalf("begin seed tx: %v", err)
+		}
+		for i := 0; i < 2500; i++ {
+			opID := fmt.Sprintf("op_seed_%05d", i)
+			if _, err := tx.Exec(
+				`INSERT INTO operations (id, session_id, event, tool, status, is_error, duration_ms, args_preview, result_preview, created_at)
+				 VALUES (?, 'sess_seed', 'tool_call', 'run_tests', 'ok', 0, 5, ?, ?, ?)`,
+				opID, payload, payload, nowStr,
+			); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("seed op %d: %v", i, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit seed tx: %v", err)
+		}
+		// Force checkpoint into main DB file so agent.db spans > 1,000 pages (~4+ MiB).
+		var busy, logPages, ckpt int
+		if err := st.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &ckpt); err != nil {
+			t.Fatalf("wal_checkpoint(TRUNCATE): %v", err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close initial store: %v", err)
+		}
+
+		fi, err := os.Stat(filepath.Join(dir, auditDBFileName))
+		if err != nil {
+			t.Fatalf("stat seeded agent.db: %v", err)
+		}
+		if fi.Size() < 4<<20 {
+			t.Fatalf("expected seeded multi-page agent.db >= 4 MiB, got %d bytes", fi.Size())
+		}
+
+		beforeQC := auditQuickCheckCalls.Load()
+		start := time.Now()
+		reopened, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("NewActivityStore clean cold reopen: %v", err)
+		}
+		defer func() { _ = reopened.Close() }()
+
+		qcDelta := auditQuickCheckCalls.Load() - beforeQC
+		if qcDelta != 0 {
+			t.Fatalf("NEG-395-02: clean cold start executed %d PRAGMA quick_check(1) scan(s), want 0", qcDelta)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("NEG-395-02: clean cold start took %s (> 2s budget) on %d-byte DB", elapsed, fi.Size())
+		}
+		t.Logf("NEG-395-02 clean O(1) cold start: db_bytes=%d elapsed=%s quick_check_calls=%d", fi.Size(), elapsed, qcDelta)
+	})
+
+	t.Run("dirty_shutdown_and_doctor_trigger_quick_check", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore: %v", err)
+		}
+		// Simulate abrupt crash by closing underlying DB directly without setting clean_shutdown='1'.
+		st.mu.Lock()
+		st.closed = true
+		st.mu.Unlock()
+		st.pruneWG.Wait()
+		if err := st.db.Close(); err != nil {
+			t.Fatalf("raw db.Close: %v", err)
+		}
+		st.db = nil
+
+		beforeDirty := auditQuickCheckCalls.Load()
+		recovered, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore dirty recovery: %v", err)
+		}
+		if got := auditQuickCheckCalls.Load() - beforeDirty; got != 1 {
+			_ = recovered.Close()
+			t.Fatalf("NEG-395-02: dirty shutdown recovery executed %d quick_check(s), want 1", got)
+		}
+		if err := recovered.Close(); err != nil {
+			t.Fatalf("Close recovered: %v", err)
+		}
+
+		// Explicit doctor integrity check must run quick_check(1) and succeed on healthy DB.
+		beforeDoc := auditQuickCheckCalls.Load()
+		if err := VerifyAuditSQLiteIntegrity(context.Background(), filepath.Join(dir, auditDBFileName)); err != nil {
+			t.Fatalf("VerifyAuditSQLiteIntegrity healthy DB: %v", err)
+		}
+		if got := auditQuickCheckCalls.Load() - beforeDoc; got != 1 {
+			t.Fatalf("NEG-395-02: VerifyAuditSQLiteIntegrity executed %d quick_check(s), want 1", got)
+		}
+	})
+
+	t.Run("truncated_and_corrupt_header_quarantined_immediately", func(t *testing.T) {
+		cases := []struct {
+			name string
+			data []byte
+		}{
+			{
+				name: "short_truncated_header",
+				data: []byte("SQLite format 3\x00short"),
+			},
+			{
+				name: "bad_magic_4k",
+				data: append([]byte("NOT_SQLITE_MAGIC"), make([]byte, 4096-16)...),
+			},
+			{
+				name: "valid_magic_truncated_page_alignment",
+				data: func() []byte {
+					buf := make([]byte, 200)
+					copy(buf[:16], sqliteHeaderMagic)
+					buf[16] = 0x10 // page size = 4096, but file size = 200 (not aligned)
+					buf[17] = 0x00
+					return buf
+				}(),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				dbPath := filepath.Join(dir, auditDBFileName)
+				if err := os.WriteFile(dbPath, tc.data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				db, err := openAuditSQLiteForActivity(dbPath)
+				if db != nil {
+					_ = db.Close()
+				}
+				if !errors.Is(err, ErrAuditDBCorrupted) {
+					t.Fatalf("NEG-395-02 (%s): expected ErrAuditDBCorrupted, got %v", tc.name, err)
+				}
+				matches, gErr := filepath.Glob(dbPath + ".corrupt.*")
+				if gErr != nil || len(matches) != 1 {
+					t.Fatalf("NEG-395-02 (%s): expected 1 quarantined .corrupt.* file, got matches=%v err=%v", tc.name, matches, gErr)
+				}
+			})
+		}
+	})
+
+	t.Run("async_capacity_pruning_caps_tables_and_drains_cleanly", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore: %v", err)
+		}
+		// Wait for startup async prune to settle before customizing test thresholds.
+		st.pruneWG.Wait()
+
+		st.mu.Lock()
+		st.maxOperations = 12
+		st.maxCommandRuns = 6
+		st.maxFileAccesses = 8
+		st.pruneBatchSize = 4
+		st.lastPrunedAt = time.Time{}
+		st.mu.Unlock()
+
+		base := time.Now().UTC().Add(-2 * time.Hour)
+		for i := 0; i < 20; i++ {
+			if err := st.RecordOperation(OperationRecord{
+				ID:            fmt.Sprintf("op_cap_%03d", i),
+				Timestamp:     base.Add(time.Duration(i) * time.Minute),
+				Event:         "tool_call",
+				SessionID:     "sess_cap",
+				Tool:          "run_tests",
+				Action:        "run",
+				Status:        "ok",
+				AccessedPaths: []string{fmt.Sprintf("pkg/file_%02d.go", i)},
+				ArgsPreview:   `{"argv":["go","test","./..."]}`,
+			}); err != nil {
+				t.Fatalf("RecordOperation %d: %v", i, err)
+			}
+		}
+		// Trigger async prune and wait for completion + verify Close drains pruneWG cleanly.
+		st.mu.Lock()
+		st.lastPrunedAt = time.Time{}
+		st.scheduleAsyncPruneLocked()
+		st.mu.Unlock()
+		st.pruneWG.Wait()
+
+		var opCount, cmdCount, fileCount int
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&opCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM command_runs").Scan(&cmdCount); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM file_accesses").Scan(&fileCount); err != nil {
+			t.Fatal(err)
+		}
+		if opCount > 12 || cmdCount > 6 || fileCount > 8 {
+			t.Fatalf("NEG-395-02 capacity prune caps exceeded: ops=%d (<=12) cmds=%d (<=6) files=%d (<=8)", opCount, cmdCount, fileCount)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close after async capacity prune: %v", err)
+		}
+	})
 }

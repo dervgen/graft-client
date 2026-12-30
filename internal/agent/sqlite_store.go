@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/url"
@@ -17,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // Pure-Go CGO_ENABLED=0 SQLite driver.
@@ -30,12 +33,17 @@ const (
 	sqliteTimeFmt      = "2006-01-02T15:04:05.000000000Z"
 	sqliteOpTimeout    = 8 * time.Second
 	metaLegacyBackfill = "legacy_backfill_done"
+	metaCleanShutdown  = "clean_shutdown"
+	sqliteHeaderMagic  = "SQLite format 3\x00"
+	sqliteHeaderBytes  = 100
 )
 
-var errAuditStoreClosed = errors.New("agent: audit database closed")
-
-// ErrAuditDBCorrupted is returned when SQLite fails PRAGMA quick_check(1) and is quarantined.
-var ErrAuditDBCorrupted = errors.New("agent: sqlite audit database corrupted and quarantined")
+var (
+	errAuditStoreClosed = errors.New("agent: audit database closed")
+	// ErrAuditDBCorrupted is returned when SQLite fails header validation or PRAGMA quick_check(1) and is quarantined.
+	ErrAuditDBCorrupted  = errors.New("agent: sqlite audit database corrupted and quarantined")
+	auditQuickCheckCalls atomic.Int64
+)
 
 func looksLikeCorruptSQLiteErr(err error) bool {
 	if err == nil {
@@ -246,15 +254,112 @@ func tightenSQLitePermissions(dbPath string) {
 }
 
 const (
-	sqlitePingTimeout       = 10 * time.Second
-	sqliteQuickCheckTimeout = 45 * time.Second
-	sqliteMigrateTimeout    = 15 * time.Second
+	sqlitePingTimeout          = 10 * time.Second
+	sqliteQuickCheckTimeout    = 45 * time.Second
+	sqliteMigrateTimeout       = 15 * time.Second
+	sqliteWALCheckpointTimeout = 5 * time.Second
+	sqliteCloseTimeout         = 2 * time.Second
 )
 
+type auditSQLiteOpenOptions struct {
+	checkDirtyShutdown bool
+	forceQuickCheck    bool
+}
+
+// validateAuditSQLiteHeader performs a bounded O(1) validation of the SQLite 3 file header
+// (magic bytes, valid power-of-two page size, page-aligned file size, and non-truncated page count).
+// A non-existent or empty file is considered valid (fresh database creation).
+func validateAuditSQLiteHeader(dbPath string) (corrupt bool, err error) {
+	fi, statErr := os.Stat(dbPath)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, statErr
+	}
+	fileSize := fi.Size()
+	if fileSize == 0 {
+		return false, nil
+	}
+	if fileSize < sqliteHeaderBytes {
+		return true, fmt.Errorf("truncated sqlite header (%d bytes < %d)", fileSize, sqliteHeaderBytes)
+	}
+	f, openErr := os.Open(dbPath) //nolint:gosec // dbPath is the agent's local audit SQLite path under DataDir/logs
+	if openErr != nil {
+		return false, openErr
+	}
+	var hdr [sqliteHeaderBytes]byte
+	_, readErr := io.ReadFull(f, hdr[:])
+	_ = f.Close()
+	if readErr != nil {
+		return true, fmt.Errorf("read sqlite header: %w", readErr)
+	}
+	if string(hdr[:len(sqliteHeaderMagic)]) != sqliteHeaderMagic {
+		return true, errors.New("invalid sqlite header magic")
+	}
+	rawPageSize := int(binary.BigEndian.Uint16(hdr[16:18]))
+	pageSize := rawPageSize
+	if rawPageSize == 1 {
+		pageSize = 65536
+	}
+	if pageSize < 512 || pageSize > 65536 || (pageSize&(pageSize-1)) != 0 {
+		return true, fmt.Errorf("invalid sqlite page size %d", rawPageSize)
+	}
+	if fileSize%int64(pageSize) != 0 {
+		return true, fmt.Errorf("sqlite file size %d not aligned to page size %d", fileSize, pageSize)
+	}
+	dbPages := binary.BigEndian.Uint32(hdr[28:32])
+	if dbPages > 0 && int64(dbPages)*int64(pageSize) > fileSize {
+		return true, fmt.Errorf("truncated sqlite database: header pages=%d page_size=%d file_size=%d", dbPages, pageSize, fileSize)
+	}
+	return false, nil
+}
+
+func runAuditSQLiteQuickCheck(ctx context.Context, db *sql.DB, dbPath string) error {
+	auditQuickCheckCalls.Add(1)
+	var qc string
+	err := db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&qc)
+	if err != nil {
+		if looksLikeCorruptSQLiteErr(err) {
+			return fmt.Errorf("%w: quick_check=%q: %w", ErrAuditDBCorrupted, qc, err)
+		}
+		return fmt.Errorf("agent: quick_check sqlite %q: %w", dbPath, err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(qc), "ok") {
+		return fmt.Errorf("%w: quick_check=%q", ErrAuditDBCorrupted, qc)
+	}
+	return nil
+}
+
+func quarantineAndWrapCorrupt(dbPath string, err error) error {
+	if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+		slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
+	}
+	if errors.Is(err, ErrAuditDBCorrupted) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrAuditDBCorrupted, err)
+}
+
 func openAuditSQLite(dbPath string) (*sql.DB, error) {
+	return openAuditSQLiteWithOptions(dbPath, auditSQLiteOpenOptions{})
+}
+
+func openAuditSQLiteForActivity(dbPath string) (*sql.DB, error) {
+	return openAuditSQLiteWithOptions(dbPath, auditSQLiteOpenOptions{checkDirtyShutdown: true})
+}
+
+func openAuditSQLiteWithOptions(dbPath string, opts auditSQLiteOpenOptions) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("agent: mkdir sqlite dir: %w", err)
 	}
+	if corrupt, hErr := validateAuditSQLiteHeader(dbPath); hErr != nil {
+		if corrupt {
+			return nil, quarantineAndWrapCorrupt(dbPath, hErr)
+		}
+		return nil, fmt.Errorf("agent: stat/read sqlite header %q: %w", dbPath, hErr)
+	}
+
 	dsn := buildSQLiteDSN(dbPath)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -270,44 +375,142 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		_ = db.Close()
 		if looksLikeCorruptSQLiteErr(err) {
-			if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
-				slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
-			}
-			return nil, fmt.Errorf("%w: %w", ErrAuditDBCorrupted, err)
+			return nil, quarantineAndWrapCorrupt(dbPath, err)
 		}
 		return nil, fmt.Errorf("agent: ping sqlite %q: %w", dbPath, err)
 	}
-	// Give PRAGMA quick_check(1) its own generous timeout independent of PingContext so
-	// post-restart WAL recovery or busy_timeout waits on larger agent.db files do not
-	// prematurely crash worker startup.
-	qcCtx, qcCancel := context.WithTimeout(context.Background(), sqliteQuickCheckTimeout)
-	var qc string
-	err = db.QueryRowContext(qcCtx, "PRAGMA quick_check(1)").Scan(&qc)
-	qcCancel()
+
+	// O(1) schema_version probe validates page 1 metadata without full B-tree scanning.
+	svCtx, svCancel := context.WithTimeout(context.Background(), sqlitePingTimeout)
+	var schemaVer int
+	err = db.QueryRowContext(svCtx, "PRAGMA schema_version").Scan(&schemaVer)
+	svCancel()
 	if err != nil {
 		_ = db.Close()
 		if looksLikeCorruptSQLiteErr(err) {
-			if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
-				slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
-			}
-			return nil, fmt.Errorf("%w: quick_check=%q: %w", ErrAuditDBCorrupted, qc, err)
+			return nil, quarantineAndWrapCorrupt(dbPath, err)
 		}
-		return nil, fmt.Errorf("agent: quick_check sqlite %q: %w", dbPath, err)
-	} else if !strings.EqualFold(strings.TrimSpace(qc), "ok") {
-		_ = db.Close()
-		if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
-			slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
-		}
-		return nil, fmt.Errorf("%w: quick_check=%q", ErrAuditDBCorrupted, qc)
+		return nil, fmt.Errorf("agent: probe sqlite schema_version %q: %w", dbPath, err)
 	}
+
 	migCtx, migCancel := context.WithTimeout(context.Background(), sqliteMigrateTimeout)
-	defer migCancel()
-	if err := migrateAuditSQLite(migCtx, db); err != nil {
+	err = migrateAuditSQLite(migCtx, db)
+	migCancel()
+	if err != nil {
 		_ = db.Close()
+		if looksLikeCorruptSQLiteErr(err) {
+			return nil, quarantineAndWrapCorrupt(dbPath, err)
+		}
 		return nil, err
 	}
+
+	// Bounded non-blocking WAL passive checkpoint keeps startup O(1) and WAL bounded.
+	walCtx, walCancel := context.WithTimeout(context.Background(), sqliteWALCheckpointTimeout)
+	var busy, logPages, checkpointed int
+	walErr := db.QueryRowContext(walCtx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed)
+	walCancel()
+	if walErr != nil {
+		if looksLikeCorruptSQLiteErr(walErr) {
+			_ = db.Close()
+			return nil, quarantineAndWrapCorrupt(dbPath, walErr)
+		}
+		slog.Warn("agent: startup wal_checkpoint(PASSIVE) skipped", "path", dbPath, "error", walErr)
+	}
+
+	needQuickCheck := opts.forceQuickCheck
+	if !needQuickCheck && opts.checkDirtyShutdown {
+		metaCtx, metaCancel := context.WithTimeout(context.Background(), sqlitePingTimeout)
+		var cleanVal string
+		mErr := db.QueryRowContext(metaCtx, "SELECT value FROM audit_meta WHERE key = ?", metaCleanShutdown).Scan(&cleanVal)
+		metaCancel()
+		if mErr != nil && !errors.Is(mErr, sql.ErrNoRows) {
+			if looksLikeCorruptSQLiteErr(mErr) {
+				_ = db.Close()
+				return nil, quarantineAndWrapCorrupt(dbPath, mErr)
+			}
+			slog.Warn("agent: failed to read clean_shutdown marker", "path", dbPath, "error", mErr)
+		} else if mErr == nil && cleanVal == "0" {
+			needQuickCheck = true
+		}
+	}
+
+	if needQuickCheck {
+		qcCtx, qcCancel := context.WithTimeout(context.Background(), sqliteQuickCheckTimeout)
+		qcErr := runAuditSQLiteQuickCheck(qcCtx, db, dbPath)
+		qcCancel()
+		if qcErr != nil {
+			if errors.Is(qcErr, ErrAuditDBCorrupted) {
+				_ = db.Close()
+				return nil, quarantineAndWrapCorrupt(dbPath, qcErr)
+			}
+			if opts.forceQuickCheck {
+				_ = db.Close()
+				return nil, qcErr
+			}
+			// On dirty-shutdown recovery, never trap the supervisor in a startup timeout crash loop;
+			// surface a warning and allow background async pruning to shrink the audit DB.
+			slog.Warn("agent: dirty-shutdown quick_check incomplete; continuing startup", "path", dbPath, "error", qcErr)
+		}
+	}
+
+	if opts.checkDirtyShutdown {
+		dirtyCtx, dirtyCancel := context.WithTimeout(context.Background(), sqlitePingTimeout)
+		_, dErr := db.ExecContext(dirtyCtx, "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, '0')", metaCleanShutdown)
+		dirtyCancel()
+		if dErr != nil {
+			if looksLikeCorruptSQLiteErr(dErr) {
+				_ = db.Close()
+				return nil, quarantineAndWrapCorrupt(dbPath, dErr)
+			}
+			slog.Warn("agent: failed to set dirty shutdown marker", "path", dbPath, "error", dErr)
+		}
+	}
+
 	tightenSQLitePermissions(dbPath)
 	return db, nil
+}
+
+// VerifyAuditSQLiteIntegrity performs an explicit bounded full integrity check (header validation
+// + PRAGMA quick_check(1)) on dbPath, intended for `graft-agent doctor` and diagnostics.
+// If corruption is detected, dbPath is quarantined and ErrAuditDBCorrupted is returned.
+func VerifyAuditSQLiteIntegrity(ctx context.Context, dbPath string) error {
+	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if corrupt, hErr := validateAuditSQLiteHeader(dbPath); hErr != nil {
+		if corrupt {
+			return quarantineAndWrapCorrupt(dbPath, hErr)
+		}
+		return fmt.Errorf("agent: stat/read sqlite header %q: %w", dbPath, hErr)
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), sqliteQuickCheckTimeout)
+		defer cancel()
+	}
+	db, err := sql.Open("sqlite", buildSQLiteDSN(dbPath))
+	if err != nil {
+		return fmt.Errorf("agent: open sqlite %q: %w", dbPath, err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	defer func() { _ = db.Close() }()
+
+	if err := db.PingContext(ctx); err != nil {
+		if looksLikeCorruptSQLiteErr(err) {
+			_ = db.Close()
+			return quarantineAndWrapCorrupt(dbPath, err)
+		}
+		return fmt.Errorf("agent: ping sqlite %q: %w", dbPath, err)
+	}
+	if err := runAuditSQLiteQuickCheck(ctx, db, dbPath); err != nil {
+		if errors.Is(err, ErrAuditDBCorrupted) {
+			_ = db.Close()
+			return quarantineAndWrapCorrupt(dbPath, err)
+		}
+		return err
+	}
+	return nil
 }
 
 type sqliteMigration struct {
@@ -481,7 +684,8 @@ func (s *ActivityStore) DBPath() string {
 	return s.dbPath
 }
 
-// Close closes the underlying SQLite audit database connection after draining async pruning.
+// Close closes the underlying SQLite audit database connection after draining async pruning
+// and persisting the clean_shutdown marker so subsequent cold starts stay O(1).
 func (s *ActivityStore) Close() error {
 	if s == nil {
 		return nil
@@ -495,6 +699,11 @@ func (s *ActivityStore) Close() error {
 	if s.db == nil {
 		return nil
 	}
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), sqliteCloseTimeout)
+	_, _ = s.db.ExecContext(closeCtx, "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, '1')", metaCleanShutdown)
+	var busy, logPages, checkpointed int
+	_ = s.db.QueryRowContext(closeCtx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed)
+	closeCancel()
 	err := s.db.Close()
 	s.db = nil
 	return err
