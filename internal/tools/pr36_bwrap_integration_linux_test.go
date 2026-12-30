@@ -186,3 +186,49 @@ func TestRealBwrapTmpfsQuotaOrLegacyCompat(t *testing.T) {
 		}
 	}
 }
+
+func TestRealBwrapPnpmStoreWritableProjectsAndReadOnlyCAS(t *testing.T) {
+	bwrapPath := requireRealBwrap(t)
+	ws := t.TempDir()
+	storeDir := filepath.Join(t.TempDir(), "pnpm-store")
+	if err := os.MkdirAll(filepath.Join(storeDir, "v10", "files"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(storeDir, "v10", "index"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storeDir, "v10", "files", "blob.txt"), []byte("cas-ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const mountPath = "/var/lib/graft/cache/npm/pnpm-store"
+	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot:        ws,
+		OmitTmpfsSize: !workspace.BwrapSupportsTmpfsSize(bwrapPath),
+		Caches: []CacheMount{
+			{HostDir: storeDir, MountPath: mountPath, EnvVar: "npm_config_store_dir"},
+		},
+		Argv: []string{
+			"/bin/sh", "-c",
+			"cat /var/lib/graft/cache/npm/pnpm-store/v10/files/blob.txt && " +
+				"ln -s /work /var/lib/graft/cache/npm/pnpm-store/v10/projects/demo && " +
+				"echo tmp-ok > /var/lib/graft/cache/npm/pnpm-store/v10/tmp/probe && " +
+				"if echo tamper > /var/lib/graft/cache/npm/pnpm-store/v10/files/blob.txt 2>/dev/null; then echo CAS_WRITABLE; exit 1; else echo CAS_RO_OK; fi",
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
+	}
+	out, runErr := exec.Command(bwrapPath, args...).CombinedOutput()
+	if runErr != nil {
+		t.Fatalf("real bwrap pnpm store check failed: %v\n%s", runErr, string(out))
+	}
+	text := string(out)
+	if !strings.Contains(text, "cas-ok") || !strings.Contains(text, "CAS_RO_OK") {
+		t.Fatalf("unexpected real bwrap pnpm store output:\n%s", text)
+	}
+	// Host store must remain completely untouched (ephemeral tmpfs only).
+	if _, statErr := os.Lstat(filepath.Join(storeDir, "v10", "projects", "demo")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected sandbox project symlink to stay ephemeral, host stat err = %v", statErr)
+	}
+}

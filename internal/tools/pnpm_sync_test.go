@@ -291,6 +291,8 @@ func TestManageDeps_PnpmOnlinePolicyGatesAndEndToEnd(t *testing.T) {
 		"--setenv npm_config_cache_dir /tmp/pnpm-cache",
 		"--setenv npm_config_state_dir /tmp/pnpm-state",
 		"--setenv npm_config_manage_package_manager_versions false",
+		"--setenv npm_config_package_import_method copy",
+		"--setenv npm_config_side_effects_cache false",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("bwrap args missing %q in:\n%s", want, joined)
@@ -355,5 +357,90 @@ echo "fetched ok"
 	warmed := strings.TrimSpace(string(warmedBytes))
 	if !strings.Contains(warmed, "fetch --frozen-lockfile --ignore-scripts --store-dir "+storeDir) {
 		t.Fatalf("unexpected fake pnpm args: %q", warmed)
+	}
+}
+
+func TestBuildBwrapArgs_PnpmStoreWritableMetadataOverlay(t *testing.T) {
+	t.Parallel()
+
+	wsDir := t.TempDir()
+	cacheRoot := t.TempDir()
+	storeDir := filepath.Join(cacheRoot, "npm", "pnpm-store")
+	for _, rel := range []string{
+		filepath.Join("v10", "files", "00"),
+		filepath.Join("v10", "index", "00"),
+		filepath.Join("v10", "projects"),
+		filepath.Join("v10", "tmp"),
+	} {
+		if err := os.MkdirAll(filepath.Join(storeDir, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Symlinks inside the host store must never be traversed or bound into bwrap.
+	secretTarget := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secretTarget, []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(secretTarget, filepath.Join(storeDir, "v10", "evil-link"))
+	_ = os.Symlink(secretTarget, filepath.Join(storeDir, "top-evil-link"))
+
+	const mountPath = "/var/lib/graft/cache/npm/pnpm-store"
+	caches := []CacheMount{
+		{HostDir: storeDir, MountPath: mountPath, EnvVar: "npm_config_store_dir"},
+	}
+
+	bwrapArgs, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot: wsDir,
+		Caches: caches,
+		Argv:   []string{"pnpm", "install", "--frozen-lockfile", "--offline", "--ignore-scripts"},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
+	}
+	joined := strings.Join(bwrapArgs, " ")
+
+	for _, want := range []string{
+		"--size " + pnpmStoreTmpfsMaxBytes + " --tmpfs " + mountPath,
+		"--dir " + mountPath + "/v10",
+		"--ro-bind-try " + filepath.Join(storeDir, "v10", "files") + " " + mountPath + "/v10/files",
+		"--ro-bind-try " + filepath.Join(storeDir, "v10", "index") + " " + mountPath + "/v10/index",
+		"--dir " + mountPath + "/v10/projects",
+		"--dir " + mountPath + "/v10/tmp",
+		"--setenv npm_config_store_dir " + mountPath,
+		"--setenv npm_config_package_import_method copy",
+		"--setenv npm_config_side_effects_cache false",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("bwrap args missing %q in:\n%s", want, joined)
+		}
+	}
+	for _, forbid := range []string{
+		"--ro-bind-try " + storeDir + " " + mountPath,
+		filepath.Join(storeDir, "v10", "projects"),
+		filepath.Join(storeDir, "v10", "tmp"),
+		"evil-link",
+		"top-evil-link",
+	} {
+		if strings.Contains(joined, forbid) {
+			t.Fatalf("bwrap args unexpectedly contained %q in:\n%s", forbid, joined)
+		}
+	}
+
+	// Legacy bubblewrap compatibility: OmitTmpfsSize=true omits --size on the store tmpfs too.
+	legacyArgs, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot:        wsDir,
+		Caches:        caches,
+		OmitTmpfsSize: true,
+		Argv:          []string{"pnpm", "install", "--frozen-lockfile", "--offline", "--ignore-scripts"},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions legacy: %v", err)
+	}
+	legacyJoined := strings.Join(legacyArgs, " ")
+	if strings.Contains(legacyJoined, "--size") {
+		t.Fatalf("legacy bwrap args must omit --size, got:\n%s", legacyJoined)
+	}
+	if !strings.Contains(legacyJoined, "--tmpfs "+mountPath) {
+		t.Fatalf("legacy bwrap args missing --tmpfs %s:\n%s", mountPath, legacyJoined)
 	}
 }

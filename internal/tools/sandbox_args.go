@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -29,6 +30,7 @@ const (
 	TailKeepBytes = 24 * 1024
 
 	bwrapTmpfsMaxBytes        = "10737418240"   // 10 GiB (lazy-allocated; accommodates Go/Rust/Node/Bazel build temp dirs)
+	pnpmStoreTmpfsMaxBytes    = "536870912"     // 512 MiB lazy tmpfs for ephemeral pnpm v10+ store metadata (projects/, tmp/)
 	bazelDefaultTmpfsMaxBytes = int64(10) << 30 // 10 GiB lazy tmpfs for Bazel output_user_root when GRAFT_SANDBOX_TMPFS_BYTES is unset
 	cmdWaitDelay              = 3 * time.Second
 	maxTaskPagedBytes         = 2 * 1024 * 1024 // 2 MiB paged buffer for offset_bytes status reads
@@ -229,15 +231,20 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		if hostDir == "" || mountPath == "" {
 			continue
 		}
-		args = append(args, "--ro-bind-try", hostDir, mountPath)
-		if !bazelSystemRCBound && strings.TrimSpace(cm.EnvVar) == "BAZEL_DISK_CACHE" {
+		envName := strings.TrimSpace(cm.EnvVar)
+		if envName == "npm_config_store_dir" {
+			args = appendPnpmStoreMountArgs(args, hostDir, mountPath, opts.OmitTmpfsSize)
+		} else {
+			args = append(args, "--ro-bind-try", hostDir, mountPath)
+		}
+		if !bazelSystemRCBound && envName == "BAZEL_DISK_CACHE" {
 			candRC := filepath.Join(filepath.Dir(filepath.Clean(hostDir)), "sandbox.bazelrc")
 			if info, statErr := os.Lstat(candRC); statErr == nil && info.Mode().IsRegular() {
 				args = append(args, "--ro-bind-try", candRC, "/etc/bazel.bazelrc")
 				bazelSystemRCBound = true
 			}
 		}
-		if envName := strings.TrimSpace(cm.EnvVar); envName != "" {
+		if envName != "" {
 			cacheEnvArgs = append(cacheEnvArgs, "--setenv", envName, mountPath)
 		}
 	}
@@ -376,6 +383,8 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 		"--setenv", "npm_config_state_dir", "/tmp/pnpm-state",
 		"--setenv", "npm_config_offline", "true",
 		"--setenv", "npm_config_manage_package_manager_versions", "false",
+		"--setenv", "npm_config_package_import_method", "copy",
+		"--setenv", "npm_config_side_effects_cache", "false",
 		"--setenv", "COREPACK_ENABLE_DOWNLOAD_PROMPT", "0",
 		"--setenv", "COREPACK_ENABLE_NETWORK", "0",
 		"--setenv", "CARGO_HOME", "/tmp/cargo",
@@ -388,6 +397,67 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 	args = append(args, "--")
 	args = append(args, opts.Argv...)
 	return args, nil
+}
+
+// appendPnpmStoreMountArgs layers a bounded ephemeral tmpfs at mountPath while
+// bind-mounting immutable host pnpm CAS subtrees (e.g. v10/files, v10/index)
+// read-only underneath it. pnpm v10+ unconditionally writes project registration
+// symlinks under <storeDir>/v10/projects/ during offline installs, which fails
+// with EROFS when the entire store directory is mounted read-only.
+func appendPnpmStoreMountArgs(args []string, hostDir, mountPath string, omitTmpfsSize bool) []string {
+	cleanHost := filepath.Clean(hostDir)
+	cleanMount := path.Clean(mountPath)
+	info, err := os.Lstat(cleanHost)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return append(args, "--ro-bind-try", hostDir, mountPath)
+	}
+	entries, err := os.ReadDir(cleanHost)
+	if err != nil {
+		return append(args, "--ro-bind-try", hostDir, mountPath)
+	}
+	args = sandbox.AppendTmpfsArgs(args, pnpmStoreTmpfsMaxBytes, cleanMount, omitTmpfsSize)
+	for _, ent := range entries {
+		if ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := ent.Name()
+		entryHost := filepath.Join(cleanHost, name)
+		entryMount := path.Join(cleanMount, name)
+		if ent.IsDir() && isPnpmStoreVersionDir(name) {
+			args = append(args, "--dir", entryMount)
+			if subEntries, subErr := os.ReadDir(entryHost); subErr == nil {
+				for _, sub := range subEntries {
+					if sub.Type()&os.ModeSymlink != 0 {
+						continue
+					}
+					subName := sub.Name()
+					if subName == "projects" || subName == "tmp" {
+						continue
+					}
+					args = append(args, "--ro-bind-try", filepath.Join(entryHost, subName), path.Join(entryMount, subName))
+				}
+			}
+			args = append(args,
+				"--dir", path.Join(entryMount, "projects"),
+				"--dir", path.Join(entryMount, "tmp"),
+			)
+			continue
+		}
+		args = append(args, "--ro-bind-try", entryHost, entryMount)
+	}
+	return args
+}
+
+func isPnpmStoreVersionDir(name string) bool {
+	if len(name) < 2 || name[0] != 'v' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if name[i] < '0' || name[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func usrLocalGoRoBindArgs(hostPath, goos string) []string {
