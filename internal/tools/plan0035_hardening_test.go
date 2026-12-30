@@ -81,6 +81,7 @@ func TestControlledGoModProxyValidationAndEnv(t *testing.T) {
 
 	t.Setenv("GITHUB_TOKEN", "must-strip")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "must-strip")
+	t.Setenv("HOME", "")
 	env := strings.Join(buildControlledGoModEnv("/var/lib/graft/cache/gomod", "https://proxy.golang.org", ""), "\n")
 	for _, forbid := range []string{"GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "must-strip"} {
 		if strings.Contains(env, forbid) {
@@ -89,6 +90,7 @@ func TestControlledGoModProxyValidationAndEnv(t *testing.T) {
 	}
 	for _, want := range []string{
 		"GOMODCACHE=/var/lib/graft/cache/gomod",
+		"GOPATH=" + filepath.Join(filepath.Dir(filepath.Clean("/var/lib/graft/cache/gomod")), "gopath"),
 		"GOPROXY=https://proxy.golang.org",
 		"GOSUMDB=sum.golang.org",
 		"GIT_CONFIG_NOSYSTEM=1",
@@ -98,6 +100,9 @@ func TestControlledGoModProxyValidationAndEnv(t *testing.T) {
 		if !strings.Contains(env, want) {
 			t.Fatalf("controlled go mod env missing %q:\n%s", want, env)
 		}
+	}
+	if !strings.Contains(env, "HOME=") && !strings.Contains(env, "USERPROFILE=") {
+		t.Fatalf("controlled go mod env missing HOME/USERPROFILE fallback:\n%s", env)
 	}
 }
 

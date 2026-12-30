@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dervgen/graft-common/toolspec"
@@ -239,11 +241,27 @@ func resolvePnpmSyncDirs(wsRoot string) ([]string, error) {
 }
 
 func buildControlledPnpmEnv(storeDir, corepackDir, registry string, scoped []scopedNPMRegistry) []string {
-	env := make([]string, 0, 24+len(scoped))
+	env := make([]string, 0, 26+len(scoped))
+	hasHome := false
+	hasUserProfile := false
 	for _, k := range []string{"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT"} {
 		if v := lookupEnvTrim(k); v != "" {
+			if k == "HOME" {
+				hasHome = true
+			}
+			if k == "USERPROFILE" {
+				hasUserProfile = true
+			}
 			env = append(env, k+"="+v)
 		}
+	}
+	fallbackHome := resolveHostFallbackHomeDir()
+	if runtime.GOOS == "windows" {
+		if !hasUserProfile && fallbackHome != "" {
+			env = append(env, "USERPROFILE="+fallbackHome)
+		}
+	} else if !hasHome && fallbackHome != "" {
+		env = append(env, "HOME="+fallbackHome)
 	}
 	if trimmed := strings.TrimSpace(storeDir); trimmed != "" {
 		env = append(env, "npm_config_store_dir="+trimmed)
@@ -275,6 +293,107 @@ func buildControlledPnpmEnv(storeDir, corepackDir, registry string, scoped []sco
 		env = append(env, fmt.Sprintf("npm_config_%s:registry=%s", sc.Scope, sc.URL))
 	}
 	return env
+}
+
+var normalizedPnpmStoreDirs sync.Map
+
+// normalizePnpmStoreExecModes restores execute bits on pnpm CAS `*-exec` regular
+// files under <storeDir>/v*/files/<shard>/ without following symlinks. Under a
+// restrictive service umask (e.g. 0077), pnpm fetch can write `*-exec` entries
+// with mode 0600, which causes `package-import-method=copy` offline installs
+// inside linux_bwrap to materialize non-executable native binaries (e.g. esbuild)
+// and fail with EACCES.
+func normalizePnpmStoreExecModes(storeDir string) (int, error) {
+	cleanStore := filepath.Clean(strings.TrimSpace(storeDir))
+	if cleanStore == "" || cleanStore == "." {
+		return 0, nil
+	}
+	info, err := os.Lstat(cleanStore)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(cleanStore)
+	if err != nil {
+		return 0, err
+	}
+	fixed := 0
+	for _, ent := range entries {
+		if ent.Type()&os.ModeSymlink != 0 || !ent.IsDir() || !isPnpmStoreVersionDir(ent.Name()) {
+			continue
+		}
+		filesDir := filepath.Join(cleanStore, ent.Name(), "files")
+		fInfo, fErr := os.Lstat(filesDir)
+		if fErr != nil || fInfo.Mode()&os.ModeSymlink != 0 || !fInfo.IsDir() {
+			continue
+		}
+		shards, sErr := os.ReadDir(filesDir)
+		if sErr != nil {
+			continue
+		}
+		for _, shard := range shards {
+			if shard.Type()&os.ModeSymlink != 0 || !shard.IsDir() {
+				continue
+			}
+			shardDir := filepath.Join(filesDir, shard.Name())
+			casEntries, cErr := os.ReadDir(shardDir)
+			if cErr != nil {
+				continue
+			}
+			for _, cas := range casEntries {
+				if cas.Type()&os.ModeSymlink != 0 || cas.IsDir() || !strings.HasSuffix(cas.Name(), "-exec") {
+					continue
+				}
+				cInfo, iErr := cas.Info()
+				if iErr != nil || !cInfo.Mode().IsRegular() {
+					continue
+				}
+				perm := cInfo.Mode().Perm()
+				want := perm | ((perm & 0o444) >> 2)
+				if perm&0o400 != 0 {
+					want |= 0o100
+				}
+				if want == perm {
+					continue
+				}
+				if chErr := os.Chmod(filepath.Join(shardDir, cas.Name()), want); chErr == nil {
+					fixed++
+				}
+			}
+		}
+	}
+	return fixed, nil
+}
+
+func ensurePnpmStoreExecModesNormalizedOnce(storeDir string) {
+	cleanStore := filepath.Clean(strings.TrimSpace(storeDir))
+	if cleanStore == "" || cleanStore == "." {
+		return
+	}
+	if _, already := normalizedPnpmStoreDirs.Load(cleanStore); already {
+		return
+	}
+	if _, err := normalizePnpmStoreExecModes(cleanStore); err == nil {
+		normalizedPnpmStoreDirs.Store(cleanStore, struct{}{})
+	}
+}
+
+func isNodeOrMetaSandboxCmd(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(argv[0])))
+	switch base {
+	case "pnpm", "npm", "npx", "yarn", "bun", "node", "corepack", "just", "make", "task", "turbo":
+		return true
+	default:
+		return false
+	}
 }
 
 // execControlledPnpmSync handles manage_deps(ecosystem="pnpm", action="sync_locked", offline=false)
@@ -397,20 +516,29 @@ func (e *Executor) execControlledPnpmSync(
 		}
 	}
 
+	var execModesFixed int
+	if runErr == nil && storeDir != "" {
+		if fixed, nErr := normalizePnpmStoreExecModes(storeDir); nErr == nil {
+			execModesFixed = fixed
+			normalizedPnpmStoreDirs.Store(filepath.Clean(storeDir), struct{}{})
+		}
+	}
+
 	payload := map[string]any{
-		"workspace_id":   ws.ID,
-		"ecosystem":      "pnpm",
-		"action":         "sync_locked",
-		"offline":        false,
-		"execution_mode": "controlled_host_pnpm_store",
-		"registry":       registry,
-		"store_dir":      storeDir,
-		"corepack_home":  corepackDir,
-		"synced_dirs":    syncDirs,
-		"argv":           cmdArgv,
-		"duration_ms":    time.Since(start).Milliseconds(),
-		"stdout":         strings.TrimSpace(stdout.String()),
-		"stderr":         strings.TrimSpace(stderr.String()),
+		"workspace_id":     ws.ID,
+		"ecosystem":        "pnpm",
+		"action":           "sync_locked",
+		"offline":          false,
+		"execution_mode":   "controlled_host_pnpm_store",
+		"registry":         registry,
+		"store_dir":        storeDir,
+		"corepack_home":    corepackDir,
+		"synced_dirs":      syncDirs,
+		"exec_modes_fixed": execModesFixed,
+		"argv":             cmdArgv,
+		"duration_ms":      time.Since(start).Milliseconds(),
+		"stdout":           strings.TrimSpace(stdout.String()),
+		"stderr":           strings.TrimSpace(stderr.String()),
 	}
 	if wdID != "" {
 		payload["workdir_id"] = wdID

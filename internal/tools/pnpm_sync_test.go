@@ -444,3 +444,75 @@ func TestBuildBwrapArgs_PnpmStoreWritableMetadataOverlay(t *testing.T) {
 		t.Fatalf("legacy bwrap args missing --tmpfs %s:\n%s", mountPath, legacyJoined)
 	}
 }
+
+func TestNormalizePnpmStoreExecModes(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable mode bits are not applicable on Windows")
+	}
+
+	storeDir := filepath.Join(t.TempDir(), "pnpm-store")
+	shardDir := filepath.Join(storeDir, "v10", "files", "0a")
+	if err := os.MkdirAll(shardDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	execFile600 := filepath.Join(shardDir, "abc123-exec")
+	execFile644 := filepath.Join(shardDir, "def456-exec")
+	normalFile := filepath.Join(shardDir, "ghi789")
+	alreadyExec := filepath.Join(shardDir, "jkl012-exec")
+
+	for _, f := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{execFile600, 0o600},
+		{execFile644, 0o644},
+		{normalFile, 0o600},
+		{alreadyExec, 0o700},
+	} {
+		if err := os.WriteFile(f.path, []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(f.path, f.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Symlinked *-exec files must be skipped without modifying their target.
+	outsideTarget := filepath.Join(t.TempDir(), "outside-exec")
+	if err := os.WriteFile(outsideTarget, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outsideTarget, filepath.Join(shardDir, "link-exec"))
+
+	fixed, err := normalizePnpmStoreExecModes(storeDir)
+	if err != nil {
+		t.Fatalf("normalizePnpmStoreExecModes: %v", err)
+	}
+	if fixed != 2 {
+		t.Fatalf("fixed = %d, want 2", fixed)
+	}
+
+	checkPerm := func(p string, want os.FileMode) {
+		t.Helper()
+		info, err := os.Lstat(p)
+		if err != nil {
+			t.Fatalf("lstat %s: %v", p, err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Fatalf("%s mode = %04o, want %04o", p, got, want)
+		}
+	}
+	checkPerm(execFile600, 0o700)
+	checkPerm(execFile644, 0o755)
+	checkPerm(normalFile, 0o600)
+	checkPerm(alreadyExec, 0o700)
+	checkPerm(outsideTarget, 0o600)
+
+	// Second run is idempotent with 0 changes.
+	fixedAgain, err := normalizePnpmStoreExecModes(storeDir)
+	if err != nil || fixedAgain != 0 {
+		t.Fatalf("second normalizePnpmStoreExecModes = (%d, %v), want (0, nil)", fixedAgain, err)
+	}
+}
