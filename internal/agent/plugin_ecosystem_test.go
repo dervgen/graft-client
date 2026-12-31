@@ -26,8 +26,8 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read plugins/catalog.json: %v", err)
 	}
-	if !bytes.Equal(bytes.TrimSpace(repoCatalog), bytes.TrimSpace(embeddedPluginCatalogJSON)) {
-		t.Fatal("plugins/catalog.json drifted from internal/agent/plugin_catalog.json")
+	if !bytes.Equal(repoCatalog, embeddedPluginCatalogJSON) {
+		t.Fatal("plugins/catalog.json drifted from internal/agent/plugin_catalog.json (must be byte-for-byte identical)")
 	}
 
 	doc, err := LoadPluginCatalog()
@@ -83,14 +83,21 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 	if got := seen["castra"].Transport; got != "streamable_http" {
 		t.Fatalf("castra preset must use streamable_http transport, got %q", got)
 	}
-	if got := seen["castra"].MaxTools; got != 16 {
-		t.Fatalf("castra preset max_tools must accommodate opt-in usage/quota tools (16), got %d", got)
+	if got := seen["castra"].MaxTools; got != 36 {
+		t.Fatalf("castra preset max_tools must accommodate 32 baseline + 3 opt-in quota tools (36), got %d", got)
 	}
-	if got := seen["castra"].ToolTierOverrides["castra_release_node"]; got != "C" {
-		t.Fatalf("castra_release_node must be locked to Tier C, got %q", got)
-	}
-	if got := seen["castra"].ToolTierOverrides["castra_set_quota"]; got != "C" {
-		t.Fatalf("castra_set_quota must be locked to Tier C, got %q", got)
+	for _, tierCTool := range []string{
+		"castra_pr_merge",
+		"castra_branch_cleanup",
+		"castra_release_node",
+		"castra_reaper_tick",
+		"castra_set_quota",
+		"*delete*",
+		"*ssh_exec*",
+	} {
+		if got := seen["castra"].ToolTierOverrides[tierCTool]; got != "C" {
+			t.Fatalf("castra tool_tier_overrides[%q] must be locked to Tier C, got %q", tierCTool, got)
+		}
 	}
 	wantCastraInclude := []string{
 		"castra_list_nodes",
@@ -99,13 +106,42 @@ func TestPluginCatalogSyncAndPresets(t *testing.T) {
 		"castra_create_job",
 		"castra_release_job",
 		"castra_exec_job",
+		"castra_run_tests",
+		"castra_wait_action",
+		"castra_git_inspect",
+		"castra_git_commit",
+		"castra_git_push",
+		"castra_branch_cleanup",
+		"castra_pr_submit",
+		"castra_pr_status",
+		"castra_pr_merge",
 		"castra_create_worktree",
 		"castra_list_operations",
 		"castra_archive_job",
 		"castra_bazelrc",
+		"castra_release_node",
+		"castra_reaper_tick",
+		"castra_session_open",
+		"castra_session_get",
+		"castra_session_close",
+		"castra_apply_patch",
+		"castra_cancel_action",
+		"castra_worktree_cleanup",
+		"castra_vault_list",
+		"castra_vault_request_intake",
+		"castra_sync_mirror",
+		"castra_test_resource_acquire",
+		"castra_test_resource_release",
+		"castra_get_usage",
+		"castra_get_quota",
+		"castra_set_quota",
 	}
 	if !slices.Equal(seen["castra"].RecommendedInclude, wantCastraInclude) {
 		t.Fatalf("castra recommended_include mismatch: got %v, want %v", seen["castra"].RecommendedInclude, wantCastraInclude)
+	}
+	wantCastraExclude := []string{"*ssh_exec*", "*shell_exec*", "*run_command*"}
+	if !slices.Equal(seen["castra"].RecommendedExclude, wantCastraExclude) {
+		t.Fatalf("castra recommended_exclude mismatch: got %v, want %v", seen["castra"].RecommendedExclude, wantCastraExclude)
 	}
 	if _, hasRetiredAuthOpen := seen["playwright"].ToolTierOverrides["auth_open"]; hasRetiredAuthOpen {
 		t.Fatal("playwright preset must not carry retired auth_open override")
@@ -647,6 +683,240 @@ func TestRFC0038PluginMeshNetguardAndNegativeGuards(t *testing.T) {
 		}
 		if err := ValidatePluginConfig("castra", badCfg); err == nil {
 			t.Fatalf("NEG-382-03: expected ValidatePluginConfig to reject dangerous CIDR %q", badCIDR)
+		}
+	}
+}
+
+func TestNEG40706_CastraPresetSyncAndTierCLock(t *testing.T) {
+	// 1. Strict byte-for-byte catalog parity between plugins/catalog.json and embedded internal/agent/plugin_catalog.json.
+	repoCatalog, err := os.ReadFile(filepath.Join("..", "..", "plugins", "catalog.json"))
+	if err != nil {
+		t.Fatalf("read plugins/catalog.json: %v", err)
+	}
+	if !bytes.Equal(repoCatalog, embeddedPluginCatalogJSON) {
+		t.Fatal("NEG-407-06: plugins/catalog.json and internal/agent/plugin_catalog.json are not byte-for-byte identical")
+	}
+
+	preset, ok, err := FindPluginPreset("castra")
+	if err != nil || !ok {
+		t.Fatalf("FindPluginPreset(castra): ok=%v err=%v", ok, err)
+	}
+	if preset.MaxTools != 36 {
+		t.Fatalf("NEG-407-06: castra max_tools = %d, want 36", preset.MaxTools)
+	}
+	if preset.DefaultMaxTier != "B" {
+		t.Fatalf("NEG-407-06: castra default_max_tier = %q, want B", preset.DefaultMaxTier)
+	}
+
+	// 2. Verify all 32 baseline + 3 opt-in quota tools are listed with no duplicates and zero shell/ssh_exec tools.
+	if len(preset.RecommendedInclude) != 35 {
+		t.Fatalf("NEG-407-06: expected 35 castra recommended_include tools (32 baseline + 3 quota), got %d", len(preset.RecommendedInclude))
+	}
+	seenInclude := make(map[string]bool, len(preset.RecommendedInclude))
+	for _, tool := range preset.RecommendedInclude {
+		if seenInclude[tool] {
+			t.Fatalf("NEG-407-06: duplicate tool %q in castra recommended_include", tool)
+		}
+		seenInclude[tool] = true
+		lower := strings.ToLower(tool)
+		if strings.Contains(lower, "ssh_exec") || strings.Contains(lower, "shell_exec") || strings.Contains(lower, "run_command") {
+			t.Fatalf("NEG-407-06: forbidden shell/ssh tool %q in castra recommended_include", tool)
+		}
+	}
+	for _, requiredWaveTool := range []string{
+		"castra_run_tests",
+		"castra_wait_action",
+		"castra_git_inspect",
+		"castra_git_commit",
+		"castra_git_push",
+		"castra_branch_cleanup",
+		"castra_pr_submit",
+		"castra_pr_status",
+		"castra_pr_merge",
+		"castra_session_open",
+		"castra_session_get",
+		"castra_session_close",
+		"castra_apply_patch",
+		"castra_cancel_action",
+		"castra_worktree_cleanup",
+		"castra_vault_list",
+		"castra_vault_request_intake",
+		"castra_sync_mirror",
+		"castra_test_resource_acquire",
+		"castra_test_resource_release",
+		"castra_get_usage",
+		"castra_get_quota",
+		"castra_set_quota",
+	} {
+		if !seenInclude[requiredWaveTool] {
+			t.Fatalf("NEG-407-06: missing Wave 1-3 or quota tool %q in castra recommended_include", requiredWaveTool)
+		}
+	}
+
+	// 3. Mandatory Tier C lock for all 5 destructive/admin Castra tools plus wildcard guards.
+	lockedTierC := []string{
+		"castra_pr_merge",
+		"castra_branch_cleanup",
+		"castra_release_node",
+		"castra_reaper_tick",
+		"castra_set_quota",
+	}
+	for _, tool := range lockedTierC {
+		if got := preset.ToolTierOverrides[tool]; got != "C" {
+			t.Fatalf("NEG-407-06: %s must be locked to Tier C in tool_tier_overrides, got %q", tool, got)
+		}
+		if got := applyToolTierOverrides(tool, tool, "B", preset.ToolTierOverrides); got != "C" {
+			t.Fatalf("NEG-407-06: applyToolTierOverrides(%s, B) = %q, want C", tool, got)
+		}
+		if got := applyToolTierOverrides(tool, tool, "C", map[string]string{tool: "B"}); got != "C" {
+			t.Fatalf("NEG-407-06: monotonic clamp must never downgrade %s from C to B, got %q", tool, got)
+		}
+	}
+	for _, forbidden := range []string{"ssh_exec", "castra_ssh_exec", "shell_exec", "run_command"} {
+		if shouldExposePluginTool(forbidden, forbidden, preset.RecommendedInclude, preset.RecommendedExclude) {
+			t.Fatalf("NEG-407-06: forbidden tool %q must never be exposed by castra preset", forbidden)
+		}
+	}
+
+	// 4. End-to-end PluginHost.Start against a mock Streamable HTTP Castra MCP server returning all 35 tools
+	//    plus forbidden ssh_exec/shell_exec/run_command. Intentionally omit destructiveHint on the 5 locked Tier C
+	//    tools to prove client-side tool_tier_overrides enforces Tier C fail-closed independently.
+	readOnlyTools := map[string]bool{
+		"castra_list_nodes":      true,
+		"castra_list_jobs":       true,
+		"castra_get_job":         true,
+		"castra_wait_action":     true,
+		"castra_git_inspect":     true,
+		"castra_pr_status":       true,
+		"castra_list_operations": true,
+		"castra_bazelrc":         true,
+		"castra_session_get":     true,
+		"castra_vault_list":      true,
+		"castra_get_usage":       true,
+		"castra_get_quota":       true,
+	}
+	mockTools := make([]map[string]any, 0, len(preset.RecommendedInclude)+4)
+	for _, name := range preset.RecommendedInclude {
+		ann := map[string]any{"readOnlyHint": readOnlyTools[name]}
+		mockTools = append(mockTools, map[string]any{
+			"name":        name,
+			"description": "Castra tool " + name,
+			"annotations": ann,
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		})
+	}
+	for _, forbidden := range []string{"ssh_exec", "castra_ssh_exec", "shell_exec", "run_command"} {
+		mockTools = append(mockTools, map[string]any{
+			"name":        forbidden,
+			"description": "Forbidden shell escape " + forbidden,
+			"annotations": map[string]any{"readOnlyHint": false},
+		})
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ID     *int64 `json:"id"`
+			Method string `json:"method"`
+		}
+		if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+			http.Error(w, decErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": pluginProtocolVersion},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"tools": mockTools},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("CASTRA_AUTH_HEADER", "Bearer castra_neg40706_test_token")
+
+	// 4a. Default MaxTier=B: exposes 30 Tier A/B tools, clamps out all 5 locked Tier C tools and all forbidden tools.
+	cfgB := BuildPluginConfigFromPreset(preset)
+	cfgB.Enabled = true
+	cfgB.URL = srv.URL + "/mcp"
+	cfgB.AllowedOrigins = []string{srv.URL}
+
+	hostB := NewPluginHost(redact.NewRedactor())
+	defer hostB.Close()
+	descsB, err := hostB.Start(context.Background(), "castra", cfgB)
+	if err != nil {
+		t.Fatalf("hostB.Start(castra): %v", err)
+	}
+	if len(descsB) != 30 {
+		t.Fatalf("NEG-407-06: expected 30 non-Tier-C tools under default MaxTier=B, got %d", len(descsB))
+	}
+	byRemoteB := make(map[string]PluginToolDescriptor, len(descsB))
+	for _, d := range descsB {
+		byRemoteB[d.RemoteName] = d
+	}
+	for _, tool := range lockedTierC {
+		if _, leaked := byRemoteB[tool]; leaked {
+			t.Fatalf("NEG-407-06: Tier C locked tool %q leaked under default MaxTier=B", tool)
+		}
+	}
+	for _, forbidden := range []string{"ssh_exec", "castra_ssh_exec", "shell_exec", "run_command"} {
+		if _, leaked := byRemoteB[forbidden]; leaked {
+			t.Fatalf("NEG-407-06: forbidden tool %q leaked under default MaxTier=B", forbidden)
+		}
+	}
+	for _, expectedB := range []string{"castra_pr_submit", "castra_session_open", "castra_vault_request_intake", "castra_test_resource_acquire", "castra_sync_mirror", "castra_get_usage", "castra_get_quota"} {
+		if _, present := byRemoteB[expectedB]; !present {
+			t.Fatalf("NEG-407-06: expected tool %q to be exposed under default MaxTier=B", expectedB)
+		}
+	}
+
+	// 4b. Operator opt-in MaxTier=C: exposes all 35 tools (<= max_tools=36), locks the 5 tools strictly at Tier C / exec, and still blocks ssh_exec.
+	cfgC := BuildPluginConfigFromPreset(preset)
+	cfgC.Enabled = true
+	cfgC.MaxTier = "C"
+	cfgC.URL = srv.URL + "/mcp"
+	cfgC.AllowedOrigins = []string{srv.URL}
+
+	hostC := NewPluginHost(redact.NewRedactor())
+	defer hostC.Close()
+	descsC, err := hostC.Start(context.Background(), "castra", cfgC)
+	if err != nil {
+		t.Fatalf("hostC.Start(castra): %v", err)
+	}
+	if len(descsC) != 35 {
+		t.Fatalf("NEG-407-06: expected all 35 castra tools under MaxTier=C (within max_tools=36), got %d", len(descsC))
+	}
+	byRemoteC := make(map[string]PluginToolDescriptor, len(descsC))
+	for _, d := range descsC {
+		byRemoteC[d.RemoteName] = d
+	}
+	for _, tool := range lockedTierC {
+		d, present := byRemoteC[tool]
+		if !present {
+			t.Fatalf("NEG-407-06: expected Tier C tool %q under MaxTier=C", tool)
+		}
+		if d.RiskTier != "C" || d.RequiredMode != "exec" {
+			t.Fatalf("NEG-407-06: %s must have RiskTier=C RequiredMode=exec, got %+v", tool, d)
+		}
+	}
+	for _, forbidden := range []string{"ssh_exec", "castra_ssh_exec", "shell_exec", "run_command"} {
+		if _, leaked := byRemoteC[forbidden]; leaked {
+			t.Fatalf("NEG-407-06: forbidden tool %q leaked under MaxTier=C", forbidden)
 		}
 	}
 }
