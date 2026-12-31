@@ -36,9 +36,9 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 		snap    toolspec.WorkspaceSnapshot
 	)
 	if wsID != "" {
-		ws, err = e.cfg.Registry.Get(wsID)
+		ws, _, err = e.resolveWorkspaceByID(ctx, wsID, args)
 		if err != nil {
-			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error())
 		}
 		hasWS = true
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)

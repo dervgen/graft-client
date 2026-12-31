@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,7 +10,7 @@ import (
 	"github.com/dervgen/graft-common/workspace"
 )
 
-func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
+func (e *Executor) execWorkspaceNotes(ctx context.Context, ws workspace.Workspace, args map[string]any, ceiling workspace.PermissionMode) CallResult {
 	action := strings.ToLower(strings.TrimSpace(optionalString(args, "action", "get")))
 	if action == "" {
 		action = "get"
@@ -39,9 +40,9 @@ func (e *Executor) execWorkspaceNotes(ws workspace.Workspace, args map[string]an
 	unlock := e.cfg.Registry.Lock(ws.ID)
 	defer unlock()
 
-	freshWS, err := e.cfg.Registry.Get(ws.ID)
+	freshWS, _, err := e.resolveWorkspaceByID(ctx, ws.ID, args)
 	if err != nil {
-		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error())
 	}
 	if isReadOnlyBaseline(freshWS) {
 		return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)

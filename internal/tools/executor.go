@@ -520,31 +520,9 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	if err != nil {
 		return finalize(errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error()), toolspec.WorkspaceSnapshot{})
 	}
-	wsFromWorkdir := false
-	ws, err := e.cfg.Registry.Get(wsID)
-	if err != nil && errors.Is(err, workspace.ErrNotFound) && e.cfg.Workdirs != nil {
-		if resolver, ok := e.cfg.Workdirs.(WorkdirWorkspaceResolver); ok {
-			repoAlias := strings.TrimSpace(optionalString(args, "repo_alias", ""))
-			if repoAlias == "" {
-				repoAlias = strings.TrimSpace(optionalString(args, "repo", ""))
-			}
-			lookupID := wsID
-			if wdID := strings.TrimSpace(optionalString(args, "workdir_id", "")); wdID != "" && strings.HasPrefix(wsID, "wd_") {
-				lookupID = wdID
-			}
-			resolvedWS, found, wdErr := resolver.ResolveWorktreeWorkspace(ctx, lookupID, repoAlias)
-			if wdErr != nil {
-				return finalize(errorResultWithCode(classifyWorkdirToolError(wdErr), "%s", wdErr.Error()), toolspec.WorkspaceSnapshot{ID: wsID})
-			}
-			if found {
-				ws = resolvedWS
-				err = nil
-				wsFromWorkdir = true
-			}
-		}
-	}
+	ws, wsFromWorkdir, err := e.resolveWorkspaceByID(ctx, wsID, args)
 	if err != nil {
-		return finalize(errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error()), toolspec.WorkspaceSnapshot{ID: wsID})
+		return finalize(errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error()), toolspec.WorkspaceSnapshot{ID: wsID})
 	}
 	effectiveMode := workspace.CapMode(ceiling, ws.Mode)
 	snap := toolspec.WorkspaceSnapshot{
@@ -601,7 +579,7 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 	case "workspace_context":
 		res = e.execWorkspaceContext(ctx, ws, args)
 	case "workspace_notes":
-		res = e.execWorkspaceNotes(ws, args, ceiling)
+		res = e.execWorkspaceNotes(ctx, ws, args, ceiling)
 	case "list_files":
 		res = e.execListFiles(ctx, ws, args)
 	case "read_file":
@@ -660,6 +638,48 @@ func (e *Executor) Execute(ctx context.Context, name string, args map[string]any
 		}
 	}
 	return finalize(res, snap)
+}
+
+func (e *Executor) resolveWorkspaceByID(ctx context.Context, wsID string, args map[string]any) (workspace.Workspace, bool, error) {
+	ws, err := e.cfg.Registry.Get(wsID)
+	if err == nil {
+		return ws, false, nil
+	}
+	if !errors.Is(err, workspace.ErrNotFound) {
+		return workspace.Workspace{}, false, err
+	}
+	workdirs := e.cfgSnapshot().Workdirs
+	if workdirs == nil {
+		return workspace.Workspace{}, false, err
+	}
+	resolver, ok := workdirs.(WorkdirWorkspaceResolver)
+	if !ok {
+		return workspace.Workspace{}, false, err
+	}
+	repoAlias := strings.TrimSpace(optionalString(args, "repo_alias", ""))
+	if repoAlias == "" {
+		repoAlias = strings.TrimSpace(optionalString(args, "repo", ""))
+	}
+	lookupID := wsID
+	if wdID := strings.TrimSpace(optionalString(args, "workdir_id", "")); wdID != "" && strings.HasPrefix(wsID, "wd_") {
+		lookupID = wdID
+	}
+	resolvedWS, found, wdErr := resolver.ResolveWorktreeWorkspace(ctx, lookupID, repoAlias)
+	if wdErr != nil {
+		return workspace.Workspace{}, false, wdErr
+	}
+	if found {
+		return resolvedWS, true, nil
+	}
+	return workspace.Workspace{}, false, err
+}
+
+func classifyWorkspaceLookupError(err error) toolspec.ErrorCode {
+	var wdErr *WorkdirToolError
+	if errors.As(err, &wdErr) && wdErr.Code != "" {
+		return wdErr.Code
+	}
+	return toolspec.ClassifyWorkspaceOrPathError(err)
 }
 
 func (e *Executor) checkWorkspaceQuota(wsID, wsRoot string, addedBytes int64) (CallResult, bool) {

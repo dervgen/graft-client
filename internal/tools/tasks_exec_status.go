@@ -33,13 +33,14 @@ func (e *Executor) execTaskStatus(ctx context.Context, args map[string]any, ceil
 
 	var snap toolspec.WorkspaceSnapshot
 	if wsID != "" {
-		ws, err := e.cfg.Registry.Get(wsID)
+		ws, _, err := e.resolveWorkspaceByID(ctx, wsID, args)
 		if err != nil {
-			res := errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+			res := errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error())
 			res.Telemetry.Workspace = toolspec.WorkspaceSnapshot{ID: wsID}
 			res.Telemetry.Action = "task_status"
 			return res
 		}
+		wsID = ws.ID
 		effectiveMode := workspace.CapMode(ceiling, ws.Mode)
 		snap = toolspec.WorkspaceSnapshot{
 			ID:            ws.ID,

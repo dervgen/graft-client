@@ -743,4 +743,87 @@ func TestNEG395_02_SQLiteO1StartupAndCorruptQuarantine(t *testing.T) {
 			t.Fatalf("Close after async capacity prune: %v", err)
 		}
 	})
+
+	t.Run("freelist_does_not_wipe_unexpired_operations_and_close_cancels_prune_ctx", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore: %v", err)
+		}
+		st.pruneWG.Wait()
+
+		// Populate enough operations to grow agent.db well above several SQLite pages.
+		base := time.Now().UTC().Add(-1 * time.Hour)
+		payload := strings.Repeat("x", 1800)
+		for i := 0; i < 80; i++ {
+			if err := st.RecordOperation(OperationRecord{
+				ID:          fmt.Sprintf("op_fl_%03d", i),
+				Timestamp:   base.Add(time.Duration(i) * time.Second),
+				Event:       "tool_call",
+				SessionID:   "sess_fl",
+				Tool:        "read_file",
+				Action:      "read",
+				Status:      "ok",
+				ArgsPreview: payload,
+			}); err != nil {
+				t.Fatalf("RecordOperation %d: %v", i, err)
+			}
+		}
+
+		// Delete 70 older rows directly and checkpoint WAL so reclaimed pages remain on the freelist
+		// while the physical DB file stays large.
+		if _, err := st.db.Exec(`DELETE FROM operations WHERE id IN (SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT 70)`); err != nil {
+			t.Fatalf("delete 70 rows: %v", err)
+		}
+		var busy, logPages, checkpointed int
+		_ = st.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+
+		fi, err := os.Stat(st.dbPath)
+		if err != nil {
+			t.Fatalf("stat dbPath: %v", err)
+		}
+		liveBytes, err := st.sqliteLiveBytes(context.Background())
+		if err != nil {
+			t.Fatalf("sqliteLiveBytes: %v", err)
+		}
+		if fi.Size() <= liveBytes {
+			t.Fatalf("expected physical size (%d) > liveBytes (%d) with freelist pages", fi.Size(), liveBytes)
+		}
+
+		// Set maxDBBytes strictly between liveBytes and physical file size.
+		st.mu.Lock()
+		st.maxDBBytes = liveBytes + (fi.Size()-liveBytes)/2
+		st.pruneBatchSize = 5
+		for tick := 0; tick < 3; tick++ {
+			_ = st.pruneExpiredSQLiteWithBudget(2)
+		}
+		st.mu.Unlock()
+
+		var remaining int
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&remaining); err != nil {
+			t.Fatalf("count remaining operations: %v", err)
+		}
+		if remaining != 10 {
+			t.Fatalf("AUD-400-P0-02 regression: freelist-heavy DB wiped unexpired operations (got %d, want 10; file=%d live=%d cap=%d)", remaining, fi.Size(), liveBytes, st.maxDBBytes)
+		}
+
+		// Lowering maxDBBytes below liveBytes must still trim oldest operations incrementally.
+		st.mu.Lock()
+		st.maxDBBytes = liveBytes / 2
+		_ = st.pruneExpiredSQLiteWithBudget(1)
+		st.mu.Unlock()
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&remaining); err != nil {
+			t.Fatalf("count trimmed operations: %v", err)
+		}
+		if remaining != 5 {
+			t.Fatalf("expected liveBytes > maxDBBytes to trim 1 batch of 5 rows (got %d remaining, want 5)", remaining)
+		}
+
+		if err := st.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if !errors.Is(st.pruneCtx.Err(), context.Canceled) {
+			t.Fatalf("expected Close() to cancel pruneCtx, got err=%v", st.pruneCtx.Err())
+		}
+	})
 }

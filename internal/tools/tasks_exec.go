@@ -147,7 +147,7 @@ func isReadOnlyBaseline(ws workspace.Workspace) bool {
 
 func (e *Executor) checkExecWorkspaceState(ws workspace.Workspace, getErr error, ceiling workspace.PermissionMode, args map[string]any) ([]ReadOnlyDepMount, string, CallResult, bool) {
 	if getErr != nil {
-		return nil, "", errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(getErr), "%s", getErr.Error()), false
+		return nil, "", errorResultWithCode(classifyWorkspaceLookupError(getErr), "%s", getErr.Error()), false
 	}
 	if isReadOnlyBaseline(ws) {
 		return nil, "", errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", ws.ID, ws.ID), false
@@ -192,7 +192,7 @@ func (e *Executor) reserveRunCommandTask(
 		// Fail fast on missing workspace, insufficient permissions, or an already-running task
 		// before blocking on the global execution semaphore.
 		preUnlock := e.cfg.Registry.Lock(wsID)
-		preWS, preErr := e.cfg.Registry.Get(wsID)
+		preWS, _, preErr := e.resolveWorkspaceByID(ctx, wsID, args)
 		busyID := ""
 		var busyTask *commandTask
 		if preErr == nil && !preWS.Immutable && workspace.CapMode(ceiling, preWS.Mode).Allows(workspace.ModeExec) {
@@ -224,7 +224,7 @@ func (e *Executor) reserveRunCommandTask(
 		// Re-check workspace existence, permission, ro_deps, and active task under sorted locks
 		// so concurrent mutations/deletes cannot race between ro_dep resolution and reservation.
 		unlock := e.cfg.Registry.Lock(wsID)
-		freshWS, err := e.cfg.Registry.Get(wsID)
+		freshWS, _, err := e.resolveWorkspaceByID(ctx, wsID, args)
 		roDeps, primaryMnt, stateErrRes, stateOK := e.checkExecWorkspaceState(freshWS, err, ceiling, args)
 		if !stateOK {
 			unlock()
@@ -241,7 +241,7 @@ func (e *Executor) reserveRunCommandTask(
 			unlock()
 			allIDs := append([]string{wsID}, depIDs...)
 			unlockAll := lockWorkspacesSorted(e.cfg.Registry, allIDs)
-			freshWS, err = e.cfg.Registry.Get(wsID)
+			freshWS, _, err = e.resolveWorkspaceByID(ctx, wsID, args)
 			roDeps, primaryMnt, stateErrRes, stateOK = e.checkExecWorkspaceState(freshWS, err, ceiling, args)
 			if !stateOK {
 				unlockAll()
