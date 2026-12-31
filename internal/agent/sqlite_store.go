@@ -41,9 +41,13 @@ const (
 var (
 	errAuditStoreClosed = errors.New("agent: audit database closed")
 	// ErrAuditDBCorrupted is returned when SQLite fails header validation or PRAGMA quick_check(1) and is quarantined.
-	ErrAuditDBCorrupted  = errors.New("agent: sqlite audit database corrupted and quarantined")
-	auditQuickCheckCalls atomic.Int64
-	auditQuarantineSeq   atomic.Uint64
+	ErrAuditDBCorrupted = errors.New("agent: sqlite audit database corrupted and quarantined")
+	// ErrAuditDBQuarantineFailed is returned when a corrupt SQLite database or its -wal/-shm sidecars
+	// cannot be cleanly quarantined, so reopening dbPath would risk attaching orphaned WAL/SHM files.
+	ErrAuditDBQuarantineFailed = errors.New("agent: failed to quarantine corrupt sqlite audit database")
+	quarantineCorruptSQLiteFn  = quarantineCorruptSQLite
+	auditQuickCheckCalls       atomic.Int64
+	auditQuarantineSeq         atomic.Uint64
 )
 
 func looksLikeCorruptSQLiteErr(err error) bool {
@@ -343,9 +347,23 @@ func runAuditSQLiteQuickCheck(ctx context.Context, db *sql.DB, dbPath string) er
 	return nil
 }
 
+func hasResidualSQLiteFiles(dbPath string) bool {
+	for _, p := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if _, err := os.Stat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
 func quarantineAndWrapCorrupt(dbPath string, err error) error {
-	if qErr := quarantineCorruptSQLite(dbPath, time.Now().UTC()); qErr != nil {
+	if qErr := quarantineCorruptSQLiteFn(dbPath, time.Now().UTC()); qErr != nil {
 		slog.Warn("agent: failed to quarantine corrupt sqlite db", "path", dbPath, "error", qErr)
+		return fmt.Errorf("%w: %w (cause: %w)", ErrAuditDBQuarantineFailed, qErr, err)
+	}
+	if hasResidualSQLiteFiles(dbPath) {
+		slog.Warn("agent: corrupt sqlite db files still present after quarantine", "path", dbPath)
+		return fmt.Errorf("%w: residual sqlite files remain at %q (cause: %w)", ErrAuditDBQuarantineFailed, dbPath, err)
 	}
 	if errors.Is(err, ErrAuditDBCorrupted) {
 		return err

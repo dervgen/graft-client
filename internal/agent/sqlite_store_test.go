@@ -982,3 +982,188 @@ func TestNEG400_05_SQLiteQuarantineNoCollisionAndHasMorePrune(t *testing.T) {
 		}
 	})
 }
+
+func TestNEG400R1_SQLiteRaceQuarantineFailClosedBackfillAndPrunePending(t *testing.T) {
+	t.Run("concurrent_record_operation_and_update_logging_config_no_race", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 60; i++ {
+				_ = st.RecordOperation(OperationRecord{
+					Event:       "tool_call",
+					Tool:        "read_file",
+					Status:      "ok",
+					ArgsPreview: strings.Repeat("a", 512),
+				})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			modes := []string{"metadata", "preview", "full"}
+			levels := []string{"debug", "info", "warn"}
+			for i := 0; i < 30; i++ {
+				st.UpdateLoggingConfig(LoggingConfig{
+					RetentionDays: 2,
+					PayloadMode:   modes[i%len(modes)],
+					Level:         levels[i%len(levels)],
+				})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				_ = st.NewLogHandler(nil)
+			}
+		}()
+		wg.Wait()
+	})
+
+	t.Run("partial_quarantine_orphan_wal_fails_closed", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, auditDBFileName)
+		if err := os.WriteFile(dbPath, []byte(strings.Repeat("BAD!", 1024)), 0o600); err != nil {
+			t.Fatalf("write corrupt db: %v", err)
+		}
+		if err := os.WriteFile(dbPath+"-wal", []byte("orphan-wal-bytes"), 0o600); err != nil {
+			t.Fatalf("write orphan wal: %v", err)
+		}
+
+		// Force deterministic partial quarantine failure (dbPath renamed, -wal hits EISDIR even under root).
+		forcedDst := dbPath + ".corrupt.forced"
+		if err := os.MkdirAll(forcedDst+"-wal", 0o700); err != nil {
+			t.Fatalf("mkdir forcedDst-wal: %v", err)
+		}
+		prevFn := quarantineCorruptSQLiteFn
+		quarantineCorruptSQLiteFn = func(p string, _ time.Time) error {
+			return quarantineCorruptSQLiteTo(p, forcedDst)
+		}
+		t.Cleanup(func() { quarantineCorruptSQLiteFn = prevFn })
+
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3}, redact.NewRedactor())
+		if st != nil {
+			_ = st.Close()
+		}
+		if !errors.Is(err, ErrAuditDBQuarantineFailed) {
+			t.Fatalf("P1-GC-02 violation: expected ErrAuditDBQuarantineFailed on partial -wal quarantine, got st=%v err=%v", st, err)
+		}
+		if _, statErr := os.Stat(dbPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("P1-GC-02 violation: fresh agent.db must not be recreated while orphan -wal remains (statErr=%v)", statErr)
+		}
+		if _, statErr := os.Stat(dbPath + "-wal"); statErr != nil {
+			t.Fatalf("expected orphan -wal to still exist on disk: %v", statErr)
+		}
+	})
+
+	t.Run("cli_write_before_daemon_preserves_legacy_jsonl_backfill", func(t *testing.T) {
+		dir := t.TempDir()
+		legacyRec := OperationRecord{
+			ID:        "op_legacy_before_cli_001",
+			Timestamp: time.Now().UTC().Add(-2 * time.Hour),
+			Event:     "tool_call",
+			Tool:      "read_file",
+			Status:    "ok",
+		}
+		raw, mErr := json.Marshal(legacyRec)
+		if mErr != nil {
+			t.Fatalf("marshal legacy record: %v", mErr)
+		}
+		if err := os.WriteFile(filepath.Join(dir, operationsFileName), append(raw, '\n'), 0o600); err != nil {
+			t.Fatalf("write legacy operations.jsonl: %v", err)
+		}
+
+		// Step 1: Short-lived CLI writes 1 record via NewCLIActivityStore before daemon's first start.
+		cliSt, err := NewCLIActivityStore(dir, LoggingConfig{RetentionDays: 3}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewCLIActivityStore: %v", err)
+		}
+		if err := cliSt.RecordOperation(OperationRecord{
+			ID:     "op_cli_login_001",
+			Event:  "pair_login",
+			Status: "ok",
+		}); err != nil {
+			t.Fatalf("CLI RecordOperation: %v", err)
+		}
+		if err := cliSt.Close(); err != nil {
+			t.Fatalf("CLI Close: %v", err)
+		}
+
+		// Step 2: Daemon opens NewActivityStore and must still backfill legacy operations.jsonl idempotently.
+		daemonSt, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("daemon NewActivityStore: %v", err)
+		}
+		defer func() { _ = daemonSt.Close() }()
+
+		recs, total, err := daemonSt.QueryOperations(OperationFilter{Limit: 10})
+		if err != nil {
+			t.Fatalf("QueryOperations: %v", err)
+		}
+		if total != 2 || len(recs) != 2 {
+			t.Fatalf("P1-GC-03 violation: CLI write before daemon dropped legacy operations.jsonl (got total=%d len=%d, want 2)", total, len(recs))
+		}
+		var doneVal string
+		if err := daemonSt.db.QueryRow("SELECT value FROM audit_meta WHERE key = ?", metaLegacyBackfill).Scan(&doneVal); err != nil || doneVal != "1" {
+			t.Fatalf("expected legacy_backfill_done='1', got %q err=%v", doneVal, err)
+		}
+	})
+
+	t.Run("prune_pending_drains_trailing_retrigger", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+		st.pruneWG.Wait()
+
+		// Seed 5 rows aged 48h (unexpired under RetentionDays=3, expired once RetentionDays tightens to 1).
+		agedTS := formatSQLiteTime(time.Now().UTC().Add(-48 * time.Hour))
+		for i := 0; i < 5; i++ {
+			if _, err := st.db.Exec(
+				`INSERT INTO operations (id, session_id, event, tool, status, is_error, duration_ms, created_at)
+				 VALUES (?, 'sess_pend', 'tool_call', 'echo', 'ok', 0, 1, ?)`,
+				fmt.Sprintf("op_pend_%02d", i), agedTS,
+			); err != nil {
+				t.Fatalf("seed op %d: %v", i, err)
+			}
+		}
+
+		// Simulate an in-flight async prune worker when a trailing scheduleAsyncPruneLocked() arrives.
+		st.mu.Lock()
+		st.lastPrunedAt = time.Time{}
+		st.cfg.RetentionDays = 1
+		st.pruneInFlight.Store(true)
+		st.scheduleAsyncPruneLocked()
+		pendingMarked := st.prunePending.Load()
+		st.pruneInFlight.Store(false)
+		st.prunePending.Store(false)
+		st.mu.Unlock()
+		if !pendingMarked {
+			t.Fatalf("P2-GC-04 violation: expected scheduleAsyncPruneLocked() to set prunePending when pruneInFlight=true")
+		}
+
+		// Trigger real async prune and verify trailing prunePending drains all 5 expired rows cleanly.
+		st.mu.Lock()
+		st.lastPrunedAt = time.Time{}
+		st.scheduleAsyncPruneLocked()
+		st.prunePending.Store(true)
+		st.mu.Unlock()
+		st.pruneWG.Wait()
+
+		var remaining int
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&remaining); err != nil {
+			t.Fatalf("count remaining: %v", err)
+		}
+		if remaining != 0 {
+			t.Fatalf("P2-GC-04 violation: expected async prune + prunePending to drain all 5 rows, got %d remaining", remaining)
+		}
+	})
+}

@@ -880,12 +880,6 @@ func (s *ActivityStore) backfillLegacyOperations() {
 		slog.Warn("agent: failed to read audit_meta backfill marker", "error", err)
 		return
 	}
-	var existing int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM operations").Scan(&existing); err != nil {
-		slog.Warn("agent: failed to count operations before backfill", "error", err)
-		return
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		slog.Warn("agent: failed to begin legacy backfill tx", "error", err)
@@ -893,42 +887,42 @@ func (s *ActivityStore) backfillLegacyOperations() {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if existing == 0 {
-		files := candidateFilesOrdered(s.opsPath)
-		skipped := 0
-		// Import oldest-first so session start timestamps and PR updates converge naturally.
-		for i := len(files) - 1; i >= 0; i-- {
-			lines, err := readLinesReversed(files[i])
-			if err != nil {
-				slog.Warn("agent: failed to read legacy operations file for backfill", "path", files[i], "error", err)
+	// Always perform idempotent INSERT OR IGNORE backfill when legacy_backfill_done != '1'
+	// even if a short-lived CLI command wrote rows prior to the daemon's first start (P1-GC-03).
+	files := candidateFilesOrdered(s.opsPath)
+	skipped := 0
+	// Import oldest-first so session start timestamps and PR updates converge naturally.
+	for i := len(files) - 1; i >= 0; i-- {
+		lines, err := readLinesReversed(files[i])
+		if err != nil {
+			slog.Warn("agent: failed to read legacy operations file for backfill", "path", files[i], "error", err)
+			return
+		}
+		for j := len(lines) - 1; j >= 0; j-- {
+			var rec OperationRecord
+			if json.Unmarshal([]byte(lines[j]), &rec) != nil || strings.TrimSpace(rec.ID) == "" {
+				skipped++
+				continue
+			}
+			if rec.Timestamp.IsZero() {
+				rec.Timestamp = s.now()
+			}
+			rawArgs := rec.ArgsPreview
+			rawResult := rec.ResultPreview
+			argvJSON, cwd := extractCommandArgsWithResult(rec.Tool, rec.Action, rawArgs, rawResult, s.sanitizeString)
+			if rec.ArgvPreview == "" && argvJSON != "[]" {
+				rec.ArgvPreview = argvPreviewFromJSON(argvJSON)
+			}
+			pr := extractPullRequestMeta(rec.Tool, rec.Repo, rawArgs, rawResult, rec.IsError)
+			rec = s.sanitizeOperationRecord(rec)
+			if err := s.recordOperationTx(ctx, tx, rec, argvJSON, cwd, pr); err != nil {
+				slog.Warn("agent: failed to backfill legacy operation", "op_id", rec.ID, "error", err)
 				return
 			}
-			for j := len(lines) - 1; j >= 0; j-- {
-				var rec OperationRecord
-				if json.Unmarshal([]byte(lines[j]), &rec) != nil || strings.TrimSpace(rec.ID) == "" {
-					skipped++
-					continue
-				}
-				if rec.Timestamp.IsZero() {
-					rec.Timestamp = s.now()
-				}
-				rawArgs := rec.ArgsPreview
-				rawResult := rec.ResultPreview
-				argvJSON, cwd := extractCommandArgsWithResult(rec.Tool, rec.Action, rawArgs, rawResult, s.sanitizeString)
-				if rec.ArgvPreview == "" && argvJSON != "[]" {
-					rec.ArgvPreview = argvPreviewFromJSON(argvJSON)
-				}
-				pr := extractPullRequestMeta(rec.Tool, rec.Repo, rawArgs, rawResult, rec.IsError)
-				rec = s.sanitizeOperationRecord(rec)
-				if err := s.recordOperationTx(ctx, tx, rec, argvJSON, cwd, pr); err != nil {
-					slog.Warn("agent: failed to backfill legacy operation", "op_id", rec.ID, "error", err)
-					return
-				}
-			}
 		}
-		if skipped > 0 {
-			slog.Warn("agent: skipped invalid legacy operations lines during backfill", "skipped", skipped)
-		}
+	}
+	if skipped > 0 {
+		slog.Warn("agent: skipped invalid legacy operations lines during backfill", "skipped", skipped)
 	}
 
 	if _, err := tx.ExecContext(ctx,
