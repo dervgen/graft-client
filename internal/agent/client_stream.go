@@ -397,10 +397,18 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				wsFn := r.workerStatusFn
 				pendFn := r.incidentPendingFn
 				dataDir := r.cfg.DataDir
+				resCfg := r.cfg.Resources
 				r.mu.Unlock()
 				if wsFn != nil {
 					ws = wsFn()
 				}
+				var freeDisk uint64
+				if strings.TrimSpace(dataDir) != "" {
+					if avail, dErr := diskfree.AvailableBytes(dataDir); dErr == nil {
+						freeDisk = avail
+					}
+				}
+				r.syncDiskHealthSample(freeDisk, resCfg)
 				var depSnap map[string]protocol.DependencyHealth
 				var ghOK, glOK *bool
 				if r.deps != nil {
@@ -412,12 +420,6 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 					if d, ok := depSnap[toolspec.DomainGitLab]; ok && d.Status != "" && d.Status != "unknown" {
 						v := d.Status == "ok"
 						glOK = &v
-					}
-				}
-				var freeDisk uint64
-				if strings.TrimSpace(dataDir) != "" {
-					if avail, dErr := diskfree.AvailableBytes(dataDir); dErr == nil {
-						freeDisk = avail
 					}
 				}
 				pendingInc := 0

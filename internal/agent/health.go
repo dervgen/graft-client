@@ -77,6 +77,21 @@ func (h *HealthTracker) Clear(code string) {
 	h.mu.Unlock()
 }
 
+// Has reports whether a warning code is currently active.
+func (h *HealthTracker) Has(code string) bool {
+	if h == nil {
+		return false
+	}
+	code = strings.TrimSpace(strings.ToLower(code))
+	if code == "" {
+		return false
+	}
+	h.mu.RLock()
+	_, exists := h.warnings[code]
+	h.mu.RUnlock()
+	return exists
+}
+
 // Codes returns sorted active warning codes.
 func (h *HealthTracker) Codes() []string {
 	h.mu.RLock()
