@@ -6,10 +6,13 @@ version := env_var_or_default("VERSION", `cat VERSION 2>/dev/null || echo "1.20.
 git_commit := `c=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown"); if [ "$c" != "unknown" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then echo "${c}-dirty"; else echo "$c"; fi`
 update_pubkeys := env_var_or_default("GRAFT_UPDATE_PUBKEYS", "")
 update_manifest_url := env_var_or_default("GRAFT_UPDATE_MANIFEST_URL", "https://graft.somlab.top/downloads/channels/%s/manifest.json")
-# Prefer an external temp root (GRAFT_GOTMP_ROOT or TMPDIR/tmp) whenever >= 2 GiB is free so repo working trees stay clean;
-# use a short directory prefix (gc.XXXXXX) so AF_UNIX t.TempDir() sockets never overflow the 108-byte sun_path limit,
+# Prefer an external short temp root (GRAFT_GOTMP_ROOT, short TMPDIR, or /tmp) whenever >= 2 GiB is free so repo working trees stay clean;
+# use a short directory prefix (gc.XXXXXX) so AF_UNIX t.TempDir() sockets never overflow the 104/108-byte sun_path limit,
 # and fall back to $PWD/.gotmp-$$ (gitignored + EXIT-trapped) only inside compact bwrap tmpfs sandboxes.
-gotmp_setup := 'base="${GRAFT_GOTMP_ROOT:-${TMPDIR:-/tmp}}" && if [ -z "${GRAFT_GOTMP_ROOT:-}" ] && [ "$(df -Pk "$base" 2>/dev/null | awk "NR==2{print \$4+0}")" -lt 2097152 ]; then d="$PWD/.gotmp-$$"; else d="$(mktemp -d "$base/gc.XXXXXX")"; fi && mkdir -p "$d/c" "$d/t" "$d/l" && trap "chmod -R u+w \"$d\" 2>/dev/null || true; rm -rf \"$d\"" EXIT'
+# Reuse persistent host GOCACHE / GOLANGCI_LINT_CACHE (${XDG_CACHE_HOME:-$HOME/.cache}/{go-build,golangci-lint}) whenever writable
+# with >= 2 GiB free (GRAFT_CACHE_MIN_KB default 2097152), falling back to ephemeral $d/c and $d/l only in tight/unwritable sandboxes.
+gotmp_setup := 'if [ -n "${GRAFT_GOTMP_ROOT:-}" ]; then base="$GRAFT_GOTMP_ROOT"; mkdir -p "$base"; elif [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -le 20 ] && [ -d "${TMPDIR}" ] && [ -w "${TMPDIR}" ]; then base="${TMPDIR%/}"; base="${base:-/}"; elif [ -d /tmp ] && [ -w /tmp ]; then base="/tmp"; else base="${TMPDIR:-/tmp}"; fi; base_avail="$(df -Pk "$base" 2>/dev/null | awk "NR==2{print \$4+0}" || true)"; if [ -z "${GRAFT_GOTMP_ROOT:-}" ] && { [ ! -w "$base" ] || [ "${base_avail:-0}" -lt 2097152 ]; }; then d="$PWD/.gotmp-$$"; gotmp="$d/t"; else d="$(mktemp -d "${base%/}/gc.XXXXXX")"; gotmp="$base"; fi; mkdir -p "$d/t"; trap "chmod -R u+w \"$d\" 2>/dev/null || true; rm -rf \"$d\"" EXIT; _graft_resolve_cache() { local cand="$1" fb="$2" min_kb="${GRAFT_CACHE_MIN_KB:-2097152}" probe="" parent="" avail="" tf=""; if [ "$cand" = "off" ]; then printf "%s" "off"; return 0; fi; if [ -n "$cand" ]; then probe="$cand"; while [ -n "$probe" ] && [ ! -e "$probe" ]; do parent="${probe%/*}"; if [ "$parent" = "$probe" ]; then probe="."; break; fi; probe="${parent:-/}"; done; if [ -n "$probe" ] && [ -e "$probe" ]; then avail="$(df -Pk "$probe" 2>/dev/null | awk "NR==2{print \$4+0}" || true)"; if [ "${avail:-0}" -ge "$min_kb" ] && mkdir -p "$cand" 2>/dev/null && [ -d "$cand" ] && [ -w "$cand" ]; then tf="$cand/.graft-cache-probe.$$.$RANDOM"; if ( : > "$tf" ) 2>/dev/null; then rm -f "$tf" 2>/dev/null || true; printf "%s" "$cand"; return 0; fi; fi; fi; fi; mkdir -p "$fb"; printf "%s" "$fb"; }; cache_root="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"; cache_root="${cache_root%/}"; gocache="$(_graft_resolve_cache "${GOCACHE:-${cache_root:+$cache_root/go-build}}" "$d/c")" && lintcache="$(_graft_resolve_cache "${GOLANGCI_LINT_CACHE:-${cache_root:+$cache_root/golangci-lint}}" "$d/l")" && export GOCACHE="$gocache" GOLANGCI_LINT_CACHE="$lintcache" GOTMPDIR="$gotmp"'
+gotmp_test_tmpdir := 'tmp_env=""; tmp_avail="$(df -Pk /tmp 2>/dev/null | awk "NR==2{print \$4+0}" || true)"; if [ "${tmp_avail:-0}" -lt 1048576 ] && [ "${#d}" -lt 20 ]; then tmp_env="$d/t"; elif [ -z "${TMPDIR:-}" ] || { [ "${#TMPDIR}" -gt 20 ] && [ -d /tmp ] && [ -w /tmp ]; }; then tmp_env="/tmp"; fi; export TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}"'
 
 default:
     @just --list
@@ -21,25 +24,45 @@ fmt-check:
     test -z "$(gofmt -s -l cmd internal plugins scripts)"
 
 vet:
-    {{gotmp_setup}} && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" go vet -buildvcs=false ./...
+    {{gotmp_setup}} && go vet -buildvcs=false ./...
 
 lint:
-    {{gotmp_setup}} && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" GOLANGCI_LINT_CACHE="${GOLANGCI_LINT_CACHE:-$d/l}" golangci-lint run ./...
+    {{gotmp_setup}} && golangci-lint run ./...
 
 # Keep TMPDIR short (/tmp) on normal hosts so t.TempDir() avoids AF_UNIX 108-byte sun_path overflow and .git parent leakage;
 # only route TMPDIR into $d/t inside compact bwrap tmpfs sandboxes (< 1 GiB free on /tmp and short $d).
-test:
-    {{gotmp_setup}} && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 1048576 ] && [ "${#d}" -lt 20 ]; then tmp_env="$d/t"; fi && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
+# Reuses persistent GOCACHE for incremental package + test caching; pass `-count=1` or use `just test-nocache` / `just test-race` for uncached runs.
+test *flags:
+    {{gotmp_setup}} && {{gotmp_test_tmpdir}} && CGO_ENABLED=0 go test -buildvcs=false {{flags}} ./...
+
+test-nocache:
+    {{gotmp_setup}} && {{gotmp_test_tmpdir}} && CGO_ENABLED=0 go test -buildvcs=false -count=1 ./...
 
 test-race:
-    {{gotmp_setup}} && tmp_env="" && if [ "$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')" -lt 1048576 ] && [ "${#d}" -lt 20 ]; then tmp_env="$d/t"; fi && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" TMPDIR="${tmp_env:-${TMPDIR:-/tmp}}" CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
+    {{gotmp_setup}} && {{gotmp_test_tmpdir}} && CGO_ENABLED=1 go test -buildvcs=false -race -count=1 ./...
 
 build-all:
-    {{gotmp_setup}} && GOCACHE="${GOCACHE:-$d/c}" GOTMPDIR="$d/t" bash -euo pipefail -c '\
-      CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false ./... && \
-      CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false ./... && \
-      CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false ./... && \
-      CGO_ENABLED=0 go build -buildvcs=false -o "'"$d"'/graft-demo-mock-console" ./scripts/demo_mock_console.go'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{gotmp_setup}}
+    pids=()
+    names=()
+    (CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false ./...) &
+    pids+=($!); names+=("linux/amd64")
+    (CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -buildvcs=false ./...) &
+    pids+=($!); names+=("darwin/arm64")
+    (CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false ./...) &
+    pids+=($!); names+=("windows/amd64")
+    (CGO_ENABLED=0 go build -buildvcs=false -o "$d/graft-demo-mock-console" ./scripts/demo_mock_console.go) &
+    pids+=($!); names+=("demo_mock_console")
+    rc=0
+    for i in "${!pids[@]}"; do
+      if ! wait "${pids[$i]}"; then
+        echo "build-all failed: ${names[$i]}" >&2
+        rc=1
+      fi
+    done
+    exit "$rc"
 
 clean:
     rm -rf .gotmp-* bin dist
