@@ -1,6 +1,6 @@
 # Sandbox Workspace Lifecycle, Auto-GC & Maintenance
 
-`graft-agent` manages both single-repo session workspaces (`ws_*`, `gl_*`, created by `fork_workspace`, `github_clone`, `gitlab_clone`) and RFC-0026 multi-repo workdirs (`wd_*`) through a unified `SandboxManager`.
+`graft-agent` manages both single-repo session workspaces (`ws_*`, created by `fork_workspace`, `github_clone`) and RFC-0026 multi-repo workdirs (`wd_*`) through a unified `SandboxManager`.
 
 ## 1. Default Quotas & Hot-Reloadable Configuration
 
@@ -38,7 +38,7 @@ Example `agent.json` snippet:
 
 ### Triggers
 1. **Scheduled Auto-GC** (every `auto_gc_interval_minutes`, default `10m`): runs the 6-tier sweep across expired trash files (`>7d`), orphaned directories (`>5m` grace), merged PRs/branches (local state + `git merge-base --is-ancestor` + rate-limited remote PR check), expired TTL items, idle clean workspaces, quota (`>=80%`) / soft-disk (`<10 GiB`) LRU eviction, and `WorkdirManager.Prune`.
-2. **Post-Merge Immediate Cleanup**: when `github_merge_pr` (GitHub or GitLab) merges a PR and `auto_cleanup_merged_pr` is enabled, `graft-agent` immediately cleans up the associated clean, unpinned workspace/worktree and reports `workspace_cleaned` / `cleaned_workspaces`.
+2. **Post-Merge Immediate Cleanup**: when `github_merge_pr` merges a PR and `auto_cleanup_merged_pr` is enabled, `graft-agent` immediately cleans up the associated clean, unpinned workspace/worktree and reports `workspace_cleaned` / `cleaned_workspaces`.
 3. **Preflight GC**: when workspace or workdir utilization reaches `>=80%` right before creating a new workspace/workdir, a lightweight Auto-GC sweep runs automatically to reclaim finished slots before returning a quota error.
 
 ### Non-Negotiable Safety Guardrails

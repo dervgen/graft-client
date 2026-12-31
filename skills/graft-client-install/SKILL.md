@@ -120,7 +120,7 @@ Optional user-PATH install (only if the user wants global `graft-agent` command 
 
 Verify core unit tests before moving on:
 ```bash
-go test -count=1 ./protocol/... ./internal/agent/...
+go test -count=1 ./internal/tools/... ./internal/agent/...
 ```
 
 ---

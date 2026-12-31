@@ -190,7 +190,7 @@ graft-agent service install && graft-agent service status
 - [PLAYBOOK.md](PLAYBOOK.md) — Zero-server isolated local demo (`demo_mock_console.go`) and troubleshooting guide
 - [skills/graft-client-install/SKILL.md](skills/graft-client-install/SKILL.md) — Official Antigravity install and verification Skill
 - [AGENTS.md](AGENTS.md) — Repository architecture, security boundaries, and AI agent guidelines
-- [docs/plugins.md](docs/plugins.md) — 23 MCP plugin presets and bundled `gdrive`/`gcp`/`colab`/`playwright` + `stitch` plugin guide
+- [docs/plugins.md](docs/plugins.md) — 24 MCP plugin presets and bundled `gdrive`/`gcp`/`colab`/`playwright` + `stitch`/`castra` plugin guide
 - [docs/sandbox-maintenance.md](docs/sandbox-maintenance.md) — Unified workspace/workdir quotas (default 128), 6-tier Auto-GC, post-merge cleanup, CLI, LocalAPI, and Desktop UI guide
 - [Online Best Practices](https://graft.somlab.top/best-practices.html) — Environment requirements, `agent.json` templates, dual safeguards, and error code reference
 - **Support & Sponsorship**: Afdian <https://afdian.com/a/graft> · Feedback: [Issues](https://github.com/dervgen/graft-client/issues) / [Discussions](https://github.com/dervgen/graft-client/discussions)
