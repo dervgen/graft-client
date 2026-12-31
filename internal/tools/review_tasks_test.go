@@ -829,8 +829,10 @@ func TestRunCommandPrechecksPermissionBeforeSemaphoreWait(t *testing.T) {
 	defer execSvc.Close()
 
 	// Saturate the global semaphore slot.
-	execSvc.execSem <- struct{}{}
-	defer func() { <-execSvc.execSem }()
+	if !execSvc.execSem.TryAcquire() {
+		t.Fatal("failed to saturate execSem")
+	}
+	defer execSvc.execSem.Release()
 
 	start := time.Now()
 	res := execSvc.Execute(context.Background(), "run_check", map[string]any{
@@ -1415,11 +1417,13 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 	if rErr != nil || bID != "" {
 		t.Fatalf("Reserve busy task: busy=%q err=%v", bID, rErr)
 	}
-	execSvc.execSem <- struct{}{}
+	if !execSvc.execSem.TryAcquire() {
+		t.Fatal("failed to saturate execSem")
+	}
 	var slotReleased atomic.Bool
 	defer func() {
 		if slotReleased.CompareAndSwap(false, true) {
-			<-execSvc.execSem
+			execSvc.execSem.Release()
 		}
 	}()
 	time.AfterFunc(300*time.Millisecond, func() {
@@ -1454,7 +1458,7 @@ func TestRunCommandUnifiedWaitBudgetAcrossBusyAndSlotWait(t *testing.T) {
 	})
 	time.AfterFunc(250*time.Millisecond, func() {
 		if slotReleased.CompareAndSwap(false, true) {
-			<-execSvc.execSem
+			execSvc.execSem.Release()
 		}
 	})
 

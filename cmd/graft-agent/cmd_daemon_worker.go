@@ -462,6 +462,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 					effProfiles,
 					next.CustomCommands,
 				)
+				rt.Executor.SetConcurrency(next.MaxExecConcurrency)
 			}
 			rt.Bridges.ApplyResourceLimits(next.Resources)
 			if rt.PluginLifecycle != nil {
@@ -471,6 +472,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 				runnerNext := next
 				runnerNext.Capabilities.AgentCapabilities = effCaps
 				live.UpdateConfigSnapshot(runnerNext)
+				live.SetCallConcurrency(next.EffectiveMaxCallConcurrency())
 				live.SetRemoteViewEnabled(next.RemoteViewEnabled())
 				live.TriggerHeartbeat()
 			}
@@ -483,6 +485,8 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 			logger.Info("hot-reloaded safe config fields",
 				"permissions", len(next.Permissions),
 				"max_mode", next.MaxMode,
+				"max_exec_concurrency", next.MaxExecConcurrency,
+				"max_call_concurrency", next.EffectiveMaxCallConcurrency(),
 				"max_memory_mb", next.Resources.MaxMemoryMB,
 				"tmpfs_mb", next.Resources.TmpfsMB,
 				"max_disk_gb", next.Resources.MaxDiskGB,

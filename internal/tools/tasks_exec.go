@@ -358,22 +358,19 @@ func (e *Executor) acquireRemoteExecSlot(ctx context.Context, waitSec int, toolL
 	return e.acquireSemSlotBounded(ctx, sem, time.Duration(waitSec)*time.Second, toolLabel, false)
 }
 
-func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem chan struct{}, maxWait time.Duration, toolLabel string, trackLocalMetric bool) (func(), int64, CallResult, bool) {
+func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem *ResizableSemaphore, maxWait time.Duration, toolLabel string, trackLocalMetric bool) (func(), int64, CallResult, bool) {
 	waitStart := time.Now()
 	if maxWait <= 0 {
-		select {
-		case sem <- struct{}{}:
-		default:
-			return nil, 0, errorResultWithCode(toolspec.ErrCodeExecSlotsFull, "%s concurrency limit reached (%d active slots); retry shortly", toolLabel, cap(sem)), false
+		if !sem.TryAcquire() {
+			_, limit := sem.Usage()
+			return nil, 0, errorResultWithCode(toolspec.ErrCodeExecSlotsFull, "%s concurrency limit reached (%d active slots); retry shortly", toolLabel, limit), false
 		}
 	} else {
 		slotWait := minDuration(maxWait, 10*time.Second)
 		slotCtx, slotCancel := context.WithTimeout(ctx, slotWait)
-		select {
-		case sem <- struct{}{}:
-			slotCancel()
-		case <-slotCtx.Done():
-			slotCancel()
+		err := sem.Acquire(slotCtx)
+		slotCancel()
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil, 0, errorResultWithCode(toolspec.ErrCodeInternal, "%s canceled while waiting for execution slot: %v", toolLabel, ctx.Err()), false
 			}
@@ -388,7 +385,7 @@ func (e *Executor) acquireSemSlotBounded(ctx context.Context, sem chan struct{},
 	var releaseOnce sync.Once
 	releaseSlot := func() {
 		releaseOnce.Do(func() {
-			<-sem
+			sem.Release()
 			if trackLocalMetric && e.cfg.Metrics != nil {
 				e.cfg.Metrics.ExecSlotsInUse.Add(-1)
 			}

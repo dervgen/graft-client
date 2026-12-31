@@ -209,16 +209,19 @@ func TestToolErrorCodesAndCallTelemetry(t *testing.T) {
 	}
 
 	// Verify slot saturation reports E_EXEC_SLOTS_FULL cleanly when wait_seconds=0.
-	execSvc.execSem <- struct{}{}
-	execSvc.execSem <- struct{}{}
+	for range 2 {
+		if !execSvc.execSem.TryAcquire() {
+			t.Fatal("failed to saturate execSem")
+		}
+	}
 	fullRes := execSvc.Execute(ctx, "run_check", map[string]any{
 		"workspace_id": "wt_exec",
 		"tool":         "go",
 		"targets":      []any{"version"},
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
-	<-execSvc.execSem
-	<-execSvc.execSem
+	execSvc.execSem.Release()
+	execSvc.execSem.Release()
 	if !fullRes.IsError || fullRes.Telemetry.ErrorCode != toolspec.ErrCodeExecSlotsFull {
 		t.Fatalf("expected E_EXEC_SLOTS_FULL, got %+v", fullRes.Telemetry)
 	}

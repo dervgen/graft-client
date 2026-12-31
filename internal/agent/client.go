@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dervgen/graft-client/internal/tools"
 	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/solum/core/atomicfile"
 	"github.com/dervgen/solum/core/backoff"
@@ -79,7 +80,7 @@ type Runner struct {
 	onPolicySync         func(protocol.PolicyDocument)
 	onStateChange        func()
 	inFlight             map[string]context.CancelFunc
-	callSem              chan struct{}
+	callSem              *tools.ResizableSemaphore
 	callWaitSem          chan struct{}
 	lastPolicy           *protocol.PolicyDocument
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
@@ -382,6 +383,23 @@ func (r *Runner) BootEpoch() string {
 	return r.bootEpoch
 }
 
+// SetCallConcurrency dynamically updates the inbound MCP tool-call concurrency limit
+// without restarting the daemon. In-flight calls finish naturally when lowering the limit.
+func (r *Runner) SetCallConcurrency(limit int) {
+	if r == nil || r.callSem == nil || limit < 1 {
+		return
+	}
+	r.callSem.SetLimit(limit)
+}
+
+// CallSlots returns the current in-use and configured inbound MCP tool-call slot limit.
+func (r *Runner) CallSlots() (inUse, limit int) {
+	if r == nil || r.callSem == nil {
+		return 0, 0
+	}
+	return r.callSem.Usage()
+}
+
 // NewRunner creates an outbound agent Runner.
 func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *slog.Logger) (*Runner, error) {
 	consoleURL, err := protocol.ValidateConsoleURL(cfg.ConsoleURL)
@@ -416,7 +434,7 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		reconnectKick:      make(chan struct{}, 1),
 		heartbeatKick:      make(chan struct{}, 1),
 		inFlight:           make(map[string]context.CancelFunc),
-		callSem:            make(chan struct{}, callSlots),
+		callSem:            tools.NewResizableSemaphore(callSlots),
 		callWaitSem:        make(chan struct{}, defaultCallQueueDepth),
 		rejectSem:          make(chan struct{}, 2),
 		healthTracker:      NewHealthTracker(nil),

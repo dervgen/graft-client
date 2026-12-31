@@ -189,11 +189,14 @@ func TestPlan0013_RemoteExecSemIndependentAndPreflightOnlyGuard(t *testing.T) {
 
 	// Saturate local execSem completely and verify remoteExecSem still acquires immediately
 	// without touching local ExecSlotsInUse metric.
-	execSvc.execSem <- struct{}{}
-	execSvc.execSem <- struct{}{}
+	for range 2 {
+		if !execSvc.execSem.TryAcquire() {
+			t.Fatal("failed to saturate local execSem")
+		}
+	}
 	release, _, errRes, ok := execSvc.acquireRemoteExecSlot(context.Background(), 0, "ssh_exec")
-	<-execSvc.execSem
-	<-execSvc.execSem
+	execSvc.execSem.Release()
+	execSvc.execSem.Release()
 	if !ok {
 		t.Fatalf("expected remoteExecSem independent of saturated local execSem, got %+v", errRes)
 	}
@@ -270,14 +273,12 @@ func TestPlan0013_RemoteExecReportsBusyBeforeSlotWaitAndAbortsOnFullSlot(t *test
 	// Saturate all remaining remoteExecSem slots (first call already holds 1);
 	// duplicate call on wt_busy must still fail fast with E_BUSY_TASK.
 	filled := 0
-fillLoop:
-	for i := 0; i < cap(execSvc.remoteExecSem); i++ {
-		select {
-		case execSvc.remoteExecSem <- struct{}{}:
-			filled++
-		default:
-			break fillLoop
+	_, remoteLimit := execSvc.remoteExecSem.Usage()
+	for i := 0; i < remoteLimit; i++ {
+		if !execSvc.remoteExecSem.TryAcquire() {
+			break
 		}
+		filled++
 	}
 	second := execSvc.Execute(context.Background(), "ssh_run_task", map[string]any{
 		"workspace_id": "wt_busy",
@@ -296,7 +297,7 @@ fillLoop:
 		"wait_seconds": 0,
 	}, workspace.ModeExec)
 	for i := 0; i < filled; i++ {
-		<-execSvc.remoteExecSem
+		execSvc.remoteExecSem.Release()
 	}
 	close(spy.release)
 	if !second.IsError || second.Telemetry.ErrorCode != toolspec.ErrCodeBusyTask {

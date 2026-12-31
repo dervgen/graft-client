@@ -167,8 +167,8 @@ type CallResult struct {
 // Executor runs the 29 graft tools (11 core, 8 GitHub, init_workspace_env, 2 SSH, 4 Colab, and 3 Fleet/Review) against isolated workspaces.
 type Executor struct {
 	bgCtx              context.Context
-	execSem            chan struct{}
-	remoteExecSem      chan struct{}
+	execSem            *ResizableSemaphore
+	remoteExecSem      *ResizableSemaphore
 	bgCancel           context.CancelFunc
 	tasks              *taskManager
 	leases             *LeaseStore
@@ -231,8 +231,8 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 	return &Executor{
 		cfg:           cfg,
 		catalog:       toolspec.CatalogWithCapabilityOptions(cfg.Capabilities),
-		execSem:       make(chan struct{}, slots),
-		remoteExecSem: make(chan struct{}, remoteSlots),
+		execSem:       NewResizableSemaphore(slots),
+		remoteExecSem: NewResizableSemaphore(remoteSlots),
 		bgCtx:         bgCtx,
 		bgCancel:      bgCancel,
 		tasks:         tm,
@@ -261,10 +261,32 @@ func (e *Executor) Close() {
 
 // ExecSlots returns the current in-use and maximum concurrent sandbox execution slots.
 func (e *Executor) ExecSlots() (inUse, limit int) {
-	if e == nil {
+	if e == nil || e.execSem == nil {
 		return 0, 0
 	}
-	return len(e.execSem), cap(e.execSem)
+	return e.execSem.Usage()
+}
+
+// SetConcurrency dynamically updates the local sandbox execution slot limit and derived
+// remote execution slot limit without restarting the daemon. In-flight tasks are never
+// interrupted when lowering the limit.
+func (e *Executor) SetConcurrency(execSlots int) {
+	if e == nil || execSlots <= 0 {
+		return
+	}
+	e.cfgMu.Lock()
+	e.cfg.MaxExecConcurrency = execSlots
+	metrics := e.cfg.Metrics
+	e.cfgMu.Unlock()
+	if e.execSem != nil {
+		e.execSem.SetLimit(execSlots)
+	}
+	if e.remoteExecSem != nil {
+		e.remoteExecSem.SetLimit(max(4, execSlots*2))
+	}
+	if metrics != nil {
+		metrics.ExecSlotsLimit.Set(int64(execSlots))
+	}
 }
 
 // RunningTask returns the active background run_command task ID for wsID, if any.
@@ -297,7 +319,7 @@ func (e *Executor) cfgSnapshot() ExecutorConfig {
 // and command allowlists during safe daemon hot-reload without restarting the process.
 // Pass nil slices to leave allowlists unchanged; explicit empty non-nil slices clear them.
 // Pass sandboxTmpfsBytes >= 0 to update SandboxTmpfsBytes (0 = auto); pass < 0 to leave unchanged.
-// Changes to MaxExecConcurrency still require a daemon restart.
+// Call SetConcurrency separately to hot-update MaxExecConcurrency without a daemon restart.
 func (e *Executor) ApplyRuntimeLimits(
 	maxMode workspace.PermissionMode,
 	maxMemBytes, maxWSBytes, sandboxTmpfsBytes int64,

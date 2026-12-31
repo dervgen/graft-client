@@ -378,8 +378,10 @@ func TestWave5P16SyncExecSemBwrapOfflineAndExplicitDryRunFalse(t *testing.T) {
 	defer execSvc.Close()
 
 	// Saturate the single execSem slot and pass an already-short deadline so wait returns fast.
-	execSvc.execSem <- struct{}{}
-	defer func() { <-execSvc.execSem }()
+	if !execSvc.execSem.TryAcquire() {
+		t.Fatal("failed to saturate execSem")
+	}
+	defer execSvc.execSem.Release()
 
 	shortCtx, cancel := context.WithCancel(context.Background())
 	cancel()

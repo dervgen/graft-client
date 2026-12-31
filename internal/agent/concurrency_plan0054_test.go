@@ -171,8 +171,8 @@ func TestNEG054_01ReadCallsNotStarvedWhenExecSlotsSaturated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
-	if cap(runner.callSem) != 16 {
-		t.Fatalf("default callSem cap = %d, want 16", cap(runner.callSem))
+	if _, limit := runner.CallSlots(); limit != 16 {
+		t.Fatalf("default callSem limit = %d, want 16", limit)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -272,7 +272,7 @@ func TestNEG054_02BoundedCallQueueAbsorbsBurstsCancelsAndRejectsTimeout(t *testi
 		t.Fatalf("NewRunner: %v", err)
 	}
 	// Narrow semaphore and wait timeout for fast deterministic testing.
-	runner.callSem = make(chan struct{}, 2)
+	runner.SetCallConcurrency(2)
 	runner.callWaitSem = make(chan struct{}, 2)
 	runner.callQueueWait = 250 * time.Millisecond
 
@@ -280,15 +280,18 @@ func TestNEG054_02BoundedCallQueueAbsorbsBurstsCancelsAndRejectsTimeout(t *testi
 	defer cancel()
 
 	// 1. Burst absorption: saturate both slots, queue a 3rd call, release slots after 60ms -> 3rd call succeeds.
-	runner.callSem <- struct{}{}
-	runner.callSem <- struct{}{}
+	for range 2 {
+		if !runner.callSem.TryAcquire() {
+			t.Fatal("failed to saturate callSem for burst test")
+		}
+	}
 	runner.dispatchToolCall(ctx, protocol.CallRequest{
 		CallID: "call_burst_ok",
 		Tool:   "read_file",
 	}, srv.URL)
 	time.Sleep(60 * time.Millisecond)
-	<-runner.callSem
-	<-runner.callSem
+	runner.callSem.Release()
+	runner.callSem.Release()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -311,8 +314,11 @@ func TestNEG054_02BoundedCallQueueAbsorbsBurstsCancelsAndRejectsTimeout(t *testi
 	mu.Unlock()
 
 	// 2. Timeout + Cancel + Queue-overflow rejection while both slots stay saturated.
-	runner.callSem <- struct{}{}
-	runner.callSem <- struct{}{}
+	for range 2 {
+		if !runner.callSem.TryAcquire() {
+			t.Fatal("failed to saturate callSem for timeout/cancel test")
+		}
+	}
 
 	runner.dispatchToolCall(ctx, protocol.CallRequest{
 		CallID: "call_wait_timeout",
@@ -345,8 +351,8 @@ func TestNEG054_02BoundedCallQueueAbsorbsBurstsCancelsAndRejectsTimeout(t *testi
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	<-runner.callSem
-	<-runner.callSem
+	runner.callSem.Release()
+	runner.callSem.Release()
 	runner.callWG.Wait()
 
 	mu.Lock()
@@ -359,5 +365,146 @@ func TestNEG054_02BoundedCallQueueAbsorbsBurstsCancelsAndRejectsTimeout(t *testi
 	}
 	if res, exists := results["call_wait_cancel"]; exists {
 		t.Fatalf("NEG-054-02: canceled queued call should not post busy rejection or run, got %+v", res)
+	}
+}
+
+func TestNEG054_05ResizableSemaphoreHotReloadExecAndCallConcurrency(t *testing.T) {
+	// 1. Direct ResizableSemaphore scale-up wakes blocked waiter immediately;
+	// scale-down preserves in-flight holders and enforces lower ceiling once drained.
+	sem := tools.NewResizableSemaphore(2)
+	for range 2 {
+		if !sem.TryAcquire() {
+			t.Fatal("expected initial 2 slots acquired")
+		}
+	}
+	if sem.TryAcquire() {
+		t.Fatal("expected 3rd TryAcquire blocked at limit=2")
+	}
+	acquiredThird := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		acquiredThird <- sem.Acquire(ctx)
+	}()
+	time.Sleep(25 * time.Millisecond)
+	// Scale up 2 -> 4 while 2 slots are held: waiting goroutine must wake immediately.
+	sem.SetLimit(4)
+	if err := <-acquiredThird; err != nil {
+		t.Fatalf("NEG-054-05: waiter failed after scale-up 2->4: %v", err)
+	}
+	if inUse, limit := sem.Usage(); inUse != 3 || limit != 4 {
+		t.Fatalf("NEG-054-05: after scale-up Usage() = (%d, %d), want (3, 4)", inUse, limit)
+	}
+
+	// Scale down 4 -> 2 while 3 slots are in-flight: must not interrupt holders,
+	// and new TryAcquire must stay blocked until inUse drops below 2.
+	sem.SetLimit(2)
+	if inUse, limit := sem.Usage(); inUse != 3 || limit != 2 {
+		t.Fatalf("NEG-054-05: after scale-down Usage() = (%d, %d), want (3, 2)", inUse, limit)
+	}
+	if sem.TryAcquire() {
+		t.Fatal("NEG-054-05: TryAcquire must fail when inUse(3) > limit(2)")
+	}
+	sem.Release() // inUse -> 2
+	if sem.TryAcquire() {
+		t.Fatal("NEG-054-05: TryAcquire must fail when inUse(2) == limit(2)")
+	}
+	sem.Release() // inUse -> 1 (< limit 2)
+	if !sem.TryAcquire() {
+		t.Fatal("NEG-054-05: TryAcquire must succeed once drained below new limit 2")
+	}
+	sem.Release()
+	sem.Release()
+	if inUse, limit := sem.Usage(); inUse != 0 || limit != 2 {
+		t.Fatalf("NEG-054-05: final Usage() = (%d, %d), want (0, 2)", inUse, limit)
+	}
+
+	// 2. Executor.SetConcurrency hot-updates ExecSlots without restart (4 -> 8 -> 2).
+	execSvc, err := tools.NewExecutor(tools.ExecutorConfig{
+		Registry: workspace.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatalf("tools.NewExecutor: %v", err)
+	}
+	defer execSvc.Close()
+	if _, limit := execSvc.ExecSlots(); limit != 4 {
+		t.Fatalf("initial ExecSlots limit = %d, want 4", limit)
+	}
+	execSvc.SetConcurrency(8)
+	if _, limit := execSvc.ExecSlots(); limit != 8 {
+		t.Fatalf("after SetConcurrency(8) ExecSlots limit = %d, want 8", limit)
+	}
+	execSvc.SetConcurrency(2)
+	if _, limit := execSvc.ExecSlots(); limit != 2 {
+		t.Fatalf("after SetConcurrency(2) ExecSlots limit = %d, want 2", limit)
+	}
+
+	// 3. Runner.SetCallConcurrency hot-updates inbound callSem and wakes queued call without restart.
+	var (
+		mu      sync.Mutex
+		results = make(map[string]protocol.CallResult)
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+			callID := parts[len(parts)-2]
+			var res protocol.CallResult
+			_ = json.NewDecoder(r.Body).Decode(&res)
+			mu.Lock()
+			results[callID] = res
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	mockExec := &concurrencyMockExecutor{
+		execSem: make(chan struct{}, 2),
+		block:   make(chan struct{}),
+	}
+	cfg := DefaultConfig()
+	cfg.ConsoleURL = srv.URL
+	runner, err := NewRunner(cfg, protocol.AgentTokenPrefix+"testtoken", "1.20.4", mockExec, nil)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	runner.SetCallConcurrency(1)
+	if !runner.callSem.TryAcquire() {
+		t.Fatal("failed to hold sole callSem slot")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runner.dispatchToolCall(ctx, protocol.CallRequest{
+		CallID: "call_hot_scale_up",
+		Tool:   "read_file",
+	}, srv.URL)
+	time.Sleep(30 * time.Millisecond)
+
+	// Hot-expand call concurrency 1 -> 2 while first slot remains held: queued call must run immediately.
+	runner.SetCallConcurrency(2)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		res, ok := results["call_hot_scale_up"]
+		mu.Unlock()
+		if ok {
+			if res.IsError || res.Text != "read_ok" {
+				t.Fatalf("NEG-054-05: hot-expanded queued call failed: %+v", res)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	runner.callSem.Release()
+	runner.callWG.Wait()
+
+	mu.Lock()
+	_, ok := results["call_hot_scale_up"]
+	mu.Unlock()
+	if !ok {
+		t.Fatal("NEG-054-05: expected queued call_hot_scale_up to complete immediately after SetCallConcurrency(2)")
+	}
+	if enf := EnforcementMap(true)["max_call_concurrency"]; enf != "enforced" {
+		t.Fatalf("NEG-054-05: EnforcementMap[max_call_concurrency] = %q, want enforced", enf)
 	}
 }

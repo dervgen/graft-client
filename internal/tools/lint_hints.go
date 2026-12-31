@@ -197,20 +197,18 @@ func (e *Executor) runSandboxedRuffHints(ctx context.Context, ws workspace.Works
 		return nil
 	}
 	if e.execSem != nil {
-		select {
-		case e.execSem <- struct{}{}:
-			if e.cfg.Metrics != nil {
-				e.cfg.Metrics.ExecSlotsInUse.Add(1)
-			}
-			defer func() {
-				if e.cfg.Metrics != nil {
-					e.cfg.Metrics.ExecSlotsInUse.Add(-1)
-				}
-				<-e.execSem
-			}()
-		default:
+		if !e.execSem.TryAcquire() {
 			return nil
 		}
+		if e.cfg.Metrics != nil {
+			e.cfg.Metrics.ExecSlotsInUse.Add(1)
+		}
+		defer func() {
+			if e.cfg.Metrics != nil {
+				e.cfg.Metrics.ExecSlotsInUse.Add(-1)
+			}
+			e.execSem.Release()
+		}()
 	}
 
 	argv := append([]string{"ruff", "check", "--no-fix", "--output-format", "concise", "--"}, pyPaths...)

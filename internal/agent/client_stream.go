@@ -508,17 +508,15 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 
 func (r *Runner) dispatchToolCall(ctx context.Context, call protocol.CallRequest, consoleURL string) {
 	// Fast path: acquire a call slot immediately without queuing.
-	select {
-	case r.callSem <- struct{}{}:
+	if r.callSem.TryAcquire() {
 		r.callWG.Add(1)
 		c := call
 		safeGo("tool_call:"+c.Tool, r.logger, r.panicCallback(), func() {
 			defer r.callWG.Done()
-			defer func() { <-r.callSem }()
+			defer r.callSem.Release()
 			r.handleToolCall(ctx, c)
 		})
 		return
-	default:
 	}
 
 	// Bounded async queue: absorb short bursts without blocking the SSE reader loop
@@ -556,16 +554,9 @@ func (r *Runner) dispatchToolCall(ctx context.Context, call protocol.CallRequest
 		if queueWait <= 0 {
 			queueWait = defaultCallQueueWait
 		}
-		timer := time.NewTimer(queueWait)
-		defer timer.Stop()
-
-		acquired := false
-		select {
-		case r.callSem <- struct{}{}:
-			acquired = true
-		case <-waitCtx.Done():
-		case <-timer.C:
-		}
+		acqCtx, acqCancel := context.WithTimeout(waitCtx, queueWait)
+		acqErr := r.callSem.Acquire(acqCtx)
+		acqCancel()
 		<-r.callWaitSem
 
 		r.mu.Lock()
@@ -574,14 +565,14 @@ func (r *Runner) dispatchToolCall(ctx context.Context, call protocol.CallRequest
 		canceledWhileWaiting := waitCtx.Err() != nil
 		waitCancel()
 
-		if !acquired {
-			if canceledWhileWaiting {
+		if acqErr != nil {
+			if canceledWhileWaiting || ctx.Err() != nil {
 				return
 			}
 			r.rejectBusyCall(ctx, c, consoleURL)
 			return
 		}
-		defer func() { <-r.callSem }()
+		defer r.callSem.Release()
 		if canceledWhileWaiting || ctx.Err() != nil {
 			return
 		}
@@ -590,7 +581,7 @@ func (r *Runner) dispatchToolCall(ctx context.Context, call protocol.CallRequest
 }
 
 func (r *Runner) rejectBusyCall(ctx context.Context, call protocol.CallRequest, consoleURL string) {
-	inUse, limit := len(r.callSem), cap(r.callSem)
+	inUse, limit := r.callSem.Usage()
 	if r.logger != nil {
 		r.logger.WarnContext(ctx, "rejecting tool_call: concurrency limit reached",
 			"call_id", call.CallID, "in_use", inUse, "limit", limit)

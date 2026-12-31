@@ -154,6 +154,7 @@ func EnforcementMap(hasBwrap bool) map[string]string {
 		"lru_active_grace_minutes": "enforced",
 		"auto_cleanup_merged_pr":   "enforced",
 		"max_exec_concurrency":     "enforced",
+		"max_call_concurrency":     "enforced",
 		"allowed_roots":            "host_path_jail",
 		"allowed_commands":         "enforced",
 	}
