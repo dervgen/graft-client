@@ -100,8 +100,8 @@ func TestConfigHardeningAndSymlinkEscape(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.MaxExecConcurrency != 2 {
-		t.Fatalf("expected default MaxExecConcurrency=2 when 0, got %d", cfg.MaxExecConcurrency)
+	if cfg.MaxExecConcurrency != DefaultMaxExecConcurrency {
+		t.Fatalf("expected default MaxExecConcurrency=%d when 0, got %d", DefaultMaxExecConcurrency, cfg.MaxExecConcurrency)
 	}
 	cfg.MaxExecConcurrency = -1
 	if err := ValidateConfig(cfg); err == nil {

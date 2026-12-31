@@ -59,7 +59,8 @@ func cmdConfig(args []string) error {
 		tmpfsMB := fs.Int("tmpfs-mb", -1, "Sandbox tmpfs size (MB, 0=auto)")
 		maxDiskGB := fs.Int("max-disk-gb", 0, "Workspace disk quota (GB)")
 		timeoutSec := fs.Int("timeout-seconds", 0, "Command timeout (seconds)")
-		maxConc := fs.Int("max-concurrency", 0, "Max concurrent commands (1..32)")
+		maxConc := fs.Int("max-concurrency", 0, "Max concurrent sandbox exec commands (1..32)")
+		maxCallConc := fs.Int("max-call-concurrency", -1, "Max concurrent inbound tool calls (0=auto, or 8..128)")
 		logLevel := fs.String("log-level", "", "Log level (debug|info|warn|error)")
 		logRetDays := fs.Int("log-retention-days", 0, "Log retention days (1..3)")
 		logMaxMB := fs.Int("log-max-file-mb", 0, "Max single log file size (MB, 1..100)")
@@ -113,6 +114,9 @@ func cmdConfig(args []string) error {
 		}
 		if *maxConc > 0 {
 			cfg.MaxExecConcurrency = *maxConc
+		}
+		if *maxCallConc >= 0 {
+			cfg.MaxCallConcurrency = *maxCallConc
 		}
 		if *logLevel != "" {
 			cfg.Logging.Level = *logLevel

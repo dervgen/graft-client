@@ -32,7 +32,7 @@ const (
 	hardGitDiffBytes          = 48 * 1024
 	defaultCmdTimeout         = 60 * time.Second
 	hardCmdMaxSeconds         = 300
-	defaultExecSlots          = 2
+	defaultExecSlots          = 4
 	defaultBaselineStaleAfter = 24 * time.Hour
 )
 

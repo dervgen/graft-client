@@ -80,6 +80,7 @@ type Runner struct {
 	onStateChange        func()
 	inFlight             map[string]context.CancelFunc
 	callSem              chan struct{}
+	callWaitSem          chan struct{}
 	lastPolicy           *protocol.PolicyDocument
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	onServerCaps         func(map[string]any)
@@ -105,6 +106,7 @@ type Runner struct {
 	drainGen             atomic.Uint64
 	policyRevision       int64
 	netmonInterval       time.Duration
+	callQueueWait        time.Duration
 	lastFrameAt          atomic.Int64
 	mu                   sync.Mutex
 	cfgSyncMu            sync.Mutex
@@ -396,10 +398,7 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		version = "dev"
 	}
 	cfg.ConsoleURL = consoleURL
-	slots := cfg.MaxExecConcurrency
-	if slots <= 0 {
-		slots = 2
-	}
+	callSlots := cfg.EffectiveMaxCallConcurrency()
 	r := &Runner{
 		cfg:                cfg,
 		token:              strings.TrimSpace(token),
@@ -413,10 +412,12 @@ func NewRunner(cfg Config, token, version string, exec LocalExecutor, logger *sl
 		watchdogTimeout:    defaultWatchdogTimeout,
 		healthyResetWindow: defaultHealthyResetWindow,
 		netmonInterval:     defaultNetmonInterval,
+		callQueueWait:      defaultCallQueueWait,
 		reconnectKick:      make(chan struct{}, 1),
 		heartbeatKick:      make(chan struct{}, 1),
 		inFlight:           make(map[string]context.CancelFunc),
-		callSem:            make(chan struct{}, max(4, slots*2)),
+		callSem:            make(chan struct{}, callSlots),
+		callWaitSem:        make(chan struct{}, defaultCallQueueDepth),
 		rejectSem:          make(chan struct{}, 2),
 		healthTracker:      NewHealthTracker(nil),
 		deps:               NewDependencyTracker(nil),
