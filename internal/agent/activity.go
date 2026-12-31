@@ -121,30 +121,41 @@ type activityListenerEntry struct {
 // under <DataDir>/logs/ with size-based rotation and age-based retention cleanup.
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
-	lastPrunedAt    time.Time
-	pruneCtx        context.Context
-	pruneCancel     context.CancelFunc
-	now             func() time.Time
-	db              *sql.DB
-	redactor        *redact.Redactor
-	logPath         string
-	opsPath         string
-	dbPath          string
-	dir             string
-	listeners       []activityListenerEntry
-	cfg             LoggingConfig
-	pruneWG         sync.WaitGroup
-	listenerSeq     int64
-	maxDBBytes      int64
-	maxOperations   int
-	maxCommandRuns  int
-	maxFileAccesses int
-	pruneBatchSize  int
-	mu              sync.RWMutex
-	pruneInFlight   atomic.Bool
-	closed          bool
-	dbQuarantined   bool
-	hasSQLite       bool
+	lastPrunedAt        time.Time
+	pruneCtx            context.Context
+	pruneCancel         context.CancelFunc
+	now                 func() time.Time
+	db                  *sql.DB
+	redactor            *redact.Redactor
+	logPath             string
+	opsPath             string
+	dbPath              string
+	dir                 string
+	listeners           []activityListenerEntry
+	cfg                 LoggingConfig
+	pruneWG             sync.WaitGroup
+	listenerSeq         int64
+	maxDBBytes          int64
+	maxOperations       int
+	maxCommandRuns      int
+	maxFileAccesses     int
+	pruneBatchSize      int
+	mu                  sync.RWMutex
+	pruneInFlight       atomic.Bool
+	closed              bool
+	dbQuarantined       bool
+	hasSQLite           bool
+	manageCleanShutdown bool
+}
+
+// ActivityStoreOptions configures lifecycle ownership when opening an ActivityStore.
+type ActivityStoreOptions struct {
+	// ManageCleanShutdown marks this store as the exclusive daemon/worker writer
+	// responsible for audit_meta.clean_shutdown dirty-shutdown detection and clean
+	// close markers. Short-lived CLI readers/commands must leave this false.
+	ManageCleanShutdown bool
+	// SkipStartupPrune skips startup expiration pruning when opening the store.
+	SkipStartupPrune bool
 }
 
 func normalizeLoggingConfig(cfg LoggingConfig) LoggingConfig {
@@ -169,8 +180,25 @@ func normalizeLoggingConfig(cfg LoggingConfig) LoggingConfig {
 	return cfg
 }
 
-// NewActivityStore initializes an ActivityStore under dir (e.g. <DataDir>/logs).
+// NewActivityStore initializes an exclusive daemon/worker ActivityStore under dir (e.g. <DataDir>/logs).
 func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) (*ActivityStore, error) {
+	return NewActivityStoreWithOptions(dir, cfg, redactor, ActivityStoreOptions{
+		ManageCleanShutdown: true,
+	})
+}
+
+// NewCLIActivityStore initializes a non-exclusive ActivityStore for short-lived CLI commands
+// and UI readers. It never triggers dirty-shutdown quick_check(1) scans and never overwrites
+// the daemon's audit_meta.clean_shutdown marker on open or Close().
+func NewCLIActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) (*ActivityStore, error) {
+	return NewActivityStoreWithOptions(dir, cfg, redactor, ActivityStoreOptions{
+		ManageCleanShutdown: false,
+		SkipStartupPrune:    true,
+	})
+}
+
+// NewActivityStoreWithOptions initializes an ActivityStore under dir with explicit lifecycle options.
+func NewActivityStoreWithOptions(dir string, cfg LoggingConfig, redactor *redact.Redactor, opts ActivityStoreOptions) (*ActivityStore, error) {
 	cleanDir := strings.TrimSpace(dir)
 	if cleanDir == "" {
 		return nil, errors.New("agent: logs directory is required")
@@ -184,13 +212,13 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) 
 	}
 	dbPath := filepath.Join(cleanDir, auditDBFileName)
 	dbQuarantined := false
-	db, err := openAuditSQLiteForActivity(dbPath)
+	db, err := openAuditSQLiteForActivityWithOwnership(dbPath, opts.ManageCleanShutdown)
 	if err != nil {
 		if errors.Is(err, ErrAuditDBCorrupted) {
 			// openAuditSQLite quarantined the corrupted file to .corrupt.<ts>; reopen a clean DB
 			// so daemon/CLI startup degrades visibly instead of crashing.
 			dbQuarantined = true
-			db, err = openAuditSQLiteForActivity(dbPath)
+			db, err = openAuditSQLiteForActivityWithOwnership(dbPath, opts.ManageCleanShutdown)
 		}
 		if err != nil {
 			return nil, err
@@ -198,35 +226,40 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) 
 	}
 	pruneCtx, pruneCancel := context.WithCancel(context.Background())
 	st := &ActivityStore{
-		dir:             cleanDir,
-		dbPath:          dbPath,
-		db:              db,
-		hasSQLite:       true,
-		dbQuarantined:   dbQuarantined,
-		opsPath:         filepath.Join(cleanDir, operationsFileName),
-		logPath:         filepath.Join(cleanDir, agentLogFileName),
-		cfg:             cfg,
-		redactor:        redactor,
-		pruneCtx:        pruneCtx,
-		pruneCancel:     pruneCancel,
-		now:             func() time.Time { return time.Now().UTC() },
-		maxDBBytes:      defaultAuditMaxDBBytes,
-		maxOperations:   defaultAuditMaxOperations,
-		maxCommandRuns:  defaultAuditMaxCommandRuns,
-		maxFileAccesses: defaultAuditMaxFileAccess,
-		pruneBatchSize:  defaultAuditPruneBatchSize,
+		dir:                 cleanDir,
+		dbPath:              dbPath,
+		db:                  db,
+		hasSQLite:           true,
+		dbQuarantined:       dbQuarantined,
+		manageCleanShutdown: opts.ManageCleanShutdown,
+		opsPath:             filepath.Join(cleanDir, operationsFileName),
+		logPath:             filepath.Join(cleanDir, agentLogFileName),
+		cfg:                 cfg,
+		redactor:            redactor,
+		pruneCtx:            pruneCtx,
+		pruneCancel:         pruneCancel,
+		now:                 func() time.Time { return time.Now().UTC() },
+		maxDBBytes:          defaultAuditMaxDBBytes,
+		maxOperations:       defaultAuditMaxOperations,
+		maxCommandRuns:      defaultAuditMaxCommandRuns,
+		maxFileAccesses:     defaultAuditMaxFileAccess,
+		pruneBatchSize:      defaultAuditPruneBatchSize,
 	}
-	st.backfillLegacyOperations()
-	// Run at most one bounded startup prune batch (<= 500 rows) so cold startup stays O(1),
-	// and hand off any remaining backlog asynchronously under pruneWG (drained in Close()).
-	st.mu.Lock()
-	warnings, hasMore := st.pruneExpiredLockedWithBudget(1)
-	if hasMore {
-		st.lastPrunedAt = time.Time{}
-		st.scheduleAsyncPruneLocked()
+	if opts.ManageCleanShutdown {
+		st.backfillLegacyOperations()
 	}
-	st.mu.Unlock()
-	emitPruneWarnings(warnings)
+	if !opts.SkipStartupPrune {
+		// Run at most one bounded startup prune batch (<= 500 rows) so cold startup stays O(1),
+		// and hand off any remaining backlog asynchronously under pruneWG (drained in Close()).
+		st.mu.Lock()
+		warnings, hasMore := st.pruneExpiredLockedWithBudget(1)
+		if hasMore {
+			st.lastPrunedAt = time.Time{}
+			st.scheduleAsyncPruneLocked()
+		}
+		st.mu.Unlock()
+		emitPruneWarnings(warnings)
+	}
 	return st, nil
 }
 
@@ -320,8 +353,24 @@ func emitPruneWarnings(warnings []string) {
 }
 
 func (s *ActivityStore) pruneExpiredAllLocked() []string {
-	warnings, _ := s.pruneExpiredLockedWithBudget(defaultAuditPruneMaxBatch)
+	warnings, hasMore := s.pruneExpiredLockedWithBudget(defaultAuditPruneMaxBatch)
+	if hasMore && !s.closed {
+		s.lastPrunedAt = time.Time{}
+		s.scheduleAsyncPruneLocked()
+	}
 	return warnings
+}
+
+func (s *ActivityStore) pruneExpiredOnce() bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	warnings, hasMore := s.pruneExpiredLockedWithBudget(defaultAuditPruneMaxBatch)
+	s.mu.Unlock()
+	emitPruneWarnings(warnings)
+	return hasMore
 }
 
 func (s *ActivityStore) pruneExpiredLockedWithBudget(maxBatches int) ([]string, bool) {
@@ -356,7 +405,20 @@ func (s *ActivityStore) scheduleAsyncPruneLocked() {
 	go func() {
 		defer s.pruneWG.Done()
 		defer s.pruneInFlight.Store(false)
-		s.PruneExpired()
+		const maxAsyncPruneRounds = 64
+		for round := 0; round < maxAsyncPruneRounds; round++ {
+			if !s.pruneExpiredOnce() {
+				return
+			}
+			if s.pruneCtx == nil {
+				continue
+			}
+			select {
+			case <-s.pruneCtx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
 	}()
 }
 
