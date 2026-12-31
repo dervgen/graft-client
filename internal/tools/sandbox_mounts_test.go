@@ -635,3 +635,110 @@ func TestBwrapSandboxInjectsUserAndOSRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildBwrapArgsWritableCacheMountsAndSymlinkRejection(t *testing.T) {
+	wsDir := t.TempDir()
+	cacheRoot := t.TempDir()
+	goCacheDir := filepath.Join(cacheRoot, "gocache")
+	lintCacheDir := filepath.Join(cacheRoot, "golangci-lint")
+	bazelDiskDir := filepath.Join(cacheRoot, "bazel", "disk_cache")
+	bazelRepoDir := filepath.Join(cacheRoot, "bazel", "repo_cache")
+	for _, d := range []string{goCacheDir, lintCacheDir, bazelDiskDir, bazelRepoDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	args, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot: wsDir,
+		Caches: []CacheMount{
+			{
+				HostDir:   goCacheDir,
+				MountPath: "/var/lib/graft/cache/go/gocache",
+				EnvVar:    "GOCACHE",
+				Writable:  true,
+			},
+			{
+				HostDir:   lintCacheDir,
+				MountPath: "/var/lib/graft/cache/go/golangci-lint",
+				EnvVar:    "GOLANGCI_LINT_CACHE",
+				Writable:  true,
+			},
+			{
+				HostDir:   bazelDiskDir,
+				MountPath: "/var/lib/graft/cache/bazel/disk_cache",
+				EnvVar:    "BAZEL_DISK_CACHE",
+				Writable:  true,
+			},
+			{
+				HostDir:   bazelRepoDir,
+				MountPath: "/var/lib/graft/cache/bazel/repo_cache",
+				EnvVar:    "BAZEL_REPOSITORY_CACHE",
+				Writable:  false,
+			},
+		},
+		Argv: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--bind " + goCacheDir + " /var/lib/graft/cache/go/gocache",
+		"--bind " + lintCacheDir + " /var/lib/graft/cache/go/golangci-lint",
+		"--bind " + bazelDiskDir + " /var/lib/graft/cache/bazel/disk_cache",
+		"--ro-bind-try " + bazelRepoDir + " /var/lib/graft/cache/bazel/repo_cache",
+		"--setenv GOCACHE /var/lib/graft/cache/go/gocache",
+		"--setenv GOLANGCI_LINT_CACHE /var/lib/graft/cache/go/golangci-lint",
+		"--setenv BAZEL_DISK_CACHE /var/lib/graft/cache/bazel/disk_cache",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected bwrap args to contain %q\ngot: %s", want, joined)
+		}
+	}
+
+	// Negative test: symlinked or missing writable cache directories must be skipped
+	// and never bound into bwrap, falling back to ephemeral /tmp/* defaults.
+	secretDir := t.TempDir()
+	symGoCache := filepath.Join(t.TempDir(), "sym-gocache")
+	if err := os.Symlink(secretDir, symGoCache); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	missingLint := filepath.Join(t.TempDir(), "missing-golangci-lint")
+	negArgs, err := BuildBwrapArgsWithOptions(SandboxOptions{
+		WSRoot: wsDir,
+		Caches: []CacheMount{
+			{
+				HostDir:   symGoCache,
+				MountPath: "/var/lib/graft/cache/go/gocache",
+				EnvVar:    "GOCACHE",
+				Writable:  true,
+			},
+			{
+				HostDir:   missingLint,
+				MountPath: "/var/lib/graft/cache/go/golangci-lint",
+				EnvVar:    "GOLANGCI_LINT_CACHE",
+				Writable:  true,
+			},
+		},
+		Argv: []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatalf("BuildBwrapArgsWithOptions(negative): %v", err)
+	}
+	negJoined := strings.Join(negArgs, " ")
+	for _, forbidden := range []string{
+		symGoCache,
+		secretDir,
+		missingLint,
+		"/var/lib/graft/cache/go/gocache",
+		"/var/lib/graft/cache/go/golangci-lint",
+	} {
+		if strings.Contains(negJoined, forbidden) {
+			t.Fatalf("expected symlink/missing writable cache %q to be excluded from bwrap args:\n%s", forbidden, negJoined)
+		}
+	}
+	if !strings.Contains(negJoined, "--setenv GOCACHE /tmp/gocache") {
+		t.Fatalf("expected fallback GOCACHE=/tmp/gocache when writable cache is skipped:\n%s", negJoined)
+	}
+}

@@ -399,6 +399,7 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 			HostDir:   sc.HostDir,
 			MountPath: sc.MountPath,
 			EnvVar:    sc.EnvVar,
+			Writable:  sc.Writable,
 		})
 	}
 	return RuntimeBridges{

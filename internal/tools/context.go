@@ -184,7 +184,13 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 		resp["skills_count"] = len(skills)
 	}
 	if includeToolchain {
-		tcProbe := probeWorkspaceToolchain(ws.Root, root)
+		var roDeps []ReadOnlyDepMount
+		if len(ws.RoDeps) > 0 {
+			if deps, _, _, depErr := e.resolveReadOnlyDeps(ws, nil); depErr == nil {
+				roDeps = deps
+			}
+		}
+		tcProbe := probeWorkspaceToolchainWithDeps(ws.Root, root, roDeps)
 		resp["toolchain"] = tcProbe
 		cfgSnap := e.cfgSnapshot()
 		profiles := cfgSnap.CommandProfiles
@@ -598,12 +604,23 @@ func unquoteYAMLScalar(val string) string {
 }
 
 var (
-	justRecipePattern  = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_-]*)\b[^:=]*:`)
+	justAssignPattern  = regexp.MustCompile(`^@?[A-Za-z0-9_-]+\s*:=`)
+	justRecipePattern  = regexp.MustCompile(`^@?([A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+(?:[*+$]?[A-Za-z_][A-Za-z0-9_-]*(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:]+))?))*\s*:(?:[^=]|$)`)
+	justImportPattern  = regexp.MustCompile(`^import\??\s+["']([^"'\r\n]+)["']\s*$`)
 	makeTargetPattern  = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*):(?:\s|$)`)
 	pyprojectToolRegex = regexp.MustCompile(`^\[tool\.([A-Za-z0-9_-]+)`)
 )
 
+const (
+	maxJustImportDepth     = 4
+	maxJustImportFileBytes = 128 * 1024
+)
+
 func probeWorkspaceToolchain(wsRoot string, root *os.Root) toolchainProbe {
+	return probeWorkspaceToolchainWithDeps(wsRoot, root, nil)
+}
+
+func probeWorkspaceToolchainWithDeps(wsRoot string, root *os.Root, roDeps []ReadOnlyDepMount) toolchainProbe {
 	probe := toolchainProbe{}
 	seenCmd := make(map[string]bool)
 	addSuggested := func(cmd string) {
@@ -640,7 +657,7 @@ func probeWorkspaceToolchain(wsRoot string, root *os.Root) toolchainProbe {
 	for _, jf := range []string{"justfile", "Justfile"} {
 		if data, ok := readText(jf); ok {
 			probe.DetectedFiles = append(probe.DetectedFiles, jf)
-			probe.JustRecipes = parseJustRecipes(data)
+			probe.JustRecipes = parseJustRecipesWithImports(wsRoot, roDeps, jf, data)
 			for _, rec := range probe.JustRecipes {
 				if rec == "check" || rec == "test" || rec == "lint" || rec == "fmt-check" {
 					addSuggested("just " + rec)
@@ -774,7 +791,13 @@ func probeWorkspaceToolchain(wsRoot string, root *os.Root) toolchainProbe {
 }
 
 func parseJustRecipes(content string) []string {
+	recipes, _ := parseJustRecipesAndImports(content)
+	return recipes
+}
+
+func parseJustRecipesAndImports(content string) ([]string, []string) {
 	var recipes []string
+	var imports []string
 	seen := make(map[string]bool)
 	scanner := bufio.NewScanner(strings.NewReader(content))
 	for scanner.Scan() {
@@ -783,7 +806,14 @@ func parseJustRecipes(content string) []string {
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "set ") || strings.HasPrefix(trimmed, "alias ") || strings.HasPrefix(trimmed, "export ") {
+		if m := justImportPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+			imports = append(imports, strings.TrimSpace(m[1]))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "set ") || strings.HasPrefix(trimmed, "alias ") || strings.HasPrefix(trimmed, "export ") || strings.HasPrefix(trimmed, "mod ") {
+			continue
+		}
+		if justAssignPattern.MatchString(trimmed) {
 			continue
 		}
 		if m := justRecipePattern.FindStringSubmatch(trimmed); len(m) == 2 {
@@ -794,7 +824,88 @@ func parseJustRecipes(content string) []string {
 			}
 		}
 	}
-	return recipes
+	return recipes, imports
+}
+
+// parseJustRecipesWithImports parses top-level recipes and recursively follows
+// bounded import / import? directives staying strictly within wsRoot or declared roDeps.
+func parseJustRecipesWithImports(wsRoot string, roDeps []ReadOnlyDepMount, initialRel, initialContent string) []string {
+	var out []string
+	seenRecipe := make(map[string]bool)
+	visited := make(map[string]bool)
+
+	depByName := make(map[string]string, len(roDeps))
+	for _, dep := range roDeps {
+		name := strings.ToLower(strings.TrimSpace(dep.MountName))
+		host := strings.TrimSpace(dep.HostRoot)
+		if name != "" && host != "" {
+			depByName[name] = host
+		}
+	}
+
+	var walk func(baseRoot, scopeKey, curRel, content string, depth int)
+	walk = func(baseRoot, scopeKey, curRel, content string, depth int) {
+		visitKey := scopeKey + ":" + path.Clean(curRel)
+		if visited[visitKey] {
+			return
+		}
+		visited[visitKey] = true
+
+		recs, imps := parseJustRecipesAndImports(content)
+		for _, r := range recs {
+			if !seenRecipe[r] {
+				seenRecipe[r] = true
+				out = append(out, r)
+			}
+		}
+		if depth >= maxJustImportDepth {
+			return
+		}
+		curDir := path.Dir(path.Clean(curRel))
+		for _, imp := range imps {
+			imp = strings.ReplaceAll(strings.TrimSpace(imp), "\\", "/")
+			if imp == "" || strings.HasPrefix(imp, "/") {
+				continue
+			}
+			joined := path.Clean(path.Join(curDir, imp))
+			if joined == "." || joined == ".." {
+				continue
+			}
+			nextRoot := baseRoot
+			nextScope := scopeKey
+			nextRel := joined
+			if strings.HasPrefix(joined, "../") {
+				if scopeKey != "ws" {
+					continue
+				}
+				rest := strings.TrimPrefix(joined, "../")
+				slashIdx := strings.IndexByte(rest, '/')
+				if slashIdx <= 0 || slashIdx >= len(rest)-1 {
+					continue
+				}
+				depName := strings.ToLower(rest[:slashIdx])
+				subRel := path.Clean(rest[slashIdx+1:])
+				if subRel == "." || subRel == ".." || strings.HasPrefix(subRel, "../") {
+					continue
+				}
+				hostDir, ok := depByName[depName]
+				if !ok {
+					continue
+				}
+				nextRoot = hostDir
+				nextScope = "dep:" + depName
+				nextRel = subRel
+			}
+			data, err := workspace.ReadFileRoot(nextRoot, nextRel, maxJustImportFileBytes)
+			if err != nil || bytes.IndexByte(data, 0) >= 0 {
+				continue
+			}
+			walk(nextRoot, nextScope, nextRel, string(data), depth+1)
+		}
+	}
+
+	walk(wsRoot, "ws", initialRel, initialContent, 0)
+	return out
 }
 
 func parseMakeTargets(content string) []string {
