@@ -93,18 +93,24 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 	foundBazelRepo := false
 	foundBazelDist := false
 	foundBazelDisk := false
+	foundGoCache := false
+	foundLintCache := false
 	for _, cm := range b1.ReadOnlyCaches {
 		switch cm.EnvVar {
 		case "BAZEL_REPOSITORY_CACHE":
-			foundBazelRepo = cm.MountPath == "/var/lib/graft/cache/bazel/repo_cache"
+			foundBazelRepo = cm.MountPath == "/var/lib/graft/cache/bazel/repo_cache" && !cm.Writable
 		case "BAZEL_DISTDIR":
-			foundBazelDist = cm.MountPath == "/var/lib/graft/cache/bazel/distdir"
+			foundBazelDist = cm.MountPath == "/var/lib/graft/cache/bazel/distdir" && !cm.Writable
 		case "BAZEL_DISK_CACHE":
-			foundBazelDisk = cm.MountPath == "/var/lib/graft/cache/bazel/disk_cache"
+			foundBazelDisk = cm.MountPath == "/var/lib/graft/cache/bazel/disk_cache" && cm.Writable
+		case "GOCACHE":
+			foundGoCache = cm.MountPath == "/var/lib/graft/cache/go/gocache" && cm.Writable
+		case "GOLANGCI_LINT_CACHE":
+			foundLintCache = cm.MountPath == "/var/lib/graft/cache/go/golangci-lint" && cm.Writable
 		}
 	}
-	if !foundBazelRepo || !foundBazelDist || !foundBazelDisk {
-		t.Fatalf("expected Bazel ReadOnlyCaches to be wired, got %+v", b1.ReadOnlyCaches)
+	if !foundBazelRepo || !foundBazelDist || !foundBazelDisk || !foundGoCache || !foundLintCache {
+		t.Fatalf("expected Bazel/Go sandbox caches to be wired with expected writability, got %+v", b1.ReadOnlyCaches)
 	}
 	unlock := b1.AcquireCacheReadLock()
 	if unlock == nil {

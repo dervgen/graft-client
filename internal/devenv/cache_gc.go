@@ -133,6 +133,7 @@ func (m *Manager) cacheSubdirs() []cacheSubdirSpec {
 	specs := []cacheSubdirSpec{
 		// Tier 1: ephemeral build / action caches (safest & highest churn to trim first)
 		{category: "go", path: p["go_gocache"], tier: 1},
+		{category: "go", path: p["go_golangci_lint"], tier: 1},
 		{category: "bazel", path: p["bazel_disk_cache"], tier: 1},
 		{category: "bazel", path: p["bazel_outputs"], tier: 1},
 		{category: "cpp", path: p["cpp_ccache"], tier: 1},

@@ -37,11 +37,19 @@ const (
 	maxTaskOutputPageLen      = MaxCommandOutputBytes
 )
 
-// CacheMount defines an optional host read-only dependency cache bound into Linux bwrap.
+// CacheMount defines an optional host dependency/build cache bound into Linux bwrap.
 type CacheMount struct {
 	HostDir   string
 	MountPath string
 	EnvVar    string
+	Writable  bool
+}
+
+// isSafeHostCacheDir returns true when hostDir exists as a real directory
+// (never a symlink) so writable bwrap --bind mounts cannot escape via symlinks.
+func isSafeHostCacheDir(hostDir string) bool {
+	info, err := os.Lstat(filepath.Clean(hostDir))
+	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.IsDir()
 }
 
 type commandExecResult struct {
@@ -232,7 +240,12 @@ func BuildBwrapArgsWithOptions(opts SandboxOptions) ([]string, error) {
 			continue
 		}
 		envName := strings.TrimSpace(cm.EnvVar)
-		if envName == "npm_config_store_dir" {
+		if cm.Writable {
+			if !isSafeHostCacheDir(hostDir) {
+				continue
+			}
+			args = append(args, "--bind", hostDir, mountPath)
+		} else if envName == "npm_config_store_dir" {
 			args = appendPnpmStoreMountArgs(args, hostDir, mountPath, opts.OmitTmpfsSize)
 		} else {
 			args = append(args, "--ro-bind-try", hostDir, mountPath)

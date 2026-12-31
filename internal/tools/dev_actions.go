@@ -213,11 +213,19 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
 
+	var roDeps []ReadOnlyDepMount
+	if runner == "just" {
+		deps, _, depCode, depErr := e.resolveReadOnlyDeps(ws, args)
+		if depErr != nil {
+			return errorResultWithCode(depCode, "%s", depErr.Error())
+		}
+		roDeps = deps
+	}
 	root, rErr := os.OpenRoot(ws.Root)
 	if rErr != nil {
 		return errorResultWithCode(toolspec.ErrCodeInternal, "open workspace root: %v", rErr)
 	}
-	probe := probeWorkspaceToolchain(ws.Root, root)
+	probe := probeWorkspaceToolchainWithDeps(ws.Root, root, roDeps)
 	taskTargets := probeTaskfileTargets(ws.Root)
 	_ = root.Close()
 

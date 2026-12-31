@@ -866,3 +866,76 @@ func TestCacheSubdirsExcludesExternalGomodCache(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureLayoutCreatesSandboxBazelRCAndWritableCaches(t *testing.T) {
+	dataDir := t.TempDir()
+	mgr, err := NewManager(Config{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if err := mgr.EnsureLayout(); err != nil {
+		t.Fatalf("EnsureLayout: %v", err)
+	}
+
+	rcPath := filepath.Join(mgr.CacheDir(), "bazel", "sandbox.bazelrc")
+	raw, err := os.ReadFile(rcPath)
+	if err != nil {
+		t.Fatalf("read generated sandbox.bazelrc: %v", err)
+	}
+	rcText := string(raw)
+	for _, want := range []string{
+		"common --repository_cache=/var/lib/graft/cache/bazel/repo_cache",
+		"common --distdir=/var/lib/graft/cache/bazel/distdir",
+		"build --disk_cache=/var/lib/graft/cache/bazel/disk_cache",
+		"build --modify_execution_info=CppLink=+no-remote-cache",
+		"build --copt=-ffile-compilation-dir=.",
+		"build --experimental_inmemory_dotd_files",
+	} {
+		if !strings.Contains(rcText, want) {
+			t.Fatalf("sandbox.bazelrc missing %q:\n%s", want, rcText)
+		}
+	}
+
+	// Operator-customized sandbox.bazelrc must never be overwritten.
+	custom := "# custom operator rc\nbuild --jobs=4\n"
+	if err := os.WriteFile(rcPath, []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.EnsureSandboxBazelRC(); err != nil {
+		t.Fatalf("EnsureSandboxBazelRC(existing): %v", err)
+	}
+	after, err := os.ReadFile(rcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != custom {
+		t.Fatalf("EnsureSandboxBazelRC overwrote custom rc: got %q, want %q", string(after), custom)
+	}
+
+	// Verify SandboxCacheMounts writable vs read-only contract.
+	writableByEnv := make(map[string]bool)
+	for _, m := range mgr.SandboxCacheMounts() {
+		writableByEnv[m.EnvVar] = m.Writable
+	}
+	for _, env := range []string{"GOCACHE", "GOLANGCI_LINT_CACHE", "BAZEL_DISK_CACHE"} {
+		if !writableByEnv[env] {
+			t.Fatalf("expected %s mount to be writable", env)
+		}
+	}
+	for _, env := range []string{"BAZEL_REPOSITORY_CACHE", "BAZEL_DISTDIR", "BAZELISK_HOME"} {
+		if writableByEnv[env] {
+			t.Fatalf("expected %s mount to remain read-only", env)
+		}
+	}
+
+	// Verify go_golangci_lint is registered in Tier 1 cacheSubdirs.
+	foundLintTier1 := false
+	for _, spec := range mgr.cacheSubdirs() {
+		if spec.category == "go" && spec.tier == 1 && filepath.Base(spec.path) == "golangci-lint" {
+			foundLintTier1 = true
+		}
+	}
+	if !foundLintTier1 {
+		t.Fatalf("expected go_golangci_lint in Tier 1 cacheSubdirs")
+	}
+}

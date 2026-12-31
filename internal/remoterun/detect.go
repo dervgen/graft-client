@@ -16,7 +16,8 @@ import (
 const maxDetectFileBytes = 256 * 1024
 
 var (
-	detectJustRecipePattern = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_-]*)\b[^:=]*:`)
+	detectJustAssignPattern = regexp.MustCompile(`^@?[A-Za-z0-9_-]+\s*:=`)
+	detectJustRecipePattern = regexp.MustCompile(`^@?([A-Za-z0-9][A-Za-z0-9_-]*)(?:\s+(?:[*+$]?[A-Za-z_][A-Za-z0-9_-]*(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:]+))?))*\s*:(?:[^=]|$)`)
 	detectMakeTargetPattern = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*):(?:\s|$)`)
 	detectPyprojectToolRe   = regexp.MustCompile(`^\[tool\.([A-Za-z0-9_-]+)`)
 )
@@ -204,7 +205,10 @@ func parseDetectJustRecipes(content string) map[string]bool {
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "set ") || strings.HasPrefix(trimmed, "alias ") || strings.HasPrefix(trimmed, "export ") {
+		if strings.HasPrefix(trimmed, "set ") || strings.HasPrefix(trimmed, "alias ") || strings.HasPrefix(trimmed, "export ") || strings.HasPrefix(trimmed, "mod ") || strings.HasPrefix(trimmed, "import") {
+			continue
+		}
+		if detectJustAssignPattern.MatchString(trimmed) {
 			continue
 		}
 		if m := detectJustRecipePattern.FindStringSubmatch(trimmed); len(m) == 2 {
