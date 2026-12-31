@@ -111,6 +111,8 @@ func (m *Manager) InitWorkspaceEnv(ctx context.Context, req InitWorkspaceRequest
 		BazelVersion:      bazelVer,
 		CacheMounts: map[string]string{
 			"gomod":            SandboxMountCacheRoot + "/gomod",
+			"go_gocache":       SandboxMountCacheRoot + "/go/gocache",
+			"go_golangci_lint": SandboxMountCacheRoot + "/go/golangci-lint",
 			"bazel_disk_cache": SandboxMountCacheRoot + "/bazel/disk_cache",
 			"bazel_repo_cache": SandboxMountCacheRoot + "/bazel/repo_cache",
 			"bazel_distdir":    SandboxMountCacheRoot + "/bazel/distdir",

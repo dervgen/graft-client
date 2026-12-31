@@ -1,10 +1,14 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/dervgen/graft-common/workspace"
 )
 
 func TestParseJustRecipesParameterizedAndAssignments(t *testing.T) {
@@ -96,5 +100,60 @@ root-check:
 	}
 	if slices.Contains(got, "secret-recipe") {
 		t.Fatalf("unmounted sibling recipe must not be imported: %v", got)
+	}
+}
+
+func TestResolveJustImportDepsIncludesWorkdirSiblings(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	envDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(envDir, "just"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(envDir, "just", "bazel.just"), []byte("bz-profile target=\"//...\" mode=\"build\":\n    echo ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "justfile"), []byte("import? '../rules_env/just/bazel.just'\napp-check:\n    echo ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := workspace.NewRegistry()
+	ws := workspace.Workspace{ID: "ws_wd_app", Repo: "app", Root: appDir, Mode: workspace.ModeExec, Kind: workspace.KindSession}
+	if err := reg.Register(ws); err != nil {
+		t.Fatal(err)
+	}
+	wd := &overlayStubWorkdirBridge{
+		spec: WorkdirSandboxSpec{
+			WorkdirID:    "wd_just_demo",
+			PrimaryAlias: "app",
+			Mounts: []WorkdirRepoMount{
+				{Alias: "app", HostRoot: appDir, ReadOnly: false},
+				{Alias: "rules_env", HostRoot: envDir, ReadOnly: true},
+			},
+		},
+	}
+	ex, err := NewExecutor(ExecutorConfig{Registry: reg, MaxMode: workspace.ModeExec, Workdirs: wd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ex.Close()
+
+	res := ex.execWorkspaceContext(context.Background(), ws, map[string]any{
+		"workdir_id": "wd_just_demo",
+		"repo":       "app",
+		"include":    []any{"toolchain"},
+	})
+	if res.IsError {
+		t.Fatalf("execWorkspaceContext error: %s", res.Text)
+	}
+	var payload struct {
+		Recipes map[string][]string `json:"recipes"`
+	}
+	if err := json.Unmarshal([]byte(res.Text), &payload); err != nil {
+		t.Fatalf("unmarshal workspace_context: %v\n%s", err, res.Text)
+	}
+	justRecs := payload.Recipes["just"]
+	if !slices.Contains(justRecs, "app-check") || !slices.Contains(justRecs, "bz-profile") {
+		t.Fatalf("expected workdir imported recipe bz-profile and app-check, got %v", justRecs)
 	}
 }

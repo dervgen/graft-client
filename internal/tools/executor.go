@@ -134,7 +134,7 @@ type ExecutorConfig struct {
 	GomodCacheDir             string
 	SandboxGitProjection      GitProjectionMode
 	MaxMode                   workspace.PermissionMode
-	ReadOnlyCaches            []CacheMount
+	ReadOnlyCaches            []CacheMount // sandbox cache mounts (immutable read-only stores + verified Writable build caches)
 	CustomCommands            []CustomCommandSpec
 	CommandProfiles           []string
 	AllowedCommands           []string

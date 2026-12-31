@@ -938,4 +938,37 @@ func TestEnsureLayoutCreatesSandboxBazelRCAndWritableCaches(t *testing.T) {
 	if !foundLintTier1 {
 		t.Fatalf("expected go_golangci_lint in Tier 1 cacheSubdirs")
 	}
+	for _, key := range HostPrewarmCacheKeys() {
+		if key == "go_gocache" || key == "go_golangci_lint" {
+			t.Fatalf("persistent bwrap Go cache %q must not be listed as host-only in HostPrewarmCacheKeys", key)
+		}
+	}
+}
+
+func TestEnsureSandboxBazelRCConcurrentSafety(t *testing.T) {
+	mgr, err := NewManager(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if rcErr := mgr.EnsureSandboxBazelRC(); rcErr != nil {
+				errs <- rcErr
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for rcErr := range errs {
+		t.Fatalf("concurrent EnsureSandboxBazelRC failed: %v", rcErr)
+	}
+	rcPath := filepath.Join(mgr.CacheDir(), "bazel", "sandbox.bazelrc")
+	raw, err := os.ReadFile(rcPath)
+	if err != nil || !strings.Contains(string(raw), "build --disk_cache=") {
+		t.Fatalf("unexpected sandbox.bazelrc after concurrent init: err=%v content=%q", err, string(raw))
+	}
 }

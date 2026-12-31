@@ -215,7 +215,7 @@ func (e *Executor) execRunRecipe(ctx context.Context, ws workspace.Workspace, ar
 
 	var roDeps []ReadOnlyDepMount
 	if runner == "just" {
-		deps, _, depCode, depErr := e.resolveReadOnlyDeps(ws, args)
+		deps, depCode, depErr := e.resolveJustImportDeps(ctx, ws, args)
 		if depErr != nil {
 			return errorResultWithCode(depCode, "%s", depErr.Error())
 		}

@@ -239,6 +239,11 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 	if err != nil {
 		return RuntimeBridges{}, fmt.Errorf("agent: init devenv manager: %w", err)
 	}
+	if cfg.DataDir != "" {
+		if layoutErr := devMgr.EnsureLayout(); layoutErr != nil && logger != nil {
+			logger.Warn("agent: ensure devenv cache layout failed", "data_dir", cfg.DataDir, "error", layoutErr)
+		}
+	}
 	var initEnv tools.InitEnvBridge
 	if reg != nil {
 		initEnv = &devenvInitEnvAdapter{mgr: devMgr, registry: reg}
