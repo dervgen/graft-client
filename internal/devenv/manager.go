@@ -34,7 +34,7 @@ const (
 	DefaultCacheGCInterval = 30 * time.Minute
 
 	// DefaultBazelVersion is the pinned default Bazel version.
-	DefaultBazelVersion = "9.3.1"
+	DefaultBazelVersion = "9.4.0"
 	// DefaultGoVersion is the pinned default Go toolchain version.
 	DefaultGoVersion = "1.27.4"
 	// DefaultNodeVersion is the pinned default Node.js version.
