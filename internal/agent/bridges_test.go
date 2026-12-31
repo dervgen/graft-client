@@ -112,6 +112,21 @@ func TestBuildRuntimeBridgesPersistenceAndInitEnv(t *testing.T) {
 	if !foundBazelRepo || !foundBazelDist || !foundBazelDisk || !foundGoCache || !foundLintCache {
 		t.Fatalf("expected Bazel/Go sandbox caches to be wired with expected writability, got %+v", b1.ReadOnlyCaches)
 	}
+	// Verify BuildRuntimeBridges auto-initializes persistent writable cache dirs and sandbox.bazelrc.
+	for _, rel := range []string{
+		filepath.Join("cache", "gocache"),
+		filepath.Join("cache", "golangci-lint"),
+		filepath.Join("cache", "bazel", "disk_cache"),
+	} {
+		info, statErr := os.Lstat(filepath.Join(dataDir, rel))
+		if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("expected real cache directory %s after BuildRuntimeBridges, got info=%v err=%v", rel, info, statErr)
+		}
+	}
+	rcInfo, rcErr := os.Lstat(filepath.Join(dataDir, "cache", "bazel", "sandbox.bazelrc"))
+	if rcErr != nil || !rcInfo.Mode().IsRegular() {
+		t.Fatalf("expected regular sandbox.bazelrc after BuildRuntimeBridges, got info=%v err=%v", rcInfo, rcErr)
+	}
 	unlock := b1.AcquireCacheReadLock()
 	if unlock == nil {
 		t.Fatal("expected non-nil unlock closure from AcquireCacheReadLock")

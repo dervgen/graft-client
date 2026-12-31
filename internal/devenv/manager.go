@@ -510,9 +510,11 @@ func (m *Manager) GomodCacheDir() string {
 }
 
 // CachePaths returns the canonical host directories for all managed language/build caches.
-// Note that go_gocache, npm_cache, bazel_outputs, and cpp_llvm_tmp are host-side prewarm/scratch caches:
-// inside Linux bwrap, ephemeral writable GOCACHE=/tmp/gocache and npm_config_cache=/tmp/npm-cache are used,
-// while SandboxCacheMounts() exposes immutable shared caches read-only alongside Go's gomod mount.
+// Inside Linux bwrap, SandboxCacheMounts() exposes verified non-symlink build caches
+// (go_gocache, go_golangci_lint, bazel_disk_cache) read-write with /tmp/* fallback when absent,
+// while immutable dependency stores (go_gomod, bazel_repo_cache, bazel_distdir, bazel_bazelisk,
+// npm_pnpm_store, npm_corepack, python_*) stay strictly read-only. npm_cache, bazel_outputs,
+// and cpp_llvm_tmp remain host-side prewarm/scratch caches.
 func (m *Manager) CachePaths() map[string]string {
 	c := m.CacheDir()
 	return map[string]string{
@@ -585,20 +587,38 @@ func (m *Manager) EnsureSandboxBazelRC() error {
 		"build --experimental_cpp_compile_resource_estimation",
 		"",
 	}, "\n")
-	tmpPath := rcPath + ".tmp"
-	if err := os.WriteFile(tmpPath, []byte(content), 0o644); err != nil { //nolint:gosec // G306: world-readable rc mounted read-only into bwrap
+	tmpFile, err := os.CreateTemp(bazelDir, "sandbox.bazelrc.*.tmp")
+	if err != nil {
+		return fmt.Errorf("create sandbox.bazelrc temp: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.WriteString(content); err != nil {
+		_ = tmpFile.Close()
 		return fmt.Errorf("write sandbox.bazelrc temp: %w", err)
 	}
+	if err := tmpFile.Chmod(0o644); err != nil { //nolint:gosec // G306: world-readable rc mounted read-only into bwrap
+		_ = tmpFile.Close()
+		return fmt.Errorf("chmod sandbox.bazelrc temp: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("close sandbox.bazelrc temp: %w", err)
+	}
 	if err := os.Rename(tmpPath, rcPath); err != nil {
-		_ = os.Remove(tmpPath)
 		return fmt.Errorf("install sandbox.bazelrc: %w", err)
 	}
+	cleanupTmp = false
 	return nil
 }
 
-// HostPrewarmCacheKeys returns CachePaths keys used exclusively on the host (not read-only bound into bwrap).
+// HostPrewarmCacheKeys returns CachePaths keys used exclusively on the host (not bound into bwrap).
 func HostPrewarmCacheKeys() []string {
-	return []string{"go_gocache", "npm_cache", "bazel_outputs", "cpp_llvm_tmp"}
+	return []string{"npm_cache", "bazel_outputs", "cpp_llvm_tmp"}
 }
 
 // CorepackCacheDir returns the host Corepack cache directory to expose read-only as COREPACK_HOME

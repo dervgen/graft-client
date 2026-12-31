@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -184,12 +185,7 @@ func (e *Executor) execWorkspaceContext(ctx context.Context, ws workspace.Worksp
 		resp["skills_count"] = len(skills)
 	}
 	if includeToolchain {
-		var roDeps []ReadOnlyDepMount
-		if len(ws.RoDeps) > 0 {
-			if deps, _, _, depErr := e.resolveReadOnlyDeps(ws, nil); depErr == nil {
-				roDeps = deps
-			}
-		}
+		roDeps, _, _ := e.resolveJustImportDeps(ctx, ws, args)
 		tcProbe := probeWorkspaceToolchainWithDeps(ws.Root, root, roDeps)
 		resp["toolchain"] = tcProbe
 		cfgSnap := e.cfgSnapshot()
@@ -906,6 +902,63 @@ func parseJustRecipesWithImports(wsRoot string, roDeps []ReadOnlyDepMount, initi
 
 	walk(wsRoot, "ws", initialRel, initialContent, 0)
 	return out
+}
+
+// resolveJustImportDeps merges explicit/workspace ro_deps with sibling mounts from an active
+// RFC-0026 workdir (workdir_id) so bounded justfile `import? '../<alias>/...'` resolution works
+// consistently across both single-repo ro_deps and multi-repo workdirs.
+func (e *Executor) resolveJustImportDeps(ctx context.Context, ws workspace.Workspace, args map[string]any) ([]ReadOnlyDepMount, toolspec.ErrorCode, error) {
+	deps, _, depCode, depErr := e.resolveReadOnlyDeps(ws, args)
+	if depErr != nil {
+		return nil, depCode, depErr
+	}
+	workdirID := strings.TrimSpace(optionalString(args, "workdir_id", ""))
+	if workdirID == "" && strings.HasPrefix(ws.ID, "wd_") {
+		workdirID = ws.ID
+	}
+	if workdirID == "" {
+		return deps, toolspec.ErrCodeOK, nil
+	}
+	cfgSnap := e.cfgSnapshot()
+	if cfgSnap.Workdirs == nil {
+		return deps, toolspec.ErrCodeOK, nil
+	}
+	if accErr := cfgSnap.Workdirs.CheckWorkdirAccess(ctx, workdirID); accErr != nil {
+		return nil, classifyWorkdirToolError(accErr), accErr
+	}
+	repoAlias := strings.TrimSpace(optionalString(args, "repo", ""))
+	if repoAlias == "" {
+		repoAlias = strings.TrimSpace(optionalString(args, "repo_alias", ""))
+	}
+	spec, wdErr := cfgSnap.Workdirs.ResolveWorkdirSandbox(workdirID, repoAlias)
+	if wdErr != nil {
+		return nil, classifyWorkdirToolError(wdErr), wdErr
+	}
+	seen := make(map[string]bool, len(deps))
+	for _, d := range deps {
+		seen[strings.ToLower(strings.TrimSpace(d.MountName))] = true
+	}
+	cleanPrimaryRoot := filepath.Clean(ws.Root)
+	for _, m := range spec.Mounts {
+		alias := strings.TrimSpace(m.Alias)
+		hostRoot := strings.TrimSpace(m.HostRoot)
+		if alias == "" || hostRoot == "" {
+			continue
+		}
+		if strings.EqualFold(alias, spec.PrimaryAlias) || filepath.Clean(hostRoot) == cleanPrimaryRoot {
+			continue
+		}
+		key := strings.ToLower(alias)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		deps = append(deps, ReadOnlyDepMount{
+			MountName: alias,
+			HostRoot:  hostRoot,
+		})
+	}
+	return deps, toolspec.ErrCodeOK, nil
 }
 
 func parseMakeTargets(content string) []string {
