@@ -236,3 +236,53 @@ func TestSealedSecretIntakeAuthAndGitLabMux(t *testing.T) {
 		t.Fatalf("token leaked after redaction: %q", red)
 	}
 }
+
+func TestApplyRemoteConfigSyncConcurrencyHotReload(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "agent.json")
+	cfg := DefaultConfig()
+	cfg.AgentID = "agt_0123456789ab"
+	cfg.ConsoleURL = "https://graft.example.com"
+	cfg.TokenFile = filepath.Join(dir, "agent.token")
+	cfg.DataDir = filepath.Join(dir, "data")
+	cfg.Capabilities.AllowRemoteConfig = true
+	cfg.MaxExecConcurrency = 4
+	cfg.MaxCallConcurrency = 32
+
+	// Tier 1 tightening of max_exec_concurrency and max_call_concurrency applies hot with zero restart required.
+	next1, ack1 := ApplyRemoteConfigSync(cfgPath, cfg, 0, protocol.ConfigSyncEvent{
+		Revision: 1,
+		Patch: map[string]any{
+			"max_exec_concurrency": float64(2),
+			"max_call_concurrency": float64(16),
+		},
+	}, false)
+	if ack1.Status != "applied" {
+		t.Fatalf("expected status=applied for concurrency tightening, got %+v", ack1)
+	}
+	if len(ack1.RestartRequiredFields) != 0 {
+		t.Fatalf("expected empty RestartRequiredFields for concurrency hot-reload, got %v", ack1.RestartRequiredFields)
+	}
+	if next1.MaxExecConcurrency != 2 || next1.MaxCallConcurrency != 16 {
+		t.Fatalf("expected updated concurrency 2/16, got %d/%d", next1.MaxExecConcurrency, next1.MaxCallConcurrency)
+	}
+
+	// Tier 2 approved expansion also applies hot with empty RestartRequiredFields.
+	next2, ack2 := ApplyRemoteConfigSync(cfgPath, next1, 1, protocol.ConfigSyncEvent{
+		Revision:   2,
+		ProposalID: "cfgp_hotreload_ok",
+		Patch: map[string]any{
+			"max_exec_concurrency": float64(6),
+			"max_call_concurrency": float64(48),
+		},
+	}, false)
+	if ack2.Status != "applied" {
+		t.Fatalf("expected status=applied for approved concurrency expansion, got %+v", ack2)
+	}
+	if len(ack2.RestartRequiredFields) != 0 {
+		t.Fatalf("expected empty RestartRequiredFields for approved concurrency expansion, got %v", ack2.RestartRequiredFields)
+	}
+	if next2.MaxExecConcurrency != 6 || next2.MaxCallConcurrency != 48 {
+		t.Fatalf("expected expanded concurrency 6/48, got %d/%d", next2.MaxExecConcurrency, next2.MaxCallConcurrency)
+	}
+}
