@@ -71,8 +71,63 @@ check_contains "desktop/package.json" "\"version\": \"${version}\"" "desktop/pac
 check_contains "extensions/graft-web-plugin/README.md" "${tool_count} tools" "extension README tool count"
 check_contains "skills/graft-client-install/SKILL.md" "v${version}" "install skill version"
 
-if ! cmp -s "plugins/catalog.json" "internal/agent/plugin_catalog.json"; then
-  echo "SSOT mismatch: internal/agent/plugin_catalog.json differs from plugins/catalog.json" >&2
+if [[ -e "internal/agent/plugin_catalog.json" ]]; then
+  echo "SSOT mismatch: duplicate internal/agent/plugin_catalog.json must not exist; embed plugins/catalog.json via plugins/catalog_embed.go" >&2
+  fail=1
+fi
+if [[ ! -f "plugins/catalog_embed.go" ]] || ! grep -Fq -- "//go:embed catalog.json" "plugins/catalog_embed.go"; then
+  echo "SSOT mismatch: plugins/catalog_embed.go must embed plugins/catalog.json via //go:embed catalog.json" >&2
+  fail=1
+fi
+
+# Verify every repo-relative path and Go filename referenced in AGENTS.md exists on disk.
+if ! python3 - "AGENTS.md" <<'PY'
+import os, re, sys
+
+agents_path = sys.argv[1]
+text = open(agents_path, encoding="utf-8").read()
+repo_prefixes = ("cmd/", "internal/", "plugins/", "scripts/", "deploy/", "desktop/", "extensions/", "docs/", "skills/")
+external_prefixes = ("graft-common/", "solum/", "github.com/", "http://", "https://")
+
+# Build basename index for Go files in repo so bare `foo.go` references are verified too.
+go_basenames = set()
+for root_dir in ("cmd", "internal", "plugins", "scripts"):
+    for dirpath, _, filenames in os.walk(root_dir):
+        for fn in filenames:
+            if fn.endswith(".go"):
+                go_basenames.add(fn)
+
+def expand_braces(tok):
+    m = re.match(r"^([^{]*)\{([^}]+)\}(.*)$", tok)
+    if not m:
+        return [tok]
+    pre, inner, post = m.groups()
+    return [pre + part + post for part in inner.split(",")]
+
+missing = []
+for lineno, line in enumerate(text.splitlines(), 1):
+    for tok in re.findall(r"`([^`]+)`", line):
+        if any(c in tok for c in (" ", "*", "<", ">", ":")):
+            continue
+        if tok.startswith(external_prefixes):
+            continue
+        for item in expand_braces(tok):
+            if item.startswith(repo_prefixes):
+                if not os.path.exists(item):
+                    missing.append(f"{agents_path}:{lineno}: missing repo path `{item}`")
+            elif item.endswith(".go"):
+                if "/" in item:
+                    if not os.path.exists(item):
+                        missing.append(f"{agents_path}:{lineno}: missing Go file `{item}`")
+                elif item not in go_basenames:
+                    missing.append(f"{agents_path}:{lineno}: missing Go filename `{item}`")
+
+if missing:
+    for msg in missing:
+        print(f"SSOT mismatch: {msg}", file=sys.stderr)
+    sys.exit(1)
+PY
+then
   fail=1
 fi
 
@@ -93,4 +148,4 @@ fi
 if [[ "${fail}" -ne 0 ]]; then
   exit 1
 fi
-echo "ssot-check OK: version=${version} graft_common=${graft_common_ver} tools=${tool_count} presets=${preset_count} plugin_catalog=identical"
+echo "ssot-check OK: version=${version} graft_common=${graft_common_ver} tools=${tool_count} presets=${preset_count} plugin_catalog=single-ssot"

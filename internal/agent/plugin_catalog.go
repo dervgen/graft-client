@@ -1,7 +1,6 @@
 package agent
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,10 +8,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-)
 
-//go:embed plugin_catalog.json
-var embeddedPluginCatalogJSON []byte
+	"github.com/dervgen/graft-client/plugins"
+)
 
 // PluginPreset declares an open-source, curated MCP plugin preset for `graft-agent plugin`.
 type PluginPreset struct {
@@ -54,7 +52,7 @@ type PluginCatalogDocument struct {
 // LoadPluginCatalog parses the embedded curated MCP plugin preset catalog.
 func LoadPluginCatalog() (PluginCatalogDocument, error) {
 	var doc PluginCatalogDocument
-	if err := json.Unmarshal(embeddedPluginCatalogJSON, &doc); err != nil {
+	if err := json.Unmarshal(plugins.CatalogJSON, &doc); err != nil {
 		return PluginCatalogDocument{}, fmt.Errorf("plugin_catalog: decode embedded catalog: %w", err)
 	}
 	return doc, nil
