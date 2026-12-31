@@ -193,6 +193,7 @@ type Config struct {
 	Logging                 LoggingConfig             `json:"logging"`
 	Resources               ResourceConfig            `json:"resources"`
 	MaxExecConcurrency      int                       `json:"max_exec_concurrency,omitempty"`
+	MaxCallConcurrency      int                       `json:"max_call_concurrency,omitempty"`
 	AutoStart               bool                      `json:"auto_start,omitempty"`
 	AllowSystemPkgInstall   bool                      `json:"allow_system_pkg_install,omitempty"`
 	AllowUnsandboxed        bool                      `json:"allow_unsandboxed_exec,omitempty"`
@@ -239,6 +240,30 @@ func DefaultLogsDir(cfg Config) string {
 	return filepath.Join(dataDir, "logs")
 }
 
+// Concurrency defaults and bounds for inbound MCP calls vs local sandbox execution slots.
+const (
+	DefaultMaxExecConcurrency = 4
+	MinMaxCallConcurrency     = 8
+	MaxMaxCallConcurrency     = 128
+	defaultMinCallConcurrency = 16
+	defaultCallQueueDepth     = 16
+	defaultCallQueueWait      = 2 * time.Second
+)
+
+// EffectiveMaxCallConcurrency returns the effective inbound MCP tool-call concurrency limit.
+// When MaxCallConcurrency is 0 (auto), it derives max(16, MaxExecConcurrency*4) so lightweight
+// read-only calls and task_status polls are not starved when execSem slots are saturated.
+func (c Config) EffectiveMaxCallConcurrency() int {
+	execSlots := c.MaxExecConcurrency
+	if execSlots <= 0 {
+		execSlots = DefaultMaxExecConcurrency
+	}
+	if c.MaxCallConcurrency > 0 {
+		return max(c.MaxCallConcurrency, execSlots)
+	}
+	return max(defaultMinCallConcurrency, execSlots*4)
+}
+
 // DefaultConfig builds conservative defaults for a new local graft-agent.
 func DefaultConfig() Config {
 	host, _ := os.Hostname()
@@ -251,7 +276,7 @@ func DefaultConfig() Config {
 		AgentName:          host,
 		DataDir:            DefaultDataDir(),
 		MaxMode:            "exec",
-		MaxExecConcurrency: 2,
+		MaxExecConcurrency: DefaultMaxExecConcurrency,
 		Resources: ResourceConfig{
 			MaxMemoryMB:           2048,
 			TmpfsMB:               DefaultTmpfsMB,
@@ -377,7 +402,7 @@ func LoadConfig(path string) (Config, error) {
 		cfg.MaxMode = "exec"
 	}
 	if cfg.MaxExecConcurrency == 0 {
-		cfg.MaxExecConcurrency = 2
+		cfg.MaxExecConcurrency = DefaultMaxExecConcurrency
 	}
 	if cfg.Resources.MaxMemoryMB <= 0 {
 		cfg.Resources.MaxMemoryMB = 2048
@@ -447,6 +472,14 @@ func ValidateConfig(cfg Config) error {
 	}
 	if cfg.MaxExecConcurrency < 1 || cfg.MaxExecConcurrency > 32 {
 		return fmt.Errorf("agent: max_exec_concurrency must be between 1 and 32 (got %d)", cfg.MaxExecConcurrency)
+	}
+	if cfg.MaxCallConcurrency != 0 {
+		if cfg.MaxCallConcurrency < MinMaxCallConcurrency || cfg.MaxCallConcurrency > MaxMaxCallConcurrency {
+			return fmt.Errorf("agent: max_call_concurrency must be 0 (auto) or between %d and %d (got %d)", MinMaxCallConcurrency, MaxMaxCallConcurrency, cfg.MaxCallConcurrency)
+		}
+		if cfg.MaxCallConcurrency < cfg.MaxExecConcurrency {
+			return fmt.Errorf("agent: max_call_concurrency (%d) must be >= max_exec_concurrency (%d)", cfg.MaxCallConcurrency, cfg.MaxExecConcurrency)
+		}
 	}
 	if cfg.RemoteConfigMaxAutoTier != nil && (*cfg.RemoteConfigMaxAutoTier < 0 || *cfg.RemoteConfigMaxAutoTier > 1) {
 		return fmt.Errorf("agent: remote_config_max_auto_tier must be 0 or 1 (got %d)", *cfg.RemoteConfigMaxAutoTier)

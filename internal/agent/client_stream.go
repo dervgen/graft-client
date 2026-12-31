@@ -247,25 +247,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				})
 				continue
 			}
-			select {
-			case r.callSem <- struct{}{}:
-				r.callWG.Add(1)
-				c := call
-				safeGo("tool_call:"+c.Tool, r.logger, r.panicCallback(), func() {
-					defer r.callWG.Done()
-					defer func() { <-r.callSem }()
-					r.handleToolCall(ctx, c)
-				})
-			default:
-				if r.logger != nil {
-					r.logger.WarnContext(ctx, "rejecting tool_call: concurrency limit reached", "call_id", call.CallID)
-				}
-				r.rejectCallAsync(ctx, "reject_busy", call.CallID, snapCfg.ConsoleURL, protocol.CallResult{
-					Text:      "agent busy: maximum concurrent tool calls reached",
-					IsError:   true,
-					ErrorCode: protocol.ErrCodeAgentDenied,
-				})
-			}
+			r.dispatchToolCall(ctx, call, snapCfg.ConsoleURL)
 		case protocol.EventCallCancel:
 			var cancelEv protocol.CallCancelEvent
 			if err := json.Unmarshal([]byte(ev.Data), &cancelEv); err != nil {
@@ -522,4 +504,100 @@ func (r *Runner) applyPolicySync(ctx context.Context, doc protocol.PolicyDocumen
 	if fn != nil {
 		fn(callbackCopy)
 	}
+}
+
+func (r *Runner) dispatchToolCall(ctx context.Context, call protocol.CallRequest, consoleURL string) {
+	// Fast path: acquire a call slot immediately without queuing.
+	select {
+	case r.callSem <- struct{}{}:
+		r.callWG.Add(1)
+		c := call
+		safeGo("tool_call:"+c.Tool, r.logger, r.panicCallback(), func() {
+			defer r.callWG.Done()
+			defer func() { <-r.callSem }()
+			r.handleToolCall(ctx, c)
+		})
+		return
+	default:
+	}
+
+	// Bounded async queue: absorb short bursts without blocking the SSE reader loop
+	// (preserving ping watchdog and immediate EventCallCancel responsiveness).
+	if r.callWaitSem == nil {
+		r.rejectBusyCall(ctx, call, consoleURL)
+		return
+	}
+	select {
+	case r.callWaitSem <- struct{}{}:
+	default:
+		r.rejectBusyCall(ctx, call, consoleURL)
+		return
+	}
+
+	waitCtx, waitCancel := context.WithCancel(ctx)
+	r.mu.Lock()
+	if _, exists := r.inFlight[call.CallID]; exists {
+		r.mu.Unlock()
+		waitCancel()
+		<-r.callWaitSem
+		if r.logger != nil {
+			r.logger.WarnContext(ctx, "ignoring duplicate queued call_id", "call_id", call.CallID)
+		}
+		return
+	}
+	r.inFlight[call.CallID] = waitCancel
+	r.mu.Unlock()
+
+	r.callWG.Add(1)
+	c := call
+	safeGo("tool_call_queue:"+c.Tool, r.logger, r.panicCallback(), func() {
+		defer r.callWG.Done()
+		queueWait := r.callQueueWait
+		if queueWait <= 0 {
+			queueWait = defaultCallQueueWait
+		}
+		timer := time.NewTimer(queueWait)
+		defer timer.Stop()
+
+		acquired := false
+		select {
+		case r.callSem <- struct{}{}:
+			acquired = true
+		case <-waitCtx.Done():
+		case <-timer.C:
+		}
+		<-r.callWaitSem
+
+		r.mu.Lock()
+		delete(r.inFlight, c.CallID)
+		r.mu.Unlock()
+		canceledWhileWaiting := waitCtx.Err() != nil
+		waitCancel()
+
+		if !acquired {
+			if canceledWhileWaiting {
+				return
+			}
+			r.rejectBusyCall(ctx, c, consoleURL)
+			return
+		}
+		defer func() { <-r.callSem }()
+		if canceledWhileWaiting || ctx.Err() != nil {
+			return
+		}
+		r.handleToolCall(ctx, c)
+	})
+}
+
+func (r *Runner) rejectBusyCall(ctx context.Context, call protocol.CallRequest, consoleURL string) {
+	inUse, limit := len(r.callSem), cap(r.callSem)
+	if r.logger != nil {
+		r.logger.WarnContext(ctx, "rejecting tool_call: concurrency limit reached",
+			"call_id", call.CallID, "in_use", inUse, "limit", limit)
+	}
+	r.rejectCallAsync(ctx, "reject_busy", call.CallID, consoleURL, protocol.CallResult{
+		Text:      fmt.Sprintf("agent busy: maximum concurrent tool calls reached (%d/%d active)", inUse, limit),
+		IsError:   true,
+		ErrorCode: protocol.ErrCodeAgentDenied,
+	})
 }
