@@ -151,6 +151,7 @@ type ActivityStore struct {
 	pruneBatchSize      int
 	mu                  sync.RWMutex
 	pruneInFlight       atomic.Bool
+	prunePending        atomic.Bool
 	closed              bool
 	dbQuarantined       bool
 	hasSQLite           bool
@@ -223,7 +224,7 @@ func NewActivityStoreWithOptions(dir string, cfg LoggingConfig, redactor *redact
 	dbQuarantined := false
 	db, err := openAuditSQLiteForActivityWithOwnership(dbPath, opts.ManageCleanShutdown)
 	if err != nil {
-		if errors.Is(err, ErrAuditDBCorrupted) {
+		if errors.Is(err, ErrAuditDBCorrupted) && !errors.Is(err, ErrAuditDBQuarantineFailed) && !hasResidualSQLiteFiles(dbPath) {
 			// openAuditSQLite quarantined the corrupted file to .corrupt.<ts>; reopen a clean DB
 			// so daemon/CLI startup degrades visibly instead of crashing.
 			dbQuarantined = true
@@ -424,25 +425,51 @@ func (s *ActivityStore) scheduleAsyncPruneLocked() {
 		return
 	}
 	if !s.pruneInFlight.CompareAndSwap(false, true) {
+		s.prunePending.Store(true)
 		return
 	}
+	s.prunePending.Store(false)
 	s.pruneWG.Add(1)
 	go func() {
 		defer s.pruneWG.Done()
-		defer s.pruneInFlight.Store(false)
+		ownsFlight := true
+		defer func() {
+			if ownsFlight {
+				s.pruneInFlight.Store(false)
+			}
+		}()
 		const maxAsyncPruneRounds = 64
-		for round := 0; round < maxAsyncPruneRounds; round++ {
-			if !s.pruneExpiredOnce() {
+		for totalRounds := 0; totalRounds < maxAsyncPruneRounds; {
+			for totalRounds < maxAsyncPruneRounds {
+				totalRounds++
+				if !s.pruneExpiredOnce() {
+					break
+				}
+				if s.pruneCtx == nil {
+					continue
+				}
+				select {
+				case <-s.pruneCtx.Done():
+					s.prunePending.Store(false)
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			ownsFlight = false
+			s.pruneInFlight.Store(false)
+			if totalRounds >= maxAsyncPruneRounds || !s.prunePending.Swap(false) {
 				return
 			}
-			if s.pruneCtx == nil {
-				continue
-			}
-			select {
-			case <-s.pruneCtx.Done():
+			s.mu.RLock()
+			closed := s.closed
+			s.mu.RUnlock()
+			if closed || (s.pruneCtx != nil && s.pruneCtx.Err() != nil) {
 				return
-			case <-time.After(10 * time.Millisecond):
 			}
+			if !s.pruneInFlight.CompareAndSwap(false, true) {
+				return
+			}
+			ownsFlight = true
 		}
 	}()
 }
@@ -490,7 +517,7 @@ func (s *ActivityStore) maxFileBytes() int64 {
 }
 
 func (s *ActivityStore) payloadLimit() int {
-	switch s.cfg.PayloadMode {
+	switch s.LoggingConfig().PayloadMode {
 	case "metadata":
 		return 0
 	case "full":
@@ -1361,7 +1388,7 @@ func (s *ActivityStore) FollowLogs(ctx context.Context, minLevel, query string, 
 // NewLogHandler returns a slog.Handler that writes redacted logs to agent.log
 // and optionally mirrors human-readable text logs to mirror (e.g. os.Stdout).
 func (s *ActivityStore) NewLogHandler(mirror io.Writer) slog.Handler {
-	lvl := trace.ParseLogLevel(s.cfg.Level)
+	lvl := trace.ParseLogLevel(s.LoggingConfig().Level)
 	var mirrorHandler slog.Handler
 	if mirror != nil {
 		mirrorHandler = slog.NewTextHandler(mirror, &slog.HandlerOptions{Level: lvl})
