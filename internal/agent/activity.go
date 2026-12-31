@@ -27,23 +27,28 @@ import (
 )
 
 const (
-	operationsFileName         = "operations.jsonl"
-	agentLogFileName           = "agent.log"
-	maxRotatedBackups          = 4
-	maxScanLineBytes           = 4 << 20
-	maxPreviewBytes            = 2048
-	maxFullPayloadBytes        = 16 * 1024
-	defaultOpsQueryLimit       = 50
-	defaultLogQueryLimit       = 200
-	maxQueryLimit              = 1000
-	maxAccessedPaths           = 64
-	defaultActivityPruneEvery  = time.Hour
-	defaultAuditMaxOperations  = 50000
-	defaultAuditMaxCommandRuns = 20000
-	defaultAuditMaxFileAccess  = 100000
-	defaultAuditMaxDBBytes     = 64 << 20
-	defaultAuditPruneBatchSize = 500
-	defaultAuditPruneMaxBatch  = 20
+	operationsFileName                = "operations.jsonl"
+	agentLogFileName                  = "agent.log"
+	maxRotatedBackups                 = 4
+	maxScanLineBytes                  = 4 << 20
+	maxPreviewBytes                   = 2048
+	maxFullPayloadBytes               = 16 * 1024
+	defaultOpsQueryLimit              = 50
+	defaultLogQueryLimit              = 200
+	maxQueryLimit                     = 1000
+	maxAccessedPaths                  = 64
+	defaultActivityPruneEvery         = time.Hour
+	defaultAuditMaxOperations         = 50000
+	defaultAuditMaxCommandRuns        = 20000
+	defaultAuditMaxFileAccess         = 100000
+	defaultAuditMaxDBBytes            = 64 << 20
+	defaultAuditMaxPhysicalBytes      = 128 << 20
+	defaultAuditIncrementalVacuumMin  = 8 << 20
+	defaultAuditIncrementalVacuumStep = 256
+	defaultAuditPhysicalVacuumStep    = 1024
+	defaultAuditVacuumCooldown        = 10 * time.Minute
+	defaultAuditPruneBatchSize        = 500
+	defaultAuditPruneMaxBatch         = 20
 )
 
 // OperationRecord captures one locally audited graft-agent action (tool execution,
@@ -122,6 +127,7 @@ type activityListenerEntry struct {
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
 	lastPrunedAt        time.Time
+	lastVacuumAt        time.Time
 	pruneCtx            context.Context
 	pruneCancel         context.CancelFunc
 	now                 func() time.Time
@@ -136,6 +142,9 @@ type ActivityStore struct {
 	pruneWG             sync.WaitGroup
 	listenerSeq         int64
 	maxDBBytes          int64
+	maxPhysicalDBBytes  int64
+	incrementalMinBytes int64
+	vacuumCooldown      time.Duration
 	maxOperations       int
 	maxCommandRuns      int
 	maxFileAccesses     int
@@ -240,6 +249,9 @@ func NewActivityStoreWithOptions(dir string, cfg LoggingConfig, redactor *redact
 		pruneCancel:         pruneCancel,
 		now:                 func() time.Time { return time.Now().UTC() },
 		maxDBBytes:          defaultAuditMaxDBBytes,
+		maxPhysicalDBBytes:  defaultAuditMaxPhysicalBytes,
+		incrementalMinBytes: defaultAuditIncrementalVacuumMin,
+		vacuumCooldown:      defaultAuditVacuumCooldown,
 		maxOperations:       defaultAuditMaxOperations,
 		maxCommandRuns:      defaultAuditMaxCommandRuns,
 		maxFileAccesses:     defaultAuditMaxFileAccess,
@@ -249,10 +261,14 @@ func NewActivityStoreWithOptions(dir string, cfg LoggingConfig, redactor *redact
 		st.backfillLegacyOperations()
 	}
 	if !opts.SkipStartupPrune {
-		// Run at most one bounded startup prune batch (<= 500 rows) so cold startup stays O(1),
-		// and hand off any remaining backlog asynchronously under pruneWG (drained in Close()).
+		// Run at most one bounded startup prune batch (<= 500 rows) without blocking on
+		// VACUUM so cold startup stays O(1), and hand off any remaining backlog or physical
+		// compaction asynchronously under pruneWG (drained in Close()).
 		st.mu.Lock()
-		warnings, hasMore := st.pruneExpiredLockedWithBudget(1)
+		warnings, hasMore := st.pruneExpiredLockedWithOptions(1, false)
+		if !hasMore && st.manageCleanShutdown && st.maxPhysicalDBBytes > 0 && st.sqlitePhysicalBytes() > st.maxPhysicalDBBytes {
+			hasMore = true
+		}
 		if hasMore {
 			st.lastPrunedAt = time.Time{}
 			st.scheduleAsyncPruneLocked()
@@ -374,8 +390,17 @@ func (s *ActivityStore) pruneExpiredOnce() bool {
 }
 
 func (s *ActivityStore) pruneExpiredLockedWithBudget(maxBatches int) ([]string, bool) {
+	return s.pruneExpiredLockedWithOptions(maxBatches, true)
+}
+
+func (s *ActivityStore) pruneExpiredLockedWithOptions(maxBatches int, allowCompact bool) ([]string, bool) {
 	var warnings []string
-	hasMore := s.pruneExpiredSQLiteWithBudget(maxBatches)
+	var hasMore bool
+	if allowCompact {
+		hasMore = s.pruneExpiredSQLiteWithBudget(maxBatches)
+	} else {
+		hasMore = s.pruneExpiredSQLiteWithOptions(maxBatches, false)
+	}
 	s.pruneExpiredLocked(s.opsPath)
 	s.pruneExpiredLocked(s.logPath)
 	if s.cfg.RetentionDays > 0 {
