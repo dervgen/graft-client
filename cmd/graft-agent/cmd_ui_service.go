@@ -105,7 +105,11 @@ func cmdUIAPI(args []string) error {
 		return err
 	}
 	api.SetActivityStore(act)
-	if uiInc, _, incErr := agent.OpenIncidentStore(filepath.Join(cfg.DataDir, "state"), agent.DefaultLogsDir(cfg), nil); incErr == nil && uiInc != nil {
+	if sharedDB := act.DB(); sharedDB != nil {
+		uiInc := agent.NewIncidentStoreWithDB(sharedDB, filepath.Join(cfg.DataDir, "state"), nil)
+		defer func() { _ = uiInc.Close() }()
+		api.SetIncidentStore(uiInc)
+	} else if uiInc, _, incErr := agent.OpenIncidentStore(filepath.Join(cfg.DataDir, "state"), agent.DefaultLogsDir(cfg), nil); incErr == nil && uiInc != nil {
 		defer func() { _ = uiInc.Close() }()
 		api.SetIncidentStore(uiInc)
 	}

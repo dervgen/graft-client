@@ -268,7 +268,9 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	for _, idx := range []string{
 		"idx_command_runs_operation_id",
 		"idx_file_accesses_operation_id",
+		"idx_file_accesses_created_id",
 		"idx_pull_requests_operation_id",
+		"idx_agent_incidents_occurred_id",
 		"idx_sessions_client_session",
 		"idx_operations_client_session",
 		"idx_operations_parent_session",
@@ -285,8 +287,8 @@ func TestSQLiteMigrationsFKIndexesAndChecksum(t *testing.T) {
 	if err := st.db.QueryRow("SELECT COUNT(*), COUNT(NULLIF(checksum, '')) FROM schema_migrations").Scan(&migCount, &withChecksum); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if migCount != 3 || migCount != withChecksum {
-		t.Fatalf("expected 3 migrations with checksums, got count=%d withChecksum=%d", migCount, withChecksum)
+	if migCount != 4 || migCount != withChecksum {
+		t.Fatalf("expected 4 migrations with checksums, got count=%d withChecksum=%d", migCount, withChecksum)
 	}
 
 	// Simulate legacy schema_migrations row without checksum -> backfilled on re-migrate.

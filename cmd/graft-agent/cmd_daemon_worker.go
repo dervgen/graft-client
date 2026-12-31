@@ -364,7 +364,15 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	adapter := rt.Adapter
 	runner := rt.Runner
 	stateDirInc := filepath.Join(cfg.DataDir, "state")
-	incStore, incDegraded, _ := agent.OpenIncidentStore(stateDirInc, agent.DefaultLogsDir(cfg), nil)
+	var (
+		incStore    *agent.IncidentStore
+		incDegraded bool
+	)
+	if sharedDB := act.DB(); sharedDB != nil {
+		incStore = agent.NewIncidentStoreWithDB(sharedDB, stateDirInc, nil)
+	} else {
+		incStore, incDegraded, _ = agent.OpenIncidentStore(stateDirInc, agent.DefaultLogsDir(cfg), nil)
+	}
 	if act.WasDBQuarantined() {
 		incDegraded = true
 		if incStore != nil {

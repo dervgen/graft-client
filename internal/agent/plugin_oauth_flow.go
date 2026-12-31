@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -342,8 +343,11 @@ func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint 
 		return oauthTokenResponse{}, err
 	}
 	var parsed oauthTokenResponse
-	_ = json.Unmarshal(body, &parsed)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || parsed.Error != "" {
+	unmarshalErr := json.Unmarshal(body, &parsed)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if unmarshalErr != nil && len(bytes.TrimSpace(body)) > 0 {
+			slog.Warn("plugin_oauth: token endpoint returned non-JSON error response", "status", resp.StatusCode, "error", unmarshalErr)
+		}
 		code := parsed.Error
 		if code == "" {
 			code = fmt.Sprintf("http_%d", resp.StatusCode)
@@ -355,6 +359,20 @@ func postOAuthTokenForm(ctx context.Context, client *http.Client, tokenEndpoint 
 		return oauthTokenResponse{}, &oauthTokenHTTPError{
 			StatusCode:  resp.StatusCode,
 			Code:        code,
+			Description: desc,
+		}
+	}
+	if unmarshalErr != nil {
+		return oauthTokenResponse{}, fmt.Errorf("plugin_oauth: decode token response: %w", unmarshalErr)
+	}
+	if parsed.Error != "" {
+		desc := parsed.ErrorDesc
+		if desc != "" && redactor != nil {
+			desc = redactor.RedactString(desc)
+		}
+		return oauthTokenResponse{}, &oauthTokenHTTPError{
+			StatusCode:  resp.StatusCode,
+			Code:        parsed.Error,
 			Description: desc,
 		}
 	}

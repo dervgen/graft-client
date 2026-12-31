@@ -99,8 +99,8 @@ func (f CloudReapFunc) ReapCloudLease(ctx context.Context, lease CloudLease) err
 // SQLiteCloudLeaseStore persists cloud_leases in `<DataDir>/logs/agent.db`.
 type SQLiteCloudLeaseStore struct {
 	db     *sql.DB
-	ownsDB bool
 	mu     sync.Mutex
+	ownsDB bool
 	closed bool
 }
 
@@ -182,6 +182,27 @@ func NewSQLiteCloudLeaseStoreFromDB(db *sql.DB) (*SQLiteCloudLeaseStore, error) 
 	st := &SQLiteCloudLeaseStore{db: db, ownsDB: false}
 	_, _ = st.RecoverStaleReapingLeases(ctx, time.Now().UTC(), staleReapingLeaseThreshold)
 	return st, nil
+}
+
+// DB returns the underlying *sql.DB handle (or nil if closed).
+func (s *SQLiteCloudLeaseStore) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	return s.db
+}
+
+// OwnsDB reports whether Close will close the underlying *sql.DB handle.
+func (s *SQLiteCloudLeaseStore) OwnsDB() bool {
+	if s == nil {
+		return false
+	}
+	return s.ownsDB
 }
 
 // Close closes the database handle when owned by this store.

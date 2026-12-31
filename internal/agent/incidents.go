@@ -48,6 +48,7 @@ type IncidentStore struct {
 	stateDir        string
 	fallbackPath    string
 	mu              sync.Mutex
+	ownsDB          bool
 	degraded        bool
 }
 
@@ -91,14 +92,18 @@ func OpenIncidentStore(stateDir, logsDir string, now func() time.Time) (*Inciden
 		return st, true, nil
 	}
 	st.db = db
+	st.ownsDB = true
 	st.IngestFallbackRing()
 	return st, false, nil
 }
 
-// NewIncidentStoreWithDB wraps an already-opened *sql.DB (used by tests and shared ActivityStore).
+// NewIncidentStoreWithDB wraps an already-opened *sql.DB (caller retains ownership; Close does not close db).
 func NewIncidentStoreWithDB(db *sql.DB, stateDir string, now func() time.Time) *IncidentStore {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
+	}
+	if strings.TrimSpace(stateDir) != "" {
+		_ = os.MkdirAll(stateDir, 0o700)
 	}
 	st := &IncidentStore{
 		db:              db,
@@ -109,9 +114,28 @@ func NewIncidentStoreWithDB(db *sql.DB, stateDir string, now func() time.Time) *
 		ingestedRingIDs: make(map[string]bool),
 		redactor:        redact.NewRedactor(),
 		diskCheckFn:     diskfree.AvailableBytes,
+		ownsDB:          false,
 	}
 	st.IngestFallbackRing()
 	return st
+}
+
+// DB returns the underlying *sql.DB handle (or nil if degraded/closed).
+func (s *IncidentStore) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.db
+}
+
+// OwnsDB reports whether Close will close the underlying *sql.DB handle.
+func (s *IncidentStore) OwnsDB() bool {
+	if s == nil {
+		return false
+	}
+	return s.ownsDB
 }
 
 // SetRedactor attaches a shared redact.Redactor used to scrub background task details.
@@ -136,7 +160,10 @@ func (s *IncidentStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
-		err := s.db.Close()
+		var err error
+		if s.ownsDB {
+			err = s.db.Close()
+		}
 		s.db = nil
 		return err
 	}

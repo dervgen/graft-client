@@ -38,11 +38,11 @@ func (s *ActivityStore) queryOperationsSQLite(f OperationFilter) ([]OperationRec
 		args = append(args, sess)
 	}
 	if cs := strings.TrimSpace(f.ClientSessionID); cs != "" {
-		conds = append(conds, "client_session_id = ?")
+		conds = append(conds, "client_session_id = ? AND client_session_id <> ''")
 		args = append(args, cs)
 	}
 	if ps := strings.TrimSpace(f.ParentSessionID); ps != "" {
-		conds = append(conds, "parent_session_id = ?")
+		conds = append(conds, "parent_session_id = ? AND parent_session_id <> ''")
 		args = append(args, ps)
 	}
 	if sa := strings.TrimSpace(f.SubAgentID); sa != "" {
@@ -147,7 +147,7 @@ func (s *ActivityStore) QuerySessions(f SessionFilter) ([]SessionRecord, int, er
 		args = append(args, st)
 	}
 	if cs := strings.TrimSpace(f.ClientSessionID); cs != "" {
-		conds = append(conds, "client_session_id = ?")
+		conds = append(conds, "client_session_id = ? AND client_session_id <> ''")
 		args = append(args, cs)
 	}
 	if ps := strings.TrimSpace(f.ParentSessionID); ps != "" {

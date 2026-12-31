@@ -380,8 +380,17 @@ func BuildRuntime(ctx context.Context, opts RuntimeOptions) (*Runtime, error) {
 		reaperCancel context.CancelFunc
 		reaperDone   chan struct{}
 	)
-	if strings.TrimSpace(cfg.DataDir) != "" {
-		if cs, csErr := remoterun.OpenSQLiteCloudLeaseStore(filepath.Join(DefaultLogsDir(cfg), auditDBFileName)); csErr != nil {
+	if sharedDB := opts.Activity.DB(); sharedDB != nil || strings.TrimSpace(cfg.DataDir) != "" {
+		var (
+			cs    *remoterun.SQLiteCloudLeaseStore
+			csErr error
+		)
+		if sharedDB != nil {
+			cs, csErr = remoterun.NewSQLiteCloudLeaseStoreFromDB(sharedDB)
+		} else {
+			cs, csErr = remoterun.OpenSQLiteCloudLeaseStore(filepath.Join(DefaultLogsDir(cfg), auditDBFileName))
+		}
+		if csErr != nil {
 			logger.Warn("failed to initialize SQLite cloud_leases ledger", "error", csErr)
 		} else {
 			cloudStore = cs
