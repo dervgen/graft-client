@@ -41,6 +41,8 @@ const (
 	defaultAuditMaxOperations         = 50000
 	defaultAuditMaxCommandRuns        = 20000
 	defaultAuditMaxFileAccess         = 100000
+	defaultAuditMaxPullRequests       = 5000
+	defaultAuditPRRetentionDays       = 30
 	defaultAuditMaxDBBytes            = 64 << 20
 	defaultAuditMaxPhysicalBytes      = 128 << 20
 	defaultAuditIncrementalVacuumMin  = 8 << 20
@@ -148,6 +150,8 @@ type ActivityStore struct {
 	maxOperations       int
 	maxCommandRuns      int
 	maxFileAccesses     int
+	maxPullRequests     int
+	prRetentionDays     int
 	pruneBatchSize      int
 	mu                  sync.RWMutex
 	pruneInFlight       atomic.Bool
@@ -256,6 +260,8 @@ func NewActivityStoreWithOptions(dir string, cfg LoggingConfig, redactor *redact
 		maxOperations:       defaultAuditMaxOperations,
 		maxCommandRuns:      defaultAuditMaxCommandRuns,
 		maxFileAccesses:     defaultAuditMaxFileAccess,
+		maxPullRequests:     defaultAuditMaxPullRequests,
+		prRetentionDays:     defaultAuditPRRetentionDays,
 		pruneBatchSize:      defaultAuditPruneBatchSize,
 	}
 	if opts.ManageCleanShutdown {

@@ -718,6 +718,20 @@ func (s *ActivityStore) DBPath() string {
 	return s.dbPath
 }
 
+// DB returns the shared SQLite *sql.DB pool owned by this ActivityStore (or nil if closed/unavailable).
+// Callers sharing this handle (for example SQLiteCloudLeaseStore or IncidentStore) must not close it.
+func (s *ActivityStore) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil
+	}
+	return s.db
+}
+
 // Close closes the underlying SQLite audit database connection after draining async pruning
 // and persisting the clean_shutdown marker so subsequent cold starts stay O(1).
 func (s *ActivityStore) Close() error {

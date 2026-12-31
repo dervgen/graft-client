@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -67,9 +68,15 @@ func (a *devenvBridgeAdapter) loadProfile() devEnvPersistedProfile {
 	}
 	raw, err := atomicfile.ReadFileNoFollow(a.profilePath(), 64<<10)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("agent: failed to read devenv mirrors profile", "path", a.profilePath(), "error", err)
+		}
 		return prof
 	}
-	_ = json.Unmarshal(raw, &prof)
+	if err := json.Unmarshal(raw, &prof); err != nil {
+		slog.Warn("agent: corrupt devenv mirrors profile JSON; falling back to empty profile", "path", a.profilePath(), "error", err)
+		prof = devEnvPersistedProfile{}
+	}
 	if prof.Mirrors == nil {
 		prof.Mirrors = map[string]string{}
 	}

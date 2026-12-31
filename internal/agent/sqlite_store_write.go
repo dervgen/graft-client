@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -170,7 +171,9 @@ func extractPullRequestMeta(tool, fallbackRepo, rawArgs, rawResult string, isErr
 		PRNumber   int    `json:"pr_number"`
 	}
 	if strings.TrimSpace(rawArgs) != "" {
-		_ = json.Unmarshal([]byte(rawArgs), &argMeta)
+		if err := json.Unmarshal([]byte(rawArgs), &argMeta); err != nil {
+			slog.Warn("agent: failed to decode pull request tool arguments JSON", "tool", t, "error", err)
+		}
 	}
 	if strings.TrimSpace(rawResult) == "" {
 		if t == "github_submit_pr" && isError {
@@ -500,7 +503,56 @@ func (s *ActivityStore) pruneBatchLimit() int {
 	return defaultAuditPruneBatchSize
 }
 
-func (s *ActivityStore) deleteSQLiteBatches(ctx context.Context, maxBatches, batchSize int, query string, args ...any) (int64, bool) {
+func execDeleteReturningSessions(ctx context.Context, tx *sql.Tx, query string, args ...any) (int64, []string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var deleted int64
+	var sessions []string
+	for rows.Next() {
+		var sid sql.NullString
+		if err := rows.Scan(&sid); err != nil {
+			return 0, nil, err
+		}
+		deleted++
+		if sid.Valid && sid.String != "" {
+			sessions = append(sessions, sid.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	return deleted, sessions, nil
+}
+
+func recountAffectedSessionsTx(ctx context.Context, tx *sql.Tx, affectedSessions map[string]struct{}) error {
+	stmt, err := tx.PrepareContext(ctx, `
+UPDATE sessions SET
+    op_count = (SELECT COUNT(*) FROM operations o WHERE o.session_id = sessions.session_id),
+    cmd_count = (SELECT COUNT(*) FROM command_runs c WHERE c.session_id = sessions.session_id),
+    file_count = (SELECT COUNT(*) FROM file_accesses f WHERE f.session_id = sessions.session_id),
+    pr_count = (SELECT COUNT(*) FROM pull_requests p WHERE p.session_id = sessions.session_id)
+WHERE session_id = ?`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	sids := make([]string, 0, len(affectedSessions))
+	for sid := range affectedSessions {
+		sids = append(sids, sid)
+	}
+	sort.Strings(sids)
+	for _, sid := range sids {
+		if _, err := stmt.ExecContext(ctx, sid); err != nil {
+			return fmt.Errorf("session %s: %w", sid, err)
+		}
+	}
+	return nil
+}
+
+func (s *ActivityStore) deleteSQLiteBatches(ctx context.Context, maxBatches, batchSize int, affectedSessions map[string]struct{}, query string, args ...any) (int64, bool) {
 	if maxBatches <= 0 {
 		maxBatches = defaultAuditPruneMaxBatch
 	}
@@ -515,16 +567,20 @@ func (s *ActivityStore) deleteSQLiteBatches(ctx context.Context, maxBatches, bat
 			slog.Warn("agent: failed to begin sqlite prune batch tx", "error", err)
 			break
 		}
-		tag, err := tx.ExecContext(ctx, query, args...)
+		n, sessions, err := execDeleteReturningSessions(ctx, tx, query, args...)
 		if err != nil {
 			_ = tx.Rollback()
 			slog.Warn("agent: failed sqlite prune batch", "error", err)
 			break
 		}
-		n, _ := tag.RowsAffected()
 		if err := tx.Commit(); err != nil {
 			slog.Warn("agent: failed to commit sqlite prune batch", "error", err)
 			break
+		}
+		if affectedSessions != nil {
+			for _, sid := range sessions {
+				affectedSessions[sid] = struct{}{}
+			}
 		}
 		totalDeleted += n
 		if n < int64(batchSize) {
@@ -537,7 +593,7 @@ func (s *ActivityStore) deleteSQLiteBatches(ctx context.Context, maxBatches, bat
 	return totalDeleted, hasMore
 }
 
-func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, deleteBatchQuery string, maxRows, batchSize, maxBatches int) (int64, bool) {
+func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, deleteBatchQuery string, maxRows, batchSize, maxBatches int, affectedSessions map[string]struct{}) (int64, bool) {
 	if maxRows <= 0 {
 		return 0, false
 	}
@@ -567,16 +623,20 @@ func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, 
 			slog.Warn("agent: failed to begin capacity prune tx", "table", table, "error", err)
 			break
 		}
-		tag, err := tx.ExecContext(ctx, deleteBatchQuery, limit)
+		n, sessions, err := execDeleteReturningSessions(ctx, tx, deleteBatchQuery, limit)
 		if err != nil {
 			_ = tx.Rollback()
 			slog.Warn("agent: failed capacity prune batch", "table", table, "error", err)
 			break
 		}
-		n, _ := tag.RowsAffected()
 		if err := tx.Commit(); err != nil {
 			slog.Warn("agent: failed to commit capacity prune tx", "table", table, "error", err)
 			break
+		}
+		if affectedSessions != nil {
+			for _, sid := range sessions {
+				affectedSessions[sid] = struct{}{}
+			}
 		}
 		totalDeleted += n
 		if n == 0 {
@@ -651,46 +711,70 @@ func (s *ActivityStore) pruneExpiredSQLiteWithOptions(maxBatches int, allowCompa
 
 	var totalDeleted int64
 	hasMore := false
+	affectedSessions := make(map[string]struct{})
 	if s.cfg.RetentionDays > 0 {
 		cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
 		// Incremental age-based pruning in bounded batches (cascades to command_runs & file_accesses).
-		n, more := s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+		n, more := s.deleteSQLiteBatches(ctx, maxBatches, batchSize, affectedSessions, `
 DELETE FROM operations WHERE id IN (
     SELECT id FROM operations WHERE created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?
-)`, cutoff, batchSize)
+) RETURNING session_id`, cutoff, batchSize)
 		totalDeleted += n
 		hasMore = hasMore || more
-		n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+		n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, affectedSessions, `
 DELETE FROM command_runs WHERE id IN (
     SELECT id FROM command_runs WHERE finished_at < ? ORDER BY finished_at ASC, id ASC LIMIT ?
-)`, cutoff, batchSize)
+) RETURNING session_id`, cutoff, batchSize)
 		totalDeleted += n
 		hasMore = hasMore || more
-		n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+		n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, affectedSessions, `
 DELETE FROM file_accesses WHERE id IN (
     SELECT id FROM file_accesses WHERE created_at < ? ORDER BY created_at ASC, id ASC LIMIT ?
-)`, cutoff, batchSize)
+) RETURNING session_id`, cutoff, batchSize)
 		totalDeleted += n
 		hasMore = hasMore || more
 	}
 
-	// Capacity-based incremental pruning for command_runs, file_accesses, and operations.
-	n, more := s.pruneTableToCap(ctx, "command_runs",
+	// Pull requests outlive short-lived operation logs (via ON DELETE SET NULL) so recent PR
+	// history stays visible, while still obeying a bounded retention window (default 30d).
+	prRetentionDays := s.prRetentionDays
+	if prRetentionDays <= 0 {
+		prRetentionDays = defaultAuditPRRetentionDays
+	}
+	if s.cfg.RetentionDays > prRetentionDays {
+		prRetentionDays = s.cfg.RetentionDays
+	}
+	prCutoff := formatSQLiteTime(s.now().AddDate(0, 0, -prRetentionDays))
+	n, more := s.deleteSQLiteBatches(ctx, maxBatches, batchSize, affectedSessions, `
+DELETE FROM pull_requests WHERE id IN (
+    SELECT id FROM pull_requests WHERE updated_at < ? ORDER BY updated_at ASC, id ASC LIMIT ?
+) RETURNING session_id`, prCutoff, batchSize)
+	totalDeleted += n
+	hasMore = hasMore || more
+
+	// Capacity-based incremental pruning for command_runs, file_accesses, pull_requests, and operations.
+	n, more = s.pruneTableToCap(ctx, "command_runs",
 		"SELECT COUNT(*) FROM command_runs",
-		"DELETE FROM command_runs WHERE id IN (SELECT id FROM command_runs ORDER BY finished_at ASC, id ASC LIMIT ?)",
-		s.maxCommandRuns, batchSize, maxBatches)
+		"DELETE FROM command_runs WHERE id IN (SELECT id FROM command_runs ORDER BY finished_at ASC, id ASC LIMIT ?) RETURNING session_id",
+		s.maxCommandRuns, batchSize, maxBatches, affectedSessions)
 	totalDeleted += n
 	hasMore = hasMore || more
 	n, more = s.pruneTableToCap(ctx, "file_accesses",
 		"SELECT COUNT(*) FROM file_accesses",
-		"DELETE FROM file_accesses WHERE id IN (SELECT id FROM file_accesses ORDER BY created_at ASC, id ASC LIMIT ?)",
-		s.maxFileAccesses, batchSize, maxBatches)
+		"DELETE FROM file_accesses WHERE id IN (SELECT id FROM file_accesses ORDER BY created_at ASC, id ASC LIMIT ?) RETURNING session_id",
+		s.maxFileAccesses, batchSize, maxBatches, affectedSessions)
+	totalDeleted += n
+	hasMore = hasMore || more
+	n, more = s.pruneTableToCap(ctx, "pull_requests",
+		"SELECT COUNT(*) FROM pull_requests",
+		"DELETE FROM pull_requests WHERE id IN (SELECT id FROM pull_requests ORDER BY updated_at ASC, id ASC LIMIT ?) RETURNING session_id",
+		s.maxPullRequests, batchSize, maxBatches, affectedSessions)
 	totalDeleted += n
 	hasMore = hasMore || more
 	n, more = s.pruneTableToCap(ctx, "operations",
 		"SELECT COUNT(*) FROM operations",
-		"DELETE FROM operations WHERE id IN (SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?)",
-		s.maxOperations, batchSize, maxBatches)
+		"DELETE FROM operations WHERE id IN (SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?) RETURNING session_id",
+		s.maxOperations, batchSize, maxBatches, affectedSessions)
 	totalDeleted += n
 	hasMore = hasMore || more
 
@@ -706,10 +790,10 @@ DELETE FROM file_accesses WHERE id IN (
 	}
 	if effectiveLiveCap > 0 {
 		if liveBytes, err := s.sqliteLiveBytes(ctx); err == nil && liveBytes > effectiveLiveCap {
-			n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
+			n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, affectedSessions, `
 DELETE FROM operations WHERE id IN (
     SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?
-)`, batchSize)
+) RETURNING session_id`, batchSize)
 			totalDeleted += n
 			hasMore = hasMore || more
 		}
@@ -722,14 +806,11 @@ DELETE FROM operations WHERE id IN (
 			return hasMore
 		}
 		defer func() { _ = tx.Rollback() }()
-		if _, err := tx.ExecContext(ctx, `
-UPDATE sessions SET
-    op_count = (SELECT COUNT(*) FROM operations o WHERE o.session_id = sessions.session_id),
-    cmd_count = (SELECT COUNT(*) FROM command_runs c WHERE c.session_id = sessions.session_id),
-    file_count = (SELECT COUNT(*) FROM file_accesses f WHERE f.session_id = sessions.session_id),
-    pr_count = (SELECT COUNT(*) FROM pull_requests p WHERE p.session_id = sessions.session_id)`); err != nil {
-			slog.Warn("agent: failed to recompute session counters after prune", "error", err)
-			return hasMore
+		if len(affectedSessions) > 0 {
+			if err := recountAffectedSessionsTx(ctx, tx, affectedSessions); err != nil {
+				slog.Warn("agent: failed to recompute session counters after prune", "error", err)
+				return hasMore
+			}
 		}
 		if s.cfg.RetentionDays > 0 {
 			cutoff := formatSQLiteTime(s.now().AddDate(0, 0, -s.cfg.RetentionDays))
@@ -966,13 +1047,29 @@ func (s *ActivityStore) clearSQLiteOperations() error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	// Reclaim freed pages under a dedicated maintenance timeout decoupled from sqliteOpTimeout (8s).
+	// Prefer PRAGMA incremental_vacuum when auto_vacuum=INCREMENTAL (2) to avoid rebuilding the entire DB file;
+	// fall back to full VACUUM only for legacy auto_vacuum=0 DBs or when incremental reclamation fails.
 	vacCtx, vacCancel := context.WithTimeout(context.Background(), sqliteVacuumTimeout)
 	defer vacCancel()
-	if _, err := s.db.ExecContext(vacCtx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		slog.Warn("agent: wal_checkpoint after clear failed", "error", err)
+	var autoVacuum int
+	_ = s.db.QueryRowContext(vacCtx, "PRAGMA auto_vacuum").Scan(&autoVacuum)
+	reclaimedIncrementally := false
+	if autoVacuum == 2 {
+		if _, err := s.db.ExecContext(vacCtx, "PRAGMA incremental_vacuum"); err != nil {
+			slog.Warn("agent: incremental_vacuum after clear failed; falling back to VACUUM", "error", err)
+		} else {
+			reclaimedIncrementally = true
+		}
 	}
-	if _, err := s.db.ExecContext(vacCtx, "VACUUM"); err != nil {
-		slog.Warn("agent: vacuum after clear failed", "error", err)
+	if !reclaimedIncrementally {
+		if _, err := s.db.ExecContext(vacCtx, "VACUUM"); err != nil {
+			slog.Warn("agent: vacuum after clear failed", "error", err)
+		}
+	}
+	var busy, logPages, checkpointed int
+	if err := s.db.QueryRowContext(vacCtx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed); err != nil {
+		slog.Warn("agent: wal_checkpoint after clear failed", "error", err)
 	}
 	tightenSQLitePermissions(s.dbPath)
 	return nil
