@@ -74,14 +74,19 @@ func softDiskBackoffGrace(activeGrace time.Duration, diskFree uint64) time.Durat
 	return activeGrace / 2
 }
 
-// SetHealthTracker binds a HealthTracker so auto-GC can report or clear disk-soft-low warnings.
+// SetHealthTracker binds a HealthTracker so auto-GC can report or clear disk-soft-low warnings,
+// and wires rising-edge disk-soft-low activation to wake the background auto-GC loop immediately.
 func (s *SandboxManager) SetHealthTracker(ht *HealthTracker) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	prev := s.healthTracker
 	s.healthTracker = ht
 	s.mu.Unlock()
+	if ht != nil && ht != prev {
+		ht.OnCodeActivated(healthCodeDiskSoftLow, s.TriggerAutoGC)
+	}
 }
 
 // SetRunningTaskChecker wires live background-task checks so active workspaces are never evicted.
@@ -126,6 +131,10 @@ func (s *SandboxManager) UpdatePolicy(next ResourceConfig) {
 	s.policy = norm
 	s.mu.Unlock()
 	if norm.EffectiveAutoGCInterval() != prevInterval {
+		if s.isDiskBelowSoftWatermark() {
+			s.TriggerAutoGC()
+			return
+		}
 		select {
 		case s.gcWakeCh <- struct{}{}:
 		default:

@@ -220,7 +220,8 @@ func TestNEG413_05_LowDiskStartAutoGCImmediateSweepAndGraceBackoff(t *testing.T)
 	}
 
 	// Second phase: simulate a clean workspace + disk dropping back below 10 GiB,
-	// then wake StartAutoGC via gcWakeCh (without waiting 10m).
+	// then activate disk-soft-low on HealthTracker and verify TriggerAutoGC wakes
+	// StartAutoGC via real runtime wiring (no manual channel injection, no 10m wait).
 	initSandboxTestGitRepo(t, clean3Root)
 	if err := reg.Register(workspace.Workspace{
 		ID:         "ws_clean3_413",
@@ -235,12 +236,8 @@ func TestNEG413_05_LowDiskStartAutoGCImmediateSweepAndGraceBackoff(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ht.SetWithSeverity(healthCodeDiskSoftLow, "warn", "phase2 low disk")
 	phase2Active.Store(true)
-	select {
-	case mgr.gcWakeCh <- struct{}{}:
-	default:
-	}
+	ht.SetWithSeverity(healthCodeDiskSoftLow, "warn", "phase2 low disk")
 
 	deadline2 := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline2) {
@@ -251,9 +248,81 @@ func TestNEG413_05_LowDiskStartAutoGCImmediateSweepAndGraceBackoff(t *testing.T)
 		time.Sleep(25 * time.Millisecond)
 	}
 	if _, err := reg.GetAny("ws_clean3_413"); err == nil {
-		t.Fatalf("NEG-413-05 RED: expected gcWakeCh low-disk trigger to evict ws_clean3_413 without waiting 10m (codes=%v)", ht.Codes())
+		t.Fatalf("Q-01 RED: expected HealthTracker disk-soft-low activation to trigger AutoGC and evict ws_clean3_413 without waiting 10m (codes=%v)", ht.Codes())
 	}
 	if slices.Contains(ht.Codes(), healthCodeDiskSoftLow) {
-		t.Fatalf("NEG-413-05 RED: expected %q cleared after phase2 wake recovery, got %v", healthCodeDiskSoftLow, ht.Codes())
+		t.Fatalf("Q-01 RED: expected %q cleared after phase2 HealthTracker wake recovery, got %v", healthCodeDiskSoftLow, ht.Codes())
+	}
+}
+
+func TestQ01_DiskSoftLowActivationNoSpinLoopWhenDiskStaysLow(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 31, 15, 0, 0, 0, time.UTC)
+
+	layout, err := EnsureSandboxLayout(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdMgr, err := NewWorkdirManager(layout, snaps, ProbeStorageCapabilities(layout.Root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := workspace.NewRegistry()
+	reg.SetClock(func() time.Time { return now })
+
+	var diskLow atomic.Bool
+	var diskChecks atomic.Int32
+	simDiskFree := func(string) (uint64, error) {
+		diskChecks.Add(1)
+		if diskLow.Load() {
+			return uint64(5) << 30, nil // stays below 10 GiB even after sweep
+		}
+		return uint64(25) << 30, nil
+	}
+
+	ht := NewHealthTracker(func() time.Time { return now })
+	pol := DefaultConfig().Resources
+	pol.AutoGCIntervalMinutes = 10
+	mgr := NewSandboxManager(dataDir, reg, wdMgr, layout, ProbeStorageCapabilities(layout.Root), pol, nil)
+	mgr.now = func() time.Time { return now }
+	mgr.diskFreeFn = simDiskFree
+	mgr.SetHealthTracker(ht)
+	wdMgr.now = func() time.Time { return now }
+	wdMgr.diskFreeFn = simDiskFree
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.StartAutoGC(ctx)
+
+	// Wait briefly for startup check (disk healthy -> no sweep), then drop disk and fire rising edge.
+	time.Sleep(80 * time.Millisecond)
+	diskLow.Store(true)
+	ht.SetWithSeverity(healthCodeDiskSoftLow, "warn", "low disk persisted")
+
+	lastGCAt := func() time.Time {
+		mgr.mu.RLock()
+		defer mgr.mu.RUnlock()
+		return mgr.lastGCAt
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if lastGCAt().Equal(now) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !lastGCAt().Equal(now) {
+		t.Fatalf("expected rising-edge disk-soft-low activation to run one immediate sweep")
+	}
+	checksAfterFirstSweep := diskChecks.Load()
+	// Re-setting an already-active warning must NOT re-trigger a feedback spin loop.
+	ht.SetWithSeverity(healthCodeDiskSoftLow, "warn", "refreshed low disk warning")
+	time.Sleep(150 * time.Millisecond)
+	if delta := diskChecks.Load() - checksAfterFirstSweep; delta > 4 {
+		t.Fatalf("expected rising-edge guard to prevent auto-GC spin loop, saw %d extra disk probes", delta)
 	}
 }
