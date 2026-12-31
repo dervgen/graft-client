@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -506,7 +505,7 @@ func (s *ActivityStore) deleteSQLiteBatches(ctx context.Context, maxBatches, bat
 	var totalDeleted int64
 	hasMore := false
 	for batch := 0; batch < maxBatches; batch++ {
-		if s.closed {
+		if s.closed || ctx.Err() != nil {
 			break
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -554,7 +553,7 @@ func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, 
 	}
 	var totalDeleted int64
 	for batch := 0; batch < maxBatches && excess > 0; batch++ {
-		if s.closed {
+		if s.closed || ctx.Err() != nil {
 			break
 		}
 		limit := batchSize
@@ -586,6 +585,24 @@ func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, 
 	return totalDeleted, excess > 0
 }
 
+func (s *ActivityStore) sqliteLiveBytes(ctx context.Context) (int64, error) {
+	var pageCount, freelistCount, pageSize int64
+	if err := s.db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil {
+		return 0, err
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelistCount); err != nil {
+		return 0, err
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return 0, err
+	}
+	livePages := pageCount - freelistCount
+	if livePages < 0 {
+		livePages = 0
+	}
+	return livePages * pageSize, nil
+}
+
 func (s *ActivityStore) pruneExpiredSQLite() {
 	_ = s.pruneExpiredSQLiteWithBudget(defaultAuditPruneMaxBatch)
 }
@@ -598,7 +615,11 @@ func (s *ActivityStore) pruneExpiredSQLiteWithBudget(maxBatches int) bool {
 		maxBatches = defaultAuditPruneMaxBatch
 	}
 	batchSize := s.pruneBatchLimit()
-	ctx, cancel := context.WithTimeout(context.Background(), sqliteOpTimeout*2)
+	baseCtx := s.pruneCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, sqliteOpTimeout*2)
 	defer cancel()
 
 	var totalDeleted int64
@@ -646,9 +667,11 @@ DELETE FROM file_accesses WHERE id IN (
 	totalDeleted += n
 	hasMore = hasMore || more
 
-	// Soft file-size ceiling: trim oldest operations incrementally if agent.db exceeds maxDBBytes.
-	if s.maxDBBytes > 0 && s.dbPath != "" {
-		if fi, err := os.Stat(s.dbPath); err == nil && fi.Size() > s.maxDBBytes {
+	// Soft live-data size ceiling: trim oldest operations incrementally only when live allocated
+	// SQLite pages ((page_count - freelist_count) * page_size) exceed maxDBBytes, so freelist pages
+	// left behind by prior deletes never wipe unexpired operations down to 0 (AUD-400-P0-02).
+	if s.maxDBBytes > 0 {
+		if liveBytes, err := s.sqliteLiveBytes(ctx); err == nil && liveBytes > s.maxDBBytes {
 			n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
 DELETE FROM operations WHERE id IN (
     SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?

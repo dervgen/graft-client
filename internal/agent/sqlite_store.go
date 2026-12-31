@@ -692,7 +692,11 @@ func (s *ActivityStore) Close() error {
 	}
 	s.mu.Lock()
 	s.closed = true
+	cancelPrune := s.pruneCancel
 	s.mu.Unlock()
+	if cancelPrune != nil {
+		cancelPrune()
+	}
 	s.pruneWG.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()

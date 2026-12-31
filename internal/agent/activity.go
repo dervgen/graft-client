@@ -122,6 +122,8 @@ type activityListenerEntry struct {
 // Both `graft-agent run` and `graft-agent ui-api` / CLI readers share the same directory.
 type ActivityStore struct {
 	lastPrunedAt    time.Time
+	pruneCtx        context.Context
+	pruneCancel     context.CancelFunc
 	now             func() time.Time
 	db              *sql.DB
 	redactor        *redact.Redactor
@@ -194,6 +196,7 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) 
 			return nil, err
 		}
 	}
+	pruneCtx, pruneCancel := context.WithCancel(context.Background())
 	st := &ActivityStore{
 		dir:             cleanDir,
 		dbPath:          dbPath,
@@ -204,6 +207,8 @@ func NewActivityStore(dir string, cfg LoggingConfig, redactor *redact.Redactor) 
 		logPath:         filepath.Join(cleanDir, agentLogFileName),
 		cfg:             cfg,
 		redactor:        redactor,
+		pruneCtx:        pruneCtx,
+		pruneCancel:     pruneCancel,
 		now:             func() time.Time { return time.Now().UTC() },
 		maxDBBytes:      defaultAuditMaxDBBytes,
 		maxOperations:   defaultAuditMaxOperations,

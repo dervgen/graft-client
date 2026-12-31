@@ -39,21 +39,9 @@ func (e *Executor) execEditFileLocked(ctx context.Context, ws workspace.Workspac
 	defer unlock()
 
 	// Re-check workspace existence and effective permission under the workspace lock.
-	freshWS, err := e.cfg.Registry.Get(ws.ID)
-	if err != nil && errors.Is(err, workspace.ErrNotFound) && e.cfg.Workdirs != nil {
-		if resolver, ok := e.cfg.Workdirs.(WorkdirWorkspaceResolver); ok {
-			repoAlias := strings.TrimSpace(optionalString(args, "repo_alias", ""))
-			if repoAlias == "" {
-				repoAlias = strings.TrimSpace(optionalString(args, "repo", ""))
-			}
-			if resolvedWS, found, wdErr := resolver.ResolveWorktreeWorkspace(ctx, ws.ID, repoAlias); wdErr == nil && found {
-				freshWS = resolvedWS
-				err = nil
-			}
-		}
-	}
+	freshWS, _, err := e.resolveWorkspaceByID(ctx, ws.ID, args)
 	if err != nil {
-		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error())
 	}
 	if isReadOnlyBaseline(freshWS) {
 		return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)
@@ -386,9 +374,9 @@ func (e *Executor) execEditBatchLocked(ctx context.Context, ws workspace.Workspa
 	unlock := e.cfg.Registry.Lock(ws.ID)
 	defer unlock()
 
-	freshWS, err := e.cfg.Registry.Get(ws.ID)
+	freshWS, _, err := e.resolveWorkspaceByID(ctx, ws.ID, args)
 	if err != nil {
-		return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+		return errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error())
 	}
 	if isReadOnlyBaseline(freshWS) {
 		return errorResultWithCode(toolspec.ErrCodeBaselineImmutable, "workspace %q is an immutable baseline; call fork_workspace(source_workspace_id=%q, purpose=...) to create a conversation-scoped writable worktree first", freshWS.ID, freshWS.ID)

@@ -2,6 +2,9 @@ package tools
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,14 +13,31 @@ import (
 )
 
 type stubWorkdirBridge struct {
-	lastCreate CreateWorkdirInput
-	lastAdd    AddWorktreeInput
-	lastRemove RemoveWorktreeInput
-	lastDelete DeleteWorkdirInput
-	lastPrune  PruneWorkdirsInput
-	accessErr  error
-	resolveErr error
-	nextErr    error
+	lastCreate  CreateWorkdirInput
+	lastAdd     AddWorktreeInput
+	lastRemove  RemoveWorktreeInput
+	lastDelete  DeleteWorkdirInput
+	lastPrune   PruneWorkdirsInput
+	accessErr   error
+	resolveErr  error
+	nextErr     error
+	worktreeWS  map[string]workspace.Workspace
+	worktreeErr error
+}
+
+func (s *stubWorkdirBridge) ResolveWorktreeWorkspace(_ context.Context, id, repoAlias string) (workspace.Workspace, bool, error) {
+	if s.worktreeErr != nil {
+		return workspace.Workspace{}, false, s.worktreeErr
+	}
+	if ws, ok := s.worktreeWS[id]; ok {
+		return ws, true, nil
+	}
+	if repoAlias != "" {
+		if ws, ok := s.worktreeWS[id+":"+repoAlias]; ok {
+			return ws, true, nil
+		}
+	}
+	return workspace.Workspace{}, false, nil
 }
 
 func (s *stubWorkdirBridge) CheckWorkdirAccess(context.Context, string) error {
@@ -311,5 +331,138 @@ func TestExecutor_WorkdirLifecycleTools(t *testing.T) {
 		"fetch":      "not-a-bool",
 	}, workspace.ModeWrite); !r.IsError {
 		t.Fatalf("expected error for non-boolean fetch in add_worktree")
+	}
+}
+
+func TestExecutor_WorkdirWorktreeFallbackAcrossBatchEditNotesExecAndActions(t *testing.T) {
+	reg := workspace.NewRegistry()
+	wtRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wtRoot, "a.txt"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtRoot, "b.txt"), []byte("world\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wtWS := workspace.Workspace{
+		ID:     "wt_fallback_01",
+		Repo:   "dervgen/demo",
+		Branch: "feat/workdir-fallback",
+		Root:   wtRoot,
+		Mode:   workspace.ModeExec,
+		Kind:   workspace.KindSession,
+	}
+	stub := &stubWorkdirBridge{
+		worktreeWS: map[string]workspace.Workspace{
+			"wt_fallback_01":      wtWS,
+			"wd_fallback_01:demo": wtWS,
+		},
+	}
+	exec, err := NewExecutor(ExecutorConfig{
+		Registry: reg,
+		Workdirs: stub,
+		MaxMode:  workspace.ModeExec,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer exec.Close()
+
+	ctx := WithSessionOwner(context.Background(), SessionOwner{SessionID: "sess_wt_fallback"})
+
+	// 1. edit_file(batch_edits) resolves wt_* via WorkdirWorkspaceResolver without Registry.Get failure.
+	batchRes := exec.Execute(ctx, "edit_file", map[string]any{
+		"workspace_id": "wt_fallback_01",
+		"workdir_id":   "wd_fallback_01",
+		"repo":         "demo",
+		"batch_edits": []any{
+			map[string]any{
+				"path":  "a.txt",
+				"edits": []any{map[string]any{"old_text": "hello", "new_text": "HELLO"}},
+			},
+			map[string]any{
+				"path":  "b.txt",
+				"edits": []any{map[string]any{"old_text": "world", "new_text": "WORLD"}},
+			},
+		},
+	}, workspace.ModeWrite)
+	if batchRes.IsError {
+		t.Fatalf("edit_file(batch_edits) on wt_* failed: %s", batchRes.Text)
+	}
+	gotA, _ := os.ReadFile(filepath.Join(wtRoot, "a.txt"))
+	gotB, _ := os.ReadFile(filepath.Join(wtRoot, "b.txt"))
+	if strings.TrimSpace(string(gotA)) != "HELLO" || strings.TrimSpace(string(gotB)) != "WORLD" {
+		t.Fatalf("batch_edits did not update files on disk: a=%q b=%q", string(gotA), string(gotB))
+	}
+
+	// 2. workspace_notes(set/get) resolves wt_* via WorkdirWorkspaceResolver.
+	noteSet := exec.Execute(ctx, "workspace_notes", map[string]any{
+		"workspace_id": "wt_fallback_01",
+		"action":       "set",
+		"goal":         "verify workdir fallback",
+	}, workspace.ModeWrite)
+	if noteSet.IsError {
+		t.Fatalf("workspace_notes(set) on wt_* failed: %s", noteSet.Text)
+	}
+	noteGet := exec.Execute(ctx, "workspace_notes", map[string]any{
+		"workspace_id": "wt_fallback_01",
+		"action":       "get",
+	}, workspace.ModeWrite)
+	if noteGet.IsError || !strings.Contains(noteGet.Text, "verify workdir fallback") {
+		t.Fatalf("workspace_notes(get) on wt_* failed: err=%v text=%s", noteGet.IsError, noteGet.Text)
+	}
+
+	// 3. reserveRunCommandTask + task_status + task_cancel resolve wt_* (and wd_*+repo) via WorkdirWorkspaceResolver.
+	reserved, errRes, ok := exec.reserveRunCommandTask(ctx, "wt_fallback_01", map[string]any{
+		"workdir_id": "wd_fallback_01",
+		"repo":       "demo",
+	}, []string{"echo", "ok"}, workspace.ModeExec, 0, 5, time.Now().Add(time.Second), time.Now().Add(time.Second))
+	if !ok {
+		t.Fatalf("reserveRunCommandTask on wt_* failed: %+v", errRes)
+	}
+	taskID := reserved.task.id
+
+	statusRes := exec.Execute(ctx, "task_status", map[string]any{
+		"workspace_id": "wd_fallback_01",
+		"repo":         "demo",
+		"task_id":      taskID,
+	}, workspace.ModeExec)
+	if statusRes.IsError || !strings.Contains(statusRes.Text, taskID) {
+		t.Fatalf("task_status on wd_*+repo failed: err=%v text=%s", statusRes.IsError, statusRes.Text)
+	}
+
+	cancelRes := exec.Execute(ctx, "task_cancel", map[string]any{
+		"workspace_id": "wt_fallback_01",
+		"task_id":      taskID,
+	}, workspace.ModeExec)
+	if cancelRes.IsError {
+		t.Fatalf("task_cancel on wt_* failed: %s", cancelRes.Text)
+	}
+	exec.tasks.Abort(reserved.task)
+	reserved.releaseSlot()
+
+	// 4. list_actions and run_action resolve wt_* without returning E_WS_NOT_FOUND.
+	listAct := exec.Execute(ctx, "list_actions", map[string]any{
+		"workspace_id": "wt_fallback_01",
+	}, workspace.ModeRead)
+	if listAct.IsError {
+		t.Fatalf("list_actions on wt_* failed: %s", listAct.Text)
+	}
+	runAct := exec.Execute(ctx, "run_action", map[string]any{
+		"workspace_id": "wt_fallback_01",
+		"action_id":    "missing-action",
+	}, workspace.ModeExec)
+	if !runAct.IsError || runAct.Telemetry.ErrorCode == toolspec.ErrCodeWSNotFound {
+		t.Fatalf("run_action on wt_* should resolve workspace and fail on action lookup, not E_WS_NOT_FOUND: %+v", runAct)
+	}
+
+	// 5. WorkdirToolError (e.g. E_SESSION_MISMATCH) is preserved accurately instead of collapsing to E_WS_NOT_FOUND.
+	stub.worktreeErr = &WorkdirToolError{Code: toolspec.ErrCodeSessionMismatch, Msg: "workdir owned by another session"}
+	mismatchRes := exec.Execute(ctx, "workspace_notes", map[string]any{
+		"workspace_id": "wt_fallback_01",
+		"action":       "set",
+		"goal":         "should fail",
+	}, workspace.ModeWrite)
+	if !mismatchRes.IsError || mismatchRes.Telemetry.ErrorCode != toolspec.ErrCodeSessionMismatch {
+		t.Fatalf("expected E_SESSION_MISMATCH preserved, got %+v", mismatchRes.Telemetry)
 	}
 }

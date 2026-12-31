@@ -398,9 +398,9 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 	)
 	if wsID != "" {
 		var err error
-		ws, err = e.cfg.Registry.Get(wsID)
+		ws, _, err = e.resolveWorkspaceByID(ctx, wsID, args)
 		if err != nil {
-			return errorResultWithCode(toolspec.ClassifyWorkspaceOrPathError(err), "%s", err.Error())
+			return errorResultWithCode(classifyWorkspaceLookupError(err), "%s", err.Error())
 		}
 		hasWS = true
 		repoPBs, _ = LoadRepoPlaybooks(ws.Root)
