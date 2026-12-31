@@ -7,18 +7,12 @@ import type {
   PendingLocalApproval,
   ProjectConfig,
 } from "./env";
-import { IconAlertCircle, IconCheck, IconInfo, IconRefresh, IconWarning, IconX } from "./icons";
-import { ActivityTab } from "./components/ActivityTab";
-import { ApprovalPromptModal, HealthWarningsBanner } from "./components/DaemonControls";
-import { DirectoriesTab } from "./components/DirectoriesTab";
-import { GitTab } from "./components/GitTab";
-import { OverviewTab } from "./components/OverviewTab";
-import { PluginsTab } from "./components/PluginsTab";
-import { ProposalsTab } from "./components/ProposalsTab";
-import { ResourcesTab } from "./components/ResourcesTab";
+import { AppStatusBanners, type BannerNotice } from "./components/AppStatusBanners";
+import { AppTabRouter } from "./components/AppTabRouter";
+import { ApprovalPromptModal } from "./components/DaemonControls";
 import { Sidebar } from "./components/Sidebar";
-import { WorkdirsTab } from "./components/WorkdirsTab";
 import { useActivityData } from "./hooks/useActivityData";
+import { useAgentSessionActions } from "./hooks/useAgentSessionActions";
 import { useGitAccounts } from "./hooks/useGitAccounts";
 import { useWorkdirsAndPlugins } from "./hooks/useWorkdirsAndPlugins";
 import {
@@ -29,7 +23,6 @@ import {
   applyColorPalette,
   applyThemePreference,
   errorMessage,
-  formatTS,
   normalizeConfigSnapshot,
   readStoredPalette,
   readStoredTheme,
@@ -39,11 +32,6 @@ import {
   type Tab,
   type ThemePreference,
 } from "./types";
-
-interface BannerNotice {
-  tone: "success" | "info" | "warn";
-  text: string;
-}
 
 export function App(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>("overview");
@@ -60,13 +48,8 @@ export function App(): React.JSX.Element {
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [daemonBusy, setDaemonBusy] = useState(false);
-  const [restartingWorker, setRestartingWorker] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
   const [pairing, setPairing] = useState<PairingSnapshot>({ state: "idle" });
   const [pendingApprovals, setPendingApprovals] = useState<PendingLocalApproval[]>([]);
-  const [approvalBusy, setApprovalBusy] = useState(false);
-  const [rtcBusy, setRtcBusy] = useState(false);
 
   const [bridgeMissing, setBridgeMissing] = useState(false);
   const [notice, setNotice] = useState<BannerNotice | null>(null);
@@ -75,7 +58,6 @@ export function App(): React.JSX.Element {
   const [copiedKey, setCopiedKey] = useState<string>("");
   const copyTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
-
   const mainRef = useRef<HTMLElement | null>(null);
 
   const showNotice = useCallback((next: BannerNotice) => {
@@ -187,6 +169,21 @@ export function App(): React.JSX.Element {
     onReloadAll: reloadQuiet,
   });
 
+  const actions = useAgentSessionActions({
+    status,
+    cfg,
+    setStatus,
+    setCfg,
+    setSavedCfgSnapshot,
+    setCfgErrors,
+    setPairing,
+    setPendingApprovals,
+    onNotice: showNotice,
+    onError: setError,
+    onReloadAll: reloadQuiet,
+    onReloadIncidents: wp.loadIncidents,
+  });
+
   useEffect(() => {
     void loadAll(true);
   }, [loadAll]);
@@ -259,239 +256,6 @@ export function App(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [shouldPollStandalone]);
 
-  const handleStartPair = async () => {
-    if (!cfg || !window.graftDesktop.startPairing) return;
-    const url = cfg.console_url.trim();
-    if (!url) {
-      setCfgErrors((prev) => ({ ...prev, console_url: "Enter a Server URL first." }));
-      return;
-    }
-    setAuthBusy(true);
-    setError("");
-    try {
-      const snap = await window.graftDesktop.startPairing({
-        console_url: url,
-        agent_name: cfg.agent_name.trim(),
-        max_mode: cfg.max_mode,
-      });
-      setPairing(snap);
-      showNotice({ tone: "info", text: `Pairing started. Approve code ${snap.user_code ?? ""} in graft-console.` });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handlePairAuthKey = async (authKey: string, ephemeral: boolean) => {
-    if (!cfg || !window.graftDesktop.pairWithAuthKey) return;
-    setAuthBusy(true);
-    setError("");
-    try {
-      const snap = await window.graftDesktop.pairWithAuthKey({
-        auth_key: authKey,
-        console_url: cfg.console_url.trim(),
-        agent_name: cfg.agent_name.trim(),
-        max_mode: cfg.max_mode,
-        ephemeral,
-      });
-      setPairing(snap);
-      showNotice({ tone: "success", text: `Paired using pre-auth key (${snap.agent_id || "device"}).` });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleCancelPair = async () => {
-    if (!window.graftDesktop.cancelPairing) return;
-    setAuthBusy(true);
-    try {
-      const snap = await window.graftDesktop.cancelPairing();
-      setPairing(snap);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleOpenExternal = async (url: string) => {
-    if (!window.graftDesktop.openExternalURL) return;
-    try {
-      await window.graftDesktop.openExternalURL(url);
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  };
-
-  const handleConnectTunnel = async () => {
-    if (!window.graftDesktop.startTunnel) return;
-    setAuthBusy(true);
-    setError("");
-    try {
-      await window.graftDesktop.startTunnel();
-      showNotice({ tone: "info", text: "Connecting outbound tunnel to graft-console..." });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleDisconnectTunnel = async () => {
-    if (!window.graftDesktop.stopTunnel) return;
-    setAuthBusy(true);
-    setError("");
-    try {
-      await window.graftDesktop.stopTunnel();
-      showNotice({ tone: "info", text: "Outbound tunnel disconnected." });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleRotateToken = async () => {
-    if (!window.graftDesktop.rotateToken) return;
-    setAuthBusy(true);
-    setError("");
-    try {
-      const res = await window.graftDesktop.rotateToken();
-      showNotice({
-        tone: "success",
-        text: `Token rotated for ${res.device_id || "device"}${res.expires_at ? ` (expires ${formatTS(res.expires_at)})` : ""}.`,
-      });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    if (!window.graftDesktop.logout) return;
-    setAuthBusy(true);
-    setError("");
-    try {
-      const res = await window.graftDesktop.logout();
-      setPairing({ state: "idle" });
-      showNotice({
-        tone: res.remote_revoke_warning ? "warn" : "info",
-        text: res.remote_revoke_warning
-          ? `Signed out locally (remote revoke warning: ${res.remote_revoke_warning}).`
-          : "Signed out and removed local device token.",
-      });
-      await loadAll(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleToggleDaemonPause = async () => {
-    if (!status?.daemon) return;
-    const paused = Boolean(status.paused || status.state === "paused");
-    const fn = paused ? window.graftDesktop.daemonUp : window.graftDesktop.daemonDown;
-    if (!fn) return;
-    setDaemonBusy(true);
-    setError("");
-    try {
-      const snap = (await fn()) as Partial<AgentStatus>;
-      setStatus((prev) => (prev ? { ...prev, ...snap, daemon: true } : prev));
-      showNotice({ tone: "info", text: paused ? "Remote tool execution resumed." : "Remote tool execution paused." });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setDaemonBusy(false);
-    }
-  };
-
-  const handleReloadDaemon = async () => {
-    if (!window.graftDesktop.daemonReload) return;
-    setDaemonBusy(true);
-    setError("");
-    try {
-      const res = await window.graftDesktop.daemonReload();
-      setCfg(res.config);
-      setSavedCfgSnapshot(normalizeConfigSnapshot(res.config));
-      showNotice({ tone: "success", text: "Daemon configuration reloaded without restart." });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setDaemonBusy(false);
-    }
-  };
-
-  const handleRestartWorker = async (role: "core" | "exec") => {
-    if (!window.graftDesktop?.restartWorker) return;
-    setRestartingWorker(true);
-    setError("");
-    try {
-      await window.graftDesktop.restartWorker(role);
-      showNotice({ tone: "info", text: `Requested ${role} worker restart.` });
-      await Promise.all([loadAll(false), wp.loadIncidents()]);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setRestartingWorker(false);
-    }
-  };
-
-  const handleRejectRTCViewers = async () => {
-    if (!window.graftDesktop?.rejectRTCViewers) return;
-    setRtcBusy(true);
-    setError("");
-    try {
-      const res = await window.graftDesktop.rejectRTCViewers({});
-      setStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              active_rtc_viewers: 0,
-              allow_remote_view: res.allow_remote_view,
-            }
-          : prev,
-      );
-      showNotice({
-        tone: "info",
-        text:
-          res.disconnected > 0
-            ? `Disconnected ${res.disconnected} active WebRTC viewer session(s).`
-            : "No active WebRTC viewer sessions were connected.",
-      });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setRtcBusy(false);
-    }
-  };
-
-  const handleDecideApproval = async (approvalId: string, decision: "allow" | "deny") => {
-    if (!window.graftDesktop.decideApproval) return;
-    setApprovalBusy(true);
-    setError("");
-    try {
-      await window.graftDesktop.decideApproval(approvalId, decision);
-      setPendingApprovals((prev) => prev.filter((p) => p.approval_id !== approvalId));
-      showNotice({
-        tone: decision === "allow" ? "success" : "info",
-        text: decision === "allow" ? "Approval granted once." : "Tool call denied.",
-      });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setApprovalBusy(false);
-    }
-  };
-
   const handleCopy = useCallback(
     async (key: string, value: string) => {
       try {
@@ -523,12 +287,12 @@ export function App(): React.JSX.Element {
       setCfg(saved);
       setSavedCfgSnapshot(normalizeConfigSnapshot(saved));
       showNotice({ tone: "success", text: successText });
-      const [st, git] = await Promise.all([
+      const [st, gitRes] = await Promise.all([
         window.graftDesktop.getStatus() as Promise<AgentStatus>,
         window.graftDesktop.listGitAccounts(),
       ]);
       setStatus(st);
-      setAccounts(git.accounts ?? []);
+      setAccounts(gitRes.accounts ?? []);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -643,319 +407,62 @@ export function App(): React.JSX.Element {
 
       <main id="main-content" ref={mainRef} tabIndex={-1} className="main">
         <div className="main-inner">
-          {error ? (
-            <div className="banner banner--error" role="alert">
-              <div className="banner-body">
-                <IconAlertCircle />
-                <span>{error}</span>
-              </div>
-              <div className="banner-actions">
-                {!status ? (
-                  <button type="button" className="btn btn-sm" onClick={() => void loadAll(true)}>
-                    Retry
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-icon"
-                  aria-label="Dismiss error"
-                  onClick={() => setError("")}
-                >
-                  <IconX className="icon-sm" />
-                </button>
-              </div>
-            </div>
-          ) : null}
+          <AppStatusBanners
+            error={error}
+            notice={notice}
+            status={status}
+            dirtyTabs={dirtyTabs}
+            cfg={cfg}
+            saving={saving}
+            initialLoading={initialLoading}
+            bridgeMissing={bridgeMissing}
+            onRetry={() => void loadAll(true)}
+            onDismissError={() => setError("")}
+            onDismissNotice={() => setNotice(null)}
+            onDiscardChanges={discardChanges}
+            onSaveConfig={(next) => void saveConfig(next)}
+          />
 
-          <div role="status" aria-live="polite" aria-atomic="true">
-            {notice ? (
-              <div className={`banner banner--${notice.tone}`}>
-                <div className="banner-body">
-                  {notice.tone === "success" ? (
-                    <IconCheck />
-                  ) : notice.tone === "warn" ? (
-                    <IconWarning />
-                  ) : (
-                    <IconInfo />
-                  )}
-                  <span>{notice.text}</span>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-icon"
-                  aria-label="Dismiss notice"
-                  onClick={() => setNotice(null)}
-                >
-                  <IconX className="icon-sm" />
-                </button>
-              </div>
-            ) : null}
-          </div>
-
-          <HealthWarningsBanner warnings={status?.health_warnings} />
-
-          {dirtyTabs && cfg ? (
-            <div className="banner banner--warn" role="status">
-              <div className="banner-body">
-                <IconWarning />
-                <span>You have unsaved configuration changes.</span>
-              </div>
-              <div className="banner-actions">
-                <button type="button" className="btn btn-sm" onClick={discardChanges} disabled={saving}>
-                  Discard
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={saving}
-                  onClick={() => void saveConfig(cfg)}
-                >
-                  {saving ? "Saving..." : "Save changes"}
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          {initialLoading ? (
-            <div className="skeleton-stack" aria-busy="true" aria-label="Loading agent status">
-              <div className="skeleton skeleton-hero" />
-              <div className="skeleton-kpis">
-                <div className="skeleton skeleton-kpi" />
-                <div className="skeleton skeleton-kpi" />
-                <div className="skeleton skeleton-kpi" />
-                <div className="skeleton skeleton-kpi" />
-              </div>
-              <div className="skeleton skeleton-card" />
-            </div>
-          ) : null}
-
-          {!initialLoading && !status && bridgeMissing ? (
-            <section className="card empty-state" aria-label="Desktop bridge unavailable">
-              <span className="empty-icon">
-                <IconAlertCircle className="icon-lg" />
-              </span>
-              <p className="empty-title">Desktop bridge unavailable</p>
-              <p className="empty-desc">
-                This UI communicates with your local <code className="inline-code nowrap">graft-agent</code> over an isolated Electron IPC bridge. Open it via the desktop app or use the CLI directly.
-              </p>
-              <button type="button" className="btn btn-sm" onClick={() => void loadAll(true)}>
-                <IconRefresh className="icon-sm" />
-                Retry connection
-              </button>
-            </section>
-          ) : null}
-
-          {!initialLoading && tab === "overview" && status && cfg ? (
-            <OverviewTab
+          {!initialLoading ? (
+            <AppTabRouter
+              tab={tab}
               status={status}
               cfg={cfg}
               cfgErrors={cfgErrors}
               pairing={pairing}
-              incidents={wp.incidents}
-              incidentsLoading={wp.incidentsLoading}
-              incidentsError={wp.incidentsError}
-              daemonBusy={daemonBusy}
-              restartingWorker={restartingWorker}
-              authBusy={authBusy}
+              accounts={accounts}
+              logging={logging}
+              isDirty={isDirty}
               refreshing={refreshing}
               saving={saving}
               copiedKey={copiedKey}
               theme={theme}
               palette={palette}
               systemDark={systemDark}
-              onRefresh={() => void Promise.all([loadAll(false), wp.loadIncidents()])}
-              onRefreshIncidents={() => void wp.loadIncidents()}
-              onToggleDaemonPause={() => void handleToggleDaemonPause()}
-              onReloadDaemon={() => void handleReloadDaemon()}
-              onRestartWorker={(role) => void handleRestartWorker(role)}
+              activity={activity}
+              wp={wp}
+              git={git}
+              actions={actions}
+              onRefreshOverview={() => void Promise.all([loadAll(false), wp.loadIncidents()])}
               onCopy={(k, v) => void handleCopy(k, v)}
-              onNavigateTab={(nextTab, nextActView) => {
-                if (nextActView) activity.setActivityView(nextActView);
-                switchTab(nextTab);
-              }}
-              onStartPair={() => void handleStartPair()}
-              onPairAuthKey={(key, eph) => void handlePairAuthKey(key, eph)}
-              onCancelPair={() => void handleCancelPair()}
-              onOpenBrowser={(u) => void handleOpenExternal(u)}
-              onConnectTunnel={() => void handleConnectTunnel()}
-              onDisconnectTunnel={() => void handleDisconnectTunnel()}
-              onRotateToken={() => void handleRotateToken()}
-              onLogout={() => void handleLogout()}
+              onSwitchTab={switchTab}
               onChangeCfg={setCfg}
               onClearCfgError={clearCfgError}
               onSaveConfig={(next, msg) => void saveConfig(next, msg)}
-              onRejectRTCViewers={
-                window.graftDesktop?.rejectRTCViewers ? () => void handleRejectRTCViewers() : undefined
-              }
-              rtcBusy={rtcBusy}
-              onChangeTheme={setTheme}
-              onChangePalette={setPalette}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "workdirs" ? (
-            <WorkdirsTab
-              workdirs={wp.workdirs}
-              storageCaps={wp.storageCaps}
-              sandboxStatus={wp.sandboxStatus}
-              sandboxWorkspaces={wp.sandboxWorkspaces}
-              lastSandboxCleanup={wp.lastSandboxCleanup}
-              loading={wp.workdirsLoading}
-              busyKey={wp.workdirsBusyKey}
-              pruning={wp.workdirsPruning}
-              error={wp.workdirsError}
-              lastPruneResult={wp.lastPruneResult}
-              onRefresh={() => void wp.loadWorkdirs()}
-              onDeleteWorkdir={wp.handleDeleteWorkdir}
-              onDeleteWorktree={wp.handleDeleteWorktree}
-              onPrune={wp.handlePruneWorkdirs}
-              onCleanupSandbox={wp.handleCleanupSandbox}
-              onDeleteSandboxWorkspace={wp.handleDeleteSandboxWorkspace}
-              onPinSandboxWorkspace={wp.handlePinSandboxWorkspace}
-              onExtendSandboxTTL={wp.handleExtendSandboxTTL}
-              onPurgeSandboxTrash={wp.handlePurgeSandboxTrash}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "activity" ? (
-            <ActivityTab
-              activityView={activity.activityView}
-              operations={activity.operations}
-              opsTotal={activity.opsTotal}
-              opsPath={activity.opsPath}
-              sessions={activity.sessions}
-              sessionsTotal={activity.sessionsTotal}
-              commands={activity.commands}
-              commandsTotal={activity.commandsTotal}
-              fileAccesses={activity.fileAccesses}
-              filesTotal={activity.filesTotal}
-              pullRequests={activity.pullRequests}
-              prsTotal={activity.prsTotal}
-              opsQuery={activity.opsQuery}
-              opsStatus={activity.opsStatus}
-              expandedOpId={activity.expandedOpId}
-              confirmClearOps={activity.confirmClearOps}
-              clearingOps={activity.clearingOps}
-              logs={activity.logs}
-              logsTotal={activity.logsTotal}
-              logsPath={activity.logsPath}
-              logLevel={activity.logLevel}
-              logQuery={activity.logQuery}
-              confirmClearLogs={activity.confirmClearLogs}
-              clearingLogs={activity.clearingLogs}
-              autoRefresh={activity.autoRefresh}
-              lastActivityAt={activity.lastActivityAt}
-              loadingActivity={activity.loadingActivity}
-              onChangeAutoRefresh={activity.setAutoRefresh}
-              onRefresh={() => void activity.loadActivity()}
-              onSelectActivityView={activity.selectActivityView}
-              onChangeOpsQuery={activity.setOpsQuery}
-              onChangeOpsStatus={activity.setOpsStatus}
-              onToggleExpandOp={activity.setExpandedOpId}
-              onSetConfirmClearOps={activity.setConfirmClearOps}
-              onConfirmClearOps={() => void activity.clearOperations()}
-              onChangeLogQuery={activity.setLogQuery}
-              onChangeLogLevel={activity.setLogLevel}
-              onSetConfirmClearLogs={activity.setConfirmClearLogs}
-              onConfirmClearLogs={() => void activity.clearLogs()}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "resources" && cfg ? (
-            <ResourcesTab
-              cfg={cfg}
-              logging={logging}
-              cfgErrors={cfgErrors}
-              isDirty={isDirty}
-              saving={saving}
-              onChangeCfg={setCfg}
-              onClearError={clearCfgError}
-              onDiscard={discardChanges}
-              onSave={(next, message) => void saveConfig(next, message)}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "directories" && cfg ? (
-            <DirectoriesTab
-              cfg={cfg}
-              isDirty={isDirty}
-              saving={saving}
-              onChangeCfg={setCfg}
-              onDiscard={discardChanges}
-              onSave={(next, message) => void saveConfig(next, message)}
+              onDiscardChanges={discardChanges}
               onAddAllowedRoot={() => void addAllowedRoot()}
               onAddProject={() => void addProject()}
               onUpdateProject={updateProject}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "proposals" ? (
-            <ProposalsTab
-              proposals={wp.proposals}
-              paired={Boolean(status?.paired)}
-              showAll={wp.proposalsShowAll}
-              loading={wp.proposalsLoading}
-              busyId={wp.proposalsBusyId}
-              error={wp.proposalsError}
-              onToggleShowAll={(next) => {
-                wp.setProposalsShowAll(next);
-                void wp.loadProposals(next);
-              }}
-              onRefresh={() => void wp.loadProposals()}
-              onOpenBrowser={(url) => void window.graftDesktop?.openExternalURL?.(url)}
-              onDecideInline={wp.handleDecideConfigProposal}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "plugins" ? (
-            <PluginsTab
-              plugins={wp.plugins}
-              catalog={wp.pluginCatalog}
-              loading={wp.pluginsLoading}
-              busyId={wp.pluginsBusyId}
-              error={wp.pluginsError}
-              onRefresh={() => void wp.loadPlugins()}
-              onAddPreset={wp.handleAddPluginPreset}
-              onTogglePlugin={wp.handleTogglePlugin}
-              onLoginOAuth={wp.handleLoginPluginOAuth}
-              onLogoutOAuth={wp.handleLogoutPluginOAuth}
-              onRemovePlugin={wp.handleRemovePlugin}
-            />
-          ) : null}
-
-          {!initialLoading && tab === "git" ? (
-            <GitTab
-              accounts={accounts}
-              newProvider={git.newProvider}
-              newHost={git.newHost}
-              newLabel={git.newLabel}
-              newToken={git.newToken}
-              newAllowlist={git.newAllowlist}
-              showToken={git.showToken}
-              gitErrors={git.gitErrors}
-              addingGit={git.addingGit}
-              busyGitId={git.busyGitId}
-              confirmDeleteGitId={git.confirmDeleteGitId}
-              hostInputRef={git.hostInputRef}
-              tokenInputRef={git.tokenInputRef}
-              onChangeProvider={git.changeProvider}
-              onChangeHost={git.changeHost}
-              onChangeLabel={git.setNewLabel}
-              onChangeToken={git.changeToken}
-              onChangeAllowlist={git.setNewAllowlist}
-              onToggleShowToken={git.toggleShowToken}
-              onSubmitAdd={(e) => void git.addGitAccount(e)}
-              onVerify={(acc) => void git.handleVerifyGit(acc)}
-              onRequestDelete={git.setConfirmDeleteGitId}
-              onConfirmDelete={(acc) => void git.handleDeleteGit(acc)}
+              onChangeTheme={setTheme}
+              onChangePalette={setPalette}
             />
           ) : null}
         </div>
       </main>
       <ApprovalPromptModal
         approval={pendingApprovals[0] ?? null}
-        busy={approvalBusy}
-        onDecide={(id, dec) => void handleDecideApproval(id, dec)}
+        busy={actions.approvalBusy}
+        onDecide={(id, dec) => void actions.handleDecideApproval(id, dec)}
       />
     </div>
   );

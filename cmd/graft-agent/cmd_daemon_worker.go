@@ -256,6 +256,31 @@ func cmdWorker(args []string) error {
 	return nil
 }
 
+type daemonShutdownResources struct {
+	closeRuntime   func()
+	closeIncidents func() error
+	closeActivity  func() error
+}
+
+// closeDaemonResources executes the deterministic teardown sequence:
+// rt.Close() finishes draining in-flight tasks/reapers while incStore and act remain open,
+// then incStore.Close() closes the incident store, and finally act.Close() closes the shared SQLite DB.
+func closeDaemonResources(res daemonShutdownResources) error {
+	if res.closeRuntime != nil {
+		res.closeRuntime()
+	}
+	var firstErr error
+	if res.closeIncidents != nil {
+		firstErr = res.closeIncidents()
+	}
+	if res.closeActivity != nil {
+		if err := res.closeActivity(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDaemonAPI bool, workerIPC *agent.IPCConn, onDCReady func(*agent.DaemonController)) error {
 	name := "run"
 	if enableDaemonAPI {
@@ -326,7 +351,27 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	if err != nil {
 		return err
 	}
-	defer func() { _ = act.Close() }()
+	var (
+		rt          *agent.Runtime
+		incStore    *agent.IncidentStore
+		incDegraded bool
+	)
+	defer func() {
+		_ = closeDaemonResources(daemonShutdownResources{
+			closeRuntime: func() {
+				if rt != nil {
+					rt.Close()
+				}
+			},
+			closeIncidents: func() error {
+				if incStore != nil {
+					return incStore.Close()
+				}
+				return nil
+			},
+			closeActivity: act.Close,
+		})
+	}()
 	logger := slog.New(act.NewLogHandler(os.Stdout))
 
 	// Anchor long-lived daemon (or any run with a deleted inherited cwd) to data_dir
@@ -345,33 +390,11 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	defer stop()
 	go act.RunPeriodicPrune(ctx, time.Hour)
 
-	rt, err := agent.BuildRuntime(ctx, agent.RuntimeOptions{
-		Config:         cfg,
-		ConfigPath:     *cfgPath,
-		Token:          tok,
-		Version:        version,
-		HasBwrap:       hasBwrap,
-		ReapOnShutdown: *reapOnShutdown,
-		Activity:       act,
-		Redactor:       redactor,
-		Logger:         logger,
-	})
-	if err != nil {
-		return err
-	}
-	defer rt.Close()
-	tier := rt.Tier
-	adapter := rt.Adapter
-	runner := rt.Runner
-	stateDirInc := filepath.Join(cfg.DataDir, "state")
-	var (
-		incStore    *agent.IncidentStore
-		incDegraded bool
-	)
+	// Initialize IncidentStore before BuildRuntime; teardown runs rt.Close() -> incStore.Close() -> act.Close().
 	if sharedDB := act.DB(); sharedDB != nil {
-		incStore = agent.NewIncidentStoreWithDB(sharedDB, stateDirInc, nil)
+		incStore = agent.NewIncidentStoreWithDB(sharedDB, stateDir, nil)
 	} else {
-		incStore, incDegraded, _ = agent.OpenIncidentStore(stateDirInc, agent.DefaultLogsDir(cfg), nil)
+		incStore, incDegraded, _ = agent.OpenIncidentStore(stateDir, agent.DefaultLogsDir(cfg), nil)
 	}
 	if act.WasDBQuarantined() {
 		incDegraded = true
@@ -387,8 +410,27 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		}
 	}
 	if incStore != nil {
-		defer func() { _ = incStore.Close() }()
 		incStore.SetRedactor(redactor)
+	}
+
+	rt, err = agent.BuildRuntime(ctx, agent.RuntimeOptions{
+		Config:         cfg,
+		ConfigPath:     *cfgPath,
+		Token:          tok,
+		Version:        version,
+		HasBwrap:       hasBwrap,
+		ReapOnShutdown: *reapOnShutdown,
+		Activity:       act,
+		Redactor:       redactor,
+		Logger:         logger,
+	})
+	if err != nil {
+		return err
+	}
+	tier := rt.Tier
+	adapter := rt.Adapter
+	runner := rt.Runner
+	if incStore != nil {
 		adapter.SetIncidentStore(incStore)
 		incStore.ReconcileLostTasks(adapter.RunningTaskIDs())
 	}
