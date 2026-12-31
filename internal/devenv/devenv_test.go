@@ -112,7 +112,7 @@ func TestCacheGC_TTLAndTieredLRU(t *testing.T) {
 func TestInstallToolchain_BinaryAndTarGz(t *testing.T) {
 	dataDir := t.TempDir()
 
-	bazelPayload := []byte("#!/bin/sh\necho bazel 9.3.1\n")
+	bazelPayload := []byte("#!/bin/sh\necho bazel 9.4.0\n")
 	bazelSum := sha256.Sum256(bazelPayload)
 	bazelSHA := hex.EncodeToString(bazelSum[:])
 
@@ -129,7 +129,7 @@ func TestInstallToolchain_BinaryAndTarGz(t *testing.T) {
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/bazel-9.3.1-linux-x86_64":
+		case "/bazel-9.4.0-linux-x86_64":
 			_, _ = w.Write(bazelPayload)
 		case "/go1.27.4.linux-amd64.tar.gz":
 			_, _ = w.Write(goPayload)
@@ -150,7 +150,7 @@ func TestInstallToolchain_BinaryAndTarGz(t *testing.T) {
 	// Reject non-allowlisted download host.
 	_, err = mgr.InstallToolchain(context.Background(), InstallToolchainRequest{
 		Name:      "bazel",
-		Version:   "9.3.1",
+		Version:   "9.4.0",
 		URL:       "https://evil.example.invalid/bazel",
 		AllowHost: true,
 	})
@@ -161,8 +161,8 @@ func TestInstallToolchain_BinaryAndTarGz(t *testing.T) {
 	// Reject checksum mismatch.
 	_, err = mgr.InstallToolchain(context.Background(), InstallToolchainRequest{
 		Name:      "bazel",
-		Version:   "9.3.1",
-		URL:       ts.URL + "/bazel-9.3.1-linux-x86_64",
+		Version:   "9.4.0",
+		URL:       ts.URL + "/bazel-9.4.0-linux-x86_64",
 		SHA256:    strings.Repeat("0", 64),
 		AllowHost: true,
 	})
@@ -173,8 +173,8 @@ func TestInstallToolchain_BinaryAndTarGz(t *testing.T) {
 	// Install bazel binary with matching SHA-256.
 	res, err := mgr.InstallToolchain(context.Background(), InstallToolchainRequest{
 		Name:      "bazel",
-		Version:   "9.3.1",
-		URL:       ts.URL + "/bazel-9.3.1-linux-x86_64",
+		Version:   "9.4.0",
+		URL:       ts.URL + "/bazel-9.4.0-linux-x86_64",
 		SHA256:    bazelSHA,
 		AllowHost: true,
 	})
@@ -216,7 +216,7 @@ func TestInitWorkspaceEnv_BazelRCAndGitExclude(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(wsDir, ".git", "info"), 0o755); err != nil {
 		t.Fatalf("mkdir .git: %v", err)
 	}
-	_ = os.WriteFile(filepath.Join(wsDir, ".bazelversion"), []byte("9.3.1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wsDir, ".bazelversion"), []byte("9.4.0\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(wsDir, "MODULE.bazel"), []byte("module(name = \"demo\")\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(wsDir, "go.mod"), []byte("module example.com/demo\n\ngo 1.27.4\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(wsDir, ".clang-format"), []byte("BasedOnStyle: Google\n"), 0o644)
@@ -235,8 +235,8 @@ func TestInitWorkspaceEnv_BazelRCAndGitExclude(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InitWorkspaceEnv: %v", err)
 	}
-	if res.BazelVersion != "9.3.1" || !res.BazelRCConfigured {
-		t.Fatalf("expected bazel 9.3.1 + bazelrc configured, got %+v", res)
+	if res.BazelVersion != "9.4.0" || !res.BazelRCConfigured {
+		t.Fatalf("expected bazel 9.4.0 + bazelrc configured, got %+v", res)
 	}
 	rcBytes, err := os.ReadFile(filepath.Join(wsDir, ".bazelrc.user"))
 	if err != nil {
@@ -670,8 +670,8 @@ func TestInstallToolchainCustomURLRequiresSHA256(t *testing.T) {
 	}
 	if _, err := mgr.InstallToolchain(context.Background(), InstallToolchainRequest{
 		Name:    "bazel",
-		Version: "9.3.1",
-		URL:     "https://github.com/bazelbuild/bazel/releases/download/9.3.1/bazel-9.3.1-linux-x86_64",
+		Version: "9.4.0",
+		URL:     "https://github.com/bazelbuild/bazel/releases/download/9.4.0/bazel-9.4.0-linux-x86_64",
 	}); err == nil || !strings.Contains(err.Error(), "sha256 is required") {
 		t.Fatalf("expected sha256 requirement error for custom URL, got %v", err)
 	}
@@ -849,7 +849,7 @@ func TestNewManagerAndWriteBazelRCRejectInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := mgr.writeWorkspaceBazelRC(context.Background(), root, wsDir, "9.3.1", false); err == nil {
+	if err := mgr.writeWorkspaceBazelRC(context.Background(), root, wsDir, "9.4.0", false); err == nil {
 		t.Fatal("expected writeWorkspaceBazelRC to reject newline in BCRURLs")
 	}
 }
