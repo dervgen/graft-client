@@ -37,7 +37,7 @@ Run in the `graft-client` repository root (if not yet cloned, clone `https://git
 Requirements:
 - **Required for CLI**: `Go 1.27.4+` (runtime binary is zero-CGO, zero external dependencies) and `git`.
 - **Optional**: `Node.js 22+` and `pnpm 10+` (only for `desktop/` Electron UI); `Chrome 114+` (only for `extensions/graft-web-plugin`); `Node.js` + Playwright Chromium (only for `plugins/playwright`).
-- **Linux sandbox**: `bwrap` (`bubblewrap`) enables `sandbox_tier=linux_bwrap`. On macOS, Windows, or Linux without `bwrap`, `graft-agent doctor` honestly reports `sandbox_tier=unsandboxed_trusted`.
+- **Linux sandbox**: `bwrap` (`bubblewrap`) enables `sandbox_tier=linux_bwrap`. On macOS, Windows, or Linux without `bwrap`, `graft-agent doctor` honestly reports `sandbox_tier=unsandboxed_trusted`. Managed Go/Bazel build caches (`<data_dir>/cache/{gocache,golangci-lint,bazel/disk_cache}`) are mounted read-write (`--bind`) only when present as real non-symlink directories (falling back to ephemeral `/tmp/*` otherwise), and `<data_dir>/cache/bazel/sandbox.bazelrc` is auto-generated on layout initialization and mounted read-only at `/etc/bazel.bazelrc`.
 
 If `Go` is missing or older than `1.27.4`, stop and report the exact missing prerequisite and install link (`https://go.dev/dl/`) — do not silently install system packages.
 
@@ -381,3 +381,4 @@ Provide a concise summary table containing:
 | `unwired_capabilities` non-empty in `doctor` | Verify `git` is installed in `PATH` and `git-hosts.enc` (if present) can be decrypted cleanly. |
 | Demo port `18790` already in use | Change `$port` / `PORT` to another free loopback port (e.g. `18791`). |
 | Plugin blocked on Windows | Avoid `.cmd`/`.bat`/`.ps1` shims; point directly to `node.exe` / `python.exe` / `uvx.exe` and the entrypoint script. |
+| Linux `bwrap` skips persistent `GOCACHE` / `BAZEL_DISK_CACHE` | Writable cache mounts reject symlinks and missing paths (falling back to `/tmp/*`); ensure `<data_dir>/cache/{gocache,golangci-lint,bazel/disk_cache}` are real directories and `<data_dir>/cache/bazel/sandbox.bazelrc` is a regular file. |

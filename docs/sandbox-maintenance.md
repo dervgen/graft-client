@@ -103,3 +103,24 @@ Authenticated via Bearer token (loopback TCP) or OS-verified local IPC socket (U
 - **Desktop UI (`desktop/`)**:
   - **Resources & Logging → Workspace Quotas & Auto-GC**: edit and validate all 6 quota & Auto-GC fields.
   - **Sandbox Workdirs**: view unified workspace/workdir capacity, trigger scoped cleanup with optional remote PR merge verification, purge archived patch trash, and filter/pin/extend-TTL/delete individual session workspaces.
+
+## 6. Linux `bwrap` Build Cache Persistence & `just` Recipe Discovery
+
+### Persistent vs. Read-Only Cache Mounts
+Inside Linux `bwrap` offline sandboxes (`--unshare-net`), `graft-agent` separates mutable compilation caches from immutable dependency stores under `/var/lib/graft/cache`:
+
+| Cache | Host Directory (`<data_dir>/cache/...`) | Sandbox Mount & Env Var | Mount Mode | Tier & Safety Guard |
+|---|---|---|---|---|
+| **Go build cache** | `gocache` | `/var/lib/graft/cache/go/gocache` (`GOCACHE`) | Read-write (`--bind`) | Tier 1 GC; `os.Lstat` rejects symlinks/missing dirs (falls back to `/tmp/gocache`) |
+| **`golangci-lint` cache** | `golangci-lint` | `/var/lib/graft/cache/go/golangci-lint` (`GOLANGCI_LINT_CACHE`) | Read-write (`--bind`) | Tier 1 GC; `os.Lstat` rejects symlinks/missing dirs (falls back to `/tmp/golangci-lint`) |
+| **Bazel disk cache** | `bazel/disk_cache` | `/var/lib/graft/cache/bazel/disk_cache` (`BAZEL_DISK_CACHE`) | Read-write (`--bind`) | Tier 1 GC; `os.Lstat` rejects symlinks/missing dirs |
+| **Go modules / Bazel archives / pnpm** | `gomod`, `bazel/{repo_cache,distdir,bazelisk}`, `npm/{pnpm-store,corepack}` | `/var/lib/graft/cache/...` | Read-only (`--ro-bind-try`) | Tier 2/3 GC; immutable inside sandbox |
+
+### Auto-Generated `sandbox.bazelrc`
+`devenv.EnsureLayout()` invokes `EnsureSandboxBazelRC()` to atomically create `<data_dir>/cache/bazel/sandbox.bazelrc` when absent (never overwriting operator-customized files or symlinks). When present as a regular file, `bwrap` mounts it read-only at `/etc/bazel.bazelrc` with:
+- Offline repository/archive paths (`--repository_cache`, `--distdir`) and persistent `--disk_cache`
+- `--modify_execution_info=CppLink=+no-remote-cache` (prevents large static ELF binaries from evicting `.o` compile artifacts)
+- `--copt=-ffile-compilation-dir=.` and Bazel 9 in-memory `.d`/`jdeps` + compile resource estimation flags
+
+### Parameterized `just` Recipes & Bounded `import` / `import?`
+Both `workspace_context` and `run_recipe(runner="just")` recognize parameterized recipes (including default values such as `bz-profile target="//..." mode="build":`, variadic `*args`/`+files`, and `@`-prefixed quiet recipes) while excluding top-level `:=` variable assignments. Relative `import` / `import?` directives are traversed with cycle detection and a max depth of 4, strictly confined to the workspace root and explicitly mounted `ro_deps` (e.g. `../shared-env/just/bazel.just`); unmounted sibling paths and `..` escapes are rejected fail-closed. Passing `args` to `run_recipe` supplies positional arguments only (leading `-` flags and `key=value` overrides remain blocked).

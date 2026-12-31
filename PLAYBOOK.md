@@ -293,6 +293,8 @@ When your paired/online agent limit is reached or the 7-day Free trial expires, 
 | `ui-api` returns `refusing non-loopback bind` | Security invariant: `ui-api` only binds to `127.0.0.1` or `localhost`. |
 | `login` errors with `non-loopback http://` | Remote consoles must use `https://`; `http://` is permitted only for loopback demos. |
 | Windows `sandbox_profiles_test` failures | Pull latest code (macOS SBPL paths are normalized consistently with POSIX `path.Clean`). |
+| Linux `bwrap` builds rebuild Go/Bazel from scratch | Ensure `<data_dir>/cache/{gocache,golangci-lint,bazel/disk_cache}` exist as real (non-symlink) directories and `<data_dir>/cache/bazel/sandbox.bazelrc` is a regular file (auto-created by `EnsureLayout()`; see `docs/sandbox-maintenance.md` §6). |
+| `run_recipe(runner="just")` cannot find an imported or parameterized recipe | Upgrade `graft-agent` (supports parameterized defaults, `@` quiet recipes, and bounded `import` / `import?` within the workspace or declared `ro_deps`); pass positional `args` without leading `-` flags or `key=value`. |
 
 ---
 
