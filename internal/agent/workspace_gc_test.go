@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -381,5 +382,216 @@ func TestSandboxManagerImmediatePostMergeCleanupAndSetLimits(t *testing.T) {
 	}
 	if setMap := setRes.(map[string]any); !setMap["updated"].(bool) {
 		t.Fatalf("unexpected SetLimits result: %+v", setMap)
+	}
+}
+
+func TestSandboxManagerGuardInProgressGitOpsAndDetachedHEAD(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	wsDir := filepath.Join(dataDir, "workspaces")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		res, err := gitx.Run(ctx, gitx.Options{
+			Dir:         dir,
+			StdoutLimit: 64 << 10,
+			StderrLimit: 64 << 10,
+		}, args...)
+		if err != nil {
+			t.Fatalf("git %v in %s failed: %v (%s)", args, dir, err, res.Stderr)
+		}
+		return strings.TrimSpace(res.Stdout)
+	}
+	resolveGitPath := func(dir, rel string) string {
+		t.Helper()
+		p := runGit(dir, "rev-parse", "--git-path", rel)
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(dir, p)
+	}
+
+	now := time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)
+	reg := workspace.NewRegistry()
+
+	// Parent baseline at C1.
+	parentRoot := initSandboxTestGitRepo(t, filepath.Join(wsDir, "ws_parent"))
+	c1 := runGit(parentRoot, "rev-parse", "HEAD")
+
+	// Prepare linked worktrees forked at C1 before advancing parent main to C2.
+	rebaseConflictRoot := filepath.Join(wsDir, "ws_rebase_conflict")
+	runGit(parentRoot, "worktree", "add", "-b", "feat/rebase-conflict", rebaseConflictRoot, c1)
+	if err := os.WriteFile(filepath.Join(rebaseConflictRoot, "README.md"), []byte("feature-change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(rebaseConflictRoot, "add", "README.md")
+	runGit(rebaseConflictRoot, "commit", "-m", "feat: conflicting edit")
+
+	rebaseCleanRoot := filepath.Join(wsDir, "ws_rebase_clean")
+	runGit(parentRoot, "worktree", "add", "-b", "feat/rebase-clean", rebaseCleanRoot, c1)
+
+	detachedRoot := filepath.Join(wsDir, "ws_detached")
+	runGit(parentRoot, "worktree", "add", "-b", "feat/detached", detachedRoot, c1)
+
+	// Linked worktree on a protected default branch ("master") fast-forwarded to parentHead.
+	mainFFRoot := filepath.Join(wsDir, "ws_main_ff")
+	runGit(parentRoot, "worktree", "add", "-b", "master", mainFFRoot, c1)
+
+	// Feature worktree that will genuinely be merged into parent main.
+	mergedRoot := filepath.Join(wsDir, "ws_true_merged")
+	runGit(parentRoot, "worktree", "add", "-b", "feat/already-merged", mergedRoot, c1)
+	if err := os.WriteFile(filepath.Join(mergedRoot, "merged.txt"), []byte("done\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mergedRoot, "add", "merged.txt")
+	runGit(mergedRoot, "commit", "-m", "feat: merged work")
+	mergedHead := runGit(mergedRoot, "rev-parse", "HEAD")
+
+	// Advance parent main to C2 (conflicting README.md) and merge feat/already-merged.
+	if err := os.WriteFile(filepath.Join(parentRoot, "README.md"), []byte("main-change\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(parentRoot, "add", "README.md")
+	runGit(parentRoot, "commit", "-m", "main: upstream change")
+	c2 := runGit(parentRoot, "rev-parse", "HEAD")
+	runGit(parentRoot, "merge", "--no-ff", "-m", "merge feat/already-merged", mergedHead)
+	parentHead := runGit(parentRoot, "rev-parse", "HEAD")
+
+	// Trigger a genuine rebase conflict in ws_rebase_conflict so HEAD detaches at c2 with rebase-merge present.
+	if _, err := gitx.Run(ctx, gitx.Options{
+		Dir:         rebaseConflictRoot,
+		StdoutLimit: 64 << 10,
+		StderrLimit: 64 << 10,
+	}, "rebase", c2); err == nil {
+		t.Fatal("expected git rebase conflict in ws_rebase_conflict")
+	}
+
+	// Simulate a paused rebase with a clean working tree (e.g. interactive edit stop) on detached HEAD at parentHead.
+	runGit(rebaseCleanRoot, "checkout", "--detach", parentHead)
+	if err := os.MkdirAll(resolveGitPath(rebaseCleanRoot, "rebase-merge"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Detached HEAD without an in-progress operation pointing at parentHead.
+	runGit(detachedRoot, "checkout", "--detach", parentHead)
+
+	// Fast-forward ws_main_ff (on protected branch "master") to parentHead.
+	runGit(mainFFRoot, "reset", "--hard", parentHead)
+
+	// Register parent and all session workspaces.
+	if err := reg.Register(workspace.Workspace{
+		ID:        "ws_parent",
+		Repo:      "org/demo",
+		Branch:    "main",
+		BaseSHA:   parentHead,
+		Root:      parentRoot,
+		Mode:      workspace.ModeExec,
+		Kind:      workspace.KindBaseline,
+		Immutable: true,
+		CreatedAt: now.Add(-24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	registerSession := func(id, branch, root string) workspace.Workspace {
+		t.Helper()
+		ws := workspace.Workspace{
+			ID:         id,
+			ParentID:   "ws_parent",
+			Repo:       "org/demo",
+			Branch:     branch,
+			BaseSHA:    c1,
+			Root:       root,
+			Mode:       workspace.ModeExec,
+			Kind:       workspace.KindSession,
+			CreatedAt:  now.Add(-1 * time.Hour),
+			LastUsedAt: now.Add(-5 * time.Minute),
+			ExpiresAt:  now.Add(23 * time.Hour),
+		}
+		if err := reg.Register(ws); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+
+	wsRebaseConflict := registerSession("ws_rebase_conflict", "feat/rebase-conflict", rebaseConflictRoot)
+	wsRebaseClean := registerSession("ws_rebase_clean", "feat/rebase-clean", rebaseCleanRoot)
+	wsDetached := registerSession("ws_detached", "feat/detached", detachedRoot)
+	wsMainFF := registerSession("ws_main_ff", "master", mainFFRoot)
+	wsTrueMerged := registerSession("ws_true_merged", "feat/already-merged", mergedRoot)
+
+	mgr := NewSandboxManager(dataDir, reg, nil, nil, StorageCapabilities{}, DefaultConfig().Resources, nil)
+	mgr.now = func() time.Time { return now }
+
+	// 1. Direct helper checks for rebase / detached HEAD / protected branch.
+	if mgr.isBranchMergedIntoParent(ctx, wsRebaseConflict) {
+		t.Fatal("ws_rebase_conflict in mid-rebase must NOT be classified as merged")
+	}
+	if mgr.isBranchMergedIntoParent(ctx, wsRebaseClean) {
+		t.Fatal("ws_rebase_clean paused in rebase must NOT be classified as merged")
+	}
+	if mgr.isBranchMergedIntoParent(ctx, wsDetached) {
+		t.Fatal("ws_detached on detached HEAD must NOT be classified as merged")
+	}
+	if mgr.isBranchMergedIntoParent(ctx, wsMainFF) {
+		t.Fatal("ws_main_ff on default branch main must NOT be classified as merged")
+	}
+	if !mgr.isBranchMergedIntoParent(ctx, wsTrueMerged) {
+		t.Fatal("ws_true_merged on merged feature branch MUST still be classified as merged")
+	}
+
+	// 2. Clean paused rebase must still be treated as dirty in both session and workdir git inspectors.
+	if dirty, _, err := inspectWorkspaceGitState(ctx, wsRebaseClean); err != nil || !dirty {
+		t.Fatalf("inspectWorkspaceGitState(ws_rebase_clean) = (dirty=%v, err=%v), want dirty=true", dirty, err)
+	}
+	if wtSt, err := inspectGitWorktreeStatus(ctx, rebaseCleanRoot); err != nil || !wtSt.Dirty {
+		t.Fatalf("inspectGitWorktreeStatus(ws_rebase_clean) = (dirty=%v, err=%v), want dirty=true", wtSt.Dirty, err)
+	}
+
+	// 3. In-progress MERGE_HEAD / CHERRY_PICK_HEAD / REVERT_HEAD sentinels must also block merged detection and mark dirty.
+	for _, sentinel := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+		sentinelPath := resolveGitPath(mergedRoot, sentinel)
+		if err := os.WriteFile(sentinelPath, []byte(parentHead+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if mgr.isBranchMergedIntoParent(ctx, wsTrueMerged) {
+			_ = os.Remove(sentinelPath)
+			t.Fatalf("workspace with %s present must NOT be classified as merged", sentinel)
+		}
+		if dirty, _, err := inspectWorkspaceGitState(ctx, wsTrueMerged); err != nil || !dirty {
+			_ = os.Remove(sentinelPath)
+			t.Fatalf("inspectWorkspaceGitState with %s = (dirty=%v, err=%v), want dirty=true", sentinel, dirty, err)
+		}
+		if wtSt, err := inspectGitWorktreeStatus(ctx, mergedRoot); err != nil || !wtSt.Dirty {
+			_ = os.Remove(sentinelPath)
+			t.Fatalf("inspectGitWorktreeStatus with %s = (dirty=%v, err=%v), want dirty=true", sentinel, wtSt.Dirty, err)
+		}
+		if err := os.Remove(sentinelPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 4. End-to-end auto GC must remove ONLY ws_true_merged and preserve all guarded workspaces.
+	resAny, err := mgr.Cleanup(ctx, tools.SandboxCleanupRequest{
+		Scope:          "auto",
+		DeleteBranches: true,
+	})
+	if err != nil {
+		t.Fatalf("Cleanup(auto) failed: %v", err)
+	}
+	res := resAny.(SandboxCleanupResult)
+	if !slices.Equal(res.MergedDetected, []string{"ws_true_merged"}) {
+		t.Fatalf("MergedDetected = %v, want [ws_true_merged]", res.MergedDetected)
+	}
+	if !slices.Equal(res.RemovedWorkspaces, []string{"ws_true_merged"}) {
+		t.Fatalf("RemovedWorkspaces = %v, want [ws_true_merged]", res.RemovedWorkspaces)
+	}
+	for _, keep := range []string{"ws_parent", "ws_rebase_conflict", "ws_rebase_clean", "ws_detached", "ws_main_ff"} {
+		if _, err := reg.GetAny(keep); err != nil {
+			t.Errorf("expected guarded workspace %q preserved, got err=%v", keep, err)
+		}
 	}
 }

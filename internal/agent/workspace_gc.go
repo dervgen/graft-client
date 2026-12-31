@@ -1087,12 +1087,43 @@ func (s *SandboxManager) shouldCheckRemotePR(wsID string, now time.Time) bool {
 	return true
 }
 
+func hasInProgressGitOperation(ctx context.Context, root string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	return workspace.GitSubpathExists(ctx, root, "rebase-merge") ||
+		workspace.GitSubpathExists(ctx, root, "rebase-apply") ||
+		workspace.GitSubpathExists(ctx, root, "MERGE_HEAD") ||
+		workspace.GitSubpathExists(ctx, root, "CHERRY_PICK_HEAD") ||
+		workspace.GitSubpathExists(ctx, root, "REVERT_HEAD")
+}
+
 func (s *SandboxManager) isBranchMergedIntoParent(ctx context.Context, ws workspace.Workspace) bool {
 	if s.registry == nil || ws.ParentID == "" || ws.Root == "" {
 		return false
 	}
 	parent, err := s.registry.Get(ws.ParentID)
 	if err != nil || parent.Root == "" {
+		return false
+	}
+	// Never classify a workspace with an in-progress rebase, merge, cherry-pick,
+	// or revert as merged; e.g. a rebase pauses on a detached HEAD matching the
+	// upstream parent commit before replaying local changes.
+	if hasInProgressGitOperation(ctx, ws.Root) {
+		return false
+	}
+	// Require HEAD to be attached to a non-protected feature branch. Detached
+	// HEAD states or sessions sitting on the parent/default branch (e.g. after
+	// fast-forwarding main) must never be treated as merged feature work.
+	branchRes, bErr := gitx.Run(ctx, gitx.Options{
+		Dir:         ws.Root,
+		StdoutLimit: 4096,
+		StderrLimit: 4096,
+	}, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if bErr != nil {
+		return false
+	}
+	if isProtectedBranchName(strings.TrimSpace(branchRes.Stdout), parent.Branch) {
 		return false
 	}
 	headRes, err := gitx.Run(ctx, gitx.Options{
@@ -1536,7 +1567,7 @@ func inspectWorkspaceGitState(ctx context.Context, ws workspace.Workspace) (dirt
 	if stErr != nil {
 		return false, 0, stErr
 	}
-	if strings.TrimSpace(stRes.Stdout) != "" {
+	if strings.TrimSpace(stRes.Stdout) != "" || hasInProgressGitOperation(ctx, ws.Root) {
 		dirty = true
 	}
 	// Check commits unpushed to upstream if an upstream tracking branch exists.

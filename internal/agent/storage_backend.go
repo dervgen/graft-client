@@ -143,7 +143,7 @@ func inspectGitWorktreeStatus(ctx context.Context, root string) (WorktreeGitStat
 			st.DirtyFiles++
 		}
 	}
-	st.Dirty = st.DirtyFiles > 0
+	st.Dirty = st.DirtyFiles > 0 || hasInProgressGitOperation(ctx, root)
 
 	// Count commits ahead of upstream when an upstream tracking branch exists.
 	ahead, aErr := gitx.Run(ctx, gitx.Options{
