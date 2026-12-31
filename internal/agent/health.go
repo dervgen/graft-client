@@ -18,9 +18,10 @@ type HealthWarning struct {
 
 // HealthTracker maintains the active set of structured health warnings (thread-safe).
 type HealthTracker struct {
-	warnings map[string]HealthWarning
-	now      func() time.Time
-	mu       sync.RWMutex
+	warnings   map[string]HealthWarning
+	onActivate map[string][]func()
+	now        func() time.Time
+	mu         sync.RWMutex
 }
 
 // NewHealthTracker constructs a HealthTracker using now (defaults to UTC wall clock).
@@ -32,6 +33,24 @@ func NewHealthTracker(now func() time.Time) *HealthTracker {
 		warnings: make(map[string]HealthWarning),
 		now:      now,
 	}
+}
+
+// OnCodeActivated registers fn to run on the rising edge when code transitions from
+// inactive to active. Callbacks execute outside h.mu to avoid lock inversion.
+func (h *HealthTracker) OnCodeActivated(code string, fn func()) {
+	if h == nil || fn == nil {
+		return
+	}
+	code = strings.TrimSpace(strings.ToLower(code))
+	if code == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.onActivate == nil {
+		h.onActivate = make(map[string][]func())
+	}
+	h.onActivate[code] = append(h.onActivate[code], fn)
+	h.mu.Unlock()
 }
 
 // Set activates or updates a warning code with severity "warn".
@@ -49,6 +68,7 @@ func (h *HealthTracker) SetWithSeverity(code, severity, message string) {
 		severity = "warn"
 	}
 	h.mu.Lock()
+	var callbacks []func()
 	if prev, exists := h.warnings[code]; exists {
 		prev.Severity = severity
 		if message != "" {
@@ -62,8 +82,14 @@ func (h *HealthTracker) SetWithSeverity(code, severity, message string) {
 			Message:  message,
 			Since:    h.now().UTC(),
 		}
+		if len(h.onActivate[code]) > 0 {
+			callbacks = append([]func(){}, h.onActivate[code]...)
+		}
 	}
 	h.mu.Unlock()
+	for _, cb := range callbacks {
+		cb()
+	}
 }
 
 // Clear removes a warning code if active.
