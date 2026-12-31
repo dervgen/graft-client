@@ -197,7 +197,7 @@ func TestHistoryLogsUIFallbackAndUIAPIGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	act, _, err := openActivity(cfg, "secret-token-value")
+	act, err := openActivity(cfg, "secret-token-value")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +416,7 @@ func TestNEG400_05_CLIOpenPreservesDaemonCleanShutdownAndSkipsQuickCheck(t *test
 	}
 
 	// 2. Short-lived CLI opens activity store via openActivity(cfg) and closes it.
-	cliAct, _, err := openActivity(cfg)
+	cliAct, err := openActivity(cfg)
 	if err != nil {
 		t.Fatalf("CLI openActivity: %v", err)
 	}

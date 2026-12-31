@@ -60,7 +60,10 @@ func looksLikeCorruptSQLiteErr(err error) bool {
 func quarantineCorruptSQLite(dbPath string, now time.Time) error {
 	seq := auditQuarantineSeq.Add(1)
 	ts := fmt.Sprintf("%s.pid%d.%d", now.UTC().Format("20060102T150405.000000000Z"), os.Getpid(), seq)
-	dst := dbPath + ".corrupt." + ts
+	return quarantineCorruptSQLiteTo(dbPath, dbPath+".corrupt."+ts)
+}
+
+func quarantineCorruptSQLiteTo(dbPath, dst string) error {
 	var errs []error
 	if err := os.Rename(dbPath, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
 		errs = append(errs, fmt.Errorf("quarantine %s: %w", dbPath, err))

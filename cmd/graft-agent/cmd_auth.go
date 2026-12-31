@@ -167,7 +167,7 @@ func cmdLogin(args []string) error {
 	if err := agent.SavePairedCredentials(*cfgPath, cfg, tok.Token); err != nil {
 		return err
 	}
-	if act, _, aErr := openActivity(cfg, tok.Token, rawAuthKey); aErr != nil {
+	if act, aErr := openActivity(cfg, tok.Token, rawAuthKey); aErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
 	} else {
 		defer func() { _ = act.Close() }()
@@ -216,7 +216,7 @@ func cmdAuth(args []string) error {
 	if err != nil {
 		return err
 	}
-	if act, _, aErr := openActivity(cfg, tok, rot.Token); aErr == nil {
+	if act, aErr := openActivity(cfg, tok, rot.Token); aErr == nil {
 		defer func() { _ = act.Close() }()
 		_ = act.RecordOperation(agent.OperationRecord{
 			Event:   "token_rotate",
@@ -241,7 +241,7 @@ func cmdLogout(args []string) error {
 		return err
 	}
 	tok, _ := agent.LoadToken(cfg.TokenFile)
-	act, _, aErr := openActivity(cfg, tok)
+	act, aErr := openActivity(cfg, tok)
 	if aErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
 	} else {

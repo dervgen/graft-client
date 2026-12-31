@@ -168,7 +168,7 @@ func hasBinary(name string) bool {
 	return err == nil
 }
 
-func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, *redact.Redactor, error) {
+func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, error) {
 	red := redact.NewRedactor()
 	for _, s := range extraSecrets {
 		if strings.TrimSpace(s) != "" {
@@ -177,9 +177,9 @@ func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStor
 	}
 	st, err := agent.NewCLIActivityStore(agent.DefaultLogsDir(cfg), cfg.Logging, red)
 	if err != nil {
-		return nil, red, err
+		return nil, err
 	}
-	return st, red, nil
+	return st, nil
 }
 
 func openDaemonActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, *redact.Redactor, error) {

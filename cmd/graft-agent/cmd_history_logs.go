@@ -37,7 +37,7 @@ func cmdHistory(args []string) error {
 		return err
 	}
 	existingTok, _ := agent.LoadToken(cfg.TokenFile)
-	act, _, err := openActivity(cfg, existingTok)
+	act, err := openActivity(cfg, existingTok)
 	if err != nil {
 		return err
 	}
@@ -219,7 +219,7 @@ func cmdLogs(args []string) error {
 		return err
 	}
 	existingTok, _ := agent.LoadToken(cfg.TokenFile)
-	act, _, err := openActivity(cfg, existingTok)
+	act, err := openActivity(cfg, existingTok)
 	if err != nil {
 		return err
 	}

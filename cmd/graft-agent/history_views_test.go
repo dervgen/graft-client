@@ -20,7 +20,7 @@ func TestHistoryAuditViewsCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	act, _, err := openActivity(cfg)
+	act, err := openActivity(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

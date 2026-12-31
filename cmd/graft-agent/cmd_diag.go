@@ -44,7 +44,7 @@ func cmdStatus(args []string) error {
 	logsDir := agent.DefaultLogsDir(cfg)
 	auditDB := filepath.Join(logsDir, "agent.db")
 	opsCount, logsCount := 0, 0
-	if act, _, aErr := openActivity(cfg); aErr != nil {
+	if act, aErr := openActivity(cfg); aErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
 	} else {
 		opsCount, logsCount = act.Stats()
@@ -338,7 +338,7 @@ func cmdBugreport(args []string) error {
 	}
 	var recent []agent.OperationRecord
 	logsDir := agent.DefaultLogsDir(cfg)
-	if act, _, aErr := openActivity(cfg, extraSecrets...); aErr == nil {
+	if act, aErr := openActivity(cfg, extraSecrets...); aErr == nil {
 		if recs, _, qErr := act.QueryOperations(agent.OperationFilter{Limit: 20}); qErr == nil {
 			recent = recs
 		}

@@ -244,7 +244,7 @@ func cmdConfig(args []string) error {
 			}
 			return err
 		}
-		if act, _, aErr := openActivity(cfg); aErr != nil {
+		if act, aErr := openActivity(cfg); aErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to open local audit store: %v\n", aErr)
 		} else {
 			if recErr := act.RecordOperation(agent.OperationRecord{
