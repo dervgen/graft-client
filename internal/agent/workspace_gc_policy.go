@@ -167,6 +167,16 @@ func (s *SandboxManager) MaxWorkspaces() int {
 	return s.policySnapshot().EffectiveMaxWorkspaces()
 }
 
+func formatDiskSoftLowWarning(diskFree uint64, activeGrace time.Duration) string {
+	effectiveGrace := softDiskBackoffGrace(activeGrace, diskFree)
+	return fmt.Sprintf(
+		"sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workspaces protected by %s grace (clean unused caches or baselines)",
+		float64(diskFree)/float64(1<<30),
+		float64(defaultSoftDiskFreeBytes)/float64(1<<30),
+		effectiveGrace,
+	)
+}
+
 func (s *SandboxManager) syncDiskSoftLowHealth(pol ResourceConfig, res *SandboxCleanupResult) {
 	s.mu.RLock()
 	ht := s.healthTracker
@@ -189,15 +199,10 @@ func (s *SandboxManager) syncDiskSoftLowHealth(pol ResourceConfig, res *SandboxC
 		ht.Clear(healthCodeDiskSoftLow)
 		return
 	}
-	activeGrace := pol.EffectiveLRUActiveGrace()
 	ht.SetWithSeverity(
 		healthCodeDiskSoftLow,
 		"warn",
-		fmt.Sprintf("sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workspaces protected by %s grace (clean unused caches or baselines)",
-			float64(diskFree)/float64(1<<30),
-			float64(defaultSoftDiskFreeBytes)/float64(1<<30),
-			activeGrace,
-		),
+		formatDiskSoftLowWarning(diskFree, pol.EffectiveLRUActiveGrace()),
 	)
 }
 

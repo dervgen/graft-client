@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -541,9 +540,11 @@ func (r *Runner) pullPolicy(ctx context.Context, sinceRev int64) {
 	r.applyPolicySync(ctx, doc)
 }
 
-// syncDiskHealthSample updates local_env:disk dependency health and refreshes or clears
-// any active disk-soft-low warning from a live freeDisk sample so heartbeat and diag_probe
-// snapshots never report stale GiB figures between periodic auto-GC cycles.
+// syncDiskHealthSample updates local_env:disk dependency health and activates, refreshes, or
+// clears the disk-soft-low warning from a live freeDisk sample. Activating disk-soft-low on
+// the rising edge (< 10 GiB) triggers SandboxManager's OnCodeActivated -> TriggerAutoGC hook
+// immediately instead of waiting for the next periodic auto-GC interval, while subsequent
+// samples refresh the live GiB and tiered backoff grace message without re-triggering auto-GC.
 func (r *Runner) syncDiskHealthSample(freeDisk uint64, resCfg ResourceConfig) {
 	if freeDisk == 0 {
 		return
@@ -569,15 +570,9 @@ func (r *Runner) syncDiskHealthSample(freeDisk uint64, resCfg ResourceConfig) {
 		ht.Clear(healthCodeDiskSoftLow)
 		return
 	}
-	if ht.Has(healthCodeDiskSoftLow) {
-		ht.SetWithSeverity(
-			healthCodeDiskSoftLow,
-			"warn",
-			fmt.Sprintf("sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workspaces protected by %s grace (clean unused caches or baselines)",
-				float64(freeDisk)/float64(1<<30),
-				float64(defaultSoftDiskFreeBytes)/float64(1<<30),
-				resCfg.EffectiveLRUActiveGrace(),
-			),
-		)
-	}
+	ht.SetWithSeverity(
+		healthCodeDiskSoftLow,
+		"warn",
+		formatDiskSoftLowWarning(freeDisk, resCfg.EffectiveLRUActiveGrace()),
+	)
 }

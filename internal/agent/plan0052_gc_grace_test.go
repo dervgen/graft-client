@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -349,23 +350,54 @@ func TestSyncDiskHealthSampleRefreshesAndClearsDiskSoftLow(t *testing.T) {
 	deps := NewDependencyTracker(func() time.Time { return now })
 	deps.SetHealthTracker(ht)
 
+	var activations atomic.Int32
+	ht.OnCodeActivated(healthCodeDiskSoftLow, func() {
+		activations.Add(1)
+	})
+
 	r := &Runner{
 		healthTracker: ht,
 		deps:          deps,
 	}
 	resCfg := DefaultConfig().Resources
 
-	// 1. Sampling < 10 GiB before auto-GC activates disk-soft-low must not spuriously create it.
-	r.syncDiskHealthSample(5<<30, resCfg)
-	if ht.Has(healthCodeDiskSoftLow) {
-		t.Fatalf("expected disk-soft-low to remain unset before auto-GC activates it, got %v", ht.Codes())
+	findSoftWarn := func() *HealthWarning {
+		for _, w := range ht.Snapshot() {
+			if w.Code == healthCodeDiskSoftLow {
+				cp := w
+				return &cp
+			}
+		}
+		return nil
 	}
 
-	// 2. Simulate auto-GC setting disk-soft-low during a temporary dip to 0.08 GiB.
-	ht.SetWithSeverity(healthCodeDiskSoftLow, "warn", "sandbox free disk 0.08 GiB below 10 GiB soft watermark; active workspaces protected by 30m0s grace (clean unused caches or baselines)")
+	// 1. First sample < 10 GiB (5 GiB) must activate disk-soft-low on the rising edge,
+	//    firing OnCodeActivated once and formatting the softDiskBackoffGrace (15m0s).
+	r.syncDiskHealthSample(5<<30, resCfg)
 	origSince := now
+	if !ht.Has(healthCodeDiskSoftLow) {
+		t.Fatalf("expected %q activated at 5 GiB, got %v", healthCodeDiskSoftLow, ht.Codes())
+	}
+	if got := activations.Load(); got != 1 {
+		t.Fatalf("expected OnCodeActivated count=1 on rising edge, got %d", got)
+	}
+	if w := findSoftWarn(); w == nil || !strings.Contains(w.Message, "5.00 GiB") || !strings.Contains(w.Message, "15m0s grace") {
+		t.Fatalf("expected 5.00 GiB + 15m0s grace warning, got %+v", w)
+	}
 
-	// Also simulate < 100 MiB critical dip setting disk-low and degrading local_env:disk.
+	// 2. Dip to critical 3 GiB (< 4 GiB): updates message to 3.00 GiB + 2m0s grace,
+	//    preserves original Since, and does NOT re-fire OnCodeActivated.
+	now = now.Add(20 * time.Second)
+	r.syncDiskHealthSample(3<<30, resCfg)
+	if got := activations.Load(); got != 1 {
+		t.Fatalf("expected OnCodeActivated count to remain 1 while active, got %d", got)
+	}
+	if w := findSoftWarn(); w == nil || !strings.Contains(w.Message, "3.00 GiB") || !strings.Contains(w.Message, "2m0s grace") || !w.Since.Equal(origSince) {
+		t.Fatalf("expected 3.00 GiB + 2m0s grace preserving Since=%v, got %+v", origSince, w)
+	}
+
+	// 3. Critical emergency dip to 50 MiB (< 100 MiB & < 2 GiB): activates disk-low,
+	//    degrades local_env:disk, and updates disk-soft-low grace to 0s without re-firing.
 	now = now.Add(30 * time.Second)
 	r.syncDiskHealthSample(50<<20, resCfg)
 	if !ht.Has(protocol.HealthDiskLow) {
@@ -374,9 +406,15 @@ func TestSyncDiskHealthSampleRefreshesAndClearsDiskSoftLow(t *testing.T) {
 	if dep := deps.Snapshot()[toolspec.DomainLocalEnv+":disk"]; dep.Status != "degraded" {
 		t.Fatalf("expected local_env:disk degraded at 50 MiB, got %+v", dep)
 	}
+	if got := activations.Load(); got != 1 {
+		t.Fatalf("expected OnCodeActivated count to remain 1 at 50 MiB, got %d", got)
+	}
+	if w := findSoftWarn(); w == nil || !strings.Contains(w.Message, "0.05 GiB") || !strings.Contains(w.Message, "0s grace") || !w.Since.Equal(origSince) {
+		t.Fatalf("expected 0.05 GiB + 0s grace preserving Since=%v, got %+v", origSince, w)
+	}
 
-	// 3. Disk partially recovers to 9.76 GiB: disk-low clears, local_env:disk becomes ok,
-	//    and disk-soft-low refreshes its GiB figure while preserving its original Since timestamp.
+	// 4. Partial recovery to 9.76 GiB: disk-low clears, local_env:disk becomes ok,
+	//    and disk-soft-low refreshes to 9.76 GiB + 15m0s grace while preserving Since.
 	now = now.Add(2 * time.Minute)
 	r.syncDiskHealthSample(uint64(976)*(1<<30)/100, resCfg)
 	if ht.Has(protocol.HealthDiskLow) {
@@ -385,27 +423,104 @@ func TestSyncDiskHealthSampleRefreshesAndClearsDiskSoftLow(t *testing.T) {
 	if dep := deps.Snapshot()[toolspec.DomainLocalEnv+":disk"]; dep.Status != "ok" {
 		t.Fatalf("expected local_env:disk ok at 9.76 GiB, got %+v", dep)
 	}
-	var softWarn *HealthWarning
-	for _, w := range ht.Snapshot() {
-		if w.Code == healthCodeDiskSoftLow {
-			cp := w
-			softWarn = &cp
-		}
-	}
-	if softWarn == nil {
-		t.Fatalf("expected %q still active at 9.76 GiB, got %+v", healthCodeDiskSoftLow, ht.Snapshot())
-	}
-	if !strings.Contains(softWarn.Message, "9.76 GiB") || strings.Contains(softWarn.Message, "0.08 GiB") {
-		t.Fatalf("expected refreshed 9.76 GiB message, got %q", softWarn.Message)
-	}
-	if !softWarn.Since.Equal(origSince) {
-		t.Fatalf("expected original Since %v preserved, got %v", origSince, softWarn.Since)
+	if w := findSoftWarn(); w == nil || !strings.Contains(w.Message, "9.76 GiB") || !strings.Contains(w.Message, "15m0s grace") || !w.Since.Equal(origSince) {
+		t.Fatalf("expected refreshed 9.76 GiB + 15m0s grace preserving Since=%v, got %+v", origSince, w)
 	}
 
-	// 4. Disk recovers above 10 GiB: disk-soft-low clears immediately without waiting for auto-GC.
+	// 5. Full recovery above 10 GiB: disk-soft-low clears immediately without waiting for auto-GC.
 	now = now.Add(1 * time.Minute)
 	r.syncDiskHealthSample(12<<30, resCfg)
 	if ht.Has(healthCodeDiskSoftLow) {
 		t.Fatalf("expected %q cleared immediately at 12 GiB, got %v", healthCodeDiskSoftLow, ht.Codes())
+	}
+
+	// 6. Dropping below 10 GiB again fires a fresh rising edge (activations == 2).
+	now = now.Add(1 * time.Minute)
+	r.syncDiskHealthSample(8<<30, resCfg)
+	if got := activations.Load(); got != 2 {
+		t.Fatalf("expected second rising edge activation count=2 after recovery, got %d", got)
+	}
+}
+
+func TestSyncDiskHealthSampleWakesSandboxAutoGCOnRisingEdge(t *testing.T) {
+	dataDir := t.TempDir()
+	wsDir := filepath.Join(dataDir, "workspaces")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	layout, err := EnsureSandboxLayout(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := NewHeadSnapshotStore(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wdMgr, err := NewWorkdirManager(layout, snaps, ProbeStorageCapabilities(layout.Root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 31, 15, 30, 0, 0, time.UTC)
+	reg := workspace.NewRegistry()
+	reg.SetClock(func() time.Time { return now })
+
+	staleRoot := filepath.Join(wsDir, "ws_stale_hb_wake")
+	initSandboxTestGitRepo(t, staleRoot)
+	if err := reg.Register(workspace.Workspace{
+		ID:         "ws_stale_hb_wake",
+		Repo:       "acme/demo",
+		Branch:     "main",
+		Kind:       workspace.KindSession,
+		Root:       staleRoot,
+		Mode:       workspace.ModeExec,
+		CreatedAt:  now.Add(-20 * time.Minute),
+		LastUsedAt: now.Add(-20 * time.Minute),
+		ExpiresAt:  now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var diskLow atomic.Bool
+	simDiskFree := func(string) (uint64, error) {
+		if diskLow.Load() {
+			if _, err := reg.GetAny("ws_stale_hb_wake"); err == nil {
+				return uint64(6) << 30, nil // 6 GiB -> 15m backoff grace evicts 20m-old clean session
+			}
+		}
+		return uint64(25) << 30, nil
+	}
+
+	ht := NewHealthTracker(func() time.Time { return now })
+	pol := DefaultConfig().Resources
+	pol.AutoGCIntervalMinutes = 10
+	mgr := NewSandboxManager(dataDir, reg, wdMgr, layout, ProbeStorageCapabilities(layout.Root), pol, nil)
+	mgr.now = func() time.Time { return now }
+	mgr.diskFreeFn = simDiskFree
+	mgr.SetHealthTracker(ht)
+	wdMgr.now = func() time.Time { return now }
+	wdMgr.diskFreeFn = simDiskFree
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.StartAutoGC(ctx)
+	time.Sleep(80 * time.Millisecond)
+
+	// Heartbeat samples disk dropping to 6 GiB: rising edge on disk-soft-low wakes Auto-GC immediately.
+	r := &Runner{healthTracker: ht}
+	diskLow.Store(true)
+	r.syncDiskHealthSample(uint64(6)<<30, pol)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := reg.GetAny("ws_stale_hb_wake"); err != nil && !ht.Has(healthCodeDiskSoftLow) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, err := reg.GetAny("ws_stale_hb_wake"); err == nil {
+		t.Fatalf("expected heartbeat rising-edge syncDiskHealthSample to wake StartAutoGC and evict ws_stale_hb_wake (codes=%v)", ht.Codes())
+	}
+	if ht.Has(healthCodeDiskSoftLow) {
+		t.Fatalf("expected %q cleared after Auto-GC reclaimed disk space, got %v", healthCodeDiskSoftLow, ht.Codes())
 	}
 }
