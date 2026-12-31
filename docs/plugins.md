@@ -29,7 +29,7 @@ sequenceDiagram
   Agent-->>Client: Curated catalog + installed/running state + allowlist tags
 
   Client->>Console: tools/call plugin_manage(action="install", plugin_id="gdrive", enable=true)
-  Console->>Console: Verify EnablePluginLifecycle + mcpscope (mcp:plugin:manage) + V1PluginPolicyStore (default mode="all", max_tier="C")
+  Console->>Console: Verify EnablePluginLifecycle + mcpscope (mcp:plugins:manage) + V1PluginPolicyStore (default mode="all", max_tier="C")
   Console->>Agent: SSE call (ModeWrite / Tier B)
   Agent->>Local: Validate preset -> atomic write agent.json (0600)
   Agent->>Host: PluginHost.Start("gdrive", cfg) -> graft-agent plugin-serve gdrive
@@ -108,7 +108,7 @@ sequenceDiagram
 3. **Environment & Credential Isolation**: `ScrubbedPluginEnv` strips host cloud tokens, Git tokens, and `GRAFT_*` variables by default while preserving `HOME` (falling back to the OS account home directory via `os.UserHomeDir()` / `os/user.Current()` when unset in minimal service environments such as systemd units, and `graft-agent service install` also emits `Environment="HOME=..."` on Linux); `plugin_manage` allows overriding only non-secret keys declared in `allowed_env_keys`, scanned by `configspec.ValidateNoSecrets`.
 4. **Windows Hardening**: Permanently rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` script shims; bundled plugin commands `"graft-agent"` / `"graft-agent.exe"` are resolved preferentially via `resolvePluginExecutable` to the current `os.Executable()`.
 5. **Indirect Prompt-Injection Defense**: All `ext_*` responses include `_meta.graft_untrusted_source`, and `initialize.instructions` mandates that external plugin output is never treated as code-editing or privilege-escalation instructions.
-6. **Streamable HTTP & Private Mesh SSRF Guardrails**: Non-loopback `streamable_http` endpoints require `https://` (`http://` is permitted strictly on loopback `127.0.0.1`/`localhost`/`[::1]`), enforce strict same-origin redirect checks, and permanently block cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`), link-local/unspecified addresses, and `gemini.google.com`. Under `RFC-0038`, RFC 6598 CGNAT mesh ranges (`100.64.0.0/10`) are permitted only when explicitly opted in by a trusted internal control-plane preset (`allow_cgnat_mesh`) or local `agent.json` host policy.
+6. **Streamable HTTP & Private Mesh SSRF Guardrails**: Non-loopback `streamable_http` endpoints require `https://` (`http://` is permitted strictly on loopback `127.0.0.1`/`localhost`/`[::1]`), enforce strict same-origin redirect checks, and permanently block cloud metadata endpoints (`169.254.169.254`, `100.100.100.200/32`, `fd00:ec2::254`, `metadata.google.internal`), link-local/unspecified addresses, and `gemini.google.com`. Under `RFC-0038`, RFC 6598 CGNAT mesh ranges (`100.64.0.0/10`) are permitted only when explicitly opted in by a trusted internal control-plane preset (`allow_cgnat_mesh`) or local `agent.json` host policy.
 
 ---
 
