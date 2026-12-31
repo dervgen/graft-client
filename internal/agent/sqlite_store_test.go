@@ -854,25 +854,22 @@ func TestNEG400_05_SQLiteQuarantineNoCollisionAndHasMorePrune(t *testing.T) {
 			t.Fatalf("AUD-400-P2-01 collision: expected 2 unique quarantined files in same second, got %d (%v)", len(matches), matches)
 		}
 
-		// Force a -wal rename error by making -wal a directory inside a read-only parent? No:
-		// create a non-empty directory at the destination? Better: create dbPath-wal as a symlink or
-		// put dbPath in a subdir and make target fail? Actually, on POSIX renaming a file over an existing
-		// directory fails, or making the parent directory read-only fails both dbPath and -wal.
-		// Even simpler: omit dbPath (ErrNotExist -> ok) and put dbPath+"-wal" in a read-only dir!
-		roDir := filepath.Join(dir, "ro")
-		if err := os.MkdirAll(roDir, 0o700); err != nil {
-			t.Fatalf("mkdir ro: %v", err)
+		// Force a -wal rename error even under root/CAP_DAC_OVERRIDE by placing a directory
+		// at the destination -wal path (renaming a regular file over an existing directory yields EISDIR).
+		walDir := filepath.Join(dir, "walerr")
+		if err := os.MkdirAll(walDir, 0o700); err != nil {
+			t.Fatalf("mkdir walerr: %v", err)
 		}
-		roDB := filepath.Join(roDir, auditDBFileName)
-		if err := os.WriteFile(roDB+"-wal", []byte("wal-bytes"), 0o600); err != nil {
+		walDB := filepath.Join(walDir, auditDBFileName)
+		if err := os.WriteFile(walDB+"-wal", []byte("wal-bytes"), 0o600); err != nil {
 			t.Fatalf("write wal: %v", err)
 		}
-		if err := os.Chmod(roDir, 0o500); err != nil {
-			t.Fatalf("chmod roDir: %v", err)
+		dst := walDB + ".corrupt.forced"
+		if err := os.MkdirAll(dst+"-wal", 0o700); err != nil {
+			t.Fatalf("mkdir dst-wal: %v", err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
-		if err := quarantineCorruptSQLite(roDB, fixedNow); err == nil {
-			t.Fatalf("AUD-400-P2-01: expected quarantineCorruptSQLite to return error when -wal rename fails")
+		if err := quarantineCorruptSQLiteTo(walDB, dst); err == nil {
+			t.Fatalf("AUD-400-P2-01: expected quarantineCorruptSQLiteTo to return error when -wal rename fails")
 		}
 	})
 

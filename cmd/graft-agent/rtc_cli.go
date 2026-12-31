@@ -136,7 +136,7 @@ func cmdRTCReject(args []string) error {
 			if sErr := agent.SaveConfig(*cfgPath, cfg); sErr != nil {
 				return sErr
 			}
-			if act, _, aErr := openActivity(cfg); aErr == nil {
+			if act, aErr := openActivity(cfg); aErr == nil {
 				_ = act.RecordOperation(agent.OperationRecord{
 					Event:   "config_update",
 					AgentID: cfg.AgentID,
