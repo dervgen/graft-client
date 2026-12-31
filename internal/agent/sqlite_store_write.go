@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -585,15 +587,22 @@ func (s *ActivityStore) pruneTableToCap(ctx context.Context, table, countQuery, 
 	return totalDeleted, excess > 0
 }
 
+func (s *ActivityStore) sqlitePageStats(ctx context.Context) (pageCount, freelistCount, pageSize int64, err error) {
+	if err = s.db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil {
+		return 0, 0, 0, err
+	}
+	if err = s.db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelistCount); err != nil {
+		return 0, 0, 0, err
+	}
+	if err = s.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return 0, 0, 0, err
+	}
+	return pageCount, freelistCount, pageSize, nil
+}
+
 func (s *ActivityStore) sqliteLiveBytes(ctx context.Context) (int64, error) {
-	var pageCount, freelistCount, pageSize int64
-	if err := s.db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil {
-		return 0, err
-	}
-	if err := s.db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelistCount); err != nil {
-		return 0, err
-	}
-	if err := s.db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+	pageCount, freelistCount, pageSize, err := s.sqlitePageStats(ctx)
+	if err != nil {
 		return 0, err
 	}
 	livePages := pageCount - freelistCount
@@ -603,11 +612,29 @@ func (s *ActivityStore) sqliteLiveBytes(ctx context.Context) (int64, error) {
 	return livePages * pageSize, nil
 }
 
+// sqlitePhysicalBytes returns the combined on-disk size of agent.db, agent.db-wal, and agent.db-shm.
+func (s *ActivityStore) sqlitePhysicalBytes() int64 {
+	if s == nil || s.dbPath == "" {
+		return 0
+	}
+	var total int64
+	for _, p := range []string{s.dbPath, s.dbPath + "-wal", s.dbPath + "-shm"} {
+		if fi, err := os.Stat(p); err == nil {
+			total += fi.Size()
+		}
+	}
+	return total
+}
+
 func (s *ActivityStore) pruneExpiredSQLite() {
-	_ = s.pruneExpiredSQLiteWithBudget(defaultAuditPruneMaxBatch)
+	_ = s.pruneExpiredSQLiteWithOptions(defaultAuditPruneMaxBatch, true)
 }
 
 func (s *ActivityStore) pruneExpiredSQLiteWithBudget(maxBatches int) bool {
+	return s.pruneExpiredSQLiteWithOptions(maxBatches, true)
+}
+
+func (s *ActivityStore) pruneExpiredSQLiteWithOptions(maxBatches int, allowCompact bool) bool {
 	if s == nil || s.db == nil {
 		return false
 	}
@@ -668,10 +695,17 @@ DELETE FROM file_accesses WHERE id IN (
 	hasMore = hasMore || more
 
 	// Soft live-data size ceiling: trim oldest operations incrementally only when live allocated
-	// SQLite pages ((page_count - freelist_count) * page_size) exceed maxDBBytes, so freelist pages
-	// left behind by prior deletes never wipe unexpired operations down to 0 (AUD-400-P0-02).
-	if s.maxDBBytes > 0 {
-		if liveBytes, err := s.sqliteLiveBytes(ctx); err == nil && liveBytes > s.maxDBBytes {
+	// SQLite pages ((page_count - freelist_count) * page_size) exceed effectiveLiveCap, so freelist
+	// pages left behind by prior deletes never wipe unexpired operations down to 0 (AUD-400-P0-02).
+	effectiveLiveCap := s.maxDBBytes
+	if s.maxPhysicalDBBytes > 0 {
+		halfPhys := s.maxPhysicalDBBytes / 2
+		if effectiveLiveCap <= 0 || (halfPhys > 0 && halfPhys < effectiveLiveCap) {
+			effectiveLiveCap = halfPhys
+		}
+	}
+	if effectiveLiveCap > 0 {
+		if liveBytes, err := s.sqliteLiveBytes(ctx); err == nil && liveBytes > effectiveLiveCap {
 			n, more = s.deleteSQLiteBatches(ctx, maxBatches, batchSize, `
 DELETE FROM operations WHERE id IN (
     SELECT id FROM operations ORDER BY created_at ASC, id ASC LIMIT ?
@@ -720,7 +754,113 @@ DELETE FROM sessions
 WHERE last_active_at < ?
   AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.session_id = sessions.session_id)`, cutoff)
 	}
+
+	if allowCompact && s.manageCleanShutdown {
+		if compactMore := s.compactSQLiteLocked(ctx, baseCtx, totalDeleted, hasMore); compactMore {
+			hasMore = true
+		}
+	}
 	return hasMore
+}
+
+// compactSQLiteLocked reclaims SQLite freelist pages incrementally and enforces the physical
+// on-disk ceiling (maxPhysicalDBBytes, default 128 MiB) without blocking cold startup.
+func (s *ActivityStore) compactSQLiteLocked(ctx, baseCtx context.Context, totalDeleted int64, pruneHasMore bool) bool {
+	if s == nil || s.db == nil || s.closed || ctx.Err() != nil {
+		return false
+	}
+
+	var autoVacuum int
+	_ = s.db.QueryRowContext(ctx, "PRAGMA auto_vacuum").Scan(&autoVacuum)
+
+	// 1. Routine incremental reclamation after deletes when freelist exceeds incrementalMinBytes.
+	if totalDeleted > 0 && autoVacuum == 2 && s.incrementalMinBytes > 0 {
+		if _, freelistCount, pageSize, err := s.sqlitePageStats(ctx); err == nil && freelistCount*pageSize >= s.incrementalMinBytes {
+			if _, err := s.db.ExecContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", defaultAuditIncrementalVacuumStep)); err != nil {
+				slog.Warn("agent: routine incremental_vacuum failed", "path", s.dbPath, "error", err)
+			} else {
+				var busy, logPages, checkpointed int
+				_ = s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+				tightenSQLitePermissions(s.dbPath)
+			}
+		}
+	}
+
+	// 2. Hard physical size ceiling enforcement (agent.db + -wal + -shm <= maxPhysicalDBBytes).
+	if s.maxPhysicalDBBytes <= 0 {
+		return false
+	}
+	physBefore := s.sqlitePhysicalBytes()
+	if physBefore <= s.maxPhysicalDBBytes {
+		return false
+	}
+
+	// First try truncating WAL to reclaim WAL bloat cheaply.
+	var busy, logPages, checkpointed int
+	_ = s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+	physNow := s.sqlitePhysicalBytes()
+	if physNow <= s.maxPhysicalDBBytes {
+		tightenSQLitePermissions(s.dbPath)
+		return false
+	}
+
+	// If logical pruning still has remaining batches to delete, finish draining rows before
+	// running a full VACUUM so we only rebuild the file once.
+	if pruneHasMore {
+		return true
+	}
+
+	// If the DB uses INCREMENTAL auto_vacuum and has freelist pages, reclaim them in bounded steps.
+	if autoVacuum == 2 {
+		_, freelistBefore, _, statsErr := s.sqlitePageStats(ctx)
+		if statsErr == nil && freelistBefore > 0 {
+			if _, err := s.db.ExecContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", defaultAuditPhysicalVacuumStep)); err != nil {
+				slog.Warn("agent: physical-cap incremental_vacuum failed", "path", s.dbPath, "error", err)
+			} else {
+				_ = s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+				tightenSQLitePermissions(s.dbPath)
+				physAfterInc := s.sqlitePhysicalBytes()
+				if physAfterInc <= s.maxPhysicalDBBytes {
+					slog.Info("agent: compacted sqlite audit db via incremental_vacuum",
+						"path", s.dbPath, "before_bytes", physBefore, "after_bytes", physAfterInc)
+					return false
+				}
+				if _, freelistAfter, _, afterErr := s.sqlitePageStats(ctx); afterErr == nil && freelistAfter > 0 && freelistAfter < freelistBefore {
+					return true
+				}
+			}
+		}
+	}
+
+	// Fallback: legacy auto_vacuum=0 DBs or fragmented files exceeding maxPhysicalDBBytes.
+	// Respect cooldown to prevent tight VACUUM loops if live data or an external reader pins size.
+	cooldown := s.vacuumCooldown
+	if cooldown <= 0 {
+		cooldown = defaultAuditVacuumCooldown
+	}
+	now := s.now()
+	if !s.lastVacuumAt.IsZero() && now.Sub(s.lastVacuumAt) < cooldown {
+		return false
+	}
+	s.lastVacuumAt = now
+
+	vacCtx, vacCancel := context.WithTimeout(baseCtx, sqliteVacuumTimeout)
+	defer vacCancel()
+	if autoVacuum != 2 {
+		if _, err := s.db.ExecContext(vacCtx, "PRAGMA auto_vacuum = INCREMENTAL"); err != nil {
+			slog.Warn("agent: failed to set auto_vacuum=INCREMENTAL before auto vacuum", "path", s.dbPath, "error", err)
+		}
+	}
+	if _, err := s.db.ExecContext(vacCtx, "VACUUM"); err != nil {
+		slog.Warn("agent: auto vacuum failed", "path", s.dbPath, "before_bytes", physBefore, "error", err)
+		return false
+	}
+	_ = s.db.QueryRowContext(vacCtx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logPages, &checkpointed)
+	tightenSQLitePermissions(s.dbPath)
+	physAfter := s.sqlitePhysicalBytes()
+	slog.Info("agent: compacted sqlite audit db via VACUUM",
+		"path", s.dbPath, "before_bytes", physBefore, "after_bytes", physAfter)
+	return false
 }
 
 // backfillLegacyOperations imports existing operations.jsonl (+ rotated backups) once in a single tx.
@@ -832,10 +972,12 @@ func (s *ActivityStore) clearSQLiteOperations() error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	vacCtx, vacCancel := context.WithTimeout(context.Background(), sqliteVacuumTimeout)
+	defer vacCancel()
+	if _, err := s.db.ExecContext(vacCtx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		slog.Warn("agent: wal_checkpoint after clear failed", "error", err)
 	}
-	if _, err := s.db.ExecContext(ctx, "VACUUM"); err != nil {
+	if _, err := s.db.ExecContext(vacCtx, "VACUUM"); err != nil {
 		slog.Warn("agent: vacuum after clear failed", "error", err)
 	}
 	tightenSQLitePermissions(s.dbPath)

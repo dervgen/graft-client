@@ -235,12 +235,15 @@ func buildSQLiteDSN(dbPath string) string {
 		Scheme: "file",
 		Path:   uriPath,
 		RawQuery: strings.Join([]string{
+			"_pragma=auto_vacuum(INCREMENTAL)",
 			"_pragma=journal_mode(WAL)",
 			"_pragma=busy_timeout(5000)",
 			"_pragma=foreign_keys(ON)",
 			"_pragma=synchronous(NORMAL)",
 			"_pragma=temp_store(MEMORY)",
 			"_pragma=secure_delete(ON)",
+			"_pragma=journal_size_limit(16777216)",
+			"_pragma=wal_autocheckpoint(1000)",
 		}, "&"),
 	}
 	return u.String()
@@ -267,6 +270,7 @@ const (
 	sqliteMigrateTimeout       = 15 * time.Second
 	sqliteWALCheckpointTimeout = 5 * time.Second
 	sqliteCloseTimeout         = 2 * time.Second
+	sqliteVacuumTimeout        = 60 * time.Second
 )
 
 type auditSQLiteOpenOptions struct {
