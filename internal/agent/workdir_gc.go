@@ -367,11 +367,17 @@ func (m *WorkdirManager) CleanupMergedWorktree(
 		alias     string
 	}
 	var targets []target
+	normRepo := normalizeSandboxRepoKey(repo)
 	m.mu.RLock()
 	for _, wd := range m.workdirs {
 		for _, wt := range wd.Worktrees {
+			if normRepo != "" &&
+				!strings.EqualFold(wt.Repo, repo) &&
+				normalizeSandboxRepoKey(wt.Repo) != normRepo {
+				continue
+			}
 			matchPR := prNumber > 0 && wt.PRNumber == prNumber
-			matchBranch := branch != "" && wt.Branch == branch && (repo == "" || strings.EqualFold(wt.Repo, repo))
+			matchBranch := branch != "" && wt.Branch == branch
 			if matchPR || matchBranch {
 				targets = append(targets, target{workdirID: wd.ID, alias: wt.Alias})
 			}

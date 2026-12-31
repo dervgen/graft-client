@@ -159,15 +159,16 @@ type GitHubSubmitPRRequest struct {
 
 // GitHubMergePRRequest configures merging a Pull Request with optimistic head SHA locking.
 type GitHubMergePRRequest struct {
-	WorkspaceID   string
-	MergeMethod   string
-	SHA           string
-	CommitTitle   string
-	CommitMessage string
-	RepoURL       string
-	KeyID         string
-	PullNumber    int
-	DeleteBranch  bool
+	CleanupWorktree *bool
+	WorkspaceID     string
+	MergeMethod     string
+	SHA             string
+	CommitTitle     string
+	CommitMessage   string
+	RepoURL         string
+	KeyID           string
+	PullNumber      int
+	DeleteBranch    bool
 }
 
 // GitHubRebaseRequest configures a host-side git rebase lifecycle action.
@@ -583,17 +584,22 @@ func (e *Executor) execGitHubMergePR(ctx context.Context, ws workspace.Workspace
 	if pullNumber < 0 {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "pull_number must be positive when specified")
 	}
+	cleanupWT, err := parseOptionalBoolPtr(args, "cleanup_worktree")
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
 
 	res, err := e.cfg.GitHub.MergePR(ctx, GitHubMergePRRequest{
-		WorkspaceID:   ws.ID,
-		PullNumber:    pullNumber,
-		MergeMethod:   strings.TrimSpace(optionalString(args, "merge_method", "squash")),
-		SHA:           sha,
-		CommitTitle:   strings.TrimSpace(optionalString(args, "commit_title", "")),
-		CommitMessage: strings.TrimSpace(optionalString(args, "commit_message", "")),
-		DeleteBranch:  optionalBool(args, "delete_branch", false),
-		RepoURL:       strings.TrimSpace(optionalString(args, "repo_url", "")),
-		KeyID:         strings.TrimSpace(optionalString(args, "key_id", "")),
+		WorkspaceID:     ws.ID,
+		PullNumber:      pullNumber,
+		MergeMethod:     strings.TrimSpace(optionalString(args, "merge_method", "squash")),
+		SHA:             sha,
+		CommitTitle:     strings.TrimSpace(optionalString(args, "commit_title", "")),
+		CommitMessage:   strings.TrimSpace(optionalString(args, "commit_message", "")),
+		DeleteBranch:    optionalBool(args, "delete_branch", false),
+		CleanupWorktree: cleanupWT,
+		RepoURL:         strings.TrimSpace(optionalString(args, "repo_url", "")),
+		KeyID:           strings.TrimSpace(optionalString(args, "key_id", "")),
 	})
 	if err != nil {
 		return errorResultWithCode(classifyGitHubError(err), "%s", err.Error())

@@ -42,7 +42,7 @@ type localGitLabBridge struct {
 	deps              *DependencyTracker
 	safeClient        *http.Client
 	loopClient        *http.Client
-	onPRMerged        func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
+	onPRMerged        func(ctx context.Context, workspaceID, repo, branch string, prNumber int, cleanupWorktree *bool) []string
 	preflightGC       func(ctx context.Context)
 	now               func() time.Time
 	dataDir           string
@@ -878,7 +878,10 @@ func (b *localGitLabBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 		sha = merged.SquashCommitSHA
 	}
 	isMerged := strings.EqualFold(merged.State, "merged")
-	if isMerged && ws.ID != "" && b.registry != nil {
+	sameRepoAsWS := ws.ID != "" && (strings.TrimSpace(req.RepoURL) == "" ||
+		normalizeSandboxRepoKey(ws.Repo) == normalizeSandboxRepoKey(nsPath) ||
+		normalizeSandboxRepoKey(ws.RepoURL) == normalizeSandboxRepoKey(nsPath))
+	if isMerged && sameRepoAsWS && (ws.PRNumber == 0 || ws.PRNumber == req.PullNumber) && b.registry != nil {
 		unlock := b.registry.Lock(ws.ID)
 		if latest, gErr := b.registry.Get(ws.ID); gErr == nil {
 			latest.PRState = "merged"
@@ -890,11 +893,16 @@ func (b *localGitLabBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 	}
 	var cleanedWorkspaces []string
 	if isMerged && b.onPRMerged != nil {
-		branch := ws.PRHeadBranch
-		if branch == "" {
-			branch = ws.Branch
+		cleanupWSID := ""
+		branch := ""
+		if sameRepoAsWS {
+			cleanupWSID = ws.ID
+			branch = ws.PRHeadBranch
+			if branch == "" {
+				branch = ws.Branch
+			}
 		}
-		cleanedWorkspaces = b.onPRMerged(ctx, ws.ID, nsPath, branch, req.PullNumber)
+		cleanedWorkspaces = b.onPRMerged(ctx, cleanupWSID, nsPath, branch, req.PullNumber, req.CleanupWorktree)
 	}
 	return tools.GitHubMergePRResult{
 		Merged:            isMerged,

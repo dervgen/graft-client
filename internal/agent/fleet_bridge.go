@@ -445,6 +445,18 @@ func (b *localFleetSyncBridge) syncOneRepo(
 			return res
 		}
 		res.BaseSHA = newSHA
+		if b.registry != nil {
+			baselines, _ := b.registry.ListBaselines()
+			for _, sib := range baselines {
+				if sib.ID == existing.ID || !baselineMatchesTarget(sib, target) {
+					continue
+				}
+				if ref == "" && sib.Branch != "" && existing.Branch != "" && sib.Branch != existing.Branch {
+					continue
+				}
+				_, _, _, _ = b.ghLocal.fetchBaseline(ctx, sib.ID, ref, req.KeyID, ttl)
+			}
+		}
 		if prevSHA != "" && prevSHA == newSHA {
 			res.Status = "unchanged"
 			return res

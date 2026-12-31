@@ -161,6 +161,9 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 			if !existing.Mode.Allows(mode) {
 				existing.Mode = mode
 			}
+			if !existing.EffectiveForkCeiling().Allows(mode) {
+				existing.ForkCeiling = mode
+			}
 			existing.Immutable = existing.Immutable || req.Immutable || kind == workspace.KindBaseline
 			existing.LastUsedAt = now
 			if exp := now.Add(ttl); exp.After(existing.ExpiresAt) {
@@ -273,21 +276,22 @@ func (b *localGitHubBridge) CloneRepo(ctx context.Context, req tools.GitHubClone
 	}
 	now := b.now()
 	ws := workspace.Workspace{
-		ID:         wsID,
-		Repo:       fullName,
-		Branch:     branch,
-		BaseSHA:    baseSHA,
-		RepoURL:    repoURL,
-		BoundKeyID: acc.Summary.ID,
-		Root:       dstRoot,
-		Mode:       mode,
-		Kind:       kind,
-		Purpose:    workspace.SanitizePurpose(req.Purpose),
-		Immutable:  req.Immutable || kind == workspace.KindBaseline,
-		SyncedAt:   now,
-		CreatedAt:  now,
-		LastUsedAt: now,
-		ExpiresAt:  now.Add(ttl),
+		ID:          wsID,
+		Repo:        fullName,
+		Branch:      branch,
+		BaseSHA:     baseSHA,
+		RepoURL:     repoURL,
+		BoundKeyID:  acc.Summary.ID,
+		Root:        dstRoot,
+		Mode:        mode,
+		ForkCeiling: mode,
+		Kind:        kind,
+		Purpose:     workspace.SanitizePurpose(req.Purpose),
+		Immutable:   req.Immutable || kind == workspace.KindBaseline,
+		SyncedAt:    now,
+		CreatedAt:   now,
+		LastUsedAt:  now,
+		ExpiresAt:   now.Add(ttl),
 	}
 	if err := b.registry.Register(ws); err != nil {
 		return workspace.Workspace{}, err

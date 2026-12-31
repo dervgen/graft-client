@@ -55,6 +55,10 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 	if err := validateSearchGlob(globFilter); err != nil {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
+	excludeGlobs, err := parseOptionalExcludeGlobs(args)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
 	isRegex := optionalBool(args, "is_regex", false)
 	caseInsensitive := optionalBool(args, "case_insensitive", false)
 	contextLines := clampInt(optionalInt(args, "context_lines", 0), 0, 5)
@@ -105,9 +109,9 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 		var truncated bool
 		if lookErr == nil {
 			engine = "rg"
-			matches, truncated, err = searchWithRipgrep(searchCtx, rgPath, ws.Root, cleanedPath, query, globFilter, isRegex, caseInsensitive, maxMatches)
+			matches, truncated, err = searchWithRipgrep(searchCtx, rgPath, ws.Root, cleanedPath, query, globFilter, excludeGlobs, isRegex, caseInsensitive, maxMatches)
 		} else {
-			matches, truncated, err = searchWithGoRootScoped(searchCtx, ws.Root, cleanedPath, query, globFilter, matcher, caseInsensitive, maxMatches)
+			matches, truncated, err = searchWithGoRootScoped(searchCtx, ws.Root, cleanedPath, query, globFilter, excludeGlobs, matcher, caseInsensitive, maxMatches)
 		}
 		if err != nil {
 			return errorResultWithCode(toolspec.ErrCodeInternal, "search_text failed: %v", err)
@@ -138,9 +142,9 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 		var truncated bool
 		if lookErr == nil {
 			engine = "rg"
-			files, truncated, err = searchFilesWithRipgrep(searchCtx, rgPath, ws.Root, cleanedPath, query, globFilter, isRegex, caseInsensitive, maxMatches)
+			files, truncated, err = searchFilesWithRipgrep(searchCtx, rgPath, ws.Root, cleanedPath, query, globFilter, excludeGlobs, isRegex, caseInsensitive, maxMatches)
 		} else {
-			files, truncated, err = searchFilesWithGoRoot(searchCtx, ws.Root, cleanedPath, query, globFilter, matcher, caseInsensitive, maxMatches)
+			files, truncated, err = searchFilesWithGoRoot(searchCtx, ws.Root, cleanedPath, query, globFilter, excludeGlobs, matcher, caseInsensitive, maxMatches)
 		}
 		if err != nil {
 			return errorResultWithCode(toolspec.ErrCodeInternal, "search_text failed: %v", err)
@@ -168,9 +172,9 @@ func (e *Executor) execSearchText(ctx context.Context, ws workspace.Workspace, a
 		var truncated bool
 		if lookErr == nil {
 			engine = "rg"
-			counts, truncated, err = searchCountsWithRipgrep(searchCtx, rgPath, ws.Root, cleanedPath, query, globFilter, isRegex, caseInsensitive, maxMatches)
+			counts, truncated, err = searchCountsWithRipgrep(searchCtx, rgPath, ws.Root, cleanedPath, query, globFilter, excludeGlobs, isRegex, caseInsensitive, maxMatches)
 		} else {
-			counts, truncated, err = searchCountsWithGoRoot(searchCtx, ws.Root, cleanedPath, query, globFilter, matcher, caseInsensitive, maxMatches)
+			counts, truncated, err = searchCountsWithGoRoot(searchCtx, ws.Root, cleanedPath, query, globFilter, excludeGlobs, matcher, caseInsensitive, maxMatches)
 		}
 		if err != nil {
 			return errorResultWithCode(toolspec.ErrCodeInternal, "search_text failed: %v", err)
@@ -254,7 +258,58 @@ func validateSearchGlob(globFilter string) error {
 	return nil
 }
 
-func buildBaseRipgrepArgs(cleanedPath, query, globFilter string, isRegex, caseInsensitive bool) []string {
+const maxExcludeGlobs = 32
+
+func parseOptionalExcludeGlobs(args map[string]any) ([]string, error) {
+	raw, exists := args["exclude_globs"]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	var items []string
+	switch v := raw.(type) {
+	case []string:
+		items = v
+	case []any:
+		items = make([]string, 0, len(v))
+		for i, elem := range v {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, fmt.Errorf("exclude_globs[%d] must be a string", i)
+			}
+			items = append(items, s)
+		}
+	default:
+		return nil, errors.New("exclude_globs must be an array of strings")
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		pat := strings.TrimSpace(item)
+		pat = strings.TrimPrefix(pat, "!")
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		if len(out) >= maxExcludeGlobs {
+			return nil, fmt.Errorf("exclude_globs exceeds maximum entries (%d)", maxExcludeGlobs)
+		}
+		if err := validateSearchGlob(pat); err != nil {
+			return nil, fmt.Errorf("invalid exclude_globs entry: %w", err)
+		}
+		out = append(out, pat)
+	}
+	return out, nil
+}
+
+func matchesAnyGlob(patterns []string, relSlash string) bool {
+	for _, pat := range patterns {
+		if ok, err := matchGlobPath(pat, relSlash); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func buildBaseRipgrepArgs(cleanedPath, query, globFilter string, excludeGlobs []string, isRegex, caseInsensitive bool) []string {
 	rgArgs := []string{
 		"--json",
 		"--no-config",
@@ -269,6 +324,9 @@ func buildBaseRipgrepArgs(cleanedPath, query, globFilter string, isRegex, caseIn
 	}
 	if globFilter != "" {
 		rgArgs = append(rgArgs, "--glob="+globFilter)
+	}
+	for _, ex := range excludeGlobs {
+		rgArgs = append(rgArgs, "--glob=!"+ex)
 	}
 	for _, pat := range workspace.SensitiveRipgrepGlobs() {
 		rgArgs = append(rgArgs, "--iglob="+pat)
@@ -331,8 +389,8 @@ func normalizeRGPath(raw string) string {
 	return path.Clean(strings.TrimPrefix(filepath.ToSlash(raw), "./"))
 }
 
-func searchWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, globFilter string, isRegex, caseInsensitive bool, maxMatches int) ([]searchMatch, bool, error) {
-	rgArgs := buildBaseRipgrepArgs(cleanedPath, query, globFilter, isRegex, caseInsensitive)
+func searchWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, globFilter string, excludeGlobs []string, isRegex, caseInsensitive bool, maxMatches int) ([]searchMatch, bool, error) {
+	rgArgs := buildBaseRipgrepArgs(cleanedPath, query, globFilter, excludeGlobs, isRegex, caseInsensitive)
 	matches := make([]searchMatch, 0, minInt(maxMatches, 32))
 	truncated, err := streamRipgrepJSON(ctx, rgPath, wsRoot, rgArgs, func(raw []byte) bool {
 		var evt struct {
@@ -371,8 +429,8 @@ func searchWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, 
 	return matches, truncated, nil
 }
 
-func searchFilesWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, globFilter string, isRegex, caseInsensitive bool, maxFiles int) ([]string, bool, error) {
-	rgArgs := append([]string{"--max-count=1"}, buildBaseRipgrepArgs(cleanedPath, query, globFilter, isRegex, caseInsensitive)...)
+func searchFilesWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, globFilter string, excludeGlobs []string, isRegex, caseInsensitive bool, maxFiles int) ([]string, bool, error) {
+	rgArgs := append([]string{"--max-count=1"}, buildBaseRipgrepArgs(cleanedPath, query, globFilter, excludeGlobs, isRegex, caseInsensitive)...)
 	var files []string
 	seen := make(map[string]bool)
 	truncated, err := streamRipgrepJSON(ctx, rgPath, wsRoot, rgArgs, func(raw []byte) bool {
@@ -405,8 +463,8 @@ func searchFilesWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, qu
 	return files, truncated, nil
 }
 
-func searchCountsWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, globFilter string, isRegex, caseInsensitive bool, maxFiles int) ([]searchFileCount, bool, error) {
-	rgArgs := buildBaseRipgrepArgs(cleanedPath, query, globFilter, isRegex, caseInsensitive)
+func searchCountsWithRipgrep(ctx context.Context, rgPath, wsRoot, cleanedPath, query, globFilter string, excludeGlobs []string, isRegex, caseInsensitive bool, maxFiles int) ([]searchFileCount, bool, error) {
+	rgArgs := buildBaseRipgrepArgs(cleanedPath, query, globFilter, excludeGlobs, isRegex, caseInsensitive)
 	var counts []searchFileCount
 	truncated, err := streamRipgrepJSON(ctx, rgPath, wsRoot, rgArgs, func(raw []byte) bool {
 		var evt struct {
@@ -455,12 +513,12 @@ func checkRipgrepExit(waitErr error, stderrText string) error {
 	return nil
 }
 
-func searchWithGoRootScoped(ctx context.Context, wsRoot, cleanedPath, query, globFilter string, matcher *regexp.Regexp, caseInsensitive bool, maxMatches int) ([]searchMatch, bool, error) {
+func searchWithGoRootScoped(ctx context.Context, wsRoot, cleanedPath, query, globFilter string, excludeGlobs []string, matcher *regexp.Regexp, caseInsensitive bool, maxMatches int) ([]searchMatch, bool, error) {
 	matches := make([]searchMatch, 0, minInt(maxMatches, 32))
 	truncated := false
 	errStop := errors.New("stop search")
 
-	err := walkSearchableFiles(ctx, wsRoot, cleanedPath, globFilter, query, matcher, caseInsensitive, func(rel string, lineNum int, cleanLine string) (bool, error) {
+	err := walkSearchableFiles(ctx, wsRoot, cleanedPath, globFilter, excludeGlobs, query, matcher, caseInsensitive, func(rel string, lineNum int, cleanLine string) (bool, error) {
 		if len(matches) >= maxMatches {
 			truncated = true
 			return false, errStop
@@ -478,13 +536,13 @@ func searchWithGoRootScoped(ctx context.Context, wsRoot, cleanedPath, query, glo
 	return matches, truncated, nil
 }
 
-func searchFilesWithGoRoot(ctx context.Context, wsRoot, cleanedPath, query, globFilter string, matcher *regexp.Regexp, caseInsensitive bool, maxFiles int) ([]string, bool, error) {
+func searchFilesWithGoRoot(ctx context.Context, wsRoot, cleanedPath, query, globFilter string, excludeGlobs []string, matcher *regexp.Regexp, caseInsensitive bool, maxFiles int) ([]string, bool, error) {
 	var files []string
 	seen := make(map[string]bool)
 	truncated := false
 	errStop := errors.New("stop search")
 
-	err := walkSearchableFiles(ctx, wsRoot, cleanedPath, globFilter, query, matcher, caseInsensitive, func(rel string, _ int, _ string) (bool, error) {
+	err := walkSearchableFiles(ctx, wsRoot, cleanedPath, globFilter, excludeGlobs, query, matcher, caseInsensitive, func(rel string, _ int, _ string) (bool, error) {
 		if seen[rel] {
 			return false, nil
 		}
@@ -503,13 +561,13 @@ func searchFilesWithGoRoot(ctx context.Context, wsRoot, cleanedPath, query, glob
 	return files, truncated, nil
 }
 
-func searchCountsWithGoRoot(ctx context.Context, wsRoot, cleanedPath, query, globFilter string, matcher *regexp.Regexp, caseInsensitive bool, maxFiles int) ([]searchFileCount, bool, error) {
+func searchCountsWithGoRoot(ctx context.Context, wsRoot, cleanedPath, query, globFilter string, excludeGlobs []string, matcher *regexp.Regexp, caseInsensitive bool, maxFiles int) ([]searchFileCount, bool, error) {
 	countByFile := make(map[string]int)
 	var order []string
 	truncated := false
 	errStop := errors.New("stop search")
 
-	err := walkSearchableFiles(ctx, wsRoot, cleanedPath, globFilter, query, matcher, caseInsensitive, func(rel string, _ int, _ string) (bool, error) {
+	err := walkSearchableFiles(ctx, wsRoot, cleanedPath, globFilter, excludeGlobs, query, matcher, caseInsensitive, func(rel string, _ int, _ string) (bool, error) {
 		if _, exists := countByFile[rel]; !exists {
 			if len(order) >= maxFiles {
 				truncated = true
@@ -531,7 +589,7 @@ func searchCountsWithGoRoot(ctx context.Context, wsRoot, cleanedPath, query, glo
 	return out, truncated, nil
 }
 
-func walkSearchableFiles(ctx context.Context, wsRoot, cleanedPath, globFilter, query string, matcher *regexp.Regexp, caseInsensitive bool, onMatch func(rel string, lineNum int, cleanLine string) (keepScanningFile bool, err error)) error {
+func walkSearchableFiles(ctx context.Context, wsRoot, cleanedPath, globFilter string, excludeGlobs []string, query string, matcher *regexp.Regexp, caseInsensitive bool, onMatch func(rel string, lineNum int, cleanLine string) (keepScanningFile bool, err error)) error {
 	root, err := os.OpenRoot(wsRoot)
 	if err != nil {
 		return err
@@ -582,6 +640,9 @@ func walkSearchableFiles(ctx context.Context, wsRoot, cleanedPath, globFilter, q
 			if mErr != nil || !ok {
 				return nil
 			}
+		}
+		if len(excludeGlobs) > 0 && matchesAnyGlob(excludeGlobs, p) {
+			return nil
 		}
 
 		f, openErr := workspace.OpenReadInRoot(root, p)

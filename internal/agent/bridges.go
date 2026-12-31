@@ -324,14 +324,14 @@ func BuildRuntimeBridges(cfg Config, stateDir string, reg *workspace.Registry, l
 		}
 		if ghLocal != nil {
 			ghLocal.SetPreflightGC(sandboxMgr.PreflightGC)
-			ghLocal.onPRMerged = func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string {
-				return sandboxMgr.CleanupMergedPR(ctx, workspaceID, repo, branch, prNumber)
+			ghLocal.onPRMerged = func(ctx context.Context, workspaceID, repo, branch string, prNumber int, cleanupWorktree *bool) []string {
+				return sandboxMgr.CleanupMergedPRWithMode(ctx, workspaceID, repo, branch, prNumber, cleanupWorktree)
 			}
 		}
 		if glLocal != nil {
 			glLocal.SetPreflightGC(sandboxMgr.PreflightGC)
-			glLocal.onPRMerged = func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string {
-				return sandboxMgr.CleanupMergedPR(ctx, workspaceID, repo, branch, prNumber)
+			glLocal.onPRMerged = func(ctx context.Context, workspaceID, repo, branch string, prNumber int, cleanupWorktree *bool) []string {
+				return sandboxMgr.CleanupMergedPRWithMode(ctx, workspaceID, repo, branch, prNumber, cleanupWorktree)
 			}
 		}
 	}
