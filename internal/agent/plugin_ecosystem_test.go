@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,18 +17,22 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dervgen/graft-client/plugins"
 	"github.com/dervgen/graft-common/protocol"
 	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/solum/core/netguard"
 )
 
 func TestPluginCatalogSyncAndPresets(t *testing.T) {
+	if _, err := os.Stat("plugin_catalog.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("duplicate internal/agent/plugin_catalog.json must not exist (plugins/catalog.json is the single SSOT); stat err=%v", err)
+	}
 	repoCatalog, err := os.ReadFile(filepath.Join("..", "..", "plugins", "catalog.json"))
 	if err != nil {
 		t.Fatalf("read plugins/catalog.json: %v", err)
 	}
-	if !bytes.Equal(repoCatalog, embeddedPluginCatalogJSON) {
-		t.Fatal("plugins/catalog.json drifted from internal/agent/plugin_catalog.json (must be byte-for-byte identical)")
+	if !bytes.Equal(repoCatalog, plugins.CatalogJSON) {
+		t.Fatal("plugins/catalog.json drifted from embedded plugins.CatalogJSON (must be byte-for-byte identical)")
 	}
 
 	doc, err := LoadPluginCatalog()
@@ -688,13 +693,17 @@ func TestRFC0038PluginMeshNetguardAndNegativeGuards(t *testing.T) {
 }
 
 func TestNEG40706_CastraPresetSyncAndTierCLock(t *testing.T) {
-	// 1. Strict byte-for-byte catalog parity between plugins/catalog.json and embedded internal/agent/plugin_catalog.json.
+	// 1. Single-copy catalog SSOT: duplicate internal/agent/plugin_catalog.json must not exist,
+	//    and on-disk plugins/catalog.json must be byte-for-byte identical to embedded plugins.CatalogJSON.
+	if _, err := os.Stat("plugin_catalog.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("NEG-407-06: duplicate internal/agent/plugin_catalog.json must not exist; stat err=%v", err)
+	}
 	repoCatalog, err := os.ReadFile(filepath.Join("..", "..", "plugins", "catalog.json"))
 	if err != nil {
 		t.Fatalf("read plugins/catalog.json: %v", err)
 	}
-	if !bytes.Equal(repoCatalog, embeddedPluginCatalogJSON) {
-		t.Fatal("NEG-407-06: plugins/catalog.json and internal/agent/plugin_catalog.json are not byte-for-byte identical")
+	if !bytes.Equal(repoCatalog, plugins.CatalogJSON) {
+		t.Fatal("NEG-407-06: plugins/catalog.json and embedded plugins.CatalogJSON are not byte-for-byte identical")
 	}
 
 	preset, ok, err := FindPluginPreset("castra")

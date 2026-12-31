@@ -97,13 +97,13 @@ sequenceDiagram
 - **Databases (2)**: `postgres`, `sqlite`
 - **3D / Game Engines / Design / AIGC (11)**: `forgekit`, `blender`, `unity`, `unreal`, `godot`, `houdini`, `figma`, `stitch`, `comfyui`, `meshy`, `tripo`
 
-> Full definitions live in `plugins/catalog.json` (kept byte-identical with `internal/agent/plugin_catalog.json`, enforced by `scripts/check-ssot-sync.sh` and `TestPluginCatalogSyncAndPresets`).
+> Full definitions live in `plugins/catalog.json` (single-copy SSOT embedded via `plugins/catalog_embed.go` as `plugins.CatalogJSON`, enforced by `scripts/check-ssot-sync.sh` and `TestPluginCatalogSyncAndPresets`).
 
 ---
 
 ## 4. Security Boundaries & Non-Negotiable Invariants
 
-1. **No Arbitrary Command Installation**: `plugin_manage(action="install"|"enable")` accepts only curated preset IDs from `plugin_catalog.json` permitted by the `/mcp/v1` endpoint's hot-reloadable `V1PluginPolicyStore` (default `mode="all"` across all 24 curated presets, or restricted to `allowed_presets` when `mode="allowlist"` / blocked when `mode="disabled"`); manually added non-catalog plugins cannot be remotely enabled via MCP.
+1. **No Arbitrary Command Installation**: `plugin_manage(action="install"|"enable")` accepts only curated preset IDs from `plugins/catalog.json` permitted by the `/mcp/v1` endpoint's hot-reloadable `V1PluginPolicyStore` (default `mode="all"` across all 24 curated presets, or restricted to `allowed_presets` when `mode="allowlist"` / blocked when `mode="disabled"`); manually added non-catalog plugins cannot be remotely enabled via MCP.
 2. **Monotonic Risk-Tier Tightening**: `/mcp/v1` enforces the active `V1PluginPolicyStore` `max_tier` ceiling (default `"C"`, hot-configurable by admins via `/api/v1/admin/settings/mcp-v1-plugins` to `"B"` or `"A"`), failing closed on both `tools/list` and `tools/call` for any tool above that ceiling while requiring Tier C confirmation/approval gates on destructive tools; `tool_tier_overrides` and install-time `max_tier` overrides remain strictly monotonic tightening (e.g., `C -> B -> A`).
 3. **Environment & Credential Isolation**: `ScrubbedPluginEnv` strips host cloud tokens, Git tokens, and `GRAFT_*` variables by default while preserving `HOME` (falling back to the OS account home directory via `os.UserHomeDir()` / `os/user.Current()` when unset in minimal service environments such as systemd units, and `graft-agent service install` also emits `Environment="HOME=..."` on Linux); `plugin_manage` allows overriding only non-secret keys declared in `allowed_env_keys`, scanned by `configspec.ValidateNoSecrets`.
 4. **Windows Hardening**: Permanently rejects `.cmd`/`.bat`/`.ps1`/`.vbs`/`.js`/`.hta` script shims; bundled plugin commands `"graft-agent"` / `"graft-agent.exe"` are resolved preferentially via `resolvePluginExecutable` to the current `os.Executable()`.
@@ -120,11 +120,11 @@ sequenceDiagram
    - Execute all external commands via the injected `CommandRunner` (never `sh -c`/`cmd /c`), validating all identifiers with strict allowlist regexes.
    - Add unit tests in `internal/pluginsrv/pluginsrv_test.go` covering JSON-RPC stdio, parameter injection blocking, and `dry_run`/`confirm`.
 2. Register the `<id>` case in `cmd/graft-agent/plugin_serve_cmd.go`.
-3. Add a `verified_level: "bundled"` entry to both `internal/agent/plugin_catalog.json` and `plugins/catalog.json` (keep both files byte-identical).
+3. Add a `verified_level: "bundled"` entry to `plugins/catalog.json` (embedded directly via `plugins/catalog_embed.go`).
 4. Update preset counts and assertions in `AGENTS.md`, `README.md`, and `internal/agent/plugin_ecosystem_test.go` (and sync `graft-server` SSOT preset counts/catalog checks if applicable; `/mcp/v1` defaults to `V1PluginPolicyStore` `mode="all"` across curated presets).
 
 ### 5.2 Adding an External Open-Source MCP Preset
-1. Add a `verified_level: "preset"` entry to both `internal/agent/plugin_catalog.json` and `plugins/catalog.json`:
+1. Add a `verified_level: "preset"` entry to `plugins/catalog.json` (embedded directly via `plugins/catalog_embed.go`):
    - Specify `transport` (`stdio` / `app_bridge` / `streamable_http`), `default_max_tier` (`A` or `B` by default), `max_tools`, and `recommended_include` (to protect context windows).
    - Lock all delete/code-execution tools to `"C"` in `tool_tier_overrides`.
    - Reference credentials solely via host env var names (`secret_env` / `secret_header_env`) or `auth_mode: "oauth2"` (local OAuth 2.1).
