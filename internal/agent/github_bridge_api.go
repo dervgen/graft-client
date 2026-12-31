@@ -434,7 +434,11 @@ func (b *localGitHubBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 			msg = strings.TrimSpace(msg + " (branch delete failed: " + dErr.Error() + ")")
 		}
 	}
-	if out.Merged && ws.ID != "" && ws.PRNumber == prNum && b.registry != nil {
+	mergedRepo := owner + "/" + repo
+	sameRepoAsWS := ws.ID != "" && (strings.TrimSpace(req.RepoURL) == "" ||
+		normalizeSandboxRepoKey(ws.Repo) == normalizeSandboxRepoKey(mergedRepo) ||
+		normalizeSandboxRepoKey(ws.RepoURL) == normalizeSandboxRepoKey(mergedRepo))
+	if out.Merged && sameRepoAsWS && ws.PRNumber == prNum && b.registry != nil {
 		unlock := b.registry.Lock(ws.ID)
 		if latest, gErr := b.registry.Get(ws.ID); gErr == nil {
 			latest.PRState = "merged"
@@ -446,7 +450,11 @@ func (b *localGitHubBridge) MergePR(ctx context.Context, req tools.GitHubMergePR
 	}
 	var cleanedWorkspaces []string
 	if out.Merged && b.onPRMerged != nil {
-		cleanedWorkspaces = b.onPRMerged(ctx, ws.ID, owner+"/"+repo, headBranch, prNum)
+		cleanupWSID := ""
+		if sameRepoAsWS {
+			cleanupWSID = ws.ID
+		}
+		cleanedWorkspaces = b.onPRMerged(ctx, cleanupWSID, mergedRepo, headBranch, prNum, req.CleanupWorktree)
 	}
 	return tools.GitHubMergePRResult{
 		Merged:            out.Merged,

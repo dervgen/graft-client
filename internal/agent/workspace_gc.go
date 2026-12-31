@@ -260,12 +260,27 @@ func (s *SandboxManager) PreflightGC(ctx context.Context) {
 // CleanupMergedPR immediately reclaims clean session workspaces and worktrees matching a merged PR
 // when auto_cleanup_merged_pr is enabled. Returns all removed workspace/workdir IDs.
 func (s *SandboxManager) CleanupMergedPR(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string {
+	return s.CleanupMergedPRWithMode(ctx, workspaceID, repo, branch, prNumber, nil)
+}
+
+// CleanupMergedPRWithMode reclaims clean session workspaces and worktrees matching a merged PR.
+// When cleanupWorktree is non-nil, it explicitly overrides auto_cleanup_merged_pr (false suppresses
+// cleanup completely; true requests cleanup even when policy default is off). All matching branches
+// enforce same-repo isolation when repo is non-empty so cross-repo merges never clean an unrelated
+// carrier workspace or a same-numbered PR from another repository.
+func (s *SandboxManager) CleanupMergedPRWithMode(ctx context.Context, workspaceID, repo, branch string, prNumber int, cleanupWorktree *bool) []string {
 	if s == nil {
 		return nil
 	}
-	pol := s.policySnapshot()
-	if !pol.EffectiveAutoCleanupMergedPR() {
-		return nil
+	if cleanupWorktree != nil {
+		if !*cleanupWorktree {
+			return nil
+		}
+	} else {
+		pol := s.policySnapshot()
+		if !pol.EffectiveAutoCleanupMergedPR() {
+			return nil
+		}
 	}
 
 	var cleaned []string
@@ -291,11 +306,14 @@ func (s *SandboxManager) CleanupMergedPR(ctx context.Context, workspaceID, repo,
 		if ws.Kind.Normalized() != workspace.KindSession || ws.Immutable || ws.Pinned {
 			continue
 		}
+		if normRepo != "" &&
+			normalizeSandboxRepoKey(ws.Repo) != normRepo &&
+			normalizeSandboxRepoKey(ws.RepoURL) != normRepo {
+			continue
+		}
 		matchID := cleanWSID != "" && ws.ID == cleanWSID
 		matchPR := prNumber > 0 && ws.PRNumber == prNumber
-		matchBranch := branch != "" &&
-			(ws.Branch == branch || ws.PRHeadBranch == branch) &&
-			(normRepo == "" || normalizeSandboxRepoKey(ws.Repo) == normRepo || normalizeSandboxRepoKey(ws.RepoURL) == normRepo)
+		matchBranch := branch != "" && (ws.Branch == branch || ws.PRHeadBranch == branch)
 		if !matchID && !matchPR && !matchBranch {
 			continue
 		}

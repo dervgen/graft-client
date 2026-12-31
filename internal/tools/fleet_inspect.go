@@ -524,6 +524,10 @@ func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) Cal
 	if err := validateSearchGlob(globFilter); err != nil {
 		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
 	}
+	excludeGlobs, err := parseOptionalExcludeGlobs(args)
+	if err != nil {
+		return errorResultWithCode(toolspec.ErrCodeInvalidParams, "%s", err.Error())
+	}
 	isRegex := optionalBool(args, "is_regex", false)
 	caseInsensitive := optionalBool(args, "case_insensitive", false)
 	contextLines := clampInt(optionalInt(args, "context_lines", 0), 0, 3)
@@ -614,9 +618,9 @@ func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) Cal
 			var rTrunc bool
 			var rErr error
 			if lookErr == nil {
-				rMatches, rTrunc, rErr = searchWithRipgrep(repoCtx, rgPath, t.WS.Root, ".", query, globFilter, isRegex, caseInsensitive, capForRepo)
+				rMatches, rTrunc, rErr = searchWithRipgrep(repoCtx, rgPath, t.WS.Root, ".", query, globFilter, excludeGlobs, isRegex, caseInsensitive, capForRepo)
 			} else {
-				rMatches, rTrunc, rErr = searchWithGoRootScoped(repoCtx, t.WS.Root, ".", query, globFilter, matcher, caseInsensitive, capForRepo)
+				rMatches, rTrunc, rErr = searchWithGoRootScoped(repoCtx, t.WS.Root, ".", query, globFilter, excludeGlobs, matcher, caseInsensitive, capForRepo)
 			}
 			cancel()
 			if rErr != nil {
@@ -656,9 +660,9 @@ func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) Cal
 			var rTrunc bool
 			var rErr error
 			if lookErr == nil {
-				rFiles, rTrunc, rErr = searchFilesWithRipgrep(repoCtx, rgPath, t.WS.Root, ".", query, globFilter, isRegex, caseInsensitive, capForRepo)
+				rFiles, rTrunc, rErr = searchFilesWithRipgrep(repoCtx, rgPath, t.WS.Root, ".", query, globFilter, excludeGlobs, isRegex, caseInsensitive, capForRepo)
 			} else {
-				rFiles, rTrunc, rErr = searchFilesWithGoRoot(repoCtx, t.WS.Root, ".", query, globFilter, matcher, caseInsensitive, capForRepo)
+				rFiles, rTrunc, rErr = searchFilesWithGoRoot(repoCtx, t.WS.Root, ".", query, globFilter, excludeGlobs, matcher, caseInsensitive, capForRepo)
 			}
 			cancel()
 			if rErr != nil {
@@ -687,9 +691,9 @@ func (e *Executor) execFleetSearch(ctx context.Context, args map[string]any) Cal
 			var rTrunc bool
 			var rErr error
 			if lookErr == nil {
-				rCounts, rTrunc, rErr = searchCountsWithRipgrep(repoCtx, rgPath, t.WS.Root, ".", query, globFilter, isRegex, caseInsensitive, capForRepo)
+				rCounts, rTrunc, rErr = searchCountsWithRipgrep(repoCtx, rgPath, t.WS.Root, ".", query, globFilter, excludeGlobs, isRegex, caseInsensitive, capForRepo)
 			} else {
-				rCounts, rTrunc, rErr = searchCountsWithGoRoot(repoCtx, t.WS.Root, ".", query, globFilter, matcher, caseInsensitive, capForRepo)
+				rCounts, rTrunc, rErr = searchCountsWithGoRoot(repoCtx, t.WS.Root, ".", query, globFilter, excludeGlobs, matcher, caseInsensitive, capForRepo)
 			}
 			cancel()
 			if rErr != nil {

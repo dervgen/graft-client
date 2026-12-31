@@ -478,11 +478,11 @@ func TestNestedSecretsAndGlobDoubleStarExclusion(t *testing.T) {
 	}
 
 	// 2. search_text Go fallback excludes all nested secrets and honors mid-path ** glob.
-	matches, trunc, err := searchWithGoRootScoped(ctx, wsDir, ".", "do_not_leak", "", nil, false, 50)
+	matches, trunc, err := searchWithGoRootScoped(ctx, wsDir, ".", "do_not_leak", "", nil, nil, false, 50)
 	if err != nil || trunc || len(matches) != 0 {
 		t.Fatalf("searchWithGoRootScoped leaked nested secrets: matches=%+v err=%v", matches, err)
 	}
-	matches, _, err = searchWithGoRootScoped(ctx, wsDir, ".", "FOUND_", "internal/**/*.go", nil, false, 50)
+	matches, _, err = searchWithGoRootScoped(ctx, wsDir, ".", "FOUND_", "internal/**/*.go", nil, nil, false, 50)
 	if err != nil || len(matches) != 2 {
 		t.Fatalf("searchWithGoRootScoped mid-path ** glob got %+v, err=%v", matches, err)
 	}

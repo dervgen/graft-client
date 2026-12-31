@@ -286,7 +286,7 @@ func TestSearchTextScopedContextAndModes(t *testing.T) {
 	}
 
 	// Go fallback explicitly skips node_modules and honors subdir + modes.
-	goCounts, _, err := searchCountsWithGoRoot(ctx, wsDir, ".", "TargetValue", "", nil, false, 50)
+	goCounts, _, err := searchCountsWithGoRoot(ctx, wsDir, ".", "TargetValue", "", nil, nil, false, 50)
 	if err != nil || len(goCounts) != 3 {
 		t.Fatalf("searchCountsWithGoRoot got %+v, err=%v", goCounts, err)
 	}

@@ -47,7 +47,7 @@ type localGitHubBridge struct {
 	deps              *DependencyTracker
 	safeClient        *http.Client
 	loopClient        *http.Client
-	onPRMerged        func(ctx context.Context, workspaceID, repo, branch string, prNumber int) []string
+	onPRMerged        func(ctx context.Context, workspaceID, repo, branch string, prNumber int, cleanupWorktree *bool) []string
 	preflightGC       func(ctx context.Context)
 	now               func() time.Time
 	dataDir           string
