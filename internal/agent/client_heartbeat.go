@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -216,17 +217,9 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	if wsFn != nil {
 		workerStat = wsFn()
 	}
+	r.syncDiskHealthSample(freeDisk, cfgSnap.Resources)
 	var depSnap map[string]protocol.DependencyHealth
 	if r.deps != nil {
-		if freeDisk > 0 && freeDisk < 100*1024*1024 {
-			r.deps.Set(toolspec.DomainLocalEnv+":disk", protocol.DependencyHealth{
-				Status:        "degraded",
-				ErrorClass:    toolspec.ErrClassUnknown,
-				FreeDiskBytes: freeDisk,
-			})
-		} else if freeDisk >= 100*1024*1024 {
-			r.deps.RecordSuccess(toolspec.DomainLocalEnv + ":disk")
-		}
 		depSnap = r.deps.Snapshot()
 	}
 	if cfgSnap.Capabilities.AllowGitLab {
@@ -546,4 +539,45 @@ func (r *Runner) pullPolicy(ctx context.Context, sinceRev int64) {
 	}
 	r.clearHealthWarning("policy-stale")
 	r.applyPolicySync(ctx, doc)
+}
+
+// syncDiskHealthSample updates local_env:disk dependency health and refreshes or clears
+// any active disk-soft-low warning from a live freeDisk sample so heartbeat and diag_probe
+// snapshots never report stale GiB figures between periodic auto-GC cycles.
+func (r *Runner) syncDiskHealthSample(freeDisk uint64, resCfg ResourceConfig) {
+	if freeDisk == 0 {
+		return
+	}
+	if r.deps != nil {
+		if freeDisk < 100*1024*1024 {
+			r.deps.Set(toolspec.DomainLocalEnv+":disk", protocol.DependencyHealth{
+				Status:        "degraded",
+				ErrorClass:    toolspec.ErrClassUnknown,
+				FreeDiskBytes: freeDisk,
+			})
+		} else {
+			r.deps.RecordSuccess(toolspec.DomainLocalEnv + ":disk")
+		}
+	}
+	r.mu.Lock()
+	ht := r.healthTracker
+	r.mu.Unlock()
+	if ht == nil {
+		return
+	}
+	if freeDisk >= defaultSoftDiskFreeBytes {
+		ht.Clear(healthCodeDiskSoftLow)
+		return
+	}
+	if ht.Has(healthCodeDiskSoftLow) {
+		ht.SetWithSeverity(
+			healthCodeDiskSoftLow,
+			"warn",
+			fmt.Sprintf("sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workspaces protected by %s grace (clean unused caches or baselines)",
+				float64(freeDisk)/float64(1<<30),
+				float64(defaultSoftDiskFreeBytes)/float64(1<<30),
+				resCfg.EffectiveLRUActiveGrace(),
+			),
+		)
+	}
 }

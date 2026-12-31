@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/protocol"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/gitx"
 )
@@ -338,5 +340,72 @@ func TestBaselineDedupSameRepoBranchReusesAndUpgrades(t *testing.T) {
 	baselines, _ := reg.ListBaselines()
 	if len(baselines) != 1 {
 		t.Fatalf("expected 1 deduplicated baseline, got %d (%+v)", len(baselines), baselines)
+	}
+}
+
+func TestSyncDiskHealthSampleRefreshesAndClearsDiskSoftLow(t *testing.T) {
+	now := time.Date(2026, 12, 31, 14, 56, 0, 0, time.UTC)
+	ht := NewHealthTracker(func() time.Time { return now })
+	deps := NewDependencyTracker(func() time.Time { return now })
+	deps.SetHealthTracker(ht)
+
+	r := &Runner{
+		healthTracker: ht,
+		deps:          deps,
+	}
+	resCfg := DefaultConfig().Resources
+
+	// 1. Sampling < 10 GiB before auto-GC activates disk-soft-low must not spuriously create it.
+	r.syncDiskHealthSample(5<<30, resCfg)
+	if ht.Has(healthCodeDiskSoftLow) {
+		t.Fatalf("expected disk-soft-low to remain unset before auto-GC activates it, got %v", ht.Codes())
+	}
+
+	// 2. Simulate auto-GC setting disk-soft-low during a temporary dip to 0.08 GiB.
+	ht.SetWithSeverity(healthCodeDiskSoftLow, "warn", "sandbox free disk 0.08 GiB below 10 GiB soft watermark; active workspaces protected by 30m0s grace (clean unused caches or baselines)")
+	origSince := now
+
+	// Also simulate < 100 MiB critical dip setting disk-low and degrading local_env:disk.
+	now = now.Add(30 * time.Second)
+	r.syncDiskHealthSample(50<<20, resCfg)
+	if !ht.Has(protocol.HealthDiskLow) {
+		t.Fatalf("expected %q active at 50 MiB, got %v", protocol.HealthDiskLow, ht.Codes())
+	}
+	if dep := deps.Snapshot()[toolspec.DomainLocalEnv+":disk"]; dep.Status != "degraded" {
+		t.Fatalf("expected local_env:disk degraded at 50 MiB, got %+v", dep)
+	}
+
+	// 3. Disk partially recovers to 9.76 GiB: disk-low clears, local_env:disk becomes ok,
+	//    and disk-soft-low refreshes its GiB figure while preserving its original Since timestamp.
+	now = now.Add(2 * time.Minute)
+	r.syncDiskHealthSample(uint64(976)*(1<<30)/100, resCfg)
+	if ht.Has(protocol.HealthDiskLow) {
+		t.Fatalf("expected %q cleared at 9.76 GiB, got %v", protocol.HealthDiskLow, ht.Codes())
+	}
+	if dep := deps.Snapshot()[toolspec.DomainLocalEnv+":disk"]; dep.Status != "ok" {
+		t.Fatalf("expected local_env:disk ok at 9.76 GiB, got %+v", dep)
+	}
+	var softWarn *HealthWarning
+	for _, w := range ht.Snapshot() {
+		if w.Code == healthCodeDiskSoftLow {
+			cp := w
+			softWarn = &cp
+		}
+	}
+	if softWarn == nil {
+		t.Fatalf("expected %q still active at 9.76 GiB, got %+v", healthCodeDiskSoftLow, ht.Snapshot())
+	}
+	if !strings.Contains(softWarn.Message, "9.76 GiB") || strings.Contains(softWarn.Message, "0.08 GiB") {
+		t.Fatalf("expected refreshed 9.76 GiB message, got %q", softWarn.Message)
+	}
+	if !softWarn.Since.Equal(origSince) {
+		t.Fatalf("expected original Since %v preserved, got %v", origSince, softWarn.Since)
+	}
+
+	// 4. Disk recovers above 10 GiB: disk-soft-low clears immediately without waiting for auto-GC.
+	now = now.Add(1 * time.Minute)
+	r.syncDiskHealthSample(12<<30, resCfg)
+	if ht.Has(healthCodeDiskSoftLow) {
+		t.Fatalf("expected %q cleared immediately at 12 GiB, got %v", healthCodeDiskSoftLow, ht.Codes())
 	}
 }
