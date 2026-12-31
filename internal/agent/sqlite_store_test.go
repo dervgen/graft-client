@@ -827,3 +827,161 @@ func TestNEG395_02_SQLiteO1StartupAndCorruptQuarantine(t *testing.T) {
 		}
 	})
 }
+
+func TestNEG400_05_SQLiteQuarantineNoCollisionAndHasMorePrune(t *testing.T) {
+	t.Run("quarantine_same_second_unique_and_reports_wal_error", func(t *testing.T) {
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, auditDBFileName)
+		fixedNow := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+
+		if err := os.WriteFile(dbPath, []byte("corrupt-1"), 0o600); err != nil {
+			t.Fatalf("write corrupt-1: %v", err)
+		}
+		if err := quarantineCorruptSQLite(dbPath, fixedNow); err != nil {
+			t.Fatalf("first quarantineCorruptSQLite: %v", err)
+		}
+		if err := os.WriteFile(dbPath, []byte("corrupt-2"), 0o600); err != nil {
+			t.Fatalf("write corrupt-2: %v", err)
+		}
+		if err := quarantineCorruptSQLite(dbPath, fixedNow); err != nil {
+			t.Fatalf("second quarantineCorruptSQLite: %v", err)
+		}
+		matches, err := filepath.Glob(dbPath + ".corrupt.*")
+		if err != nil {
+			t.Fatalf("glob quarantined files: %v", err)
+		}
+		if len(matches) != 2 {
+			t.Fatalf("AUD-400-P2-01 collision: expected 2 unique quarantined files in same second, got %d (%v)", len(matches), matches)
+		}
+
+		// Force a -wal rename error by making -wal a directory inside a read-only parent? No:
+		// create a non-empty directory at the destination? Better: create dbPath-wal as a symlink or
+		// put dbPath in a subdir and make target fail? Actually, on POSIX renaming a file over an existing
+		// directory fails, or making the parent directory read-only fails both dbPath and -wal.
+		// Even simpler: omit dbPath (ErrNotExist -> ok) and put dbPath+"-wal" in a read-only dir!
+		roDir := filepath.Join(dir, "ro")
+		if err := os.MkdirAll(roDir, 0o700); err != nil {
+			t.Fatalf("mkdir ro: %v", err)
+		}
+		roDB := filepath.Join(roDir, auditDBFileName)
+		if err := os.WriteFile(roDB+"-wal", []byte("wal-bytes"), 0o600); err != nil {
+			t.Fatalf("write wal: %v", err)
+		}
+		if err := os.Chmod(roDir, 0o500); err != nil {
+			t.Fatalf("chmod roDir: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+		if err := quarantineCorruptSQLite(roDB, fixedNow); err == nil {
+			t.Fatalf("AUD-400-P2-01: expected quarantineCorruptSQLite to return error when -wal rename fails")
+		}
+	})
+
+	t.Run("prune_expired_drains_has_more_asynchronously", func(t *testing.T) {
+		dir := t.TempDir()
+		st, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 1, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewActivityStore: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+		st.pruneWG.Wait()
+
+		// Seed 65 expired rows (> defaultAuditPruneMaxBatch * pruneBatchSize = 20 * 2 = 40 rows/pass)
+		expiredTS := formatSQLiteTime(time.Now().UTC().Add(-72 * time.Hour))
+		tx, err := st.db.Begin()
+		if err != nil {
+			t.Fatalf("begin tx: %v", err)
+		}
+		for i := 0; i < 65; i++ {
+			if _, err := tx.Exec(
+				`INSERT INTO operations (id, session_id, event, tool, status, is_error, duration_ms, created_at)
+				 VALUES (?, 'sess_exp', 'tool_call', 'echo', 'ok', 0, 1, ?)`,
+				fmt.Sprintf("op_exp_%03d", i), expiredTS,
+			); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("seed expired op %d: %v", i, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit tx: %v", err)
+		}
+
+		st.mu.Lock()
+		st.pruneBatchSize = 2
+		st.mu.Unlock()
+
+		st.PruneExpired()
+		st.pruneWG.Wait()
+
+		var remaining int
+		if err := st.db.QueryRow("SELECT COUNT(*) FROM operations").Scan(&remaining); err != nil {
+			t.Fatalf("count remaining: %v", err)
+		}
+		if remaining != 0 {
+			t.Fatalf("AUD-400-P0-02: expected PruneExpired() hasMore continuation to drain all 65 expired rows, got %d remaining", remaining)
+		}
+	})
+
+	t.Run("daemon_cli_clean_shutdown_ownership_isolation", func(t *testing.T) {
+		dir := t.TempDir()
+		daemonAct, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("daemon NewActivityStore: %v", err)
+		}
+		if err := daemonAct.RecordOperation(OperationRecord{
+			Event:  "tool_call",
+			Tool:   "status_check",
+			Status: "ok",
+		}); err != nil {
+			t.Fatalf("daemon RecordOperation: %v", err)
+		}
+
+		// While daemon holds DB (clean_shutdown='0'), CLI opens NewCLIActivityStore:
+		// must NOT run quick_check(1) and Close() must NOT overwrite clean_shutdown='1'.
+		beforeCLI := auditQuickCheckCalls.Load()
+		cliAct, err := NewCLIActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("NewCLIActivityStore: %v", err)
+		}
+		if _, _, qErr := cliAct.QueryOperations(OperationFilter{Limit: 10}); qErr != nil {
+			t.Fatalf("CLI QueryOperations: %v", qErr)
+		}
+		if err := cliAct.Close(); err != nil {
+			t.Fatalf("CLI Close: %v", err)
+		}
+		if gotQC := auditQuickCheckCalls.Load() - beforeCLI; gotQC != 0 {
+			t.Fatalf("NEG-400-05 violation: CLI open ran %d quick_check(s), want 0", gotQC)
+		}
+
+		var cleanVal string
+		if err := daemonAct.db.QueryRow("SELECT value FROM audit_meta WHERE key = ?", metaCleanShutdown).Scan(&cleanVal); err != nil {
+			t.Fatalf("query clean_shutdown: %v", err)
+		}
+		if cleanVal != "0" {
+			t.Fatalf("NEG-400-05 violation: CLI Close() overwrote clean_shutdown to %q, want '0'", cleanVal)
+		}
+
+		// Simulate abrupt daemon crash without calling Close().
+		daemonAct.mu.Lock()
+		daemonAct.closed = true
+		if daemonAct.pruneCancel != nil {
+			daemonAct.pruneCancel()
+		}
+		daemonAct.mu.Unlock()
+		daemonAct.pruneWG.Wait()
+		if err := daemonAct.db.Close(); err != nil {
+			t.Fatalf("raw daemon db.Close: %v", err)
+		}
+		daemonAct.db = nil
+
+		// Next daemon cold start MUST still detect dirty shutdown and run quick_check(1) == 1.
+		beforeRecover := auditQuickCheckCalls.Load()
+		recovered, err := NewActivityStore(dir, LoggingConfig{RetentionDays: 3, PayloadMode: "preview"}, redact.NewRedactor())
+		if err != nil {
+			t.Fatalf("recovered NewActivityStore: %v", err)
+		}
+		defer func() { _ = recovered.Close() }()
+		if gotQC := auditQuickCheckCalls.Load() - beforeRecover; gotQC != 1 {
+			t.Fatalf("NEG-400-05 violation: daemon crash recovery ran %d quick_check(s), want 1", gotQC)
+		}
+	})
+}

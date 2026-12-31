@@ -175,6 +175,20 @@ func openActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStor
 			red.RegisterSecret(s)
 		}
 	}
+	st, err := agent.NewCLIActivityStore(agent.DefaultLogsDir(cfg), cfg.Logging, red)
+	if err != nil {
+		return nil, red, err
+	}
+	return st, red, nil
+}
+
+func openDaemonActivity(cfg agent.Config, extraSecrets ...string) (*agent.ActivityStore, *redact.Redactor, error) {
+	red := redact.NewRedactor()
+	for _, s := range extraSecrets {
+		if strings.TrimSpace(s) != "" {
+			red.RegisterSecret(s)
+		}
+	}
 	st, err := agent.NewActivityStore(agent.DefaultLogsDir(cfg), cfg.Logging, red)
 	if err != nil {
 		return nil, red, err

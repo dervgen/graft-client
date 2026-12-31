@@ -322,7 +322,7 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		return fmt.Errorf("another graft-agent instance holds %s: %w", stateDir, err)
 	}
 	defer func() { _ = stateLock.Close() }()
-	act, redactor, err := openActivity(cfg, tok)
+	act, redactor, err := openDaemonActivity(cfg, tok)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -392,5 +393,51 @@ func TestSyncAutoStartConfigScope(t *testing.T) {
 	syncAutoStartConfig(cfgPath, "graft-agent", false)
 	if got, _ := agent.LoadConfig(cfgPath); got.AutoStart {
 		t.Fatal("expected default service name to set auto_start=false")
+	}
+}
+
+func TestNEG400_05_CLIOpenPreservesDaemonCleanShutdownAndSkipsQuickCheck(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := agent.DefaultConfig()
+	cfg.DataDir = filepath.Join(tmp, "data")
+
+	// 1. Exclusive daemon holds ActivityStore (clean_shutdown='0' while running).
+	daemonAct, _, err := openDaemonActivity(cfg)
+	if err != nil {
+		t.Fatalf("openDaemonActivity: %v", err)
+	}
+	defer func() { _ = daemonAct.Close() }()
+	if err := daemonAct.RecordOperation(agent.OperationRecord{
+		Event:  "tool_call",
+		Tool:   "status_check",
+		Status: "ok",
+	}); err != nil {
+		t.Fatalf("daemon RecordOperation: %v", err)
+	}
+
+	// 2. Short-lived CLI opens activity store via openActivity(cfg) and closes it.
+	cliAct, _, err := openActivity(cfg)
+	if err != nil {
+		t.Fatalf("CLI openActivity: %v", err)
+	}
+	if _, _, qErr := cliAct.QueryOperations(agent.OperationFilter{Limit: 10}); qErr != nil {
+		t.Fatalf("CLI QueryOperations: %v", qErr)
+	}
+	if err := cliAct.Close(); err != nil {
+		t.Fatalf("CLI Close: %v", err)
+	}
+
+	// 3. audit_meta.clean_shutdown must still be '0' (daemon still owns lifecycle).
+	db, err := sql.Open("sqlite", daemonAct.DBPath())
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	var cleanVal string
+	if err := db.QueryRow("SELECT value FROM audit_meta WHERE key = 'clean_shutdown'").Scan(&cleanVal); err != nil {
+		t.Fatalf("query clean_shutdown: %v", err)
+	}
+	if cleanVal != "0" {
+		t.Fatalf("NEG-400-05 violation: CLI openActivity/Close overwrote clean_shutdown to %q, want '0'", cleanVal)
 	}
 }

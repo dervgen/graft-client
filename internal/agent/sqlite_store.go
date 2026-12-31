@@ -43,6 +43,7 @@ var (
 	// ErrAuditDBCorrupted is returned when SQLite fails header validation or PRAGMA quick_check(1) and is quarantined.
 	ErrAuditDBCorrupted  = errors.New("agent: sqlite audit database corrupted and quarantined")
 	auditQuickCheckCalls atomic.Int64
+	auditQuarantineSeq   atomic.Uint64
 )
 
 func looksLikeCorruptSQLiteErr(err error) bool {
@@ -57,15 +58,19 @@ func looksLikeCorruptSQLiteErr(err error) bool {
 }
 
 func quarantineCorruptSQLite(dbPath string, now time.Time) error {
-	ts := now.UTC().Format("20060102T150405Z")
+	seq := auditQuarantineSeq.Add(1)
+	ts := fmt.Sprintf("%s.pid%d.%d", now.UTC().Format("20060102T150405.000000000Z"), os.Getpid(), seq)
 	dst := dbPath + ".corrupt." + ts
+	var errs []error
 	if err := os.Rename(dbPath, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		errs = append(errs, fmt.Errorf("quarantine %s: %w", dbPath, err))
 	}
 	for _, suf := range []string{"-wal", "-shm"} {
-		_ = os.Rename(dbPath+suf, dst+suf)
+		if err := os.Rename(dbPath+suf, dst+suf); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("quarantine %s%s: %w", dbPath, suf, err))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // SessionRecord summarizes one local MCP/agent session tracked in SQLite.
@@ -347,6 +352,10 @@ func openAuditSQLite(dbPath string) (*sql.DB, error) {
 
 func openAuditSQLiteForActivity(dbPath string) (*sql.DB, error) {
 	return openAuditSQLiteWithOptions(dbPath, auditSQLiteOpenOptions{checkDirtyShutdown: true})
+}
+
+func openAuditSQLiteForActivityWithOwnership(dbPath string, manageCleanShutdown bool) (*sql.DB, error) {
+	return openAuditSQLiteWithOptions(dbPath, auditSQLiteOpenOptions{checkDirtyShutdown: manageCleanShutdown})
 }
 
 func openAuditSQLiteWithOptions(dbPath string, opts auditSQLiteOpenOptions) (*sql.DB, error) {
@@ -703,11 +712,13 @@ func (s *ActivityStore) Close() error {
 	if s.db == nil {
 		return nil
 	}
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), sqliteCloseTimeout)
-	_, _ = s.db.ExecContext(closeCtx, "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, '1')", metaCleanShutdown)
-	var busy, logPages, checkpointed int
-	_ = s.db.QueryRowContext(closeCtx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed)
-	closeCancel()
+	if s.manageCleanShutdown {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), sqliteCloseTimeout)
+		_, _ = s.db.ExecContext(closeCtx, "INSERT OR REPLACE INTO audit_meta (key, value) VALUES (?, '1')", metaCleanShutdown)
+		var busy, logPages, checkpointed int
+		_ = s.db.QueryRowContext(closeCtx, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logPages, &checkpointed)
+		closeCancel()
+	}
 	err := s.db.Close()
 	s.db = nil
 	return err
