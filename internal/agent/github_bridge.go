@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -372,7 +374,24 @@ func truncateSnippet(raw []byte, limit int) string {
 	return s[:limit] + "...(truncated)"
 }
 
+const lowRateLimitWarnThreshold = 5
+
+func parseOptionalRateLimitRemaining(raw string) *int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return nil
+	}
+	return &n
+}
+
 func (b *localGitHubBridge) recordDepFailure(acc gitAccountRecord, f toolspec.FailureInfo) {
+	if !f.IsDependencyOutage() {
+		return
+	}
 	if b.deps != nil {
 		b.deps.RecordFailure(toolspec.DomainGitHub, f)
 		if acc.Summary.ID != "" {
@@ -385,10 +404,14 @@ func (b *localGitHubBridge) recordDepFailure(acc gitAccountRecord, f toolspec.Fa
 }
 
 func (b *localGitHubBridge) recordDepSuccess(acc gitAccountRecord) {
+	b.recordDepSuccessWithRateLimit(acc, nil)
+}
+
+func (b *localGitHubBridge) recordDepSuccessWithRateLimit(acc gitAccountRecord, remain *int) {
 	if b.deps != nil {
-		b.deps.RecordSuccess(toolspec.DomainGitHub)
+		b.deps.RecordSuccessWithRateLimit(toolspec.DomainGitHub, remain)
 		if acc.Summary.ID != "" {
-			b.deps.RecordSuccess(toolspec.DomainGitHub + ":" + acc.Summary.ID)
+			b.deps.RecordSuccessWithRateLimit(toolspec.DomainGitHub+":"+acc.Summary.ID, remain)
 		}
 	}
 	if b.store != nil && acc.Summary.ID != "" {
@@ -478,7 +501,9 @@ func (b *localGitHubBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitHub, resp.StatusCode, resp.Header.Get("X-RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("X-RateLimit-Reset"), string(raw), b.now())
-		b.recordDepFailure(acc, info)
+		if info.IsDependencyOutage() {
+			b.recordDepFailure(acc, info)
+		}
 		return resp.StatusCode, &ClassifiedHostError{
 			Err:     fmt.Errorf("%w: %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, truncateSnippet(raw, maxGitHubErrBytes)),
 			Failure: info,
@@ -489,7 +514,16 @@ func (b *localGitHubBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 			return resp.StatusCode, fmt.Errorf("%w: decode %s: %w", tools.ErrGitHubAPI, apiPath, err)
 		}
 	}
-	b.recordDepSuccess(acc)
+	rem := parseOptionalRateLimitRemaining(resp.Header.Get("X-RateLimit-Remaining"))
+	if rem != nil && *rem <= lowRateLimitWarnThreshold {
+		slog.Warn("github api rate limit running low",
+			"account_id", acc.Summary.ID,
+			"host", acc.Summary.Host,
+			"path", apiPath,
+			"rate_limit_remaining", *rem,
+		)
+	}
+	b.recordDepSuccessWithRateLimit(acc, rem)
 	return resp.StatusCode, nil
 }
 

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -153,10 +154,22 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
+		var usageErr *cliUsageError
+		if errors.As(err, &usageErr) {
+			fmt.Fprintf(os.Stderr, "graft-agent %s failed: %v\n", sub, err)
+			os.Exit(2)
+		}
 		fmt.Fprintf(os.Stderr, "graft-agent %s failed: %v\n", sub, err)
 		os.Exit(1)
 	}
 }
+
+type cliUsageError struct {
+	err error
+}
+
+func (e *cliUsageError) Error() string { return e.err.Error() }
+func (e *cliUsageError) Unwrap() error { return e.err }
 
 func printUsage() {
 	fmt.Fprintln(os.Stderr, "Usage: graft-agent <login|auth|logout|run|daemon|service|status|doctor|netcheck|bugreport|update|config|rtc|action|proposals|history|logs|plugin|workdir|sandbox|storage|ui|ui-api|version> [flags]")

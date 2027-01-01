@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -255,6 +257,8 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	if actionDescFn != nil {
 		actionDescs = protocol.SanitizeActionDescriptors(actionDescFn())
 	}
+	auditDBBytes := MeasureAuditDBBytes(filepath.Join(cfgSnap.DataDir, "logs", "agent.db"))
+	r.syncAuditDBSizeHealth(auditDBBytes)
 	hb := protocol.AgentHeartbeatRequest{
 		Name:                cfgSnap.AgentName,
 		Version:             r.version,
@@ -275,6 +279,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		InFlightCallIDs:     inFlight,
 		RunningTaskIDs:      r.exec.RunningTaskIDs(),
 		FreeDiskBytes:       freeDisk,
+		AuditDBBytes:        auditDBBytes,
 		RTTMillis:           r.rttMS.Load(),
 		ClockSkewMS:         r.clockSkewMS.Load(),
 		CapVer:              protocol.CapVerCurrent,
@@ -574,5 +579,25 @@ func (r *Runner) syncDiskHealthSample(freeDisk uint64, resCfg ResourceConfig) {
 		healthCodeDiskSoftLow,
 		"warn",
 		formatDiskSoftLowWarning(freeDisk, resCfg.EffectiveLRUActiveGrace()),
+	)
+}
+
+const healthCodeAuditDBLarge = "audit-db-large"
+
+func (r *Runner) syncAuditDBSizeHealth(auditDBBytes int64) {
+	r.mu.Lock()
+	ht := r.healthTracker
+	r.mu.Unlock()
+	if ht == nil {
+		return
+	}
+	if auditDBBytes < protocol.DefaultAuditDBWarnBytes {
+		ht.Clear(healthCodeAuditDBLarge)
+		return
+	}
+	ht.SetWithSeverity(
+		healthCodeAuditDBLarge,
+		"warn",
+		fmt.Sprintf("local audit DB (agent.db + WAL) is %.1f MiB (approaching 128 MiB cap; prune or vacuum recommended)", float64(auditDBBytes)/float64(1<<20)),
 	)
 }

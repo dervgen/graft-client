@@ -143,6 +143,12 @@ func (t *DependencyTracker) triggerDelta(prev, next protocol.DependencyHealth, e
 
 // RecordSuccess transitions key to status=ok and clears failure counters.
 func (t *DependencyTracker) RecordSuccess(key string) {
+	t.RecordSuccessWithRateLimit(key, nil)
+}
+
+// RecordSuccessWithRateLimit transitions key to status=ok, clears failure counters,
+// and optionally preserves the observed remaining API rate-limit quota without degrading health.
+func (t *DependencyTracker) RecordSuccessWithRateLimit(key string, remain *int) {
 	if t == nil {
 		return
 	}
@@ -150,12 +156,18 @@ func (t *DependencyTracker) RecordSuccess(key string) {
 	if key == "" {
 		return
 	}
+	var remCopy *int
+	if remain != nil {
+		v := max(0, *remain)
+		remCopy = &v
+	}
 	now := t.now().UTC()
 	t.mu.Lock()
 	prev, existed := t.items[key]
 	next := protocol.DependencyHealth{
 		Status:              "ok",
 		HostKind:            prev.HostKind,
+		RateLimitRemain:     remCopy,
 		ConsecutiveFailures: 0,
 		LastOKAt:            now,
 	}
