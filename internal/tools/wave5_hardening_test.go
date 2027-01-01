@@ -200,7 +200,7 @@ func TestWave5P14WindowsShimAndRunCacheHardening(t *testing.T) {
 	}
 	defer execSvc.Close()
 
-	shimRes := execSvc.runRepoScriptAction(context.Background(), execSvc.cfgSnapshot(), ws, RepoPlaybook{
+	shimRes := execSvc.runRepoScriptAction(context.Background(), execSvc.cfgSnapshot(), ws, "", nil, RepoPlaybook{
 		ID:       "bad-bat",
 		Category: "ops",
 		Execution: RepoPlaybookExecution{

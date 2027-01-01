@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/dervgen/graft-common/configspec"
 	"github.com/dervgen/graft-common/redact"
+	"github.com/dervgen/graft-common/workspace"
 	"github.com/dervgen/solum/core/atomicfile"
 )
 
@@ -32,10 +34,12 @@ const (
 
 type actionExecSpec struct {
 	SecretEnv      map[string]string
+	WorkdirRepos   map[string]string
 	ActionID       string
 	Source         string
 	WorkspaceID    string
 	WorkDir        string
+	WorkdirRoot    string
 	DataDir        string
 	RunCacheDir    string
 	ScriptSHA256   string
@@ -295,8 +299,86 @@ func stageVerifiedScriptInRunCache(dataDir, shaHex string, data []byte) (scriptP
 	return target, cacheDir, nil
 }
 
-func buildScrubbedActionEnv(base []string, allowedKeys []string, secretEnv map[string]string, dryRun bool, red *redact.Redactor) ([]string, error) {
-	envMap := make(map[string]string, len(actionAllowedBaseEnvKeys)+len(allowedKeys)+len(secretEnv)+2)
+func isReservedActionEnvKey(key string) bool {
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "GRAFT_ACTION_DRY_RUN", "GRAFT_WORKDIR_ROOT", "GRAFT_WORKDIR_REPOS_JSON":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateActionWorkdirHostPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("workdir path must not be empty")
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("workdir path %q contains NUL byte", raw)
+	}
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", fmt.Errorf("workdir path %q contains forbidden traversal segment", raw)
+		}
+		switch strings.ToLower(seg) {
+		case ".git", ".ssh", ".env":
+			return "", fmt.Errorf("workdir path %q targets forbidden sensitive segment %q", raw, seg)
+		}
+	}
+	cleaned := filepath.Clean(trimmed)
+	if !filepath.IsAbs(cleaned) {
+		return "", fmt.Errorf("workdir path %q must be absolute", raw)
+	}
+	if strings.EqualFold(filepath.Base(cleaned), ".graft-agent") {
+		return "", fmt.Errorf("workdir path %q targets forbidden agent state directory", raw)
+	}
+	return cleaned, nil
+}
+
+func injectWorkdirActionEnv(envMap map[string]string, workdirRoot string, workdirRepos map[string]string) error {
+	if strings.TrimSpace(workdirRoot) != "" {
+		cleanRoot, err := validateActionWorkdirHostPath(workdirRoot)
+		if err != nil {
+			return fmt.Errorf("invalid GRAFT_WORKDIR_ROOT: %w", err)
+		}
+		envMap["GRAFT_WORKDIR_ROOT"] = cleanRoot
+	}
+	if len(workdirRepos) > 0 {
+		cleanRepos := make(map[string]string, len(workdirRepos))
+		aliases := make([]string, 0, len(workdirRepos))
+		for alias := range workdirRepos {
+			aliases = append(aliases, alias)
+		}
+		sort.Strings(aliases)
+		for _, alias := range aliases {
+			if err := workspace.ValidateMountAlias(alias); err != nil {
+				return fmt.Errorf("invalid workdir repo alias %q: %w", alias, err)
+			}
+			cleanPath, err := validateActionWorkdirHostPath(workdirRepos[alias])
+			if err != nil {
+				return fmt.Errorf("invalid workdir repo path for %q: %w", alias, err)
+			}
+			cleanRepos[alias] = cleanPath
+		}
+		rawJSON, err := json.Marshal(cleanRepos)
+		if err != nil {
+			return fmt.Errorf("marshal GRAFT_WORKDIR_REPOS_JSON: %w", err)
+		}
+		envMap["GRAFT_WORKDIR_REPOS_JSON"] = string(rawJSON)
+	}
+	return nil
+}
+
+func buildScrubbedActionEnv(
+	base []string,
+	allowedKeys []string,
+	secretEnv map[string]string,
+	dryRun bool,
+	red *redact.Redactor,
+	workdirRoot string,
+	workdirRepos map[string]string,
+) ([]string, error) {
+	envMap := make(map[string]string, len(actionAllowedBaseEnvKeys)+len(allowedKeys)+len(secretEnv)+4)
 	for _, kv := range base {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -311,7 +393,7 @@ func buildScrubbedActionEnv(base []string, allowedKeys []string, secretEnv map[s
 	// Whitelisted non-secret host env keys.
 	for _, k := range allowedKeys {
 		key := strings.TrimSpace(k)
-		if !validActionEnvKeyRe.MatchString(key) || configspec.IsProtectedEnvKey(key) {
+		if !validActionEnvKeyRe.MatchString(key) || configspec.IsProtectedEnvKey(key) || isReservedActionEnvKey(key) {
 			return nil, fmt.Errorf("allowed_env_keys contains invalid or protected variable %q", k)
 		}
 		if val, ok := os.LookupEnv(key); ok {
@@ -331,7 +413,7 @@ func buildScrubbedActionEnv(base []string, allowedKeys []string, secretEnv map[s
 	for _, childKey := range secretKeys {
 		hostKey := strings.TrimSpace(secretEnv[childKey])
 		ck := strings.TrimSpace(childKey)
-		if !validActionEnvKeyRe.MatchString(ck) || configspec.IsProtectedEnvKey(ck) {
+		if !validActionEnvKeyRe.MatchString(ck) || configspec.IsProtectedEnvKey(ck) || isReservedActionEnvKey(ck) {
 			return nil, fmt.Errorf("secret_env child key %q is invalid or protected", childKey)
 		}
 		if !validActionEnvKeyRe.MatchString(hostKey) || isProtectedActionSecretHostKey(hostKey) {
@@ -348,6 +430,10 @@ func buildScrubbedActionEnv(base []string, allowedKeys []string, secretEnv map[s
 			red.PinSecret(val)
 		}
 		envMap[ck] = val
+	}
+
+	if err := injectWorkdirActionEnv(envMap, workdirRoot, workdirRepos); err != nil {
+		return nil, err
 	}
 
 	if dryRun {

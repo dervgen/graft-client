@@ -254,11 +254,22 @@ func (a *workdirToolsAdapter) ResolveWorktreeWorkspace(ctx context.Context, id, 
 	return ws, ok, nil
 }
 
+func (a *workdirToolsAdapter) ResolveWorktreeParentWorkdir(ctx context.Context, worktreeID string) (string, bool, error) {
+	if a == nil || a.mgr == nil {
+		return "", false, nil
+	}
+	wdID, ok, err := a.mgr.ResolveWorktreeParentWorkdir(ctx, worktreeID)
+	if err != nil {
+		return "", ok, wrapWorkdirToolError(err)
+	}
+	return wdID, ok, nil
+}
+
 func (a *workdirToolsAdapter) ResolveWorkdirSandbox(workdirID, repo string) (tools.WorkdirSandboxSpec, error) {
 	if a == nil || a.mgr == nil {
 		return tools.WorkdirSandboxSpec{}, wrapWorkdirToolError(ErrWorkdirNotFound)
 	}
-	entries, tmpDir, err := a.mgr.ResolveWorkdirMounts(workdirID)
+	wdRoot, entries, tmpDir, err := a.mgr.ResolveWorkdirMountsWithRoot(workdirID)
 	if err != nil {
 		return tools.WorkdirSandboxSpec{}, wrapWorkdirToolError(err)
 	}
@@ -274,6 +285,7 @@ func (a *workdirToolsAdapter) ResolveWorkdirSandbox(workdirID, repo string) (too
 	}
 	return tools.WorkdirSandboxSpec{
 		WorkdirID:    workdirID,
+		WorkdirRoot:  wdRoot,
 		PrimaryAlias: repo,
 		TmpDir:       tmpDir,
 		Mounts:       mounts,

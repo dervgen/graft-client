@@ -420,6 +420,10 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 	}
 	repoIDs := make(map[string]bool, len(repoPBs))
 	for _, pb := range repoPBs {
+		// Same-ID host_extension playbooks resolve unambiguously to the installed host extension.
+		if pb.Execution.Kind == "host_extension" && strings.EqualFold(pb.ID, pb.Execution.ExtensionID) && hostIDs[pb.ID] {
+			continue
+		}
 		repoIDs[pb.ID] = true
 	}
 
@@ -457,6 +461,9 @@ func (e *Executor) execListActions(ctx context.Context, args map[string]any) Cal
 
 	for _, pb := range repoPBs {
 		if catFilter != "" && pb.Category != catFilter {
+			continue
+		}
+		if pb.Execution.Kind == "host_extension" && strings.EqualFold(pb.ID, pb.Execution.ExtensionID) && hostIDs[pb.ID] {
 			continue
 		}
 		actionID := pb.ID
