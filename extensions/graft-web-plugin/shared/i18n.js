@@ -297,6 +297,7 @@
       wbDenyBtn: "拒绝",
       wbKillBtn: "终止",
       wbPriorityHeading: "待批项与在途任务",
+      planLockedNotice: "当前能力包未解锁（{target}），升级 {bundles} 即可使用。",
     }),
     en: Object.freeze({
       appName: "graft",
@@ -590,6 +591,7 @@
       wbDenyBtn: "Deny",
       wbKillBtn: "Kill",
       wbPriorityHeading: "Approvals & Active Calls",
+      planLockedNotice: "Locked by current capability bundle ({target}). Unlock with {bundles}.",
     }),
   });
 
