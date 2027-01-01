@@ -24,6 +24,7 @@ const HEALTH_CODE_LABELS: Record<string, string> = {
   "gitlab-degraded": "GitLab API or git remote operations are degraded (auth, rate-limit, or network).",
   "plugin-degraded": "One or more local MCP plugins are degraded, auth_failed, or in crash_loop.",
   "audit-db-degraded": "Local SQLite audit store failed integrity check and was quarantined; fallback JSONL is active.",
+  "audit-db-large": "Local SQLite audit store (agent.db) exceeded the 96 MiB warning threshold; compact or prune before hitting the 128 MiB cap.",
   "disk-low": "Free disk space on the agent data directory is below 100 MiB.",
   "offline-events-pending": "Buffered offline incident events are waiting to sync to graft-console.",
   "auto-update-failed": "Automatic self-update failed or rolled back. Run `graft-agent update --status` for details.",
