@@ -708,6 +708,11 @@ func (b *ActionBridge) SanitizedDescriptors() []protocol.ActionDescriptor {
 					})
 				case "host_extension":
 					if refExt, exists := hostByID[pb.Execution.ExtensionID]; exists {
+						if pb.ID == refExt.ID {
+							// Identical ID is already advertised as "host:<id>"; skip redundant
+							// "repo:<id>" descriptor so bare action_id routes unambiguously to host:<id>.
+							continue
+						}
 						appendOrMerge(refExt.ToActionDescriptor("repo:" + pb.ID))
 					}
 				}

@@ -41,9 +41,10 @@ type WorkdirRepoMount struct {
 }
 
 // WorkdirSandboxSpec carries the complete multi-repo mount specification for executing a command
-// inside a Workdir bwrap sandbox.
+// inside a Workdir bwrap sandbox or injecting host-side multi-repo layout metadata into run_action.
 type WorkdirSandboxSpec struct {
 	WorkdirID     string
+	WorkdirRoot   string
 	PrimaryAlias  string
 	TmpDir        string
 	GitProjection GitProjectionMode
@@ -150,4 +151,10 @@ type WorkdirAllLister interface {
 // into a workspace.Workspace view so read-only, edit, and git tools can address managed worktrees directly.
 type WorkdirWorkspaceResolver interface {
 	ResolveWorktreeWorkspace(ctx context.Context, id, repoAlias string) (workspace.Workspace, bool, error)
+}
+
+// WorkdirParentResolver resolves the parent workdir ID (wd_*) owning a managed worktree (wt_*)
+// after enforcing session ownership and expiration checks.
+type WorkdirParentResolver interface {
+	ResolveWorktreeParentWorkdir(ctx context.Context, worktreeID string) (string, bool, error)
 }

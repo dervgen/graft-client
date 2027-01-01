@@ -2,11 +2,14 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"github.com/dervgen/graft-common/redact"
 	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
+	"github.com/dervgen/solum/core/atomicfile"
 )
 
 func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceiling workspace.PermissionMode) CallResult {
@@ -77,11 +81,21 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 		}
 	}
 
-	// TC-EXT-17: Explicit namespace disambiguation when both host extension and repo playbook share an ID.
+	// TC-EXT-17: Explicit namespace disambiguation when both host extension and repo playbook share an ID,
+	// except when both unambiguously refer to the exact same host extension or verified script SHA-256.
 	if ns == "" && matchedHost != nil && matchedRepo != nil {
-		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid,
-			"ambiguous action_id %q exists as both a host extension and a repo playbook; specify \"host:%s\" or \"repo:%s\" explicitly",
-			baseID, baseID, baseID)
+		if canAutoDisambiguateToHost(cfgSnap, ws, hasWS, *matchedHost, *matchedRepo) {
+			ns = "host"
+		} else {
+			return errorResultWithCode(toolspec.ErrCodeActionParamInvalid,
+				"ambiguous action_id %q exists as both a host extension and a repo playbook; specify \"host:%s\" or \"repo:%s\" explicitly",
+				baseID, baseID, baseID)
+		}
+	}
+
+	wdRoot, wdRepos, wdErrRes := e.resolveActionWorkdirEnv(ctx, cfgSnap, args, ws, hasWS)
+	if wdErrRes != nil {
+		return *wdErrRes
 	}
 
 	var paramsMap map[string]any
@@ -111,7 +125,7 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 		if matchedHost.TimeoutSeconds > 0 && args["timeout_seconds"] == nil {
 			timeoutSec = clampInt(matchedHost.TimeoutSeconds, 1, hardActionMaxTimeoutSec)
 		}
-		res := e.runHostExtensionAction(ctx, cfgSnap, ws, hasWS, *matchedHost, "host_extension", paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
+		res := e.runHostExtensionAction(ctx, cfgSnap, ws, hasWS, wdRoot, wdRepos, *matchedHost, "host_extension", paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
 		if res.Telemetry.Workspace.ID == "" && snap.ID != "" {
 			res.Telemetry.Workspace = snap
 		}
@@ -161,13 +175,13 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 			if targetExt == nil {
 				return errorResultWithCode(toolspec.ErrCodeActionNotFound, "referenced host extension %q for playbook %q is not installed", refID, matchedRepo.ID)
 			}
-			res := e.runHostExtensionAction(ctx, cfgSnap, ws, hasWS, *targetExt, "host_extension", paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
+			res := e.runHostExtensionAction(ctx, cfgSnap, ws, hasWS, wdRoot, wdRepos, *targetExt, "host_extension", paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
 			if res.Telemetry.Workspace.ID == "" {
 				res.Telemetry.Workspace = snap
 			}
 			return res
 		}
-		res := e.runRepoScriptAction(ctx, cfgSnap, ws, *matchedRepo, paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
+		res := e.runRepoScriptAction(ctx, cfgSnap, ws, wdRoot, wdRepos, *matchedRepo, paramsMap, dryRunExplicit, dryRunArg, confirm, asyncMode, timeoutSec)
 		if res.Telemetry.Workspace.ID == "" {
 			res.Telemetry.Workspace = snap
 		}
@@ -186,11 +200,158 @@ func (e *Executor) execRunAction(ctx context.Context, args map[string]any, ceili
 	return errorResultWithCode(toolspec.ErrCodeActionNotFound, "action %q not found; call list_actions to discover available actions", rawActionID)
 }
 
+func isActionScriptInterpreterBase(base string) bool {
+	switch strings.ToLower(strings.TrimSpace(base)) {
+	case "sh", "bash", "python", "python3", "node", "pwsh", "powershell",
+		"python.exe", "python3.exe", "node.exe", "pwsh.exe", "powershell.exe":
+		return true
+	default:
+		return false
+	}
+}
+
+func computeHostExtensionScriptSHA256(ext ActionExtensionSpec) (string, bool) {
+	candidate := ""
+	base := cleanBaseFilename(ext.Command)
+	if isActionScriptInterpreterBase(base) {
+		for _, arg := range ext.FixedArgs {
+			trimmed := strings.TrimSpace(arg)
+			if trimmed == "" || strings.HasPrefix(trimmed, "-") {
+				continue
+			}
+			if filepath.IsAbs(trimmed) {
+				candidate = trimmed
+				break
+			}
+		}
+	} else if filepath.IsAbs(strings.TrimSpace(ext.Command)) {
+		candidate = strings.TrimSpace(ext.Command)
+	}
+	if candidate == "" {
+		return "", false
+	}
+	info, err := os.Lstat(candidate)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", false
+	}
+	if info.Size() <= 0 || info.Size() > maxActionScriptBytes {
+		return "", false
+	}
+	raw, err := atomicfile.ReadFileNoFollow(candidate, maxActionScriptBytes)
+	if err != nil || len(raw) == 0 || len(raw) > maxActionScriptBytes {
+		return "", false
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), true
+}
+
+// canAutoDisambiguateToHost returns true when a bare action_id collides between a host extension
+// and a repo playbook that provably reference the exact same target (either a host_extension alias
+// with matching extension_id, or a trust-pinned repo_script with identical live SHA-256).
+func canAutoDisambiguateToHost(cfgSnap ExecutorConfig, ws workspace.Workspace, hasWS bool, hostExt ActionExtensionSpec, repoPB RepoPlaybook) bool {
+	switch repoPB.Execution.Kind {
+	case "host_extension":
+		return strings.EqualFold(strings.TrimSpace(repoPB.Execution.ExtensionID), strings.TrimSpace(hostExt.ID))
+	case "repo_script":
+		if !hasWS || cfgSnap.Actions == nil {
+			return false
+		}
+		pin, pinned := cfgSnap.Actions.LookupTrustPin(ws.Root, ws.Repo, repoPB.ID)
+		if !pinned || pin.ScriptRelPath != repoPB.Execution.Script {
+			return false
+		}
+		liveRepoSHA, _, err := ComputeWorkspaceScriptSHA256(ws.Root, pin.ScriptRelPath)
+		if err != nil {
+			return false
+		}
+		wantPinSHA := strings.ToLower(strings.TrimSpace(pin.SHA256))
+		if len(wantPinSHA) != 64 || subtle.ConstantTimeCompare([]byte(liveRepoSHA), []byte(wantPinSHA)) != 1 {
+			return false
+		}
+		hostSHA, ok := computeHostExtensionScriptSHA256(hostExt)
+		if !ok || len(hostSHA) != 64 {
+			return false
+		}
+		return subtle.ConstantTimeCompare([]byte(liveRepoSHA), []byte(hostSHA)) == 1
+	default:
+		return false
+	}
+}
+
+func (e *Executor) resolveActionWorkdirEnv(
+	ctx context.Context,
+	cfgSnap ExecutorConfig,
+	args map[string]any,
+	ws workspace.Workspace,
+	hasWS bool,
+) (string, map[string]string, *CallResult) {
+	explicitWDID := strings.TrimSpace(optionalString(args, "workdir_id", ""))
+	wsIDArg := strings.TrimSpace(optionalString(args, "workspace_id", ""))
+	wdID := explicitWDID
+	if wdID == "" && strings.HasPrefix(wsIDArg, "wd_") {
+		wdID = wsIDArg
+	}
+	if wdID == "" && cfgSnap.Workdirs != nil {
+		wtID := ""
+		if hasWS && strings.HasPrefix(ws.ID, "wt_") {
+			wtID = ws.ID
+		} else if strings.HasPrefix(wsIDArg, "wt_") {
+			wtID = wsIDArg
+		}
+		if wtID != "" {
+			if parentRes, ok := cfgSnap.Workdirs.(WorkdirParentResolver); ok {
+				parentWD, found, err := parentRes.ResolveWorktreeParentWorkdir(ctx, wtID)
+				if err != nil {
+					res := errorResultWithCode(classifyWorkdirToolError(err), "%s", err.Error())
+					return "", nil, &res
+				}
+				if found {
+					wdID = parentWD
+				}
+			}
+		}
+	}
+	if wdID == "" {
+		return "", nil, nil
+	}
+	if cfgSnap.Workdirs == nil {
+		if explicitWDID != "" {
+			res := errorResultWithCode(toolspec.ErrCodeInvalidParams, "workdir_id %q specified, but workdir bridge is not enabled on this agent", explicitWDID)
+			return "", nil, &res
+		}
+		return "", nil, nil
+	}
+	if err := cfgSnap.Workdirs.CheckWorkdirAccess(ctx, wdID); err != nil {
+		res := errorResultWithCode(classifyWorkdirToolError(err), "%s", err.Error())
+		return "", nil, &res
+	}
+	spec, err := cfgSnap.Workdirs.ResolveWorkdirSandbox(wdID, strings.TrimSpace(optionalString(args, "repo", "")))
+	if err != nil {
+		res := errorResultWithCode(classifyWorkdirToolError(err), "resolve workdir %q mounts: %v", wdID, err)
+		return "", nil, &res
+	}
+	var repos map[string]string
+	if len(spec.Mounts) > 0 {
+		repos = make(map[string]string, len(spec.Mounts))
+		for _, m := range spec.Mounts {
+			alias := strings.TrimSpace(m.Alias)
+			hostRoot := strings.TrimSpace(m.HostRoot)
+			if alias == "" || hostRoot == "" {
+				continue
+			}
+			repos[alias] = hostRoot
+		}
+	}
+	return strings.TrimSpace(spec.WorkdirRoot), repos, nil
+}
+
 func (e *Executor) runHostExtensionAction(
 	ctx context.Context,
 	cfgSnap ExecutorConfig,
 	ws workspace.Workspace,
 	hasWS bool,
+	workdirRoot string,
+	workdirRepos map[string]string,
 	ext ActionExtensionSpec,
 	source string,
 	params map[string]any,
@@ -274,6 +435,8 @@ func (e *Executor) runHostExtensionAction(
 		Source:         source,
 		WorkspaceID:    wsID,
 		WorkDir:        workDir,
+		WorkdirRoot:    workdirRoot,
+		WorkdirRepos:   workdirRepos,
 		DataDir:        cfgSnap.DataDir,
 		Argv:           argv,
 		Network:        normalizedActionNetwork(ext.Network),
@@ -290,6 +453,8 @@ func (e *Executor) runRepoScriptAction(
 	ctx context.Context,
 	cfgSnap ExecutorConfig,
 	ws workspace.Workspace,
+	workdirRoot string,
+	workdirRepos map[string]string,
 	pb RepoPlaybook,
 	params map[string]any,
 	dryRunExplicit, dryRunArg, confirm, asyncMode bool,
@@ -445,6 +610,8 @@ func (e *Executor) runRepoScriptAction(
 		Source:         "repo_playbook",
 		WorkspaceID:    ws.ID,
 		WorkDir:        ws.Root,
+		WorkdirRoot:    workdirRoot,
+		WorkdirRepos:   workdirRepos,
 		DataDir:        cfgSnap.DataDir,
 		RunCacheDir:    runCacheDir,
 		ScriptSHA256:   liveSHA,
@@ -465,7 +632,7 @@ func (e *Executor) executeActionProcess(ctx context.Context, cfgSnap ExecutorCon
 		red = redact.NewRedactor()
 	}
 
-	env, err := buildScrubbedActionEnv(os.Environ(), spec.AllowedEnvKeys, spec.SecretEnv, spec.DryRun, red)
+	env, err := buildScrubbedActionEnv(os.Environ(), spec.AllowedEnvKeys, spec.SecretEnv, spec.DryRun, red, spec.WorkdirRoot, spec.WorkdirRepos)
 	if err != nil {
 		return errorResultWithCode(toolspec.ErrCodeActionParamInvalid, "%s", red.RedactString(err.Error()))
 	}

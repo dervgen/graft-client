@@ -413,9 +413,16 @@ func (m *WorkdirManager) precheckWorkdirClean(ctx context.Context, wd ManagedWor
 // ResolveWorkdirMounts returns the ordered list of writable worktree mounts and read-only
 // sibling mounts for constructing the multi-repo bwrap sandbox view.
 func (m *WorkdirManager) ResolveWorkdirMounts(workdirID string) ([]WorkdirMountEntry, string, error) {
+	_, entries, tmpDir, err := m.ResolveWorkdirMountsWithRoot(workdirID)
+	return entries, tmpDir, err
+}
+
+// ResolveWorkdirMountsWithRoot returns the host workdir root, ordered repository mounts
+// (both writable worktrees and read-only sibling snapshots), and tmpDir for a workdir.
+func (m *WorkdirManager) ResolveWorkdirMountsWithRoot(workdirID string) (string, []WorkdirMountEntry, string, error) {
 	wd, err := m.GetWorkdir(workdirID)
 	if err != nil {
-		return nil, "", err
+		return "", nil, "", err
 	}
 	entries := make([]WorkdirMountEntry, 0, len(wd.Worktrees)+len(wd.RoMounts))
 	for _, wt := range wd.Worktrees {
@@ -438,7 +445,49 @@ func (m *WorkdirManager) ResolveWorkdirMounts(workdirID string) ([]WorkdirMountE
 	sort.Slice(entries, func(i, j int) bool {
 		return entries[i].Alias < entries[j].Alias
 	})
-	return entries, wd.TmpDir, nil
+	return wd.Root, entries, wd.TmpDir, nil
+}
+
+// ResolveWorktreeParentWorkdir resolves the owning parent workdir ID (wd_*) for a managed
+// worktree ID (wt_*) after enforcing expiration and session ownership checks.
+func (m *WorkdirManager) ResolveWorktreeParentWorkdir(ctx context.Context, worktreeID string) (string, bool, error) {
+	if m == nil {
+		return "", false, nil
+	}
+	cleanID := strings.TrimSpace(worktreeID)
+	if !strings.HasPrefix(cleanID, "wt_") {
+		return "", false, nil
+	}
+	caller := tools.SessionOwnerFromContext(ctx)
+
+	m.mu.RLock()
+	now := m.now().UTC()
+	var matchedWD ManagedWorkdir
+	found := false
+	for _, wd := range m.workdirs {
+		if wd.IsExpired(now) {
+			continue
+		}
+		for _, wt := range wd.Worktrees {
+			if wt.ID == cleanID {
+				matchedWD = cloneManagedWorkdir(wd)
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	m.mu.RUnlock()
+
+	if !found {
+		return "", false, nil
+	}
+	if err := checkWorkdirOwner(matchedWD, caller); err != nil {
+		return "", true, err
+	}
+	return matchedWD.ID, true, nil
 }
 
 // ResolveWorktreeWorkspace resolves a managed worktree ID (wt_*) or workdir ID (wd_* + optional repo alias)
