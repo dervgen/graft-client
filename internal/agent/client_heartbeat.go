@@ -257,7 +257,14 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 	if actionDescFn != nil {
 		actionDescs = protocol.SanitizeActionDescriptors(actionDescFn())
 	}
-	auditDBBytes := MeasureAuditDBBytes(filepath.Join(cfgSnap.DataDir, "logs", "agent.db"))
+	auditDBPath := ""
+	if r.activity != nil {
+		auditDBPath = r.activity.DBPath()
+	}
+	if auditDBPath == "" {
+		auditDBPath = filepath.Join(DefaultLogsDir(cfgSnap), "agent.db")
+	}
+	auditDBBytes := MeasureAuditDBBytes(auditDBPath)
 	r.syncAuditDBSizeHealth(auditDBBytes)
 	hb := protocol.AgentHeartbeatRequest{
 		Name:                cfgSnap.AgentName,
@@ -280,6 +287,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context) {
 		RunningTaskIDs:      r.exec.RunningTaskIDs(),
 		FreeDiskBytes:       freeDisk,
 		AuditDBBytes:        auditDBBytes,
+		DisconnectCause:     r.getDisconnectCause(),
 		RTTMillis:           r.rttMS.Load(),
 		ClockSkewMS:         r.clockSkewMS.Load(),
 		CapVer:              protocol.CapVerCurrent,
@@ -567,6 +575,7 @@ func (r *Runner) syncDiskHealthSample(freeDisk uint64, resCfg ResourceConfig) {
 	}
 	r.mu.Lock()
 	ht := r.healthTracker
+	usageFn := r.graftStorageUsageFn
 	r.mu.Unlock()
 	if ht == nil {
 		return
@@ -575,14 +584,39 @@ func (r *Runner) syncDiskHealthSample(freeDisk uint64, resCfg ResourceConfig) {
 		ht.Clear(healthCodeDiskSoftLow)
 		return
 	}
+	var msg string
+	if usageFn != nil {
+		usedBytes, lastReclaimed := usageFn()
+		msg = formatDiskSoftLowWarningWithUsage(freeDisk, resCfg.EffectiveLRUActiveGrace(), usedBytes, lastReclaimed)
+	} else {
+		msg = formatDiskSoftLowWarning(freeDisk, resCfg.EffectiveLRUActiveGrace())
+	}
 	ht.SetWithSeverity(
 		healthCodeDiskSoftLow,
 		"warn",
-		formatDiskSoftLowWarning(freeDisk, resCfg.EffectiveLRUActiveGrace()),
+		msg,
 	)
 }
 
-const healthCodeAuditDBLarge = "audit-db-large"
+// SetGraftStorageUsageProvider registers a callback returning managed graft storage bytes and
+// last Auto-GC reclaimed bytes so periodic disk health samples retain external host disk pressure wording.
+func (r *Runner) SetGraftStorageUsageProvider(fn func() (usedBytes, lastReclaimedBytes int64)) {
+	r.mu.Lock()
+	r.graftStorageUsageFn = fn
+	r.mu.Unlock()
+}
+
+func (r *Runner) setDisconnectCause(cause string) {
+	r.mu.Lock()
+	r.lastDisconnectCause = strings.TrimSpace(cause)
+	r.mu.Unlock()
+}
+
+func (r *Runner) getDisconnectCause() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastDisconnectCause
+}
 
 func (r *Runner) syncAuditDBSizeHealth(auditDBBytes int64) {
 	r.mu.Lock()
@@ -592,12 +626,12 @@ func (r *Runner) syncAuditDBSizeHealth(auditDBBytes int64) {
 		return
 	}
 	if auditDBBytes < protocol.DefaultAuditDBWarnBytes {
-		ht.Clear(healthCodeAuditDBLarge)
+		ht.Clear(protocol.HealthAuditDBLarge)
 		return
 	}
 	ht.SetWithSeverity(
-		healthCodeAuditDBLarge,
+		protocol.HealthAuditDBLarge,
 		"warn",
-		fmt.Sprintf("local audit DB (agent.db + WAL) is %.1f MiB (approaching 128 MiB cap; prune or vacuum recommended)", float64(auditDBBytes)/float64(1<<20)),
+		fmt.Sprintf("local audit DB (agent.db + WAL + SHM) is %.1f MiB (approaching 128 MiB cap; prune or vacuum recommended)", float64(auditDBBytes)/float64(1<<20)),
 	)
 }

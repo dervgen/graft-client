@@ -42,6 +42,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 
 	resp, err := r.sseCli.Do(req)
 	if err != nil {
+		r.setDisconnectCause("transport_error")
 		r.setHealthWarning("console-unreachable")
 		return time.Time{}, err
 	}
@@ -51,15 +52,19 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 		apiErr := deviceauth.ParseAPIError(resp.StatusCode, body)
 		switch {
 		case resp.StatusCode == http.StatusPaymentRequired && deviceauth.IsFatalAuthError(apiErr):
+			r.setDisconnectCause("quota_exceeded")
 			r.setStreamState("quota_exceeded")
 		case deviceauth.IsFatalAuthError(apiErr) || resp.StatusCode == http.StatusForbidden:
+			r.setDisconnectCause("auth_fatal")
 			r.setStreamState("auth_required")
 		default:
+			r.setDisconnectCause(fmt.Sprintf("http_%d", resp.StatusCode))
 			r.setStreamState("connecting")
 		}
 		return time.Time{}, apiErr
 	}
 	if looksLikeCaptivePortal(resp.Header.Get("Content-Type"), nil) {
+		r.setDisconnectCause("captive_portal")
 		r.setHealthWarning("captive-portal")
 		r.setStreamState("connecting")
 		return time.Time{}, errors.New("stream returned HTML content-type (possible captive portal)")
@@ -92,6 +97,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				last := time.Unix(0, r.lastFrameAt.Load())
 				elapsed := clk.Since(last)
 				if elapsed >= curWD {
+					r.setDisconnectCause("watchdog_timeout")
 					r.setHealthWarning("sse-read-timeout")
 					if r.logger != nil {
 						r.logger.WarnContext(ctx, "SSE read watchdog expired; reconnecting", "timeout", curWD.String())
@@ -103,6 +109,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 			case <-r.reconnectKick:
 				last := time.Unix(0, r.lastFrameAt.Load())
 				if clk.Since(last) >= 5*time.Second {
+					r.setDisconnectCause("netmon_wake")
 					if r.logger != nil {
 						r.logger.InfoContext(ctx, "reconnecting idle SSE stream after network/wake event")
 					}
@@ -114,6 +121,7 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 				last := time.Unix(0, r.lastFrameAt.Load())
 				elapsed := clk.Since(last)
 				if elapsed >= curWD {
+					r.setDisconnectCause("watchdog_timeout")
 					r.setHealthWarning("sse-read-timeout")
 					if r.logger != nil {
 						r.logger.WarnContext(ctx, "SSE read watchdog expired; reconnecting", "timeout", curWD.String())
@@ -154,6 +162,11 @@ func (r *Runner) runStreamOnce(ctx context.Context) (time.Time, error) {
 		if err != nil {
 			if streamCtx.Err() != nil && ctx.Err() == nil {
 				return connectedAt, streamCtx.Err()
+			}
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				r.setDisconnectCause("upstream_eof")
+			} else if ctx.Err() == nil {
+				r.setDisconnectCause("transport_error")
 			}
 			return connectedAt, err
 		}

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -156,4 +158,27 @@ func sanitizeUpgradeURL(raw string) string {
 		}
 	}
 	return ""
+}
+
+// ErrConfigInvalid marks unrecoverable CLI flag or configuration errors that should exit with code 2.
+var ErrConfigInvalid = errors.New("invalid config or CLI flags")
+
+// FormatErrorWithBundleGuidance returns err.Error() enriched with human-friendly RFC-0043
+// modular bundle upgrade guidance whenever the error wraps or embeds a plan_locked JSON payload.
+func FormatErrorWithBundleGuidance(err error) string {
+	if err == nil {
+		return ""
+	}
+	raw := err.Error()
+	if idx := strings.IndexByte(raw, '{'); idx >= 0 {
+		var payload map[string]any
+		if json.Unmarshal([]byte(raw[idx:]), &payload) == nil {
+			if g, ok := ParseScopeDenialGuidance(payload, nil); ok {
+				if formatted := FormatBundleUpgradeGuidance(g); formatted != "" {
+					return raw + "\n" + formatted
+				}
+			}
+		}
+	}
+	return raw
 }

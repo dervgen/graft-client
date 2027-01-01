@@ -86,10 +86,12 @@ type Runner struct {
 	onControlAction      func(context.Context, protocol.ControlActionEvent)
 	onServerCaps         func(map[string]any)
 	actionDescFn         func() []protocol.ActionDescriptor
+	graftStorageUsageFn  func() (usedBytes, lastReclaimedBytes int64)
 	activity             *ActivityStore
 	gitStore             *GitHostStore
 	sealingPubkey        string
 	lastID               string
+	lastDisconnectCause  string
 	version              string
 	policyPath           string
 	bootEpoch            string
