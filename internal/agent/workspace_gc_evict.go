@@ -61,10 +61,13 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 		lruDiskErr  = os.ErrInvalid
 	)
 
-	// Step A & B: Sweep workspace.Registry session workspaces and run LRU eviction if needed.
+	// Step A & B: Sweep workspace.Registry session workspaces, expired unpinned baselines, and run LRU eviction if needed.
 	if s.registry != nil && res.Scope != "orphans" {
 		allWS := s.registry.ListAll()
 		s.sweepSessionWorkspaces(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
+		if res.Scope == "auto" || res.Scope == "expired" || res.Scope == "all" {
+			s.sweepExpiredBaselines(now, req, allWS, matchesRepo, removedSet, &res)
+		}
 		if res.Scope == "auto" || res.Scope == "all" {
 			lruDiskFree, lruDiskErr = s.runWorkspaceLRUPass(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
 		}
@@ -268,6 +271,93 @@ func (s *SandboxManager) sweepSessionWorkspaces(
 		if patchName != "" {
 			res.ArchivedPatches = append(res.ArchivedPatches, patchName)
 		}
+		res.RemovedWorkspaces = append(res.RemovedWorkspaces, ws.ID)
+		res.ReclaimedBytes += sz
+		removedSet[ws.ID] = true
+	}
+}
+
+// sweepExpiredBaselines reclaims expired unpinned KindBaseline / Immutable registry entries
+// that are no longer referenced by any active child workspace, eliminating invisible zombie
+// baselines counted in sandbox_status.workspaces_expired (LIVE-BUG-03 / NEG-058-07).
+func (s *SandboxManager) sweepExpiredBaselines(
+	now time.Time,
+	req tools.SandboxCleanupRequest,
+	allWS []workspace.Workspace,
+	matchesRepo func(workspace.Workspace) bool,
+	removedSet map[string]bool,
+	res *SandboxCleanupResult,
+) {
+	if s.registry == nil {
+		return
+	}
+	roRefd := s.registry.ReferencedByRoDeps(now)
+	parentRefd := make(map[string]bool)
+	for _, other := range allWS {
+		if removedSet[other.ID] {
+			continue
+		}
+		if other.ParentID != "" && (!other.IsExpired(now) || other.Pinned || s.isRunning(other.ID)) {
+			parentRefd[other.ParentID] = true
+		}
+	}
+
+	for _, ws := range allWS {
+		if removedSet[ws.ID] || ws.Pinned {
+			continue
+		}
+		if ws.Kind.Normalized() == workspace.KindSession && !ws.Immutable {
+			continue
+		}
+		if !ws.IsExpired(now) || !matchesRepo(ws) {
+			continue
+		}
+		if s.isRunning(ws.ID) {
+			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "running task"})
+			continue
+		}
+		if parentRefd[ws.ID] || roRefd[ws.ID] {
+			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "expired baseline referenced by active workspace"})
+			continue
+		}
+		sz := measureDirBytes(ws.Root)
+		if req.DryRun {
+			res.RemovedWorkspaces = append(res.RemovedWorkspaces, ws.ID)
+			res.ReclaimedBytes += sz
+			removedSet[ws.ID] = true
+			continue
+		}
+		unlockWS := s.registry.Lock(ws.ID)
+		latest, getErr := s.registry.GetAny(ws.ID)
+		if getErr != nil {
+			unlockWS()
+			continue
+		}
+		if latest.Pinned || !latest.IsExpired(now) {
+			unlockWS()
+			continue
+		}
+		if refd := s.registry.ReferencedByRoDeps(now); refd[ws.ID] {
+			unlockWS()
+			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "expired baseline referenced by active workspace"})
+			continue
+		}
+		referenced, delErr := s.registry.DeleteIfUnreferenced(ws.ID, now, false)
+		if delErr != nil {
+			unlockWS()
+			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: delErr.Error()})
+			continue
+		}
+		if referenced {
+			unlockWS()
+			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "expired baseline referenced by active workspace"})
+			continue
+		}
+		if latest.Root != "" {
+			_ = makeTreeWritable(latest.Root)
+			_ = os.RemoveAll(latest.Root)
+		}
+		unlockWS()
 		res.RemovedWorkspaces = append(res.RemovedWorkspaces, ws.ID)
 		res.ReclaimedBytes += sz
 		removedSet[ws.ID] = true

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -317,6 +318,9 @@ func gitlabAuthExtraEnv(host, token string) []string {
 }
 
 func (b *localGitLabBridge) recordDepFailure(acc gitAccountRecord, f toolspec.FailureInfo) {
+	if !f.IsDependencyOutage() {
+		return
+	}
 	if b.deps != nil {
 		b.deps.RecordFailure(toolspec.DomainGitLab, f)
 		if acc.Summary.ID != "" {
@@ -328,11 +332,11 @@ func (b *localGitLabBridge) recordDepFailure(acc gitAccountRecord, f toolspec.Fa
 	}
 }
 
-func (b *localGitLabBridge) recordDepSuccess(acc gitAccountRecord) {
+func (b *localGitLabBridge) recordDepSuccessWithRateLimit(acc gitAccountRecord, remain *int) {
 	if b.deps != nil {
-		b.deps.RecordSuccess(toolspec.DomainGitLab)
+		b.deps.RecordSuccessWithRateLimit(toolspec.DomainGitLab, remain)
 		if acc.Summary.ID != "" {
-			b.deps.RecordSuccess(toolspec.DomainGitLab + ":" + acc.Summary.ID)
+			b.deps.RecordSuccessWithRateLimit(toolspec.DomainGitLab+":"+acc.Summary.ID, remain)
 		}
 	}
 	if b.store != nil && acc.Summary.ID != "" {
@@ -415,7 +419,9 @@ func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		info := toolspec.ClassifyHTTPFailure(toolspec.DomainGitLab, resp.StatusCode, resp.Header.Get("RateLimit-Remaining"), resp.Header.Get("Retry-After"), resp.Header.Get("RateLimit-Reset"), string(raw), b.now())
-		b.recordDepFailure(acc, info)
+		if info.IsDependencyOutage() {
+			b.recordDepFailure(acc, info)
+		}
 		return resp.StatusCode, &ClassifiedHostError{
 			Err:     fmt.Errorf("%w: gitlab %s returned HTTP %d: %s", tools.ErrGitHubAPI, apiPath, resp.StatusCode, redactGitLabToken(truncateSnippet(raw, maxGitHubErrBytes), acc.Token)),
 			Failure: info,
@@ -426,7 +432,16 @@ func (b *localGitLabBridge) doAPI(ctx context.Context, acc gitAccountRecord, met
 			return resp.StatusCode, fmt.Errorf("%w: gitlab decode %s: %w", tools.ErrGitHubAPI, apiPath, err)
 		}
 	}
-	b.recordDepSuccess(acc)
+	rem := parseOptionalRateLimitRemaining(resp.Header.Get("RateLimit-Remaining"))
+	if rem != nil && *rem <= lowRateLimitWarnThreshold {
+		slog.Warn("gitlab api rate limit running low",
+			"account_id", acc.Summary.ID,
+			"host", acc.Summary.Host,
+			"path", apiPath,
+			"rate_limit_remaining", *rem,
+		)
+	}
+	b.recordDepSuccessWithRateLimit(acc, rem)
 	return resp.StatusCode, nil
 }
 

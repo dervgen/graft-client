@@ -35,10 +35,41 @@ func cmdRun(args []string) error {
 	return runAgentLoopWithContext(ctx, args, false, nil, nil)
 }
 
+type agentLoopFlags struct {
+	cfgPath        string
+	logLevel       string
+	sockPath       string
+	listen         string
+	reapOnShutdown bool
+}
+
+func newAgentLoopFlagSet(name string, enableDaemonAPI bool) (*flag.FlagSet, *agentLoopFlags) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	opts := &agentLoopFlags{}
+	fs.StringVar(&opts.cfgPath, "config", agent.DefaultConfigPath(), "Path to agent.json")
+	fs.StringVar(&opts.logLevel, "log-level", "", "Override log level (debug|info|warn|error)")
+	fs.BoolVar(&opts.reapOnShutdown, "reap-on-shutdown", false, "Reap active temporary cloud leases on graceful daemon shutdown")
+	if enableDaemonAPI {
+		fs.StringVar(&opts.sockPath, "socket", "", "Override local IPC Unix socket or Windows named pipe path")
+		fs.StringVar(&opts.listen, "listen", "127.0.0.1:0", "Optional loopback-only HTTP LocalAPI listen address")
+	}
+	return fs, opts
+}
+
 func cmdDaemon(args []string) error {
 	processMode, execMode, filtered, err := agent.ParseDaemonSupervisorFlags(args)
 	if err != nil {
-		return err
+		return &cliUsageError{err: err}
+	}
+	// Pre-validate daemon flags with the same FlagSet used by runAgentLoopWithContext
+	// BEFORE launching the supervisor so --help exits 0 cleanly and unknown flags
+	// fail fast with exit code 2 instead of triggering a 5x worker_crash_loop (LIVE-BUG-01).
+	preFS, _ := newAgentLoopFlagSet("daemon", true)
+	if parseErr := preFS.Parse(filtered); parseErr != nil {
+		if errors.Is(parseErr, flag.ErrHelp) {
+			return nil
+		}
+		return &cliUsageError{err: parseErr}
 	}
 	switch processMode {
 	case "single":
@@ -48,7 +79,7 @@ func cmdDaemon(args []string) error {
 	case "supervised":
 		return runDaemonSupervised(filtered, execMode)
 	default:
-		return fmt.Errorf("invalid --process-mode %q (expected supervised or single)", processMode)
+		return &cliUsageError{err: fmt.Errorf("invalid --process-mode %q (expected supervised or single)", processMode)}
 	}
 }
 
@@ -188,7 +219,11 @@ func cmdInternalWorker(args []string) error {
 		case deviceauth.IsFatalAuthError(err):
 			workerCancel()
 			os.Exit(agent.ExitCodeAuthFatal) //nolint:gocritic // workerCancel explicitly invoked before os.Exit
-		case errors.Is(err, agent.ErrNotPaired):
+		case errors.Is(err, agent.ErrNotPaired), errors.Is(err, flag.ErrHelp):
+			workerCancel()
+			os.Exit(agent.ExitCodeConfigInvalid)
+		}
+		if strings.Contains(err.Error(), "flag provided but not defined") {
 			workerCancel()
 			os.Exit(agent.ExitCodeConfigInvalid)
 		}
@@ -286,21 +321,15 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 	if enableDaemonAPI {
 		name = "daemon"
 	}
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	cfgPath := fs.String("config", agent.DefaultConfigPath(), "Path to agent.json")
-	logLevel := fs.String("log-level", "", "Override log level (debug|info|warn|error)")
-	reapOnShutdown := fs.Bool("reap-on-shutdown", false, "Reap active temporary cloud leases on graceful daemon shutdown")
-	var (
-		sockPath string
-		listen   string
-	)
-	if enableDaemonAPI {
-		fs.StringVar(&sockPath, "socket", "", "Override local IPC Unix socket or Windows named pipe path")
-		fs.StringVar(&listen, "listen", "127.0.0.1:0", "Optional loopback-only HTTP LocalAPI listen address")
-	}
+	fs, opts := newAgentLoopFlagSet(name, enableDaemonAPI)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	cfgPath := &opts.cfgPath
+	logLevel := &opts.logLevel
+	reapOnShutdown := &opts.reapOnShutdown
+	sockPath := opts.sockPath
+	listen := opts.listen
 	if abs, aErr := filepath.Abs(*cfgPath); aErr == nil {
 		*cfgPath = abs
 	}

@@ -167,7 +167,21 @@ func (s *SandboxManager) MaxWorkspaces() int {
 	return s.policySnapshot().EffectiveMaxWorkspaces()
 }
 
+const externalDiskSmallSandboxThreshold = int64(512 << 20) // 512 MiB
+
 func formatDiskSoftLowWarning(diskFree uint64, activeGrace time.Duration) string {
+	return formatDiskSoftLowWarningWithUsage(diskFree, activeGrace, -1, 0)
+}
+
+func formatDiskSoftLowWarningWithUsage(diskFree uint64, activeGrace time.Duration, graftUsedBytes, reclaimedBytes int64) string {
+	if reclaimedBytes == 0 && graftUsedBytes >= 0 && graftUsedBytes < externalDiskSmallSandboxThreshold {
+		return fmt.Sprintf(
+			"external host disk pressure (free %.2f GiB below %.0f GiB soft watermark; graft sandbox uses %.1f MiB; clean non-graft host files/Docker caches)",
+			float64(diskFree)/float64(1<<30),
+			float64(defaultSoftDiskFreeBytes)/float64(1<<30),
+			float64(graftUsedBytes)/float64(1<<20),
+		)
+	}
 	effectiveGrace := softDiskBackoffGrace(activeGrace, diskFree)
 	return fmt.Sprintf(
 		"sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workspaces protected by %s grace (clean unused caches or baselines)",
@@ -175,6 +189,17 @@ func formatDiskSoftLowWarning(diskFree uint64, activeGrace time.Duration) string
 		float64(defaultSoftDiskFreeBytes)/float64(1<<30),
 		effectiveGrace,
 	)
+}
+
+func (s *SandboxManager) totalGraftStorageBytes() int64 {
+	var total int64
+	if wsDir := s.workspacesDir(); wsDir != "" {
+		total += measureDirBytes(wsDir)
+	}
+	if s.layout != nil && s.layout.Root != "" {
+		total += measureDirBytes(s.layout.Root)
+	}
+	return total
 }
 
 func (s *SandboxManager) syncDiskSoftLowHealth(pol ResourceConfig, res *SandboxCleanupResult) {
@@ -199,10 +224,11 @@ func (s *SandboxManager) syncDiskSoftLowHealth(pol ResourceConfig, res *SandboxC
 		ht.Clear(healthCodeDiskSoftLow)
 		return
 	}
+	graftUsed := s.totalGraftStorageBytes()
 	ht.SetWithSeverity(
 		healthCodeDiskSoftLow,
 		"warn",
-		formatDiskSoftLowWarning(diskFree, pol.EffectiveLRUActiveGrace()),
+		formatDiskSoftLowWarningWithUsage(diskFree, pol.EffectiveLRUActiveGrace(), graftUsed, res.ReclaimedBytes),
 	)
 }
 

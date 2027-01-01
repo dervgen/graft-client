@@ -504,6 +504,22 @@ func openAuditSQLiteWithOptions(dbPath string, opts auditSQLiteOpenOptions) (*sq
 	return db, nil
 }
 
+// MeasureAuditDBBytes returns the combined on-disk byte size of dbPath and its
+// SQLite WAL/SHM sidecar files (returns 0 when the file does not exist).
+func MeasureAuditDBBytes(dbPath string) int64 {
+	p := strings.TrimSpace(dbPath)
+	if p == "" {
+		return 0
+	}
+	var total int64
+	for _, path := range []string{p, p + "-wal", p + "-shm"} {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Size() > 0 {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 // VerifyAuditSQLiteIntegrity performs an explicit bounded full integrity check (header validation
 // + PRAGMA quick_check(1)) on dbPath, intended for `graft-agent doctor` and diagnostics.
 // If corruption is detected, dbPath is quarantined and ErrAuditDBCorrupted is returned.
