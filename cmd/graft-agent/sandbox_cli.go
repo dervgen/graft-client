@@ -347,7 +347,7 @@ func cmdSandboxList(args []string) error {
 func cmdSandboxCleanup(args []string) error {
 	fs := flag.NewFlagSet("sandbox cleanup", flag.ContinueOnError)
 	cfgPath := fs.String("config", agent.DefaultConfigPath(), "config file path")
-	scope := fs.String("scope", "auto", "cleanup scope: auto, expired, merged, idle, clean, orphans, or all")
+	scope := fs.String("scope", "auto", "cleanup scope: auto, expired, merged, idle, clean, orphans, duplicates, or all")
 	repo := fs.String("repo", "", "optional repository filter")
 	checkRemotePR := fs.Bool("check-remote-pr", false, "query GitHub/GitLab API to reclaim externally merged PRs")
 	force := fs.Bool("force", false, "force delete even if session workspaces are dirty")

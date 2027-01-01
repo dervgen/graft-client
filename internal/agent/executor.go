@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/dervgen/graft-client/internal/tools"
@@ -303,10 +304,26 @@ func (a *ToolsExecutorAdapter) Workspaces() []protocol.WorkspaceBrief {
 			if len(out) >= protocol.MaxWorkspacesPerAgent {
 				break
 			}
+			var wtIDs []string
+			if len(wd.Worktrees) > 0 {
+				wtIDs = make([]string, 0, len(wd.Worktrees))
+				for _, wt := range wd.Worktrees {
+					id := strings.TrimSpace(wt.ID)
+					if id == "" {
+						continue
+					}
+					wtIDs = append(wtIDs, id)
+				}
+				slices.Sort(wtIDs)
+				if len(wtIDs) > protocol.MaxWorktreesPerWorkdirBrief {
+					wtIDs = wtIDs[:protocol.MaxWorktreesPerWorkdirBrief]
+				}
+			}
 			out = append(out, protocol.WorkspaceBrief{
-				ID:   wd.ID,
-				Mode: string(wd.Mode),
-				Kind: "workdir",
+				ID:        wd.ID,
+				Mode:      string(wd.Mode),
+				Kind:      "workdir",
+				Worktrees: wtIDs,
 			})
 		}
 	}
