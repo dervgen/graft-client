@@ -271,11 +271,7 @@ func (m *WorkdirManager) RunTieredGC(
 				ht.SetWithSeverity(
 					healthCodeDiskSoftLow,
 					"warn",
-					fmt.Sprintf("sandbox free disk %.2f GiB below %.0f GiB soft watermark; active workdirs protected by %s grace",
-						float64(diskFree)/float64(1<<30),
-						float64(softDisk)/float64(1<<30),
-						activeGrace,
-					),
+					formatDiskSoftLowWarningWithUsage(diskFree, activeGrace, measureDirBytes(m.layout.Root), res.ReclaimedBytes),
 				)
 			} else if diskFree >= softDisk {
 				ht.Clear(healthCodeDiskSoftLow)

@@ -84,6 +84,12 @@ for (const cs of manifest.content_scripts || []) {
 }
 assert.ok(hasMainWorldBridge, "expected document_start MAIN-world page-bridge.js");
 
+assertFileExists("shared/bundle-guidance.js");
+for (const htmlRel of ["sidepanel/panel.html", "workbench/workbench.html"]) {
+  const html = fs.readFileSync(path.join(extDir, htmlRel), "utf8");
+  assert.ok(html.includes("../shared/bundle-guidance.js"), `${htmlRel} must load ../shared/bundle-guidance.js`);
+}
+
 // 2. Service worker Side Panel behavior check (catch Icon typo).
 const swText = fs.readFileSync(path.join(extDir, manifest.background.service_worker), "utf8");
 assert.ok(swText.includes("openPanelOnActionClick: true"), "service worker must set openPanelOnActionClick: true");

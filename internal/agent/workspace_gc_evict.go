@@ -66,7 +66,7 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 		allWS := s.registry.ListAll()
 		s.sweepSessionWorkspaces(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
 		if res.Scope == "auto" || res.Scope == "expired" || res.Scope == "all" {
-			s.sweepExpiredBaselines(now, req, allWS, matchesRepo, removedSet, &res)
+			s.sweepExpiredBaselines(ctx, now, req, allWS, matchesRepo, removedSet, &res)
 		}
 		if res.Scope == "auto" || res.Scope == "all" {
 			lruDiskFree, lruDiskErr = s.runWorkspaceLRUPass(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
@@ -278,9 +278,12 @@ func (s *SandboxManager) sweepSessionWorkspaces(
 }
 
 // sweepExpiredBaselines reclaims expired unpinned KindBaseline / Immutable registry entries
-// that are no longer referenced by any active child workspace, eliminating invisible zombie
-// baselines counted in sandbox_status.workspaces_expired (LIVE-BUG-03 / NEG-058-07).
+// that are no longer referenced by any surviving child workspace or active workdir, eliminating
+// invisible zombie baselines counted in sandbox_status.workspaces_expired (LIVE-BUG-03 / NEG-058-07).
+// External user-owned baselines outside <DataDir>/workspaces/ are ONLY unregistered and NEVER
+// deleted on disk.
 func (s *SandboxManager) sweepExpiredBaselines(
+	ctx context.Context,
 	now time.Time,
 	req tools.SandboxCleanupRequest,
 	allWS []workspace.Workspace,
@@ -291,16 +294,42 @@ func (s *SandboxManager) sweepExpiredBaselines(
 	if s.registry == nil {
 		return
 	}
-	roRefd := s.registry.ReferencedByRoDeps(now)
-	parentRefd := make(map[string]bool)
-	for _, other := range allWS {
-		if removedSet[other.ID] {
-			continue
+	collectWorkdirRefs := func() map[string]bool {
+		refs := make(map[string]bool)
+		if s.workdirs == nil {
+			return refs
 		}
-		if other.ParentID != "" && (!other.IsExpired(now) || other.Pinned || s.isRunning(other.ID)) {
-			parentRefd[other.ParentID] = true
+		for _, wd := range s.workdirs.ListAllWorkdirs(ctx, false) {
+			for _, wt := range wd.Worktrees {
+				if wt.SourceWorkspaceID != "" {
+					refs[wt.SourceWorkspaceID] = true
+				}
+			}
+			for _, ro := range wd.RoMounts {
+				if ro.SourceWorkspaceID != "" {
+					refs[ro.SourceWorkspaceID] = true
+				}
+			}
 		}
+		return refs
 	}
+	collectParentRefs := func(list []workspace.Workspace, skipRemoved map[string]bool) map[string]bool {
+		refs := make(map[string]bool)
+		for _, other := range list {
+			if skipRemoved != nil && skipRemoved[other.ID] {
+				continue
+			}
+			if other.ParentID != "" {
+				refs[other.ParentID] = true
+			}
+		}
+		return refs
+	}
+
+	roRefd := s.registry.ReferencedByRoDeps(now)
+	parentRefd := collectParentRefs(allWS, removedSet)
+	workdirRefd := collectWorkdirRefs()
+	wsBase := s.workspacesDir()
 
 	for _, ws := range allWS {
 		if removedSet[ws.ID] || ws.Pinned {
@@ -316,11 +345,15 @@ func (s *SandboxManager) sweepExpiredBaselines(
 			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "running task"})
 			continue
 		}
-		if parentRefd[ws.ID] || roRefd[ws.ID] {
+		if parentRefd[ws.ID] || roRefd[ws.ID] || workdirRefd[ws.ID] {
 			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "expired baseline referenced by active workspace"})
 			continue
 		}
-		sz := measureDirBytes(ws.Root)
+		managed := wsBase != "" && ws.Root != "" && isStrictSubpath(wsBase, ws.Root)
+		var sz int64
+		if managed {
+			sz = measureDirBytes(ws.Root)
+		}
 		if req.DryRun {
 			res.RemovedWorkspaces = append(res.RemovedWorkspaces, ws.ID)
 			res.ReclaimedBytes += sz
@@ -337,7 +370,10 @@ func (s *SandboxManager) sweepExpiredBaselines(
 			unlockWS()
 			continue
 		}
-		if refd := s.registry.ReferencedByRoDeps(now); refd[ws.ID] {
+		// Re-check all references while holding the workspace lock to avoid TOCTOU races.
+		liveParentRefd := collectParentRefs(s.registry.ListAll(), nil)
+		liveWorkdirRefd := collectWorkdirRefs()
+		if refd := s.registry.ReferencedByRoDeps(now); refd[ws.ID] || liveParentRefd[ws.ID] || liveWorkdirRefd[ws.ID] {
 			unlockWS()
 			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "expired baseline referenced by active workspace"})
 			continue
@@ -353,9 +389,13 @@ func (s *SandboxManager) sweepExpiredBaselines(
 			res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: ws.ID, Reason: "expired baseline referenced by active workspace"})
 			continue
 		}
-		if latest.Root != "" {
+		// Safety invariant: ONLY remove directories strictly contained under <DataDir>/workspaces/.
+		// Never delete user-owned external repositories registered in workspaces.json.
+		if wsBase != "" && latest.Root != "" && isStrictSubpath(wsBase, latest.Root) {
 			_ = makeTreeWritable(latest.Root)
 			_ = os.RemoveAll(latest.Root)
+		} else {
+			sz = 0
 		}
 		unlockWS()
 		res.RemovedWorkspaces = append(res.RemovedWorkspaces, ws.ID)

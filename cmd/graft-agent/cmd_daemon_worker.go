@@ -32,7 +32,13 @@ import (
 func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return runAgentLoopWithContext(ctx, args, false, nil, nil)
+	if err := runAgentLoopWithContext(ctx, args, false, nil, nil); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 type agentLoopFlags struct {
@@ -65,11 +71,20 @@ func cmdDaemon(args []string) error {
 	// BEFORE launching the supervisor so --help exits 0 cleanly and unknown flags
 	// fail fast with exit code 2 instead of triggering a 5x worker_crash_loop (LIVE-BUG-01).
 	preFS, _ := newAgentLoopFlagSet("daemon", true)
+	preFS.Usage = func() {
+		_, _ = fmt.Fprintf(preFS.Output(), "Usage of daemon:\n")
+		preFS.PrintDefaults()
+		_, _ = fmt.Fprintf(preFS.Output(), "  -process-mode string\n\tDaemon process mode: supervised or single (default \"supervised\")\n")
+		_, _ = fmt.Fprintf(preFS.Output(), "  -exec-worker string\n\tExec worker isolation mode: auto, on, or off (default \"auto\")\n")
+	}
 	if parseErr := preFS.Parse(filtered); parseErr != nil {
 		if errors.Is(parseErr, flag.ErrHelp) {
 			return nil
 		}
 		return &cliUsageError{err: parseErr}
+	}
+	if preFS.NArg() > 0 {
+		return &cliUsageError{err: fmt.Errorf("unexpected positional arguments: %s", strings.Join(preFS.Args(), " "))}
 	}
 	switch processMode {
 	case "single":
@@ -223,7 +238,11 @@ func cmdInternalWorker(args []string) error {
 			workerCancel()
 			os.Exit(agent.ExitCodeConfigInvalid)
 		}
-		if strings.Contains(err.Error(), "flag provided but not defined") {
+		errLow := strings.ToLower(err.Error())
+		if strings.Contains(errLow, "flag provided but not defined") ||
+			strings.Contains(errLow, "flag needs an argument") ||
+			strings.Contains(errLow, "invalid boolean value") ||
+			errors.Is(err, agent.ErrConfigInvalid) {
 			workerCancel()
 			os.Exit(agent.ExitCodeConfigInvalid)
 		}
@@ -693,6 +712,9 @@ func runAgentLoopWithContext(parentCtx context.Context, args []string, enableDae
 		wireRunner := func(r *agent.Runner) {
 			if r != nil {
 				rt.Bridges.SetDependencyTracker(r.Dependencies())
+				if rt.Bridges.SandboxManager != nil {
+					r.SetGraftStorageUsageProvider(rt.Bridges.SandboxManager.StorageUsageSnapshot)
+				}
 				attachIncidents(r)
 				r.SetServerCapsHandler(dc.HandleServerCaps)
 				if workerIPC != nil {

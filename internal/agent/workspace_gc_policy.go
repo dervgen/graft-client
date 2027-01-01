@@ -202,6 +202,21 @@ func (s *SandboxManager) totalGraftStorageBytes() int64 {
 	return total
 }
 
+// StorageUsageSnapshot returns current managed graft storage bytes and the last Auto-GC
+// reclaimed bytes so Runner heartbeat/diag_probe disk checks preserve external host disk
+// pressure wording instead of clobbering it.
+func (s *SandboxManager) StorageUsageSnapshot() (usedBytes, lastReclaimedBytes int64) {
+	if s == nil {
+		return -1, 0
+	}
+	s.mu.RLock()
+	if s.lastGCResult != nil {
+		lastReclaimedBytes = s.lastGCResult.ReclaimedBytes
+	}
+	s.mu.RUnlock()
+	return s.totalGraftStorageBytes(), lastReclaimedBytes
+}
+
 func (s *SandboxManager) syncDiskSoftLowHealth(pol ResourceConfig, res *SandboxCleanupResult) {
 	s.mu.RLock()
 	ht := s.healthTracker

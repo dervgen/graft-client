@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dervgen/graft-client/internal/tools"
+	"github.com/dervgen/graft-common/toolspec"
 	"github.com/dervgen/graft-common/workspace"
 )
 
@@ -52,6 +54,8 @@ func (b *localGitHubBridge) doGraphQL(ctx context.Context, acc gitAccountRecord,
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := b.clientForHost(acc.Summary.Host).Do(req)
 	if err != nil {
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitHub, err)
+		b.recordDepFailure(acc, info)
 		return fmt.Errorf("%w: graphql: %w", tools.ErrGitHubAPI, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -60,8 +64,22 @@ func (b *localGitHubBridge) doGraphQL(ctx context.Context, acc gitAccountRecord,
 		return fmt.Errorf("%w: graphql read: %w", tools.ErrGitHubAPI, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%w: graphql returned HTTP %d: %s", tools.ErrGitHubAPI, resp.StatusCode, truncateSnippet(raw, maxGitHubErrBytes))
+		snippet := truncateSnippet(raw, maxGitHubErrBytes)
+		info := toolspec.ClassifyHTTPFailure(
+			toolspec.DomainGitHub,
+			resp.StatusCode,
+			resp.Header.Get("X-RateLimit-Remaining"),
+			resp.Header.Get("Retry-After"),
+			resp.Header.Get("X-RateLimit-Reset"),
+			snippet,
+			time.Now().UTC(),
+		)
+		if info.IsDependencyOutage() {
+			b.recordDepFailure(acc, info)
+		}
+		return fmt.Errorf("%w: graphql returned HTTP %d: %s", tools.ErrGitHubAPI, resp.StatusCode, snippet)
 	}
+	b.recordDepSuccess(acc)
 	var env struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
@@ -178,6 +196,8 @@ func (b *localGitHubBridge) fetchActionJobLogs(ctx context.Context, acc gitAccou
 	cli := b.clientForHost(acc.Summary.Host)
 	resp, err := cli.Do(req)
 	if err != nil {
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitHub, err)
+		b.recordDepFailure(acc, info)
 		return nil, fmt.Errorf("%w: job logs: %w", tools.ErrGitHubAPI, err)
 	}
 	// Follow one signed redirect WITHOUT forwarding the GitHub PAT Authorization header.
@@ -202,8 +222,21 @@ func (b *localGitHubBridge) fetchActionJobLogs(ctx context.Context, acc gitAccou
 		return nil, fmt.Errorf("%w: job %d logs not found", tools.ErrGitHubNotFound, jobID)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		info := toolspec.ClassifyHTTPFailure(
+			toolspec.DomainGitHub,
+			resp.StatusCode,
+			resp.Header.Get("X-RateLimit-Remaining"),
+			resp.Header.Get("Retry-After"),
+			resp.Header.Get("X-RateLimit-Reset"),
+			"",
+			time.Now().UTC(),
+		)
+		if info.IsDependencyOutage() {
+			b.recordDepFailure(acc, info)
+		}
 		return nil, fmt.Errorf("%w: job logs returned HTTP %d", tools.ErrGitHubAPI, resp.StatusCode)
 	}
+	b.recordDepSuccess(acc)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubRespBytes))
 	if err != nil {
 		return nil, err
@@ -684,13 +717,29 @@ func (b *localGitHubBridge) uploadReleaseAsset(ctx context.Context, acc gitAccou
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := b.clientForHost(acc.Summary.Host).Do(req)
 	if err != nil {
+		info := toolspec.ClassifyTransportError(toolspec.DomainGitHub, err)
+		b.recordDepFailure(acc, info)
 		return nil, fmt.Errorf("%w: upload asset: %w", tools.ErrGitHubAPI, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxGitHubRespBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%w: upload asset returned HTTP %d: %s", tools.ErrGitHubAPI, resp.StatusCode, truncateSnippet(raw, maxGitHubErrBytes))
+		snippet := truncateSnippet(raw, maxGitHubErrBytes)
+		info := toolspec.ClassifyHTTPFailure(
+			toolspec.DomainGitHub,
+			resp.StatusCode,
+			resp.Header.Get("X-RateLimit-Remaining"),
+			resp.Header.Get("Retry-After"),
+			resp.Header.Get("X-RateLimit-Reset"),
+			snippet,
+			time.Now().UTC(),
+		)
+		if info.IsDependencyOutage() {
+			b.recordDepFailure(acc, info)
+		}
+		return nil, fmt.Errorf("%w: upload asset returned HTTP %d: %s", tools.ErrGitHubAPI, resp.StatusCode, snippet)
 	}
+	b.recordDepSuccess(acc)
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err

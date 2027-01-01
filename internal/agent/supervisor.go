@@ -500,16 +500,17 @@ func (s *Supervisor) Run(ctx context.Context) error {
 			s.status.LastCrashAt = now
 			s.mu.Unlock()
 			s.recordIncident("crash", "error", toolspec.ErrClassUnknown, "worker_exit_config_invalid", map[string]any{"exit_code": exitCode})
-			return fmt.Errorf("supervisor: worker exited with invalid config/flags (code %d)", exitCode)
+			return fmt.Errorf("supervisor: %w (worker exit code %d)", ErrConfigInvalid, exitCode)
 		}
 		stderrLow := strings.ToLower(s.StderrTail())
-		if strings.Contains(stderrLow, "flag: help requested") || strings.Contains(stderrLow, "flag provided but not defined") {
+		if strings.Contains(stderrLow, "flag: help requested") || strings.Contains(stderrLow, "flag provided but not defined") ||
+			strings.Contains(stderrLow, "flag needs an argument") || strings.Contains(stderrLow, "invalid boolean value") {
 			s.mu.Lock()
 			s.status.State = "stopped"
 			s.status.LastExitCode = exitCode
 			s.status.LastCrashAt = now
 			s.mu.Unlock()
-			return fmt.Errorf("supervisor: worker exited with CLI flag usage error (code %d)", exitCode)
+			return fmt.Errorf("supervisor: %w (CLI flag usage error, code %d)", ErrConfigInvalid, exitCode)
 		}
 
 		// Track crashes for 5/60s crash-loop circuit breaker.

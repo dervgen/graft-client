@@ -148,6 +148,22 @@
           (parsed && typeof parsed.code === "string" && parsed.code) ||
           (nestedErr && typeof nestedErr.code === "string" && nestedErr.code) ||
           "";
+        err.payload = parsed;
+        if (
+          parsed &&
+          typeof globalThis !== "undefined" &&
+          globalThis.GraftBundleGuidance &&
+          typeof globalThis.GraftBundleGuidance.parsePlanLockedDenial === "function"
+        ) {
+          const guidance = globalThis.GraftBundleGuidance.parsePlanLockedDenial(parsed);
+          if (guidance) {
+            err.bundleGuidance = guidance;
+            const formatted = globalThis.GraftBundleGuidance.formatPlanLockedNotice(guidance, "en");
+            if (formatted && formatted.text) {
+              err.message = formatted.text;
+            }
+          }
+        }
         throw err;
       }
       return parsed;

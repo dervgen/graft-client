@@ -154,12 +154,13 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
+		msg := agent.FormatErrorWithBundleGuidance(err)
 		var usageErr *cliUsageError
-		if errors.As(err, &usageErr) {
-			fmt.Fprintf(os.Stderr, "graft-agent %s failed: %v\n", sub, err)
+		if errors.As(err, &usageErr) || errors.Is(err, agent.ErrConfigInvalid) {
+			fmt.Fprintf(os.Stderr, "graft-agent %s failed: %s\n", sub, msg)
 			os.Exit(2)
 		}
-		fmt.Fprintf(os.Stderr, "graft-agent %s failed: %v\n", sub, err)
+		fmt.Fprintf(os.Stderr, "graft-agent %s failed: %s\n", sub, msg)
 		os.Exit(1)
 	}
 }
