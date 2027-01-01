@@ -61,12 +61,17 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 		lruDiskErr  = os.ErrInvalid
 	)
 
-	// Step A & B: Sweep workspace.Registry session workspaces, expired unpinned baselines, and run LRU eviction if needed.
+	// Step A & B: Sweep workspace.Registry session workspaces, expired unpinned baselines, duplicate baselines, and run LRU eviction if needed.
 	if s.registry != nil && res.Scope != "orphans" {
 		allWS := s.registry.ListAll()
-		s.sweepSessionWorkspaces(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
+		if res.Scope != "duplicates" {
+			s.sweepSessionWorkspaces(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
+		}
 		if res.Scope == "auto" || res.Scope == "expired" || res.Scope == "all" {
 			s.sweepExpiredBaselines(ctx, now, req, allWS, matchesRepo, removedSet, &res)
+		}
+		if res.Scope == "auto" || res.Scope == "duplicates" || res.Scope == "all" {
+			s.sweepDuplicateBaselines(ctx, now, req, allWS, matchesRepo, removedSet, &res)
 		}
 		if res.Scope == "auto" || res.Scope == "all" {
 			lruDiskFree, lruDiskErr = s.runWorkspaceLRUPass(ctx, now, pol, req, allWS, matchesRepo, removedSet, &res)
@@ -79,7 +84,7 @@ func (s *SandboxManager) runGCInternal(ctx context.Context, req tools.SandboxCle
 	}
 
 	// Step D: Sweep WorkdirManager (workdirs + trash + old HEAD snapshots).
-	if s.workdirs != nil && res.Scope != "orphans" {
+	if s.workdirs != nil && res.Scope != "orphans" && res.Scope != "duplicates" {
 		if lruDiskErr != nil && (res.Scope == "auto" || res.Scope == "all") {
 			lruDiskFree, lruDiskErr = s.currentDiskFree()
 		}
@@ -401,6 +406,192 @@ func (s *SandboxManager) sweepExpiredBaselines(
 		res.RemovedWorkspaces = append(res.RemovedWorkspaces, ws.ID)
 		res.ReclaimedBytes += sz
 		removedSet[ws.ID] = true
+	}
+}
+
+// sweepDuplicateBaselines converges redundant same-repo/same-branch baselines into a single
+// canonical baseline (ARCH-59-03 / NEG-059-04):
+//   - Upgrades the canonical baseline monotonically to MergedMode / MergedForkCeiling / MergedExpiresAt
+//     before unregistering any redundant sibling.
+//   - Preserves Pinned baselines and baselines referenced by active sessions, ro_deps, workdirs, or running tasks.
+//   - Only deletes managed directories strictly under <DataDir>/workspaces/; external user directories
+//     are strictly unregistered without ever deleting host files.
+func (s *SandboxManager) sweepDuplicateBaselines(
+	ctx context.Context,
+	now time.Time,
+	req tools.SandboxCleanupRequest,
+	allWS []workspace.Workspace,
+	matchesRepo func(workspace.Workspace) bool,
+	removedSet map[string]bool,
+	res *SandboxCleanupResult,
+) {
+	if s.registry == nil {
+		return
+	}
+	collectWorkdirRefs := func() map[string]bool {
+		refs := make(map[string]bool)
+		if s.workdirs == nil {
+			return refs
+		}
+		for _, wd := range s.workdirs.ListAllWorkdirs(ctx, false) {
+			for _, wt := range wd.Worktrees {
+				if wt.SourceWorkspaceID != "" {
+					refs[wt.SourceWorkspaceID] = true
+				}
+			}
+			for _, ro := range wd.RoMounts {
+				if ro.SourceWorkspaceID != "" {
+					refs[ro.SourceWorkspaceID] = true
+				}
+			}
+		}
+		return refs
+	}
+	collectAllRefs := func(list []workspace.Workspace, skipRemoved map[string]bool) map[string]bool {
+		refs := collectWorkdirRefs()
+		for id := range s.registry.ReferencedByRoDeps(now) {
+			refs[id] = true
+		}
+		for _, ws := range list {
+			if skipRemoved != nil && skipRemoved[ws.ID] {
+				continue
+			}
+			if ws.ParentID != "" {
+				refs[ws.ParentID] = true
+			}
+			if s.isRunning(ws.ID) {
+				refs[ws.ID] = true
+			}
+		}
+		return refs
+	}
+
+	candidates := make([]workspace.Workspace, 0, len(allWS))
+	byID := make(map[string]workspace.Workspace, len(allWS))
+	for _, ws := range allWS {
+		if removedSet[ws.ID] {
+			continue
+		}
+		if ws.Kind.Normalized() == workspace.KindBaseline && !matchesRepo(ws) {
+			continue
+		}
+		candidates = append(candidates, ws)
+		byID[ws.ID] = ws
+	}
+	initialRefs := collectAllRefs(allWS, removedSet)
+	plan := workspace.PlanBaselineDeduplication(candidates, initialRefs)
+	if len(plan.Groups) == 0 {
+		return
+	}
+
+	wsBase := s.workspacesDir()
+	for _, grp := range plan.Groups {
+		for _, skippedID := range grp.SkippedActiveRefs {
+			res.Skipped = append(res.Skipped, SandboxSkippedItem{
+				ID:     skippedID,
+				Reason: "duplicate baseline referenced by active workspace",
+			})
+		}
+		if res.Scope == "duplicates" {
+			for _, pinnedID := range grp.ProtectedPinned {
+				res.Skipped = append(res.Skipped, SandboxSkippedItem{
+					ID:     pinnedID,
+					Reason: "duplicate baseline is pinned",
+				})
+			}
+		}
+		if len(grp.RedundantIDs) == 0 {
+			continue
+		}
+		if !req.DryRun {
+			unlockCanon := s.registry.Lock(grp.CanonicalID)
+			canon, cErr := s.registry.GetAny(grp.CanonicalID)
+			if cErr != nil {
+				unlockCanon()
+				for _, dupID := range grp.RedundantIDs {
+					res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: dupID, Reason: "canonical baseline missing"})
+				}
+				continue
+			}
+			changed := false
+			if grp.MergedMode.Valid() && !canon.Mode.Allows(grp.MergedMode) {
+				canon.Mode = grp.MergedMode
+				changed = true
+			}
+			if grp.MergedForkCeiling.Valid() && !canon.EffectiveForkCeiling().Allows(grp.MergedForkCeiling) {
+				canon.ForkCeiling = grp.MergedForkCeiling
+				changed = true
+			}
+			if !canon.ExpiresAt.IsZero() && !grp.MergedExpiresAt.IsZero() && grp.MergedExpiresAt.After(canon.ExpiresAt) {
+				canon.ExpiresAt = grp.MergedExpiresAt
+				changed = true
+			}
+			if changed {
+				if regErr := s.registry.Register(canon); regErr != nil {
+					unlockCanon()
+					for _, dupID := range grp.RedundantIDs {
+						res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: dupID, Reason: "failed to upgrade canonical baseline: " + regErr.Error()})
+					}
+					continue
+				}
+			}
+			unlockCanon()
+		}
+
+		for _, dupID := range grp.RedundantIDs {
+			dupWS := byID[dupID]
+			managed := wsBase != "" && dupWS.Root != "" && isStrictSubpath(wsBase, dupWS.Root)
+			var sz int64
+			if managed {
+				sz = measureDirBytes(dupWS.Root)
+			}
+			if req.DryRun {
+				res.RemovedWorkspaces = append(res.RemovedWorkspaces, dupID)
+				res.ReclaimedBytes += sz
+				removedSet[dupID] = true
+				continue
+			}
+			unlockDup := s.registry.Lock(dupID)
+			latest, getErr := s.registry.GetAny(dupID)
+			if getErr != nil {
+				unlockDup()
+				continue
+			}
+			if latest.Pinned {
+				unlockDup()
+				res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: dupID, Reason: "duplicate baseline is pinned"})
+				continue
+			}
+			liveRefs := collectAllRefs(s.registry.ListAll(), nil)
+			if liveRefs[dupID] {
+				unlockDup()
+				res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: dupID, Reason: "duplicate baseline referenced by active workspace"})
+				continue
+			}
+			referenced, delErr := s.registry.DeleteIfUnreferenced(dupID, now, false)
+			if delErr != nil {
+				unlockDup()
+				res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: dupID, Reason: delErr.Error()})
+				continue
+			}
+			if referenced {
+				unlockDup()
+				res.Skipped = append(res.Skipped, SandboxSkippedItem{ID: dupID, Reason: "duplicate baseline referenced by active workspace"})
+				continue
+			}
+			// Safety invariant (NEG-059-04): ONLY delete directories strictly contained under
+			// <DataDir>/workspaces/. External user repositories are unregistered only.
+			if wsBase != "" && latest.Root != "" && isStrictSubpath(wsBase, latest.Root) {
+				_ = makeTreeWritable(latest.Root)
+				_ = os.RemoveAll(latest.Root)
+			} else {
+				sz = 0
+			}
+			unlockDup()
+			res.RemovedWorkspaces = append(res.RemovedWorkspaces, dupID)
+			res.ReclaimedBytes += sz
+			removedSet[dupID] = true
+		}
 	}
 }
 

@@ -27,7 +27,7 @@
 | `skills/` | Antigravity skill `graft-client-install/SKILL.md` for direct guided installation and verification |
 
 ### Shared Dependency
-- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.18.9`): `configspec`, `mcpscope`, `nodelabels`, `protocol`, `redact`, `toolspec`, `workspace` (with generic primitives such as `clock`, `atomicfile`, `httpx`, `netguard`, `deviceauth` in `github.com/dervgen/solum/core`). Always use `github.com/dervgen/graft-common/redact` (never raw `github.com/dervgen/solum/core/redact`) so all 6 Graft domain credential patterns remain registered. Do not copy those packages back into `internal/`.
+- Shared stdlib-only primitives come from `github.com/dervgen/graft-common` (`v0.18.10`): `configspec`, `mcpscope`, `nodelabels`, `protocol`, `redact`, `toolspec`, `workspace` (with generic primitives such as `clock`, `atomicfile`, `httpx`, `netguard`, `deviceauth` in `github.com/dervgen/solum/core`). Always use `github.com/dervgen/graft-common/redact` (never raw `github.com/dervgen/solum/core/redact`) so all 6 Graft domain credential patterns remain registered. Do not copy those packages back into `internal/`.
 
 ### Go Engineering Style (`R-GO-02`)
 - Follow Google Go Style (`R-GO-02`): idiomatic error wrapping (`%w`), non-stuttering identifiers, `fieldalignment`-conscious struct field ordering on hot structs, and zero `golangci-lint` / `govet` / `gofmt -s` findings. Keep `gosec` exclusions minimal and scoped.

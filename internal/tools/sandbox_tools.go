@@ -213,9 +213,9 @@ func (e *Executor) execSandboxManage(ctx context.Context, args map[string]any, c
 			scope = "auto"
 		}
 		switch scope {
-		case "auto", "expired", "merged", "idle", "clean", "orphans", "all", "explicit":
+		case "auto", "expired", "merged", "idle", "clean", "orphans", "duplicates", "all", "explicit":
 		default:
-			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported cleanup scope %q (expected auto, expired, merged, idle, clean, orphans, or all)", scope)
+			return errorResultWithCode(toolspec.ErrCodeInvalidParams, "unsupported cleanup scope %q (expected auto, expired, merged, idle, clean, orphans, duplicates, or all)", scope)
 		}
 		force, err := parseOptionalBool(args, "force", false)
 		if err != nil {

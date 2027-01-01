@@ -445,10 +445,13 @@ func (b *localFleetSyncBridge) syncOneRepo(
 			return res
 		}
 		res.BaseSHA = newSHA
+		// PLAN-0059 (ARCH-59-03 / NEG-059-03): Do NOT fetch or extend TTL of unpinned
+		// redundant sibling baselines (which doubles GitHub PAT quota usage and blocks GC
+		// retirement). Only sync another sibling when the user explicitly Pinned it too.
 		if b.registry != nil {
 			baselines, _ := b.registry.ListBaselines()
 			for _, sib := range baselines {
-				if sib.ID == existing.ID || !baselineMatchesTarget(sib, target) {
+				if sib.ID == existing.ID || !sib.Pinned || !baselineMatchesTarget(sib, target) {
 					continue
 				}
 				if ref == "" && sib.Branch != "" && existing.Branch != "" && sib.Branch != existing.Branch {
@@ -506,19 +509,73 @@ func baselineMatchesTarget(ws workspace.Workspace, target workspace.FleetRepo) b
 	return strings.EqualFold(strings.TrimSpace(ws.Repo), strings.TrimSpace(target.Repo))
 }
 
+func baselinePermRank(m workspace.PermissionMode) int {
+	switch m {
+	case workspace.ModeExec:
+		return 3
+	case workspace.ModeWrite:
+		return 2
+	case workspace.ModeRead:
+		return 1
+	default:
+		return 0
+	}
+}
+
 func (b *localFleetSyncBridge) findBaseline(wsID string, target workspace.FleetRepo) (workspace.Workspace, bool) {
+	if b.registry == nil {
+		return workspace.Workspace{}, false
+	}
+	var (
+		best  workspace.Workspace
+		found bool
+	)
+	better := func(cand, cur workspace.Workspace) bool {
+		if cand.Pinned != cur.Pinned {
+			return cand.Pinned
+		}
+		cCeil := baselinePermRank(cand.EffectiveForkCeiling())
+		bCeil := baselinePermRank(cur.EffectiveForkCeiling())
+		if cCeil != bCeil {
+			return cCeil > bCeil
+		}
+		cMode := baselinePermRank(cand.Mode)
+		bMode := baselinePermRank(cur.Mode)
+		if cMode != bMode {
+			return cMode > bMode
+		}
+		if !cand.SyncedAt.Equal(cur.SyncedAt) {
+			return cand.SyncedAt.After(cur.SyncedAt)
+		}
+		cAct := cand.ActivityTime()
+		bAct := cur.ActivityTime()
+		if !cAct.Equal(bAct) {
+			return cAct.After(bAct)
+		}
+		if wsID != "" && (cand.ID == wsID) != (cur.ID == wsID) {
+			return cand.ID == wsID
+		}
+		return cand.ID < cur.ID
+	}
+	consider := func(ws workspace.Workspace) {
+		if !baselineMatchesTarget(ws, target) {
+			return
+		}
+		if !found || better(ws, best) {
+			best = ws
+			found = true
+		}
+	}
 	if wsID != "" {
-		if ws, err := b.registry.Get(wsID); err == nil && baselineMatchesTarget(ws, target) {
-			return ws, true
+		if ws, err := b.registry.Get(wsID); err == nil {
+			consider(ws)
 		}
 	}
 	baselines, _ := b.registry.ListBaselines()
 	for _, ws := range baselines {
-		if baselineMatchesTarget(ws, target) {
-			return ws, true
-		}
+		consider(ws)
 	}
-	return workspace.Workspace{}, false
+	return best, found
 }
 
 func (b *localFleetSyncBridge) recordRepoResult(job *fleetSyncJob, idx int, res tools.FleetSyncRepoResult) {

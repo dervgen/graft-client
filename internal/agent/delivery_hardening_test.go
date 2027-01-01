@@ -295,7 +295,8 @@ func TestBaselineReuseUpgradesForkCeilingAndFleetSyncRefreshesSiblings(t *testin
 		t.Fatalf("expected upgraded ForkCeiling=exec on reused baseline, got id=%s mode=%s ceiling=%s", reused.ID, reused.Mode, reused.EffectiveForkCeiling())
 	}
 
-	// 2. Register a second sibling baseline for the same repo and push v2; fleet sync must advance BOTH.
+	// 2. Register a second explicitly Pinned sibling baseline for the same repo and push v2;
+	// PLAN-0059 (ARCH-59-03): fleet sync refreshes additional siblings only when explicitly Pinned.
 	if err := reg.Register(workspace.Workspace{
 		ID:          "ws_alpha_exec_dup",
 		Repo:        "acme/alpha",
@@ -308,6 +309,7 @@ func TestBaselineReuseUpgradesForkCeilingAndFleetSyncRefreshesSiblings(t *testin
 		ForkCeiling: workspace.ModeExec,
 		Kind:        workspace.KindBaseline,
 		Immutable:   true,
+		Pinned:      true,
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(time.Hour),
 	}); err != nil {
