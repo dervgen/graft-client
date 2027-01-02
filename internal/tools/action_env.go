@@ -316,21 +316,28 @@ func validateActionWorkdirHostPath(raw string) (string, error) {
 	if strings.ContainsRune(trimmed, '\x00') {
 		return "", fmt.Errorf("workdir path %q contains NUL byte", raw)
 	}
-	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+	rawSegs := strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' })
+	for i, seg := range rawSegs {
 		if seg == ".." {
 			return "", fmt.Errorf("workdir path %q contains forbidden traversal segment", raw)
 		}
 		switch strings.ToLower(seg) {
 		case ".git", ".ssh", ".env":
 			return "", fmt.Errorf("workdir path %q targets forbidden sensitive segment %q", raw, seg)
+		case ".graft-agent":
+			rest := rawSegs[i+1:]
+			allowed := (len(rest) >= 4 && strings.EqualFold(rest[0], "data") && strings.EqualFold(rest[1], "sandbox") &&
+				(strings.EqualFold(rest[2], "workdirs") || strings.EqualFold(rest[2], "heads"))) ||
+				(len(rest) >= 3 && strings.EqualFold(rest[0], "sandbox") &&
+					(strings.EqualFold(rest[1], "workdirs") || strings.EqualFold(rest[1], "heads")))
+			if !allowed {
+				return "", fmt.Errorf("workdir path %q targets forbidden agent state directory", raw)
+			}
 		}
 	}
 	cleaned := filepath.Clean(trimmed)
 	if !filepath.IsAbs(cleaned) {
 		return "", fmt.Errorf("workdir path %q must be absolute", raw)
-	}
-	if strings.EqualFold(filepath.Base(cleaned), ".graft-agent") {
-		return "", fmt.Errorf("workdir path %q targets forbidden agent state directory", raw)
 	}
 	return cleaned, nil
 }
