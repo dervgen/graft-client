@@ -382,3 +382,64 @@ func TestPlan0059HeartbeatWorkdirBriefProjectsWorktreeIDs(t *testing.T) {
 		t.Fatalf("Worktrees[0] = %q, want wt_child_00", found.Worktrees[0])
 	}
 }
+
+func TestReviewREVGC01SweepDuplicateBaselinesPreservesNeverExpiringTTL(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "workspaces")
+	execDir := filepath.Join(wsDir, "ws_exec_finite")
+	readDir := filepath.Join(wsDir, "ws_read_forever")
+	for _, d := range []string{execDir, readDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	reg := workspace.NewRegistry()
+	if err := reg.Register(workspace.Workspace{
+		ID:          "ws_exec_finite",
+		Kind:        workspace.KindBaseline,
+		Root:        execDir,
+		RepoURL:     "https://github.com/dervgen/graft-server",
+		Branch:      "main",
+		Mode:        workspace.ModeExec,
+		ForkCeiling: workspace.ModeExec,
+		ExpiresAt:   now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(workspace.Workspace{
+		ID:          "ws_read_forever",
+		Kind:        workspace.KindBaseline,
+		Root:        readDir,
+		RepoURL:     "https://github.com/dervgen/graft-server.git",
+		Branch:      "main",
+		Mode:        workspace.ModeRead,
+		ForkCeiling: workspace.ModeRead,
+		// Zero ExpiresAt => never expires.
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewSandboxManager(tmp, reg, nil, nil, StorageCapabilities{}, ResourceConfig{}, nil)
+	mgr.now = func() time.Time { return now }
+	resAny, err := mgr.Cleanup(ctx, tools.SandboxCleanupRequest{Scope: "duplicates"})
+	if err != nil {
+		t.Fatalf("Cleanup(duplicates): %v", err)
+	}
+	res, ok := resAny.(SandboxCleanupResult)
+	if !ok {
+		t.Fatalf("expected SandboxCleanupResult, got %T", resAny)
+	}
+	if !slices.Contains(res.RemovedWorkspaces, "ws_read_forever") {
+		t.Fatalf("expected ws_read_forever removed, got %+v", res)
+	}
+	canon, err := reg.GetAny("ws_exec_finite")
+	if err != nil {
+		t.Fatalf("canonical baseline missing: %v", err)
+	}
+	if !canon.ExpiresAt.IsZero() {
+		t.Fatalf("REV-GC-01: canonical ExpiresAt = %v, want zero (never expires) after merging never-expiring sibling", canon.ExpiresAt)
+	}
+}

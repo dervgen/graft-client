@@ -522,7 +522,12 @@ func (s *SandboxManager) sweepDuplicateBaselines(
 				canon.ForkCeiling = grp.MergedForkCeiling
 				changed = true
 			}
-			if !canon.ExpiresAt.IsZero() && !grp.MergedExpiresAt.IsZero() && grp.MergedExpiresAt.After(canon.ExpiresAt) {
+			if grp.MergedNeverExpires {
+				if !canon.ExpiresAt.IsZero() {
+					canon.ExpiresAt = time.Time{}
+					changed = true
+				}
+			} else if !canon.ExpiresAt.IsZero() && !grp.MergedExpiresAt.IsZero() && grp.MergedExpiresAt.After(canon.ExpiresAt) {
 				canon.ExpiresAt = grp.MergedExpiresAt
 				changed = true
 			}
