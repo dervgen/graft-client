@@ -70,6 +70,8 @@ check_contains "README.md" "v${version}" "README release version"
 check_contains "desktop/package.json" "\"version\": \"${version}\"" "desktop/package.json version"
 check_contains "extensions/graft-web-plugin/README.md" "${tool_count} tools" "extension README tool count"
 check_contains "skills/graft-client-install/SKILL.md" "v${version}" "install skill version"
+check_contains "docs/core-handbook.md" "${tool_count} 个语义 MCP 工具" "core-handbook tool count"
+check_contains "docs/core-handbook.md" "${preset_count} 个精选 MCP 服务器预置目录" "core-handbook preset count"
 
 if [[ -e "internal/agent/plugin_catalog.json" ]]; then
   echo "SSOT mismatch: duplicate internal/agent/plugin_catalog.json must not exist; embed plugins/catalog.json via plugins/catalog_embed.go" >&2

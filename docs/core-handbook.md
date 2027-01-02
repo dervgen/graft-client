@@ -18,7 +18,7 @@ related_repos: [solum, graft-common, graft-server, graft-test, somlab-site, cast
 - **生态定位与三大端侧载体**：`graft-client` 是运行在开发者本机的零入向端口受控代理（Apache-2.0，Go `1.27.4` 零 CGO），由三部分组成：
   - `cmd/graft-agent`：通过纯出向 SSE + POST 隧道连接 `graft-server`，在本地提供 54 个语义 MCP 工具、7/7 完整接线的宿主桥接（host bridges）以及基于纯 Go SQLite WAL（`modernc.org/sqlite`）的本地审计库 `agent.db`。
   - `plugins/catalog.json`：24 个精选 MCP 服务器预置目录（含第 24 号 `castra` 预置，全部默认禁用，须用户显式启用）。
-  - `desktop/`（Electron + React 19，**严禁引入 Tecton**）与 `extensions/graft-web-plugin/`（零构建 Chrome MV3 Side Panel + Workbench，含 77 个静态工具与纯 DOM AST Markdown 渲染器）。
+  - `desktop/`（Electron + React 19，**严禁引入 Tecton**）与 `extensions/graft-web-plugin/`（零构建 Chrome MV3 Side Panel + Workbench，含 74 个活跃静态工具与 3 个兼容守卫〔共 77 项静态规则〕及纯 DOM AST Markdown 渲染器）。
   - `deploy/apparmor-bwrap`：面向 Ubuntu 24.04 非特权 user namespace 的 AppArmor 策略配置。
 - **非职责边界**：
   - **零入向监听公网端口**（仅本机回环 `ui-api` 供桌面端连接）。
