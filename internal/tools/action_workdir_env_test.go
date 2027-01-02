@@ -224,6 +224,13 @@ func TestBuildScrubbedActionEnvWorkdirNegativeGuards(t *testing.T) {
 		}
 	}
 
+	// 2b. Positive: real .graft-agent/data/sandbox/{workdirs,heads} paths are permitted symmetrically with Python consumers.
+	gaSandboxWD := filepath.Join(validRoot, ".graft-agent", "data", "sandbox", "workdirs", "wd_real_01")
+	gaSandboxRO := filepath.Join(validRoot, ".graft-agent", "data", "sandbox", "heads", "devops", "abc1234")
+	if _, err := buildScrubbedActionEnv(nil, nil, nil, false, red, gaSandboxWD, map[string]string{"devops": gaSandboxRO}); err != nil {
+		t.Fatalf("expected real .graft-agent/data/sandbox/{workdirs,heads} paths to be accepted, got: %v", err)
+	}
+
 	// 3. Negative: traversal, relative paths, NUL bytes, sensitive segments, and invalid aliases fail closed.
 	badPaths := []string{
 		"relative/path",
@@ -231,6 +238,10 @@ func TestBuildScrubbedActionEnvWorkdirNegativeGuards(t *testing.T) {
 		filepath.Join(validRoot, ".ssh"),
 		filepath.Join(validRoot, ".git"),
 		filepath.Join(validRoot, ".graft-agent"),
+		filepath.Join(validRoot, ".graft-agent", "agent.token"),
+		filepath.Join(validRoot, ".graft-agent", "agent.json"),
+		filepath.Join(validRoot, ".graft-agent", "data", "extensions"),
+		filepath.Join(validRoot, ".graft-agent", "data", "sandbox", "workdirs"),
 		validRoot + "\x00bad",
 	}
 	for _, bp := range badPaths {
